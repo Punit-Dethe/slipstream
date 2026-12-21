@@ -261,6 +261,10 @@ impl WireItem {
             rich_html: if has_rich { rich_html } else { None },
         };
         match &it.payload {
+            Payload::PendingFile { name, mime, .. } => {
+                w.name = Some(name.clone());
+                w.mime = Some(mime.clone());
+            }
             Payload::File { name, mime, .. } => {
                 w.name = Some(name.clone());
                 w.mime = Some(mime.clone());
@@ -687,6 +691,7 @@ impl ShelfSync {
         };
         let item = s.item;
         match &item.payload {
+            Payload::PendingFile { .. } => SyncReply::error(404, "not_found"),
             Payload::File { path, mime, .. } => {
                 match self.api.file_path(&item.id, path.clone()) {
                     Some(path) => file_reply(&path, mime.clone(), range),

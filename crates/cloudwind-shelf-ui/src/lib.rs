@@ -29,6 +29,7 @@ pub mod code_card;
 pub mod format;
 pub mod perf;
 pub mod rich_card;
+mod downloads;
 mod notch_motion;
 mod notch_queue;
 pub mod tab_drop;
@@ -428,6 +429,7 @@ struct PendingDelete {
 }
 
 struct ControllerState {
+    downloads: downloads::Downloads,
     api: Arc<dyn ShelfApi>,
     clock: Box<dyn Fn() -> u64>,
     active_tab: ActiveTab,
@@ -1623,6 +1625,17 @@ impl ControllerState {
                         self.reload_all(window);
                         return;
                     };
+                    let old = &self.window_items[rel];
+                    if old.payload.is_pending() && (old.thumb != item.thumb || !item.payload.is_pending())
+                        && !self.preview.is_editing() && self.preview.target_id().as_ref() == Some(id)
+                    {
+                        if let Some((full_item, rich)) = self.full_item_for_preview(id) {
+                            self.preview.show_with_rich(&full_item, rich);
+                            if full_item.kind == Kind::Video && !full_item.payload.is_pending() {
+                                self.preview.video_toggle();
+                            }
+                        }
+                    }
                     self.window_items[rel] = item;
                     if let Some(slot) = self.visible_ids.iter().position(|visible| visible == id) {
                         let order = self
@@ -2093,6 +2106,12 @@ impl ControllerState {
             ..(rel_end + ARTWORK_MARGIN).min(self.window_items.len());
         self.artwork_range = self.window_offset + art_rel.start..self.window_offset + art_rel.end;
         let slice = &self.window_items[rel_start..rel_end];
+        self.downloads.thumbnails.retain(|id| slice.iter().any(|item| &item.id == id));
+        for item in slice.iter().filter(|item| item.payload.is_pending() && item.thumb.is_none()) {
+            if !self.downloads.thumbnails.contains(&item.id) && self.api.request_shared_thumbnail(&item.id) {
+                self.downloads.thumbnails.insert(item.id.clone());
+            }
+        }
         let stack_orders: Vec<i32> = {
             let stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
             slice
@@ -2281,6 +2300,7 @@ impl ControllerState {
             self.visible_ids.clear();
             self.visible_ids.extend(slice.iter().map(|it| it.id.clone()));
         }
+        self.paint_downloads();
         let artwork_cards = &self.window_items[art_rel];
         self.thumbs.retain_window(artwork_cards);
         self.thumbs.prefetch(artwork_cards);
@@ -2592,6 +2612,10 @@ impl ControllerState {
     /// keep the shelf open when `keep_open` is true, as Alt+Enter does). A multi-selection goes on
     /// the clipboard as one entry, in on-screen order.
     fn pick_focused(&mut self, window: &ShelfWindow, keep_open: bool) {
+        let ids = self.ordered_selected_ids();
+        if self.defer_files(window, &ids, downloads::Action::Copy) {
+            return;
+        }
         if let Some(ids) = self.multi_selected_ids() {
             if self.any_concealed(&ids) {
                 self.spawn_secret_copy_items(window, ids, true, keep_open);
@@ -2628,6 +2652,10 @@ impl ControllerState {
     /// Copy the focused (or selected) card as plain text only (never writing HTML/RTF) and hand
     /// focus back, as Shift+Enter / Shift+double-click does.
     fn pick_focused_plain(&mut self, window: &ShelfWindow) {
+        let ids = self.ordered_selected_ids();
+        if self.defer_files(window, &ids, downloads::Action::Copy) {
+            return;
+        }
         if let Some(ids) = self.multi_selected_ids() {
             if self.any_concealed(&ids) {
                 self.spawn_secret_copy_items(window, ids, true, false);
@@ -3117,7 +3145,7 @@ impl ControllerState {
             .map(|drag_id| {
                 let card = self.item_by_id(drag_id);
                 match card {
-                    Some(item) if matches!(item.payload, Payload::Text(_)) => store.get(&item.id),
+                    Some(item) if item.payload.is_pending() || matches!(item.payload, Payload::Text(_)) => store.get(&item.id),
                     other => other,
                 }
             })
@@ -3733,6 +3761,7 @@ impl ShelfController {
 
         let state = Rc::new(RefCell::new(ControllerState {
             api: Arc::clone(&api),
+            downloads: downloads::Downloads::default(),
             clock,
             active_tab: ActiveTab::History,
             search_query: String::new(),
@@ -3807,6 +3836,7 @@ impl ShelfController {
             copied_flash_timer: Timer::default(),
         }));
 
+        state.borrow_mut().downloads.owner = Rc::downgrade(&state);
         Self::wire_callbacks(&window, &state);
         // Kept apart from `state`: Slint reports pill geometry during layout, which can run
         // while `state` is borrowed.
@@ -3985,6 +4015,8 @@ impl ShelfController {
         state.secret_tick_timer.stop();
         state.drop_reconcile_timer.stop();
         state.suspended = true;
+        state.downloads.pressed = None;
+        state.downloads.thumbnails.clear();
         state.timestamp_timer.stop();
         state.open_events = None;
         state.total_items = 0;
@@ -4503,6 +4535,9 @@ impl ShelfController {
     pub fn stack_explicit_selection(&self) -> usize {
         let mut s = self.state.borrow_mut();
         let ids = s.explicit_selected_in_order();
+        if s.defer_files(&self.window, &ids, downloads::Action::Stack) {
+            return 0;
+        }
         let added = s.enqueue_for_stack(&ids);
         s.sync_paste_stack_ui(&self.window);
         added
@@ -4659,6 +4694,9 @@ impl ShelfController {
                             s.api.reconcile_drops();
                         }
                         if next != s.active_tab {
+                            if let ActiveTab::Category(category) = &next {
+                                s.api.prioritize_collection_files(category);
+                            }
                             s.active_tab = next;
                             s.type_filter = None;
                             s.invalidate_present_types();
@@ -4986,6 +5024,8 @@ impl ShelfController {
                                 |_, _| shift_ids,
                             );
                             s.invalidate_selection_order();
+                            let ids = s.ordered_selected_ids();
+                            s.request_files(&w, &ids);
                             s.sync_visible_cards(&w);
                             // A click only selects. An open preview follows the clicked card,
                             // as it follows the arrow keys; the eye icon and Space open it.
@@ -5012,6 +5052,7 @@ impl ShelfController {
                 let mut s = st.borrow_mut();
                 s.last_card_click = None;
                 let Some((item, rich_kinds)) = s.full_item_for_preview_at(idx) else { return };
+                s.request_files(&w, std::slice::from_ref(&item.id));
                 s.selection.focused_index = idx;
                 s.sync_visible_cards(&w);
                 let preview = Rc::clone(&s.preview);
@@ -5035,6 +5076,11 @@ impl ShelfController {
                     let mut s = st.borrow_mut();
                     let item_id = ItemId(id.to_string());
                     if let Some(item) = s.api.store().get(&item_id) {
+                        if item.payload.is_pending() {
+                            s.request_files(&w, std::slice::from_ref(&item_id));
+                            s.show_toast(&w, "File is on your other devices");
+                            return;
+                        }
                         if item.secret_concealed {
                             if matches!(
                                 item.secret_kind,
@@ -5081,6 +5127,9 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let mut s = st.borrow_mut();
                     let item_id = ItemId(id.to_string());
+                    if s.defer_files(&w, std::slice::from_ref(&item_id), downloads::Action::Copy) {
+                        return;
+                    }
                     if s.item_by_id(&item_id)
                         .or_else(|| s.api.store().get(&item_id))
                         .is_some_and(|it| it.secret_concealed)
@@ -5111,6 +5160,9 @@ impl ShelfController {
                     let mut s = st.borrow_mut();
                     let item_id = ItemId(id.to_string());
                     let ids = s.menu_ids_for(&item_id);
+                    if s.defer_files(&w, &ids, downloads::Action::Copy) {
+                        return;
+                    }
                     if ids.len() > 1 {
                         if s.any_concealed(&ids) {
                             s.spawn_secret_copy_items(&w, ids, false, false);
@@ -5152,6 +5204,9 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let mut s = st.borrow_mut();
                     let item_id = ItemId(id.to_string());
+                    if s.defer_files(&w, std::slice::from_ref(&item_id), downloads::Action::Copy) {
+                        return;
+                    }
                     if s.item_by_id(&item_id)
                         .or_else(|| s.api.store().get(&item_id))
                         .is_some_and(|it| it.secret_concealed)
@@ -5803,6 +5858,44 @@ impl ShelfController {
             });
         }
 
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_card_pressed(move |id| {
+                if let Some(w) = weak.upgrade() {
+                    let mut s = st.borrow_mut();
+                    let item_id = ItemId(id.to_string());
+                    let ids = s.drag_ids_for(&item_id);
+                    s.downloads.pressed = Some(item_id);
+                    s.request_files(&w, &ids);
+                }
+            });
+            let st = Rc::clone(state);
+            window.on_card_released(move || st.borrow_mut().downloads.pressed = None);
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_download_retry(move || {
+                if let Some(w) = weak.upgrade() {
+                    let mut s = st.borrow_mut();
+                    let ids = std::mem::take(&mut s.downloads.retry);
+                    if !ids.is_empty() {
+                        let action = if s.downloads.retry_stack { downloads::Action::Stack } else { downloads::Action::Copy };
+                        s.defer_files(&w, &ids, action);
+                    }
+                }
+            });
+        }
+
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_download_finished(move |message| {
+                if let Some(w) = weak.upgrade() {
+                    st.borrow_mut().announce_download(&w, message.as_str(), None);
+                }
+            });
+        }
+
         // Pointer drag-out -> cloudwind_platform::start_drag
         {
             let st = Rc::clone(state);
@@ -5813,6 +5906,9 @@ impl ShelfController {
                     let (payload, ids) = {
                         let mut s = st.borrow_mut();
                         let ids = s.drag_ids_for(&item_id);
+                        if s.defer_files(&w, &ids, downloads::Action::Drag(item_id.clone())) {
+                            return;
+                        }
                         let payload = s.build_card_drag_payload(&w, &ids);
                         (payload, ids)
                     };
@@ -5957,6 +6053,8 @@ impl ShelfController {
                         let idx = s.selection.move_focus_len(total, delta);
                         if let Some(i) = idx {
                             s.select_single(i);
+                            let ids = s.ordered_selected_ids();
+                            s.request_files(&w, &ids);
                             s.invalidate_selection_order();
                             s.sync_visible_cards(&w);
                         }
@@ -5989,6 +6087,8 @@ impl ShelfController {
                         let idx = s.selection.jump_focus_len(total, to_end);
                         if let Some(i) = idx {
                             s.select_single(i);
+                            let ids = s.ordered_selected_ids();
+                            s.request_files(&w, &ids);
                             s.invalidate_selection_order();
                             s.sync_visible_cards(&w);
                         }
@@ -6040,11 +6140,17 @@ impl ShelfController {
         // actions (Copy = the card's copy and paste-back path, Open = card-open).
         {
             let st = Rc::clone(state);
+            let weak = window.as_weak();
             window.on_key_preview_toggle(move || {
+                let Some(w) = weak.upgrade() else { return };
                 let (item, preview) = {
-                    let s = st.borrow();
+                    let mut s = st.borrow_mut();
                     let idx = s.selection.focused_index;
-                    (s.full_item_for_preview_at(idx), Rc::clone(&s.preview))
+                    let item = s.full_item_for_preview_at(idx);
+                    if let Some((item, _)) = &item {
+                        s.request_files(&w, std::slice::from_ref(&item.id));
+                    }
+                    (item, Rc::clone(&s.preview))
                 };
                 if preview.is_editing() {
                     return;
@@ -6057,8 +6163,18 @@ impl ShelfController {
         // Inline video playback in the preview (src/video_view.rs).
         {
             let st = Rc::clone(state);
+            let weak = window.as_weak();
             window.on_preview_video_toggle(move || {
-                let preview = Rc::clone(&st.borrow().preview);
+                let mut s = st.borrow_mut();
+                let preview = Rc::clone(&s.preview);
+                if let Some(id) = preview.target_id() {
+                    if s.item_by_id(&id).is_some_and(|item| item.payload.is_pending()) {
+                        if let Some(w) = weak.upgrade() {
+                            s.request_files(&w, &[id]);
+                        }
+                        return;
+                    }
+                }
                 preview.video_toggle();
             });
             let st = Rc::clone(state);
@@ -6593,6 +6709,9 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let item_id = ItemId(id.to_string());
                     let ids = st.borrow_mut().menu_ids_for(&item_id);
+                    if st.borrow_mut().defer_files(&w, &ids, downloads::Action::Stack) {
+                        return;
+                    }
                     if ids.len() > 1 {
                         // Right-click on a multi-selection: queue all of it (in on-screen order).
                         let mut s = st.borrow_mut();
@@ -6626,6 +6745,9 @@ impl ShelfController {
                     let ready = {
                         let mut s = st.borrow_mut();
                         let ids = s.ordered_selected_ids();
+                        if s.defer_files(&w, &ids, downloads::Action::Stack) {
+                            return;
+                        }
                         s.enqueue_for_stack(&ids);
                         s.sync_paste_stack_ui(&w);
                         let len = s.paste_stack.lock().unwrap_or_else(|e| e.into_inner()).len();
@@ -6649,6 +6771,9 @@ impl ShelfController {
                     let ready = {
                         let mut s = st.borrow_mut();
                         let ids = s.menu_ids_for(&ItemId(id.to_string()));
+                        if s.defer_files(&w, &ids, downloads::Action::Stack) {
+                            return;
+                        }
                         s.enqueue_for_stack(&ids);
                         s.sync_paste_stack_ui(&w);
                         let len = s.paste_stack.lock().unwrap_or_else(|e| e.into_inner()).len();
@@ -7324,6 +7449,9 @@ impl ShelfController {
         {
             let mut s = self.state.borrow_mut();
             let next = ActiveTab::from_tab_id(tab_id);
+            if let ActiveTab::Category(category) = &next {
+                s.api.prioritize_collection_files(category);
+            }
             if next != s.active_tab {
                 s.active_tab = next;
                 s.type_filter = None;
@@ -7548,6 +7676,8 @@ pub enum StatusNotice {
     /// A capture shortcut saved nothing; for [`CaptureNote::Failed`] the `device` text is the
     /// message.
     CaptureNote(CaptureNote),
+    FileDownload(u16),
+    FileReady,
     /// Paste Stack armed with `count` items staged (item #1 on clipboard).
     PasteStackArmed(u32),
     /// Paste Stack advanced to the next item with `remaining` items left.
@@ -7616,6 +7746,9 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
                 CaptureNote::Failed => device,
             };
             return (text, String::new());
+        }
+        StatusNotice::FileDownload(_) | StatusNotice::FileReady => {
+            return (device, String::new());
         }
         StatusNotice::PasteStackArmed(count) => {
             return (format!("Paste stack armed ({count})"), String::new());
@@ -7725,6 +7858,8 @@ pub fn configure_status_notch(
             succeeded, failed, ..
         } if failed > 0 && succeeded > 0 => (4, 1.0),
         StatusNotice::BatchComplete { failed, .. } if failed > 0 => (2, 0.0),
+        StatusNotice::FileDownload(progress) => (3, f32::from(progress) / 1000.0),
+        StatusNotice::FileReady => (4, 1.0),
         StatusNotice::CaptureNote(CaptureNote::Failed) => (2, 0.0),
         StatusNotice::CaptureNote(_) => (4, 1.0),
         StatusNotice::PasteStackArmed(_) | StatusNotice::PasteStackRemaining(_) => (1, 0.0),

@@ -423,6 +423,7 @@ impl SyncFeed {
                 return;
             }
             match item.payload {
+                Payload::PendingFile { .. } => return,
                 Payload::File { path, .. } if kind == ClipKind::Image => clipboard.png = Some(path),
                 Payload::File { path, .. } => clipboard.files.push(path),
                 Payload::Text(text) | Payload::Url(text) | Payload::Hex(text) => {

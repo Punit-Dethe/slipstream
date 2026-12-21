@@ -154,6 +154,8 @@ pub struct Summary {
     pub link_image_kind: Option<String>,
     pub has_thumb: bool,
     #[serde(default)]
+    pub pending_file: bool,
+    #[serde(default)]
     pub exported: bool,
     pub mime: Option<String>,
     pub source_app: Option<String>,

@@ -2,6 +2,22 @@ import { Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 // Clean original vector icons (24x24 viewbox) rendered via Slint Path.
 
+export component CloudIcon inherits Rectangle {
+    in property <color> icon-color;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.7px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M 7 18 H 18 A 4 4 0 0 0 18.4 10 A 6 6 0 0 0 7.2 9 A 4.5 4.5 0 0 0 7 18 Z";
+    }
+}
+
 export component SearchIcon inherits Rectangle {
     in property <color> icon-color: Theme.ink;
     width: 14px;

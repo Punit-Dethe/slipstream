@@ -673,6 +673,8 @@ pub trait ShelfApi: Send + Sync {
         None
     }
 
+    fn prioritize_collection_files(&self, _category: &CategoryId) {}
+
     fn request_shared_thumbnail(&self, _id: &ItemId) -> bool {
         false
     }

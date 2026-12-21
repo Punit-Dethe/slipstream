@@ -611,6 +611,21 @@ impl StatusNotchScheduler {
             return NotchAction::None;
         };
 
+        if matches!(active.presentation.notice, StatusNotice::FileDownload(_)) {
+            if let NotchEvent::Single { notice: notice @ (StatusNotice::FileDownload(_) | StatusNotice::FileReady), device, item } = &event {
+                active.presentation = NotchPresentation {
+                    notice: *notice,
+                    device: device.clone(),
+                    item: item.clone(),
+                };
+                active.hold_deadline = now + NOTCH_HOLD;
+                return NotchAction::UpdateInPlace {
+                    presentation: active.presentation.clone(),
+                    reschedule_hold: Some(NOTCH_HOLD),
+                };
+            }
+        }
+
         // 1. Live progress update for the currently displayed batch: update ring/text in place
         //    without restarting motion or pushing out the normal hold deadline.
         if let NotchEvent::BatchProgress {

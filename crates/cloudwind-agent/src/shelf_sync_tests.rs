@@ -76,6 +76,72 @@ impl Env {
     }
 }
 
+#[test]
+fn pending_file_has_no_phone_asset_and_fake_download_starts_by_uid() {
+    use crate::cloud::{FetchProgress, FetchTicket, FileAvailability, FileState, ItemFiles};
+    use cloudwind_shelf_core::{DownloadState, Query};
+    use cloudwind_shelf_core::sqlite::{LibraryCollection, LibraryContent, LibraryItem, LibraryPage, Stamped};
+
+    struct Files;
+    impl ItemFiles for Files {
+        fn fetch(&self, uids: Vec<String>) -> FetchTicket {
+            assert_eq!(uids, vec!["20000000000000000000000000000000"]);
+            FetchTicket::from_test_progress(uids.into_iter().map(|uid| FetchProgress {
+                uid, bytes: 1, total: 4, state: FileState::Transferring,
+            }).collect())
+        }
+        fn availability(&self, _: &str) -> anyhow::Result<Option<FileAvailability>> {
+            Ok(None)
+        }
+        fn thumbnail(&self, _: &str) -> anyhow::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
+    let env = env();
+    let store = env.store();
+    let category = "10000000000000000000000000000000".to_string();
+    let t = "000000000001-0000-1000000000000000".to_string();
+    let uid = "20000000000000000000000000000000".to_string();
+    store.apply_library_page("fixture", &LibraryPage {
+        v: 1, cursor: "0000000000000000.0".into(),
+        collections: vec![LibraryCollection {
+            uid: category.clone(), name: Some(Stamped { v: "Remote files".into(), t: t.clone() }),
+            ..Default::default()
+        }],
+        items: vec![LibraryItem {
+            uid, content: Some(Stamped {
+                v: LibraryContent {
+                    kind: "file".into(), name: Some("pending.pdf".into()), mime: Some("application/pdf".into()),
+                    size: Some(4), sha256: Some("a".repeat(64)), ..Default::default()
+                }, t: t.clone(),
+            }),
+            memberships: [(category, Stamped { v: true, t })].into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }).unwrap();
+    let item = store.list(&Query::Search("pending.pdf".into()), 1, 0).remove(0);
+    assert!(item.payload.is_pending());
+    let changes = env.changes("");
+    let row = changes["items"].as_array().unwrap().iter().find(|row| row["id"] == item.id.0).unwrap();
+    assert_eq!(row["has_file"], false);
+    let file = env.req("GET", &format!("/shelf/items/{}/file", item.id.0)).call();
+    assert_eq!(env.status(file), 404);
+    let api = env.runtime.shelf_api().unwrap();
+    assert!(api.item_file_path(&item.id).is_none());
+    assert!(api.copy_to_clipboard(&item.id).is_err());
+    assert!(api.copy_as_plain_text(&item.id).is_err());
+    assert!(api.save_to_device(&item.id).is_err());
+    api.open(&item.id);
+    api.reveal(&item.id);
+    *env.runtime.item_files.write().unwrap() = Some(Arc::new(Files));
+    let ticket = api.download_files(&[item.id]).unwrap();
+    assert_eq!(ticket(), vec![DownloadState::Transferring(250)]);
+    *env.runtime.item_files.write().unwrap() = None;
+    assert_eq!(ticket(), vec![DownloadState::Unavailable]);
+}
+
 fn pem_der(pem: &str) -> Vec<u8> {
     use cloudwind_core::base64::{engine::general_purpose::STANDARD, Engine};
     let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();

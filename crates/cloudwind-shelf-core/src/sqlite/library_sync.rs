@@ -671,6 +671,12 @@ fn join_identity(
                     .db()?;
                 }
                 Some(id) if kind == CATEGORY => detach_category(conn, &old_id, Some(&id), events)?,
+                Some(_) if conn.query_row(
+                    "SELECT ptype = 'pending_file' FROM items WHERE id = ?1", [&old_id], |r| r.get::<_, bool>(0),
+                ).db()? && private_memberships(conn, &old_id)?.is_empty() => {
+                    conn.execute("DELETE FROM items WHERE id = ?1", [&old_id]).db()?;
+                    events.push(ShelfEvent::Removed(ItemId(old_id)));
+                }
                 Some(_) => {
                     // Keep the extra local row as History. Private memberships and the owned file
                     // still belong to it. The canonical row gets all replicated memberships.
@@ -1648,6 +1654,11 @@ fn parse_session(
 pub(super) fn migrate_pending_files(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE INDEX items_file_hash ON items(sha256, file_size) WHERE file_path IS NOT NULL;
+         CREATE TRIGGER library_pending_delete AFTER DELETE ON items
+         WHEN old.ptype = 'pending_file' AND (SELECT applying = 0 FROM library_state)
+         BEGIN
+             DELETE FROM library_pending WHERE uid = old.sync_uid;
+         END;
          UPDATE library_state SET applying = 1;",
     )
     .db()?;
@@ -1910,6 +1921,19 @@ impl SqliteStore {
         .transpose()
     }
 
+    pub fn pending_collection_uids(&self, category: &CategoryId, limit: u64) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut query = conn.prepare_cached(
+            "SELECT i.sync_uid
+             FROM (SELECT item_id FROM item_categories
+                   WHERE category_id = ?1 ORDER BY added_at DESC, item_id DESC LIMIT 128) m
+             JOIN items i ON i.id = m.item_id
+             WHERE i.ptype = 'pending_file' AND i.file_size BETWEEN 0 AND ?2 LIMIT 16",
+        ).db()?;
+        let rows = query.query_map(params![category.0, to_db(limit.min(i64::MAX as u64))], |r| r.get(0)).db()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().db()
+    }
+
     pub fn cloud_item_uid(&self, id: &ItemId) -> Result<Option<String>> {
         self.lock()
             .query_row("SELECT sync_uid FROM items WHERE id = ?1", [&id.0], |row| {
@@ -1940,7 +1964,20 @@ impl SqliteStore {
 
     pub fn cloud_pending_item(&self, uid: &str) -> Result<Option<LibraryPending>> {
         let Some(CloudRecord::Item(item)) = self.cloud_record(1, uid)? else {
-            return Ok(None);
+            let conn = self.lock();
+            let uid = canonical(&conn, ITEM, uid)?;
+            return conn.query_row(
+                "SELECT kind, sha256, file_size, file_name FROM items
+                 WHERE sync_uid = ?1 AND ptype = 'pending_file' AND secret_concealed = 0",
+                [&uid],
+                |r| Ok(LibraryPending {
+                    uid: uid.clone(),
+                    kind: r.get(0)?,
+                    sha256: r.get(1)?,
+                    size: from_db(r.get(2)?),
+                    name: r.get(3)?,
+                }),
+            ).optional().db();
         };
         let Some(c) = item.content.map(|c| c.v) else {
             return Ok(None);
@@ -2322,11 +2359,13 @@ impl SqliteStore {
                 .db()?;
             tx.commit().db()?;
             self.remove_owned_paths(&conn, removed.iter().map(PathBuf::as_path));
-            if !events.is_empty() {
+            if events.iter().any(|event| !matches!(event, ShelfEvent::Changed(_))) {
                 events.push(ShelfEvent::CountsChanged);
+            }
+            if !events.is_empty() {
                 self.emit(events);
             }
-            Ok((!still_pending, keep_path))
+            Ok((!still_pending && keep_path, keep_path))
         })();
         if !matches!(result, Ok((_, true))) {
             self.discard_blob(&path);

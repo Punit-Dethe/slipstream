@@ -30,6 +30,9 @@ pub trait ItemFiles: Send + Sync {
     /// Starts downloading at once and returns immediately.
     fn fetch(&self, uids: Vec<String>) -> FetchTicket;
     fn availability(&self, uid: &str) -> anyhow::Result<Option<FileAvailability>>;
+    fn automatic_download_bytes(&self) -> u64 {
+        0
+    }
     /// Blocks on the network. Call it from a worker thread.
     fn thumbnail(&self, uid: &str) -> anyhow::Result<Option<Vec<u8>>>;
 }
@@ -37,6 +40,10 @@ pub trait ItemFiles: Send + Sync {
 impl<S: ObjectStore> ItemFiles for FileHandle<S> {
     fn fetch(&self, uids: Vec<String>) -> FetchTicket {
         self.fetch_now(uids)
+    }
+
+    fn automatic_download_bytes(&self) -> u64 {
+        Limits::default().automatic_download_bytes
     }
 
     fn availability(&self, uid: &str) -> anyhow::Result<Option<FileAvailability>> {
@@ -85,6 +92,13 @@ pub struct FetchTicket {
 }
 
 impl FetchTicket {
+    #[cfg(test)]
+    pub(crate) fn from_test_progress(progress: Vec<FetchProgress>) -> Self {
+        Self {
+            items: progress.into_iter().map(|item| Arc::new(Mutex::new(item))).collect(),
+        }
+    }
+
     pub fn progress(&self) -> Vec<FetchProgress> {
         self.items
             .iter()

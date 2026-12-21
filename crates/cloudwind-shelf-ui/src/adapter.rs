@@ -851,7 +851,7 @@ pub fn item_to_card_data_with_link_previews(
         )
     } else {
         match (&item.kind, &item.payload) {
-            (Kind::Image, Payload::File { name, size, .. }) => {
+            (Kind::Image, Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. }) => {
                 let ext = file_extension_badge(name);
                 let ext = if ext == "FILE" { "IMAGE".to_owned() } else { ext };
                 (
@@ -862,7 +862,7 @@ pub fn item_to_card_data_with_link_previews(
                     ext,
                 )
             }
-            (Kind::Video, Payload::File { name, size, .. }) => {
+            (Kind::Video, Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. }) => {
                 let ext = file_extension_badge(name);
                 let ext = if ext == "FILE" { "VIDEO".to_owned() } else { ext };
                 (
@@ -873,7 +873,7 @@ pub fn item_to_card_data_with_link_previews(
                     ext,
                 )
             }
-            (Kind::File, Payload::File { name, size, .. }) => {
+            (Kind::File, Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. }) => {
                 let ext = file_extension_badge(name);
                 file_family_id = file_family(&ext);
                 (
@@ -1003,6 +1003,9 @@ pub fn item_to_card_data_with_link_previews(
     };
 
     CardData {
+        pending_file: item.payload.is_pending(),
+        download_progress: -1.0,
+        download_hint: String::new().into(),
         model_index: model_index as i32,
         id: item.id.as_str().into(),
         kind,

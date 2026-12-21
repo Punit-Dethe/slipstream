@@ -182,6 +182,7 @@ struct State {
 
     thumbs: HashMap<String, (Option<Image>, u64)>,
     saving: HashSet<String>,
+    downloading: HashSet<String>,
     icons: HashMap<String, Option<Image>>,
     icon_order: std::collections::VecDeque<String>,
     thumb_inflight: HashSet<String>,
@@ -809,6 +810,10 @@ impl Library {
             return;
         }
         self.st.borrow_mut().tab = id.to_owned();
+        if let Some(id) = id.strip_prefix("cat:") {
+            let path = format!("/api/shelf/categories/{id}/prioritize");
+            self.spawn(false, move |b| b.post(&path, &json!({})), |_, _| {});
+        }
         self.update_tabs();
         self.reload(true);
     }
@@ -886,6 +891,41 @@ impl Library {
         self.st.borrow().items.iter().flatten().find(|s| s.id == id).cloned()
     }
 
+    fn download_pending(&self, id: &str, copy: bool) -> bool {
+        if !self.summary(id).is_some_and(|item| item.pending_file) {
+            return false;
+        }
+        let verb = if copy { "copy" } else { "download" };
+        let path = format!("/api/shelf/items/{id}/{verb}");
+        let id = id.to_owned();
+        if !copy && self.st.borrow().downloading.contains(&id) {
+            return true;
+        }
+        self.st.borrow_mut().downloading.insert(id.clone());
+        self.render();
+        self.spawn(
+            true,
+            move |b| b.post(&path, &json!({})),
+            move |l, result| {
+                l.st.borrow_mut().downloading.remove(&id);
+                match result {
+                    Ok(bytes) if copy => {
+                        if serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v["copied"] == true) {
+                            l.toast("File ready. Paste it");
+                        }
+                    }
+                    Err(_) if copy => l.error_toast("File unavailable. Check your other devices."),
+                    _ => {}
+                }
+                if l.st.borrow().detail.as_deref() == Some(id.as_str()) {
+                    l.load_detail();
+                }
+                l.render();
+            },
+        );
+        true
+    }
+
     fn card_clicked(&self, id: &str) {
         self.st.borrow_mut().selected = Some(id.to_owned());
         self.open_detail(id);
@@ -895,6 +935,7 @@ impl Library {
 
     fn card_selected(&self, id: &str) {
         self.st.borrow_mut().selected = Some(id.to_owned());
+        self.download_pending(id, false);
         self.after_selection_change(true);
         self.render();
     }
@@ -917,6 +958,9 @@ impl Library {
             }
         }
         self.scroll_into_view(idx);
+        if let Some(id) = id {
+            self.download_pending(&id, false);
+        }
         self.after_selection_change(true);
         self.render();
     }
@@ -1009,6 +1053,7 @@ impl Library {
         let Some(ui) = self.ui() else { return };
         let summary = self.summary(id);
         self.st.borrow_mut().detail = Some(id.to_owned());
+        self.download_pending(id, false);
         let state = ui.global::<LibraryState>();
         if let Some(s) = summary {
             let st = self.st.borrow();
@@ -1044,7 +1089,7 @@ impl Library {
             let st = self.st.borrow();
             detail_from(&d.summary, Some(&d), &st)
         };
-        if keep_preview.id.as_str() == id && keep_preview.has_preview {
+        if keep_preview.id.as_str() == id && keep_preview.has_preview && keep_preview.pending_file == detail.pending_file {
             detail.has_preview = true;
             detail.preview = keep_preview.preview;
         }
@@ -1060,7 +1105,7 @@ impl Library {
         };
         state.set_detail(detail);
         self.update_category_options();
-        if let Some(which) = preview_path.filter(|_| !keep_preview.has_preview || keep_preview.id.as_str() != id) {
+        if let Some(which) = preview_path.filter(|_| !keep_preview.has_preview || keep_preview.id.as_str() != id || keep_preview.pending_file != d.summary.pending_file) {
             let scale = self.st.borrow().scale;
             let (w, h) = ((380.0 * scale) as u32, (360.0 * scale) as u32);
             let path = format!("/api/shelf/items/{id}/{which}");
@@ -1462,6 +1507,7 @@ impl Library {
             });
         match name {
             "copy" => {
+                if self.download_pending(id, true) { return; }
                 if is_concealed {
                     self.copy_secret(id);
                 } else {
@@ -1722,6 +1768,7 @@ impl Library {
     // ---- drag out -----------------------------------------------------------------------
 
     fn drag_out(&self, id: &str) {
+        if self.download_pending(id, true) { return; }
         let Some(s) = self.summary(id) else { return };
         if s.secret_concealed {
             return;
@@ -1878,6 +1925,7 @@ fn card_for(s: &Summary, idx: usize, st: &State, now: u64, selected: bool) -> Li
     let thumb = st.thumbs.get(&s.id).and_then(|(img, _)| img.clone());
     let mut card = item_card(s, now, thumb);
     card.index = idx as i32;
+    card.downloading = st.downloading.contains(&s.id);
     if st.saving.contains(&s.id) { card.save_state = "saving".into(); }
     card.selected = selected;
     card.has_icon = icon.is_some();
@@ -1898,6 +1946,7 @@ pub(crate) fn item_card(s: &Summary, now: u64, thumb: Option<Image>) -> LibCard 
     let source = source_name(s);
     let (mono, badge_rgb) = format::badge(&source);
     let mut card = LibCard {
+        pending_file: s.pending_file,
         id: s.id.clone().into(),
         kind: if s.secret_concealed { "secret".into() } else { s.kind.clone().into() },
         custom_title: s.custom_title.as_deref().unwrap_or("").into(),
@@ -1975,6 +2024,7 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
     let full = d.map_or(s.text.as_str(), |d| d.full_text.as_str());
     let file_like = !s.secret_concealed && matches!(s.kind.as_str(), "image" | "video" | "file");
     let mut out = LibDetail {
+        pending_file: s.pending_file,
         id: s.id.clone().into(),
         kind: if s.secret_concealed { "secret".into() } else { s.kind.clone().into() },
         custom_title: s.custom_title.as_deref().unwrap_or("").into(),
@@ -1998,7 +2048,7 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
             (false, "quick_send", Some(at)) => format!("Expires: {}", format::ttl_left(at, now)).into(),
             _ => SharedString::new(),
         },
-        can_open: !s.secret_concealed && (matches!(s.kind.as_str(), "link") || file_like),
+        can_open: !s.pending_file && !s.secret_concealed && (matches!(s.kind.as_str(), "link") || file_like),
         can_reveal: !s.secret_concealed && file_like && d.is_some_and(|d| d.can_reveal),
         can_save: !s.secret_concealed && s.lane == "quick_send" && s.expires_at.is_some() && s.mime.is_some(),
         secret_concealed: s.secret_concealed,
@@ -2010,6 +2060,13 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
         secret_revealed: false,
         ..Default::default()
     };
+    if s.pending_file {
+        out.note = if st.downloading.contains(&s.id) {
+            "Downloading?".into()
+        } else {
+            "On your other devices. Select to retry.".into()
+        };
+    }
     if s.secret_concealed {
         out.title = out.secret_label.clone();
         return out;

@@ -1213,7 +1213,7 @@ fn hash_str(s: &str) -> u32 {
 
 fn spec_for_item(item: &Item) -> PaletteSpec {
     let seed_text = match &item.payload {
-        Payload::File { name, .. } => name.as_str(),
+        Payload::File { name, .. } | Payload::PendingFile { name, .. } => name.as_str(),
         Payload::Url(u) => u.as_str(),
         Payload::Text(t) => t.as_str(),
         Payload::Hex(h) => h.as_str(),

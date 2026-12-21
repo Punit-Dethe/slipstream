@@ -26,7 +26,7 @@
 use std::{
     collections::HashMap,
     net::TcpStream,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Condvar, Mutex, OnceLock,
@@ -148,6 +148,7 @@ struct ItemSummary {
     link_description: Option<String>,
     link_image_kind: Option<cloudwind_shelf_core::LinkImageKind>,
     has_thumb: bool,
+    pending_file: bool,
     exported: bool,
     mime: Option<String>,
     source_app: Option<String>,
@@ -204,7 +205,7 @@ fn summary(item: &Item, api: &AgentShelfApi) -> ItemSummary {
         match &item.payload {
             Payload::Text(t) => (truncate_chars(t, PREVIEW_CHARS).0, None),
             Payload::Url(t) | Payload::Hex(t) => (truncate_chars(t, 2048).0, None),
-            Payload::File { name, mime, .. } => (name.clone(), Some(mime.clone())),
+            Payload::File { name, mime, .. } | Payload::PendingFile { name, mime, .. } => (name.clone(), Some(mime.clone())),
         }
     };
     let link_previews = api.settings().link_preview_opt_in;
@@ -228,10 +229,12 @@ fn summary(item: &Item, api: &AgentShelfApi) -> ItemSummary {
         link_description: link.and_then(|m| m.description.clone()),
         link_image_kind: link.filter(|_| link_previews).map(|m| m.image_kind),
         exported: api.can_save(item) && api.was_exported(&item.id),
+        pending_file: item.payload.is_pending(),
         has_thumb: !item.secret_concealed
             && (item.thumb.is_some()
                 || (link_previews && link.is_some_and(|m| m.image.is_some()))
-                || item.kind == Kind::Image),
+                || item.kind == Kind::Image
+                || matches!(&item.payload, Payload::PendingFile { mime, .. } if item.kind == Kind::Video || mime == "application/pdf")),
         mime,
         source_app: item.origin.app.as_ref().map(|a| a.name.clone()),
         has_icon: source_icon.is_some(),
@@ -264,7 +267,7 @@ fn detail_of(item: &Item, api: &AgentShelfApi) -> ItemDetail {
             Payload::Text(t) | Payload::Url(t) | Payload::Hex(t) => {
                 truncate_bytes(t, MAX_DETAIL_TEXT)
             }
-            Payload::File { name, .. } => (name.clone(), false),
+            Payload::File { name, .. } | Payload::PendingFile { name, .. } => (name.clone(), false),
         }
     };
     let path = api.item_file_path(&item.id);
@@ -415,6 +418,10 @@ pub(crate) fn handle(
         return;
     };
     match (method, segments.as_slice()) {
+        ("POST", ["categories", id, "prioritize"]) => {
+            api.prioritize_collection_files(&CategoryId((*id).to_owned()));
+            ok(&mut stream);
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         ("POST", ["toggle"]) => {
             let enabled = runtime.with_shelf_settings(|settings| settings.enabled);
@@ -608,12 +615,20 @@ pub(crate) fn handle(
         }
         ("POST", ["items", id, "copy"]) => {
             let id = ItemId((*id).to_owned());
-            let is_secret = store
-                .try_get_item(&id)
-                .ok()
-                .flatten()
-                .is_some_and(|it| it.secret_concealed);
-            if is_secret {
+            let item = store.try_get_item(&id).ok().flatten();
+            if item.as_ref().is_some_and(|item| item.payload.is_pending()) {
+                let token = cloudwind_platform::clipboard_token();
+                std::thread::spawn(move || {
+                    let Some(path) = wait_for_file(&api, &id) else {
+                        return send_error(&mut stream, "409 Conflict", "File unavailable. Check your other devices.");
+                    };
+                    let copied = token.is_some_and(|token| {
+                        cloudwind_platform::write_peer_clipboard(token, None, None, None, &[path], None)
+                            .unwrap_or(false)
+                    });
+                    send_json(&mut stream, &json!({"copied": copied}));
+                });
+            } else if item.is_some_and(|it| it.secret_concealed) {
                 std::thread::spawn(move || {
                     match api.copy_to_clipboard(&id) {
                         Ok(()) => ok(&mut stream),
@@ -626,6 +641,26 @@ pub(crate) fn handle(
                     Err(err) => send_shelf_error(&mut stream, err),
                 }
             }
+        }
+        ("POST", ["items", id, "download"]) => {
+            let id = ItemId((*id).to_owned());
+            std::thread::spawn(move || {
+                if wait_for_file(&api, &id).is_some() {
+                    ok(&mut stream);
+                } else {
+                    send_error(&mut stream, "409 Conflict", "File unavailable. Check your other devices.");
+                }
+            });
+        }
+        ("GET", ["items", id, asset @ ("thumb" | "preview")]) => {
+            let thumb_request = *asset == "thumb";
+            let id = ItemId((*id).to_owned());
+            std::thread::spawn(move || {
+                match store.try_get_item(&id) {
+                    Ok(Some(item)) => item_route(&mut stream, &api, &store, item, "GET", &[if thumb_request { "thumb" } else { "preview" }], &[]),
+                    _ => send_error(&mut stream, "404 Not Found", "not_found"),
+                }
+            });
         }
         (_, ["items", id, rest @ ..]) => {
             let id = ItemId((*id).to_owned());
@@ -644,6 +679,21 @@ pub(crate) fn handle(
         }
         _ => send_error(&mut stream, "404 Not Found", "not_found"),
     }
+}
+
+fn wait_for_file(api: &AgentShelfApi, id: &ItemId) -> Option<PathBuf> {
+    if let Some(path) = api.item_file_path(id) {
+        return Some(path);
+    }
+    let ticket = api.download_files(std::slice::from_ref(id))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        if ticket().iter().all(|state| !state.active()) {
+            return api.item_file_path(id);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    None
 }
 
 fn item_route(
@@ -686,7 +736,8 @@ fn item_route(
                         .flatten()
                         .filter(|p| p.is_file())
                 })
-                .or_else(|| (item.kind == Kind::Image).then(|| api.item_file_path(&id)).flatten());
+                .or_else(|| (item.kind == Kind::Image).then(|| api.item_file_path(&id)).flatten())
+                .or_else(|| item.payload.is_pending().then(|| api.shared_thumbnail(&id)).flatten());
             match thumb {
                 Some(p) => send_file(stream, &p),
                 None => send_error(stream, "404 Not Found", "not_found"),
@@ -695,7 +746,9 @@ fn item_route(
         ("GET", ["preview"]) => {
             let link_previews = api.settings().link_preview_opt_in;
             let source = match item.kind {
-                Kind::Image => api.item_file_path(&id),
+                Kind::Image => api.item_file_path(&id)
+                    .or_else(|| item.thumb.clone())
+                    .or_else(|| item.payload.is_pending().then(|| api.shared_thumbnail(&id)).flatten()),
                 Kind::Link => link_previews
                     .then(|| item.link_meta.as_ref().and_then(|m| m.image.clone()))
                     .flatten(),

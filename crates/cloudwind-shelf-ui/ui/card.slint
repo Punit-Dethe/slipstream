@@ -16,6 +16,7 @@ import {
     ExportIcon,
     PlayIcon,
     ClipboardIcon,
+    CloudIcon,
     PhoneIcon,
     FileCardGlyph,
     WebsiteGlobeIcon,
@@ -25,6 +26,8 @@ import {
     GlassEyeIcon,
     GlassStarIcon,
 } from "icons.slint";
+
+import { SendRing } from "send_status.slint";
 
 component GlassButton inherits Rectangle {
     in property <string> label;
@@ -133,6 +136,8 @@ export component ShelfCard inherits Rectangle {
     // Open the card menu anchored at (x, y) in window coordinates.
     // `align-right`: the menu's right edge goes at x instead of its left edge.
     callback menu-requested(id: string, x: length, y: length, align-right: bool);
+    callback card-pressed(string);
+    callback card-released();
     callback drag-started(id: string);
     callback stack-drag-start(index: int);
     callback stack-drag-move(delta: length);
@@ -1214,6 +1219,7 @@ export component ShelfCard inherits Rectangle {
         pointer-event(ev) => {
             if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
                 root.pointer-down = true;
+                if !root.in-stack { root.card-pressed(data.id); }
                 root.drag-fired = false;
                 root.down-x = self.mouse-x;
                 root.down-y = self.mouse-y;
@@ -1242,6 +1248,7 @@ export component ShelfCard inherits Rectangle {
                     root.stack-drag-move(cur - root.down-abs);
                 }
             } else if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left {
+                if !root.in-stack { root.card-released(); }
                 if root.in-stack && root.drag-fired {
                     root.stack-drag-end(true);
                 } else if root.pointer-down && !root.drag-fired {
@@ -1258,11 +1265,36 @@ export component ShelfCard inherits Rectangle {
                     false
                 );
             } else if ev.kind == PointerEventKind.cancel {
+                if !root.in-stack { root.card-released(); }
                 if root.in-stack && root.drag-fired {
                     root.stack-drag-end(false);
                 }
                 root.pointer-down = false;
                 root.drag-fired = false;
+            }
+        }
+
+        if root.data.pending-file : Rectangle {
+            width: CardMetrics.button;
+            height: self.width;
+            x: parent.width - self.width - 6px;
+            y: parent.height - self.height - 6px;
+            border-radius: self.width / 2;
+            background: Theme.toast-bg;
+            accessible-label: root.data.download-hint;
+            if root.data.download-progress >= 0 : SendRing {
+                width: 14px;
+                height: 14px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                progress: root.data.download-progress;
+            }
+            if root.data.download-progress < 0 : CloudIcon {
+                width: 14px;
+                height: 14px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                icon-color: Theme.ink-2;
             }
         }
 

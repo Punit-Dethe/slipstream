@@ -333,7 +333,7 @@ fn hash_tint(key: &str) -> (u8, u8, u8) {
 /// - Multi-selection (in the given order): text-like items are joined with `\n`, file-backed
 ///   items become one file list, and a mixed selection carries both ([`DragPayload::Mixed`]).
 pub fn drag_payload_for_items(items: &[&Item]) -> Option<DragPayload> {
-    if items.is_empty() {
+    if items.is_empty() || items.iter().any(|item| item.payload.is_pending()) {
         return None;
     }
     let files: Vec<PathBuf> = items
@@ -396,7 +396,7 @@ pub fn make_category_id(name: &str, existing: &[Category]) -> CategoryId {
 /// Compact display title for any item (used on cards, accessibility, and send-status text).
 pub fn item_primary_text(item: &Item) -> String {
     match &item.payload {
-        Payload::File { name, .. } => name.clone(),
+        Payload::File { name, .. } | Payload::PendingFile { name, .. } => name.clone(),
         Payload::Text(s) => s.trim().to_owned(),
         Payload::Url(u) => item
             .link_meta

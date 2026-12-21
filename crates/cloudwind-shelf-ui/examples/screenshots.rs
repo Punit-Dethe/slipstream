@@ -32,7 +32,7 @@ use slint::{
         software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType},
         Platform, PlatformError, WindowAdapter,
     },
-    ComponentHandle, LogicalSize,
+    ComponentHandle, LogicalSize, Model,
 };
 
 const SCALE: f32 = 2.0;
@@ -225,6 +225,45 @@ fn render_edge_to_png(path: &Path, light_backdrop: bool, edge: ShelfEdge) -> any
     Ok(())
 }
 
+fn pending_file_shots(out: &Path) -> anyhow::Result<()> {
+    use cloudwind_shelf_core::{Kind, Payload};
+    let store = Arc::new(FakeStore::new());
+    let api = FakeShelfApi::with_now(FIXED_NOW);
+    let originals = api.fake_store().list(&cloudwind_shelf_core::Query::All, 100, 0);
+    let thumb = originals.iter().find(|item| item.kind == Kind::Image && item.thumb.is_some())
+        .and_then(|item| item.thumb.clone());
+    for (kind, name, mime, size) in [
+        (Kind::Image, "Studio.jpg", "image/jpeg", 740_000),
+        (Kind::Video, "Workshop.mp4", "video/mp4", 83_400_000),
+        (Kind::File, "Agenda.pdf", "application/pdf", 181_000),
+    ] {
+        let mut item = NewItem::from_text(Lane::Clipboard, "", Origin::pc(None), FIXED_NOW);
+        item.kind = kind;
+        item.payload = Payload::PendingFile { name: name.into(), size, mime: mime.into(), sha256: "0".repeat(64) };
+        if kind == Kind::Image {
+            item.thumb = thumb.clone();
+        }
+        store.insert(item)?;
+    }
+    let ctrl = showcase(store, CardSize::Default)?;
+    let ui = ctrl.window();
+    ui.set_download_message("Downloading…".into());
+    ui.set_download_progress(0.54);
+    let cards = ui.get_visible_cards();
+    for i in 0..cards.row_count() {
+        if let Some(mut card) = cards.row_data(i) {
+            if card.kind == cloudwind_shelf_ui::CardKind::Video {
+                card.download_progress = 0.54;
+                cards.set_row_data(i, card);
+            }
+        }
+    }
+    render_window_to_png(&out.join("pending-files-dark.png"), false)?;
+    ctrl.set_theme(ThemeMode::Light);
+    render_window_to_png(&out.join("pending-files-light.png"), true)?;
+    Ok(())
+}
+
 fn screenshots_dir() -> PathBuf {
     // `CLOUDWIND_SHOTS_DIR` renders somewhere else (e.g. a scratch dir for before/after diffs).
     if let Some(dir) = std::env::var_os("CLOUDWIND_SHOTS_DIR") {
@@ -248,6 +287,9 @@ fn main() -> anyhow::Result<()> {
     fs::create_dir_all(&out_dir)?;
 
     if let Some(scale) = std::env::args().nth(1) {
+        if scale == "pending-files" {
+            return pending_file_shots(&out_dir);
+        }
         if scale == "notch-right" {
             return status_notch_shots(&out_dir, true);
         }

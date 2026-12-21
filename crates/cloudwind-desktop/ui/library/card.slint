@@ -2,7 +2,8 @@
 // larger, variable size of the Library grid, with room for more text.
 
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
-import { CopyIcon, StarIcon, PlayIcon, LinkIcon, MoreIcon, ExportIcon, LockIcon, FileCardGlyph } from "../../../cloudwind-shelf-ui/ui/icons.slint";
+import { CopyIcon, StarIcon, PlayIcon, LinkIcon, MoreIcon, ExportIcon, CloudIcon, LockIcon, FileCardGlyph } from "../../../cloudwind-shelf-ui/ui/icons.slint";
+import { SendRing } from "../../../cloudwind-shelf-ui/ui/send_status.slint";
 import { LibCard } from "types.slint";
 
 component HoverButton inherits Rectangle {
@@ -78,6 +79,24 @@ export component LibraryCard inherits Rectangle {
         border-width: 1px;
         border-color: #ffffff40;
         PlayIcon { x: 11px; y: 10px; width: 16px; height: 16px; icon-color: #ffffff; }
+    }
+
+    if data.pending-file : Rectangle {
+        x: 8px;
+        y: 8px;
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        background: Theme.toast-bg;
+        accessible-label: data.downloading ? "Downloading" : "On your other devices";
+        if !data.downloading : CloudIcon {
+            x: 4px; y: 4px; width: 16px; height: 16px;
+            icon-color: Theme.ink-2;
+        }
+        if data.downloading : SendRing {
+            x: 5px; y: 5px; width: 14px; height: 14px;
+            waiting: true;
+        }
     }
 
     // Concealed secret: never render plaintext or masked bullets; top-right type label above lock badge
