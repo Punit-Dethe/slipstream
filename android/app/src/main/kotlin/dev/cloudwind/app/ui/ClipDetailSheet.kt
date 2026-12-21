@@ -50,7 +50,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -87,6 +89,7 @@ fun ClipDetailSheet(
     primaryLabel: String? = null,
     mediaUri: String? = null,
     removeLabel: String = "Delete clip",
+    inCloud: Boolean = false,
 ) {
     val col = CwTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -96,15 +99,7 @@ fun ClipDetailSheet(
         sheetState = sheetState,
         containerColor = col.sheetBg,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(
-                Modifier
-                    .padding(top = 10.dp, bottom = 6.dp)
-                    .size(width = 36.dp, height = 4.5.dp)
-                    .clip(CircleShape)
-                    .background(col.ink3),
-            )
-        },
+        dragHandle = { SheetDragHandle() },
     ) {
         ClipDetailContent(
             item = item,
@@ -124,6 +119,7 @@ fun ClipDetailSheet(
             primaryLabel = primaryLabel,
             mediaUri = mediaUri,
             removeLabel = removeLabel,
+            inCloud = inCloud,
         )
     }
 }
@@ -149,6 +145,7 @@ fun ClipDetailContent(
     primaryLabel: String? = null,
     mediaUri: String? = null,
     removeLabel: String = "Delete clip",
+    inCloud: Boolean = false,
 ) {
     val col = CwTheme.colors
     var catMenuOpen by remember { mutableStateOf(false) }
@@ -205,31 +202,37 @@ fun ClipDetailContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.weight(1f, fill = false)) {
-                Row(
+                Box(
                     modifier = Modifier
-                        .height(34.dp)
-                        .clip(CircleShape)
-                        .background(col.pillBg)
-                        .border(0.5.dp, col.cardBorder, CircleShape)
-                        .then(if (canEditCategories && categories.isNotEmpty()) Modifier.clickable { catMenuOpen = true } else Modifier)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        .heightIn(min = 48.dp)
+                        .then(if (canEditCategories && categories.isNotEmpty()) Modifier.clickable { catMenuOpen = true } else Modifier),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (currentCategory != null) {
-                        FolderFilledIcon(catColor, Modifier.size(14.dp))
-                    } else {
-                        KindIcon(kind, catColor, Modifier.size(14.dp))
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 34.dp)
+                            .clip(CircleShape)
+                            .background(col.pillBg)
+                            .border(0.5.dp, col.cardBorder, CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        if (currentCategory != null) {
+                            FolderFilledIcon(catColor, Modifier.size(14.dp))
+                        } else {
+                            KindIcon(kind, catColor, Modifier.size(14.dp))
+                        }
+                        Text(
+                            text = catName,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = col.ink1,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (canEditCategories) ChevronIcon(col.ink3, Modifier.size(10.dp).rotate(90f))
                     }
-                    Text(
-                        text = catName,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = col.ink1,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (canEditCategories) ChevronIcon(col.ink3, Modifier.size(10.dp).rotate(90f))
                 }
                 DropdownMenu(
                     expanded = catMenuOpen,
@@ -272,7 +275,7 @@ fun ClipDetailContent(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onToggleFavorite != null) DetailIconButton(
                     label = if (item.favorite) "Unfavorite" else "Favorite",
                     bg = if (item.favorite) col.amberTint else col.pillBg,
@@ -452,7 +455,7 @@ fun ClipDetailContent(
                     extBadge,
                     item.size.takeIf { it > 0L }?.let(::formatBytes),
                     item.mime?.takeIf { it.isNotBlank() && it != "application/octet-stream" },
-                ).joinToString(" · ").ifEmpty { "Stored on PC" }
+                ).joinToString(" · ").ifEmpty { "Stored on computer" }
 
                 Row(
                     modifier = Modifier
@@ -579,7 +582,7 @@ fun ClipDetailContent(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = col.blue)
-                                    Text("Loading full snippet from PC…", fontSize = 12.sp, color = col.ink2)
+                                    Text("Loading full snippet…", fontSize = 12.sp, color = col.ink2)
                                 }
                             }
                         }
@@ -674,7 +677,7 @@ fun ClipDetailContent(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = col.blue)
-                                    Text("Loading full text from PC…", fontSize = 12.sp, color = col.ink2)
+                                    Text("Loading full text…", fontSize = 12.sp, color = col.ink2)
                                 }
                             }
                         }
@@ -689,6 +692,7 @@ fun ClipDetailContent(
             item.source?.takeIf { it.isNotBlank() },
             createdMs.takeIf { it > 0L }?.let(::formatClipDate),
             item.size.takeIf { it > 0L && kind != ShelfSync.KIND_FILE }?.let(::formatBytes),
+            "In Google Drive".takeIf { inCloud },
         ).joinToString(" · ")
         if (metaLine.isNotEmpty() || isPending) {
             Row(
@@ -834,11 +838,12 @@ private fun SecondaryActionButton(
     val col = CwTheme.colors
     Row(
         modifier = modifier
-            .height(46.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(13.dp))
             .background(col.pillBg)
             .border(0.5.dp, col.cardBorder, RoundedCornerShape(13.dp))
-            .springClickable(onClick = onClick),
+            .springClickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -915,14 +920,23 @@ private fun DetailIconButton(
 ) {
     Box(
         modifier = Modifier
-            .size(34.dp)
-            .clip(CircleShape)
-            .background(bg)
-            .semantics { contentDescription = label }
+            .size(48.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                role = Role.Button
+            }
             .springClickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.CenterEnd,
     ) {
-        icon()
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(bg),
+            contentAlignment = Alignment.Center,
+        ) {
+            icon()
+        }
     }
 }
 
@@ -944,6 +958,7 @@ fun CategoryEditorSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = col.sheetBg,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { SheetDragHandle() },
     ) {
         Column(
             modifier = Modifier
@@ -1011,18 +1026,28 @@ fun CategoryEditorSheet(
                             val active = hex.equals(selectedHex, ignoreCase = true)
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(swatch)
-                                    .border(
-                                        width = if (active) 2.5.dp else 0.75.dp,
-                                        color = if (active) Color.White else Color(0x28FFFFFF),
-                                        shape = CircleShape,
-                                    )
+                                    .size(48.dp)
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription = "Color $hex"
+                                        role = Role.Button
+                                    }
                                     .clickable { selectedHex = hex },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (active) CheckSmallIcon(Color.White, Modifier.size(14.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch)
+                                        .border(
+                                            width = if (active) 2.5.dp else 0.75.dp,
+                                            color = if (active) Color.White else Color(0x28FFFFFF),
+                                            shape = CircleShape,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (active) CheckSmallIcon(Color.White, Modifier.size(14.dp))
+                                }
                             }
                         }
                     }
@@ -1073,6 +1098,7 @@ fun CategoryPickerSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = col.sheetBg,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { SheetDragHandle() },
     ) {
         Column(
             modifier = Modifier
@@ -1111,14 +1137,21 @@ fun CategoryPickerSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp)
+                                .heightIn(min = 52.dp)
                                 .clickable { onPick(cat) }
-                                .padding(horizontal = 16.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             FolderFilledIcon(parseHexColor(cat.color, col.blue), Modifier.size(20.dp))
-                            Text(cat.name, fontSize = 16.sp, color = col.ink1, modifier = Modifier.weight(1f))
+                            Text(
+                                text = cat.name,
+                                fontSize = 16.sp,
+                                color = col.ink1,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
                             ChevronIcon(col.ink3, Modifier.size(12.dp))
                         }
                     }
@@ -1127,14 +1160,14 @@ fun CategoryPickerSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .heightIn(min = 52.dp)
                         .clickable(onClick = onCreateNew)
-                        .padding(horizontal = 16.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     PlusIcon(col.blue, Modifier.size(15.dp))
-                    Text("New Collection", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = col.blue)
+                    Text("New Collection", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = col.blue)
                 }
             }
             Spacer(Modifier.height(12.dp))

@@ -322,7 +322,7 @@ fun PairingScreen(
         Spacer(Modifier.height(28.dp))
 
         Text(
-            text = "Connect your PC",
+            text = "Connect your computer",
             fontSize = 28.sp,
             lineHeight = 33.sp,
             fontWeight = FontWeight.Bold,
@@ -334,7 +334,7 @@ fun PairingScreen(
         Spacer(Modifier.height(8.dp))
 
         Text(
-            text = "Open Slipstream on your PC and scan the QR code.",
+            text = "Open Slipstream on your computer and scan the QR code.",
             fontSize = 14.5.sp,
             lineHeight = 20.sp,
             color = col.ink2,
@@ -344,7 +344,7 @@ fun PairingScreen(
 
         if (ui.revokedByPc) {
             Spacer(Modifier.height(18.dp))
-            val revokedFrom = ui.revokedPcName.ifBlank { "your PC" }
+            val revokedFrom = ui.revokedPcName.ifBlank { "your computer" }
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
@@ -374,6 +374,7 @@ fun PairingScreen(
             Text(
                 text = it,
                 fontSize = 13.sp,
+                lineHeight = 18.sp,
                 color = col.red,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(bottom = 12.dp, start = 8.dp, end = 8.dp),
@@ -386,10 +387,11 @@ fun PairingScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .heightIn(min = 54.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(if (ui.busy) ctaBg.copy(alpha = 0.65f) else ctaBg)
-                .springClickable(enabled = !ui.busy, pressedScale = 0.98f, onClick = onScan),
+                .springClickable(enabled = !ui.busy, pressedScale = 0.98f, onClick = onScan)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
@@ -410,9 +412,11 @@ fun PairingScreen(
             SheetFullButton(
                 text = if (ui.cloud.busy) "Signing in…" else "Sign in with Google",
                 onClick = onSignIn,
+                modifier = Modifier.heightIn(min = 54.dp),
                 bg = col.fillSecondary,
                 fg = col.ink1,
                 enabled = !ui.cloud.busy && !ui.busy,
+                cornerRadius = 16.dp,
             )
             Text(
                 text = "Gets the collections you back up. $NOT_ENCRYPTED",
@@ -427,6 +431,7 @@ fun PairingScreen(
         if (ui.sharedCollections && ui.shelfCategories.isNotEmpty()) {
             Box(
                 modifier = Modifier
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .clickable(onClick = onBrowse)
                     .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -439,6 +444,7 @@ fun PairingScreen(
         // Quiet manual paste disclosure
         Box(
             modifier = Modifier
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .clickable { showManual = !showManual }
                 .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -659,13 +665,13 @@ fun ClipboardFirstHost(
     val alone = ui.devices.isNotEmpty() && ui.devices.none { it.computer }
 
     fun syncNow() {
-        showToast(if (alone || ui.cloud.email != null) "Syncing…" else "Syncing with ${ui.pcName.ifBlank { "PC" }}…")
+        showToast(if (alone || ui.cloud.email != null) "Syncing…" else "Syncing with ${ui.pcName.ifBlank { "computer" }}…")
         vm.syncShelfNow { msg -> showToast(msg) }
     }
 
 
     fun showDownloading(sha256: String?) = showToast(
-        "Downloading from ${if (sha256 in ui.onlyInCloud && !ui.pcOnNetwork) "Google Drive" else ui.pcName.ifBlank { "PC" }}…",
+        "Downloading from ${if (sha256 in ui.onlyInCloud && !ui.pcOnNetwork) "Google Drive" else ui.pcName.ifBlank { "computer" }}…",
     )
 
     fun quickSend(uris: List<Uri>) {
@@ -770,6 +776,7 @@ fun ClipboardFirstHost(
                 item = selectedClip,
                 categories = ui.shelfCategories,
                 thumbPath = ui.shelfThumbPaths[selectedClip.id],
+                inCloud = selectedClip.sha256 in ui.onlyInCloud,
                 onDismiss = { selectedClipId = null },
                 onMoveCategory = { newCatId ->
                     vm.moveItemCategory(selectedClip, newCatId)

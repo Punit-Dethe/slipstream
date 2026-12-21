@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,11 +41,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -94,7 +98,7 @@ fun ClipsGridScreen(
     val screenTitle = when (filter) {
         ClipsFilter.All -> "All Clips"
         ClipsFilter.Favorites -> "Favorites"
-        ClipsFilter.FromPc -> if (ui.pcName.isNotBlank()) "From ${ui.pcName}" else "From your PC"
+        ClipsFilter.FromPc -> if (ui.pcName.isNotBlank()) "From ${ui.pcName}" else "From your computer"
         is ClipsFilter.Collection -> ui.shelfCategories.firstOrNull { it.id == filter.categoryId }?.name ?: "Collection"
         is ClipsFilter.Type -> kindLabel(filter.kind)
     }
@@ -140,20 +144,30 @@ fun ClipsGridScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(col.pillBg)
-                    .border(0.5.dp, col.cardBorder, CircleShape)
+                    .size(48.dp)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "Back"
+                        role = Role.Button
+                    }
                     .springClickable(onClick = onBack),
-                contentAlignment = Alignment.Center,
+                contentAlignment = Alignment.CenterStart,
             ) {
-                BackArrowIcon(col.ink1, Modifier.size(16.dp))
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(col.pillBg)
+                        .border(0.5.dp, col.cardBorder, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BackArrowIcon(col.ink1, Modifier.size(16.dp))
+                }
             }
 
             Row(
@@ -162,17 +176,27 @@ fun ClipsGridScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(if (searchOpen) col.blue else col.pillBg)
-                        .border(0.5.dp, col.cardBorder, CircleShape)
+                        .size(48.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = if (searchOpen) "Close search" else "Search"
+                            role = Role.Button
+                        }
                         .springClickable {
                             searchOpen = !searchOpen
                             if (!searchOpen) searchQuery = ""
                         },
-                    contentAlignment = Alignment.Center,
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
-                    SearchIcon(if (searchOpen) Color.White else col.ink1, Modifier.size(16.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(if (searchOpen) col.blue else col.pillBg)
+                            .border(0.5.dp, col.cardBorder, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        SearchIcon(if (searchOpen) Color.White else col.ink1, Modifier.size(16.dp))
+                    }
                 }
             }
         }
@@ -220,13 +244,23 @@ fun ClipsGridScreen(
                 if (searchQuery.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(col.bgElevated)
+                            .size(36.dp)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = "Clear search"
+                                role = Role.Button
+                            }
                             .clickable { searchQuery = "" },
                         contentAlignment = Alignment.Center,
                     ) {
-                        CloseIcon(col.ink2, Modifier.size(11.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(col.bgElevated),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CloseIcon(col.ink2, Modifier.size(11.dp))
+                        }
                     }
                 }
             }
@@ -237,7 +271,7 @@ fun ClipsGridScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -278,6 +312,7 @@ fun ClipsGridScreen(
 
         // ---- 2-Column Clips Grid ----
         if (filtered.isEmpty()) {
+            val hasFilter = searchQuery.isNotBlank() || chipKind != null || chipCategory != null
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -286,22 +321,24 @@ fun ClipsGridScreen(
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = if (searchQuery.isNotBlank()) "No matching clips" else "No clips here yet",
+                        text = if (hasFilter) "No matching clips" else "No clips here yet",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = col.ink1,
+                        textAlign = TextAlign.Center,
                     )
                     Text(
-                        text = if (searchQuery.isNotBlank()) {
+                        text = if (hasFilter) {
                             "Try a different search or clear the filter."
                         } else {
                             "Share from another app and choose Add to category."
                         },
                         fontSize = 14.sp,
                         color = col.ink2,
+                        textAlign = TextAlign.Center,
                     )
                 }
             }
@@ -355,27 +392,34 @@ private fun FilterPill(
     val col = CwTheme.colors
     val bg = if (selected) col.blue else col.pillBg
     val fg = if (selected) Color.White else col.ink1
-    Row(
+    Box(
         modifier = Modifier
-            .height(32.dp)
-            .clip(CircleShape)
-            .background(bg)
-            .then(if (!selected) Modifier.border(0.5.dp, col.cardBorder, CircleShape) else Modifier)
-            .springClickable(onClick = onClick)
-            .padding(horizontal = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .heightIn(min = 48.dp)
+            .semantics { role = Role.Button }
+            .springClickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        if (kind != null) {
-            KindIcon(kind, fg.copy(alpha = if (selected) 1f else 0.78f), Modifier.size(13.dp))
+        Row(
+            modifier = Modifier
+                .heightIn(min = 32.dp)
+                .clip(CircleShape)
+                .background(bg)
+                .then(if (!selected) Modifier.border(0.5.dp, col.cardBorder, CircleShape) else Modifier)
+                .padding(horizontal = 13.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (kind != null) {
+                KindIcon(kind, fg.copy(alpha = if (selected) 1f else 0.78f), Modifier.size(13.dp))
+            }
+            Text(
+                text = label,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = fg,
+                maxLines = 1,
+            )
         }
-        Text(
-            text = label,
-            fontSize = 13.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = fg,
-            maxLines = 1,
-        )
     }
 }
 
@@ -834,27 +878,39 @@ private fun FromPcFullScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 10.dp),
+                .padding(top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(col.pillBg)
-                    .border(0.5.dp, col.cardBorder, CircleShape)
+                    .size(48.dp)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "Back"
+                        role = Role.Button
+                    }
                     .springClickable(onClick = onBack),
-                contentAlignment = Alignment.Center,
+                contentAlignment = Alignment.CenterStart,
             ) {
-                BackArrowIcon(col.ink1, Modifier.size(16.dp))
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(col.pillBg)
+                        .border(0.5.dp, col.cardBorder, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BackArrowIcon(col.ink1, Modifier.size(16.dp))
+                }
             }
         }
         Text(
-            text = if (ui.pcName.isNotBlank()) "From ${ui.pcName}" else "From your PC",
+            text = if (ui.pcName.isNotBlank()) "From ${ui.pcName}" else "From your computer",
             fontSize = 30.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = (-0.9).sp,
             color = col.ink1,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         FromPcCard(ui = ui, a = a)
     }

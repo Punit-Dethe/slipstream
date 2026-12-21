@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,7 +24,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -35,6 +35,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -96,32 +102,44 @@ fun SettingsScreen(
             .navigationBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(col.pillBg)
-                    .border(0.5.dp, col.cardBorder, CircleShape)
-                    .springClickable(onClick = onBack),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                BackArrowIcon(col.ink1, Modifier.size(16.dp))
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "Back"
+                            role = Role.Button
+                        }
+                        .springClickable(onClick = onBack),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(col.pillBg)
+                            .border(0.5.dp, col.cardBorder, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        BackArrowIcon(col.ink1, Modifier.size(16.dp))
+                    }
+                }
             }
-        }
 
-        Text(
-            text = "Settings",
-            fontSize = 32.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-1.0).sp,
-            color = col.ink1,
-        )
+            Text(
+                text = "Settings",
+                fontSize = 32.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-1.0).sp,
+                color = col.ink1,
+            )
+        }
 
         // ---- Device Name ----
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -130,16 +148,17 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
+                        .heightIn(min = 54.dp)
                         .clickable { editingName = true }
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Device Name", fontSize = 16.sp, color = col.ink1)
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                     ) {
                         Text(
                             text = ui.deviceName.ifBlank { "Android Phone" },
@@ -147,6 +166,7 @@ fun SettingsScreen(
                             color = col.ink2,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         ChevronIcon(col.ink3, Modifier.size(12.dp))
                     }
@@ -154,9 +174,9 @@ fun SettingsScreen(
             }
         }
 
-        // ---- Your devices, or the paired PC ----
+        // ---- Your devices, or the paired computer ----
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            SectionLabel(if (ui.devices.isEmpty()) ui.pcName.ifBlank { "Home PC" } else "Your Devices")
+            SectionLabel(if (ui.devices.isEmpty()) "Your Computer" else "Your Devices")
             val alone = ui.devices.isNotEmpty() && ui.devices.none { it.computer }
             InsetCard {
                 if (ui.devices.isEmpty()) PairedPcRow(ui, onOpenHomePc) else DeviceRows(ui.devices, onOpenDevice)
@@ -165,26 +185,26 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
-                        .clickable(onClick = onSyncNow)
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .heightIn(min = 54.dp)
+                        .clickable(enabled = !ui.busy, onClick = onSyncNow)
+                        .padding(start = 58.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Sync Clips Now",
+                        text = "Sync Now",
                         fontSize = 16.sp,
-                        color = col.blue,
-                        modifier = Modifier.padding(start = 42.dp),
+                        color = if (!ui.busy) col.blue else col.blue.copy(alpha = 0.42f),
+                        modifier = Modifier.weight(1f),
                     )
                     val syncInfo = when {
-                        ui.shelfUnsupported -> "Update PC"
+                        ui.shelfUnsupported -> "Update computer"
                         ui.shelfPendingCount > 0 -> "${ui.shelfPendingCount} queued"
                         ui.shelfLastSyncedAtMs > 0L -> relativeTimeAgo(ui.shelfLastSyncedAtMs, nowMs)
                         else -> ""
                     }
                     if (syncInfo.isNotEmpty()) {
-                        Text(syncInfo, fontSize = 14.sp, color = col.ink2)
+                        Text(syncInfo, fontSize = 15.5.sp, color = col.ink2)
                     }
                 }
             }
@@ -199,13 +219,13 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
+                        .heightIn(min = 54.dp)
                         .clickable(onClick = onOpenNotifications)
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Notifications", fontSize = 16.sp, color = col.ink1)
+                    Text("Notifications", fontSize = 16.sp, color = col.ink1, modifier = Modifier.weight(1f))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = if (ui.notificationsOn) "On" else "Off",
@@ -219,14 +239,18 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
+                        .heightIn(min = 54.dp)
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Switch
+                            toggleableState = ToggleableState(ui.instantReceiveEnabled)
+                        }
                         .clickable { onSetInstantReceive(!ui.instantReceiveEnabled) }
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Instant Receive (Wi-Fi)", fontSize = 16.sp, color = col.ink1)
-                    Switch(
+                    Text("Instant Receive (Wi-Fi)", fontSize = 16.sp, color = col.ink1, modifier = Modifier.weight(1f))
+                    AppleSwitch(
                         checked = ui.instantReceiveEnabled,
                         onCheckedChange = onSetInstantReceive,
                     )
@@ -235,13 +259,13 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .heightIn(min = 54.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Theme", fontSize = 16.sp, color = col.ink1)
-                    Text("Dark", fontSize = 14.sp, color = col.ink2)
+                    Text("Theme", fontSize = 16.sp, color = col.ink1, modifier = Modifier.weight(1f))
+                    Text("Dark", fontSize = 15.5.sp, color = col.ink2)
                 }
             }
         }
@@ -270,6 +294,7 @@ fun SettingsScreen(
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = col.sheetBg,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = { SheetDragHandle() },
         ) {
             Column(
                 modifier = Modifier
@@ -314,9 +339,9 @@ private fun DeviceRows(devices: List<DeviceRow>, onOpen: (DeviceRow) -> Unit) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .heightIn(min = 54.dp)
                 .clickable { onOpen(device) }
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -346,7 +371,7 @@ private fun PairedPcRow(ui: UiState, onOpenHomePc: () -> Unit) {
     val col = CwTheme.colors
     val connState = ui.connectionState
     val pcState = when (connState) {
-        ConnectionState.CONNECTED -> "Connected"
+        ConnectionState.CONNECTED -> "Online"
         ConnectionState.CONNECTING -> "Connecting…"
         ConnectionState.OFFLINE -> "Offline"
         ConnectionState.NEEDS_PAIRING -> "Needs pairing"
@@ -354,15 +379,25 @@ private fun PairedPcRow(ui: UiState, onOpenHomePc: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(54.dp)
+            .heightIn(min = 54.dp)
             .clickable(onClick = onOpenHomePc)
-            .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             IosIconTile(col.slateTile) { PcTileIcon(Color.White) }
-            Text(ui.pcName.ifBlank { "PC Pairing" }, fontSize = 16.sp, color = col.ink1)
+            Text(
+                text = ui.pcName.ifBlank { "Paired Computer" },
+                fontSize = 16.sp,
+                color = col.ink1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(

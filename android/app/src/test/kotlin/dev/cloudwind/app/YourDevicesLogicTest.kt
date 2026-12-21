@@ -94,7 +94,7 @@ class YourDevicesLogicTest {
         val phone = DeviceRow("p", "Pixel", thisPhone = true, connected = false, computer = false)
         val here = DeviceRow(desk, "Desk", thisPhone = false, connected = true, computer = true)
         val away = DeviceRow(laptop, "Laptop", thisPhone = false, connected = false, computer = true)
-        assertEquals(listOf("This phone", "Connected", "Offline", "Phone"), listOf(phone, here, away, phone.copy(thisPhone = false)).map { it.stateText })
+        assertEquals(listOf("This phone", "Online", "Offline", "Phone"), listOf(phone, here, away, phone.copy(thisPhone = false)).map { it.stateText })
         val ui = UiState(loaded = true, paired = true, pcName = "your computers", devices = listOf(phone, here, away))
             .withConnectionState(ConnectionState.CONNECTED)
         val model = connectionPopoverModel(ui, nowMs = 0)

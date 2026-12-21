@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -249,7 +250,7 @@ fun ShelfHomeScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp),
+                .padding(top = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -259,10 +260,12 @@ fun ShelfHomeScreen(
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-1.0).sp,
                 color = col.ink1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 ConnectionStatusButton(
                     ui = ui,
@@ -270,18 +273,24 @@ fun ShelfHomeScreen(
                 )
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(col.pillBg)
-                        .border(0.5.dp, col.cardBorder, CircleShape)
-                        .semantics {
+                        .size(48.dp)
+                        .semantics(mergeDescendants = true) {
                             contentDescription = "Settings"
                             role = Role.Button
                         }
                         .springClickable(onClick = onOpenSettings),
-                    contentAlignment = Alignment.Center,
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
-                    GearIcon(col.ink1, Modifier.size(18.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(col.pillBg)
+                            .border(0.5.dp, col.cardBorder, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        GearIcon(col.ink1, Modifier.size(18.dp))
+                    }
                 }
             }
         }
@@ -318,7 +327,7 @@ fun ShelfHomeScreen(
             }
             HomeListRow(
                 icon = { ReceiveTrayIcon(col.blue, Modifier.size(19.dp)) },
-                label = if (ui.pcName.isNotBlank()) "From ${ui.pcName}" else "From your PC",
+                label = if (ui.pcName.isNotBlank()) "From ${ui.pcName}" else "From your computer",
                 count = fromPcCount,
                 onClick = { onOpenClips(ClipsFilter.FromPc) },
             )
@@ -334,13 +343,13 @@ fun ShelfHomeScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = if (ui.pcName.isNotBlank()) "Update Slipstream on ${ui.pcName}" else "Update Slipstream on your PC",
+                        text = if (ui.pcName.isNotBlank()) "Update Slipstream on ${ui.pcName}" else "Update Slipstream on your computer",
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = col.ink1,
                     )
                     Text(
-                        text = "Shared categories need a newer Slipstream agent on your PC. From your PC still works.",
+                        text = "Shared collections need a newer Slipstream app on your computer. Received items still work.",
                         fontSize = 13.5.sp,
                         lineHeight = 19.sp,
                         color = col.ink2,
@@ -372,12 +381,12 @@ fun ShelfHomeScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(52.dp)
+                                    .heightIn(min = 52.dp)
                                     .combinedClickable(
                                         onClick = { onOpenClips(ClipsFilter.Collection(cat.id)) },
                                         onLongClick = { onEditCollection(cat) },
                                     )
-                                    .padding(horizontal = 16.dp),
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
@@ -406,9 +415,9 @@ fun ShelfHomeScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .heightIn(min = 52.dp)
                             .clickable(onClick = onNewCollection)
-                            .padding(horizontal = 16.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
@@ -417,7 +426,7 @@ fun ShelfHomeScreen(
                         }
                         Text(
                             text = "New Collection",
-                            fontSize = 15.5.sp,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Medium,
                             color = col.blue,
                         )
@@ -478,40 +487,45 @@ internal fun ConnectionStatusButton(
     Box(contentAlignment = Alignment.Center) {
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(48.dp)
                 .semantics(mergeDescendants = true) {
                     contentDescription = buttonDescription
                     role = Role.Button
                 }
                 .springClickable(onClick = { expanded = !expanded }),
-            contentAlignment = Alignment.Center,
+            contentAlignment = Alignment.CenterEnd,
         ) {
             Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(CircleShape)
-                    .background(col.pillBg)
-                    .border(0.5.dp, col.cardBorder, CircleShape),
+                modifier = Modifier.size(36.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                if (cloudOnly) CloudIcon(if (ui.cloud.signInAgain) col.slateTile else col.ink1, Modifier.size(18.dp))
-                else PcTileIcon(
-                    tint = if (isConnected || isConnecting) col.ink1 else col.slateTile,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
-            if (isConnected || isConnecting) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .offset(x = 1.dp, y = 1.dp)
-                        .size(10.dp)
+                        .matchParentSize()
                         .clip(CircleShape)
-                        .background(col.bgApp)
-                        .padding(1.5.dp)
-                        .clip(CircleShape)
-                        .background(if (isConnected) col.greenSolid else col.blue),
-                )
+                        .background(col.pillBg)
+                        .border(0.5.dp, col.cardBorder, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (cloudOnly) CloudIcon(if (ui.cloud.signInAgain) col.slateTile else col.ink1, Modifier.size(18.dp))
+                    else PcTileIcon(
+                        tint = if (isConnected || isConnecting) col.ink1 else col.slateTile,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                if (isConnected || isConnecting) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = 1.dp, y = 1.dp)
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(col.bgApp)
+                            .padding(1.5.dp)
+                            .clip(CircleShape)
+                            .background(if (isConnected) col.greenSolid else col.blue),
+                    )
+                }
             }
         }
 
@@ -643,16 +657,17 @@ internal fun ConnectionStatusPopoverContent(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(34.dp)
-                .clip(RoundedCornerShape(9.dp))
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .background(col.blueTint)
                 .semantics { role = Role.Button }
-                .springClickable(onClick = onAction),
+                .springClickable(onClick = onAction)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = model.actionLabel,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = col.blue,
                 maxLines = 1,
@@ -673,9 +688,9 @@ private fun HomeListRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .heightIn(min = 52.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -775,17 +790,25 @@ private fun NotSyncedBannerCard(
                         }
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(col.fillSecondary)
-                                .clickable { onDelete(q) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .heightIn(min = 48.dp)
+                                .springClickable { onDelete(q) },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = "Delete",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = col.red,
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 34.dp)
+                                    .clip(CircleShape)
+                                    .background(col.redTint)
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Delete",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = col.red,
+                                )
+                            }
                         }
                     }
                 }
