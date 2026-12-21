@@ -1001,8 +1001,16 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
+            #[cfg(feature = "shelf")]
+            let mut cloud_resume = ResumeClock::new();
             loop {
                 let now = std::time::Instant::now();
+                #[cfg(feature = "shelf")]
+                if cloud_resume.observe() {
+                    if let Some(service) = rt_maintenance.cloud_backup.get() {
+                        service.wake(true);
+                    }
+                }
                 let now_wall_s = std::time::SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_secs())
@@ -1032,9 +1040,6 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                             let _ = outbox.sweep(now_s);
                         }
                         if resumed {
-                            if let Some(service) = rt_maintenance.cloud_backup.get() {
-                                service.wake(true);
-                            }
                             if let Some(api) = rt_maintenance.shelf_api() {
                                 api.runtime_wake.wake();
                             }
@@ -1140,6 +1145,51 @@ where
         }
     }
     Ok(DesktopAppAction::Run { config })
+}
+
+/// Compare wall time with time spent awake on the existing maintenance loop.
+#[cfg(feature = "shelf")]
+struct ResumeClock {
+    origin: std::time::Instant,
+    awake: Duration,
+    wall: std::time::SystemTime,
+}
+
+#[cfg(feature = "shelf")]
+impl ResumeClock {
+    fn new() -> Self {
+        let origin = std::time::Instant::now();
+        Self {
+            origin,
+            awake: awake_time(origin),
+            wall: std::time::SystemTime::now(),
+        }
+    }
+
+    fn observe(&mut self) -> bool {
+        let slept = |wall: Duration, awake: Duration| wall > awake + Duration::from_secs(2);
+        let awake = awake_time(self.origin);
+        let wall = std::time::SystemTime::now();
+        let resumed = wall
+            .duration_since(self.wall)
+            .is_ok_and(|wall| slept(wall, awake.saturating_sub(self.awake)));
+        self.wall = wall;
+        self.awake = awake;
+        resumed
+    }
+}
+
+#[cfg(feature = "shelf")]
+fn awake_time(origin: std::time::Instant) -> Duration {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
+        let mut ticks = 0;
+        if unsafe { QueryUnbiasedInterruptTime(&mut ticks) } != 0 {
+            return Duration::from_nanos(ticks.saturating_mul(100));
+        }
+    }
+    origin.elapsed()
 }
 
 fn is_suspend_resume_jump(last_wall_s: u64, now_wall_s: u64) -> bool {

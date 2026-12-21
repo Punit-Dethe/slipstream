@@ -136,6 +136,18 @@ pub(super) fn dispatch_feedback(feedback: CaptureFeedback) {
     });
 }
 
+pub(super) fn dispatch_device_request(name: String) {
+    let _ = slint::invoke_from_event_loop(move || {
+        super::notch_presenter::device_request(name, |message| {
+            with_host(|host| {
+                if let Some(controller) = host.controller.borrow().as_ref() {
+                    controller.show_toast(message);
+                }
+            });
+        });
+    });
+}
+
 pub(super) fn dispatch_pair(notice: Option<IncomingPairNotice>) {
     let _ = slint::invoke_from_event_loop(move || {
         super::notch_presenter::incoming_pair(notice, |message| {

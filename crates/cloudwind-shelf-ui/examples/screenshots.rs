@@ -1990,9 +1990,29 @@ fn pair_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
         render_edge_to_png(&out_dir.join(name), theme == ThemeMode::Light, edge)?;
     }
 
+    {
+        let notch = StatusNotch::new()?;
+        configure_status_notch(&notch, StatusNotice::DeviceRequest, "Studio Mac", true);
+        notch.window().set_size(LogicalSize::new(
+            notch.get_canvas_width(),
+            notch.get_canvas_height(),
+        ));
+        notch.show()?;
+        notch.set_shown(true);
+        render_edge_to_png(
+            &out_dir.join("88_notch_device_request.png"),
+            false,
+            ShelfEdge::Top,
+        )?;
+    }
+
     let api = Arc::new(FakeShelfApi::with_now(FIXED_NOW));
     let from_computer = |app: &str| Origin {
-        app: Some(cloudwind_shelf_core::SourceApp { name: app.into(), key: None, icon_png: None }),
+        app: Some(cloudwind_shelf_core::SourceApp {
+            name: app.into(),
+            key: None,
+            icon_png: None,
+        }),
         desktop_peer: true,
         ..Origin::device("Work Laptop")
     };

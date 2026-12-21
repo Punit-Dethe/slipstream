@@ -243,3 +243,11 @@ fn ago(when: u64) -> String {
         minutes => format!("{minutes} minutes ago"),
     }
 }
+
+pub(crate) fn opened(api: &crate::api::Api) {
+    let _ = api.post_optional_json(
+        "/api/cloud-backup",
+        &serde_json::json!({ "action": "opened" }),
+        std::time::Duration::from_secs(1),
+    );
+}

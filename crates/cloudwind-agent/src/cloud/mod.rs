@@ -1,4 +1,5 @@
 //! Optional computer backup and sync. The caller owns scheduling and the account's store.
+pub(crate) mod devices;
 pub mod drive;
 mod files;
 pub(crate) mod service;
@@ -93,6 +94,10 @@ pub struct Engine<S, C> {
     limits: Limits,
     cache: Arc<tempfile::TempDir>,
     next_poll: i64,
+    poll_seconds: Option<i64>,
+    devices: Option<Arc<devices::Devices>>,
+    library_enabled: bool,
+    device_checkpoint: Option<String>,
     woken: bool,
     next_cleanup: i64,
     dirty: bool,
@@ -125,6 +130,10 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             limits,
             cache,
             next_poll: i64::MIN,
+            poll_seconds: None,
+            devices: None,
+            library_enabled: true,
+            device_checkpoint: None,
             woken: false,
             next_cleanup: i64::MIN,
             dirty: true,
@@ -147,13 +156,27 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         self.wake();
     }
 
-    pub(super) fn change_poll_interval(&mut self, before: bool, after: bool) {
-        self.next_poll = self
-            .next_poll
-            .saturating_add(poll_interval(after) - poll_interval(before));
+    fn set_devices(&mut self, devices: Arc<devices::Devices>) {
+        self.full = devices.needs_inventory();
+        self.devices = Some(devices);
+    }
+
+    fn pause_library(&mut self) {
+        self.library_enabled = false;
+    }
+
+    pub(super) fn set_poll_interval(&mut self, seconds: i64) -> bool {
+        if let Some(before) = self.poll_seconds.replace(seconds) {
+            self.next_poll = self.next_poll.saturating_add(seconds - before);
+            return seconds != before;
+        }
+        false
     }
 
     pub(super) fn next_due(&self, now: i64) -> anyhow::Result<i64> {
+        if !self.library_enabled {
+            return Ok(self.next_poll);
+        }
         let due = self.next_poll.min(self.files.next_due(now));
         if self.shelf.cloud_dirty_pending()? {
             return Ok(now);
@@ -202,13 +225,49 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
     pub fn tick(&mut self, options: Tick<'_>) -> anyhow::Result<Status> {
         let now = (self.clock)();
         self.files.set_time(now);
-        if self.shelf.cloud_dirty_pending()? || options.flush {
-            self.files.interrupt();
-        }
-        let result = self.sync(options);
+        let result = if self.library_enabled {
+            if self.shelf.cloud_dirty_pending()? || options.flush {
+                self.files.interrupt();
+            }
+            self.sync(options)
+        } else {
+            self.check_devices(now)
+        };
         self.files.close_idle();
         self.status.error = result.is_err();
         result.map(|()| self.status())
+    }
+
+    fn check_devices(&mut self, now: i64) -> anyhow::Result<()> {
+        if !self.woken && now < self.next_poll {
+            return Ok(());
+        }
+        let Some(devices) = &self.devices else {
+            return Ok(());
+        };
+        // Collection sync is paused. Keep its durable checkpoint for the next library pass.
+        let checkpoint = self.device_checkpoint.as_deref();
+        let Changes {
+            token,
+            full,
+            entries,
+        } = if self.woken {
+            self.store.changed_now(checkpoint)?
+        } else {
+            self.store.changed(checkpoint)?
+        };
+        if full {
+            devices.reset()?;
+        }
+        let now_ms = devices::now_ms();
+        for change in entries {
+            devices.observe(&*self.store, &change?, now_ms)?;
+        }
+        devices.checkpoint()?;
+        self.device_checkpoint = Some(token);
+        self.woken = false;
+        self.next_poll = now.saturating_add(self.poll_seconds.unwrap_or(300));
+        Ok(())
     }
 
     fn sync(&mut self, options: Tick<'_>) -> anyhow::Result<()> {
@@ -234,7 +293,10 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             writer = self.refresh(&writer, now, options.removed_devices, expect_changes)?;
             self.woken = false;
             self.scan(now)?;
-            self.next_poll = now.saturating_add(poll_interval(options.all_devices_on_lan));
+            self.next_poll = now.saturating_add(
+                self.poll_seconds
+                    .unwrap_or_else(|| poll_interval(options.all_devices_on_lan)),
+            );
         }
         self.recover_writes()?;
         self.work
@@ -242,9 +304,6 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         for bucket in &self.work {
             self.shelf
                 .cloud_select_bucket(*bucket, now, options.flush, checked)?;
-        }
-        if !self.work.is_empty() {
-            self.files.interrupt();
         }
         let publication = self.publish(&writer, now, options.flush);
         if publication.is_ok() {
@@ -352,13 +411,23 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         };
         self.dirty = true;
         if full {
+            if let Some(devices) = &self.devices {
+                devices.reset()?;
+            }
             self.shelf.cloud_inventory_reset()?;
             for bucket in 0..=COLLECTIONS {
                 self.shelf.cloud_mark_rebuild(bucket)?;
             }
         }
+        let now_ms = devices::now_ms();
         for change in entries {
-            match change? {
+            let change = change?;
+            if let Some(devices) = &self.devices {
+                if devices.observe(&*self.store, &change, now_ms)? {
+                    continue;
+                }
+            }
+            match change {
                 Change::Put(object) => {
                     let state = StateKey::parse(&object.key);
                     if state.is_some() || blob_key(&object.key) {
@@ -414,6 +483,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             }
         }
         let next_writer = self.rebuild(writer, now, removed)?;
+        if let Some(devices) = &self.devices {
+            devices.checkpoint()?;
+        }
         self.shelf.cloud_checkpoint(&next)?;
         self.full = false;
         self.dirty = false;

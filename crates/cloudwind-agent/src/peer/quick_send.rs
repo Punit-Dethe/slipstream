@@ -326,7 +326,9 @@ impl PeerQuickSend {
                     offline_retries += 1;
                     continue;
                 }
-                Ok(PullOutcome::StorageError) | Err(PeerError::Offline(_) | PeerError::Stopped) => {}
+                Ok(PullOutcome::StorageError)
+                | Err(PeerError::Offline(_) | PeerError::Stopped | PeerError::AwaitingApproval) => {
+                }
             }
             // A wake that came meanwhile may belong to a newer connection, so it counts however
             // this attempt ended. Checking and removing under one lock cannot lose it.

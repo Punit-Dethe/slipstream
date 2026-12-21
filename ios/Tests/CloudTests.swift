@@ -538,7 +538,7 @@ private final class FakeDrive {
         }
         if path.hasSuffix("/generateIds") {
             idRequests += 1
-            return try json(["ids": (0..<(Int(query["count"] ?? "") ?? 1)).map { _ in id() }])
+            return try json(["ids": (0..<(Int(query["count"] ?? "") ?? 1)).map { _ in self.id() }])
         }
         if path == "/drive/v3/files", method == "GET" {
             let filter = query["q"] ?? ""

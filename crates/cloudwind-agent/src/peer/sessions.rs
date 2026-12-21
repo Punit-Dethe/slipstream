@@ -151,6 +151,10 @@ impl Sessions {
                 return Err(Failure::new(401, "bad_signature"));
             }
         }
+        #[cfg(feature = "shelf")]
+        if members.awaiting_confirmation(&login.id) && members.live_kind(&login.id).is_some() {
+            return Err(Failure::new(401, "unknown_device"));
+        }
         let known = members.get(&login.id);
         if !members.joined() {
             return Err(Failure::new(401, "unknown_device"));
@@ -225,6 +229,10 @@ impl Sessions {
             .get(&hash(token.as_bytes()))
             .filter(|lease| lease.deadline > now)
             .ok_or_else(|| Failure::new(401, "session_expired"))?;
+        #[cfg(feature = "shelf")]
+        if members.awaiting_confirmation(&lease.id) && members.live_kind(&lease.id).is_some() {
+            return Err(Failure::new(401, "unknown_device"));
+        }
         members
             .get(&lease.id)
             .filter(|member| {

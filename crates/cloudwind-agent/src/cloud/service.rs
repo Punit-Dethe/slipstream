@@ -13,6 +13,7 @@ use cloudwind_shelf_core::sqlite::{LibraryPending, SqliteStore};
 use serde::{Deserialize, Serialize};
 
 use super::{
+    devices::{self, Card, Decision, Devices, Publication},
     drive::{self, Drive, Shutdown, SignIn, SignInState},
     files, Engine, ItemFiles, LanFiles, Limits, ObjectStore, Status, Tick,
 };
@@ -23,6 +24,54 @@ const PREFS: &str = "cloud_backup_preferences";
 const RESET: u8 = 1;
 const FLUSH: u8 = 2;
 const FILES: u8 = 4;
+const OPENED: u8 = 8;
+const FAST: u8 = 16;
+const ACTIVE_SECONDS: i64 = 600;
+const FAST_SECONDS: i64 = 180;
+
+#[derive(Clone, Copy)]
+struct Polling {
+    active_until: i64,
+    fast_until: i64,
+}
+
+impl Polling {
+    fn new() -> Self {
+        Self {
+            active_until: i64::MIN,
+            fast_until: i64::MIN,
+        }
+    }
+
+    fn update(&mut self, now: i64, flags: u8, activity: bool) -> bool {
+        let after_quiet = flags & OPENED != 0 && now >= self.active_until;
+        if activity || flags & (OPENED | FAST) != 0 {
+            self.active_until = now.saturating_add(ACTIVE_SECONDS);
+        }
+        if flags & FAST != 0 {
+            self.fast_until = now.saturating_add(FAST_SECONDS);
+        }
+        after_quiet || flags & (FAST | RESET) != 0
+    }
+
+    fn interval(&self, now: i64) -> i64 {
+        if now < self.fast_until {
+            5
+        } else if now < self.active_until {
+            60
+        } else {
+            300
+        }
+    }
+
+    fn boundary(&self, now: i64) -> i64 {
+        [self.active_until, self.fast_until]
+            .into_iter()
+            .filter(|&time| time > now)
+            .min()
+            .unwrap_or(i64::MAX)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,6 +123,7 @@ pub(crate) enum Action {
     SignIn,
     Cancel,
     SyncNow,
+    Opened,
     SignOut,
     DeleteBackup,
     SetEnabled {
@@ -92,6 +142,7 @@ struct Prefs {
     enabled: bool,
     limits: Limits,
     deleting: Option<String>,
+    introduction: Option<(String, u64)>,
 }
 
 impl Default for Prefs {
@@ -100,6 +151,7 @@ impl Default for Prefs {
             enabled: true,
             limits: Limits::default(),
             deleting: None,
+            introduction: None,
         }
     }
 }
@@ -171,6 +223,8 @@ struct Job {
     flags: AtomicU8,
     cancelled: AtomicBool,
     deleting: bool,
+    collections: bool,
+    devices: Option<Arc<Devices>>,
 }
 
 impl Job {
@@ -193,6 +247,10 @@ struct State {
     job: Option<Arc<Job>>,
     blocked: bool,
     flush_on_start: bool,
+    fast_on_start: bool,
+    signing_in: Option<u64>,
+    signing_out: bool,
+    leaving: bool,
     closed: bool,
 }
 
@@ -353,6 +411,12 @@ impl<A: Login> Service<A> {
     }
 
     pub(crate) fn action(self: &Arc<Self>, action: Action) -> anyhow::Result<Snapshot> {
+        if matches!(action, Action::Opened) {
+            if let Some(job) = &self.state.lock().unwrap().job {
+                job.signal(OPENED);
+            }
+            return Ok(self.snapshot());
+        }
         let auth = self
             .auth
             .as_ref()
@@ -362,27 +426,29 @@ impl<A: Login> Service<A> {
             let mut state = self.state.lock().unwrap();
             anyhow::ensure!(!state.closed, "Slipstream is quitting");
             let mut prefs = state.prefs.clone();
+            anyhow::ensure!(
+                !state.signing_out || matches!(action, Action::SignOut),
+                "Signing out of Google"
+            );
             match action {
+                Action::Opened => unreachable!(),
                 Action::SignIn => {
                     let service = Arc::downgrade(self);
                     if prefs.deleting.is_none() && !prefs.enabled {
                         prefs.enabled = true;
                         self.save(&mut state, prefs)?;
                     }
+                    let request = rand::random();
                     auth.start(Box::new(move |result| {
                         if let Some(service) = service.upgrade() {
-                            if let Err(err) = result {
-                                if err.kind() != io::ErrorKind::Interrupted {
-                                    service.state.lock().unwrap().snapshot.message =
-                                        Some("Could not sign in to Google. Try again.");
-                                }
-                            }
-                            service.reconcile();
+                            service.sign_in_finished(request, result);
                         }
                     }))?;
+                    state.signing_in = Some(request);
                     state.snapshot.message = None;
                 }
                 Action::Cancel => {
+                    state.signing_in = None;
                     auth.cancel();
                     state.snapshot.message = None;
                 }
@@ -414,12 +480,22 @@ impl<A: Login> Service<A> {
                         .scope()
                         .ok()
                         .is_some_and(|scope| prefs.deleting.as_deref() == Some(&scope));
-                    auth.sign_out()?;
-                    self.stop_job(&mut state);
-                    if matching && prefs.deleting.take().is_some() {
-                        self.save(&mut state, prefs)?;
+                    if prefs.deleting.is_none()
+                        && self
+                            .runtime
+                            .upgrade()
+                            .is_some_and(|rt| rt.peers.get().is_some())
+                        && auth.scope().is_ok()
+                    {
+                        state.signing_out = true;
+                    } else {
+                        auth.sign_out()?;
+                        self.stop_job(&mut state);
+                        if matching && prefs.deleting.take().is_some() {
+                            self.save(&mut state, prefs)?;
+                        }
+                        state.snapshot = Snapshot::default();
                     }
-                    state.snapshot = Snapshot::default();
                 }
                 Action::DeleteBackup => {
                     let scope = auth.scope()?;
@@ -468,6 +544,84 @@ impl<A: Login> Service<A> {
         Ok(self.snapshot())
     }
 
+    fn sign_in_finished(self: &Arc<Self>, request: u64, result: &io::Result<()>) {
+        let mut state = self.state.lock().unwrap();
+        if state.signing_in != Some(request) || state.closed {
+            return;
+        }
+        state.signing_in = None;
+        match result {
+            Ok(()) if state.prefs.deleting.is_none() => {
+                if let Some(scope) = self.auth.as_ref().and_then(|auth| auth.scope().ok()) {
+                    let mut prefs = state.prefs.clone();
+                    prefs.introduction = Some((scope, devices::now_ms()));
+                    let saved = self.save(&mut state, prefs).is_ok();
+                    if let Some(rt) = self.runtime.upgrade() {
+                        if !saved
+                            || rt
+                                .peers
+                                .get()
+                                .is_some_and(|peers| peers.members.cloud_sign_in().is_err())
+                        {
+                            rt.record_error("Could not save device sign-in".into());
+                        }
+                    }
+                }
+                state.fast_on_start = true;
+            }
+            Err(err) if err.kind() != io::ErrorKind::Interrupted => {
+                state.snapshot.message = Some("Could not sign in to Google. Try again.");
+            }
+            _ => {}
+        }
+        drop(state);
+        self.reconcile();
+    }
+
+    pub(crate) fn device_cards(&self) -> Vec<Card> {
+        self.active_devices()
+            .map_or_else(Vec::new, |devices| devices.cards())
+    }
+
+    fn active_devices(&self) -> Option<Arc<Devices>> {
+        let state = self.state.lock().unwrap();
+        if state.signing_out {
+            return None;
+        }
+        state
+            .job
+            .as_ref()
+            .filter(|job| !job.cancelled.load(Ordering::Relaxed))?
+            .devices
+            .clone()
+    }
+
+    pub(crate) fn device_decision(
+        &self,
+        id: &str,
+        revision: &str,
+        decision: Decision,
+    ) -> anyhow::Result<()> {
+        let devices = self
+            .active_devices()
+            .ok_or_else(|| anyhow::anyhow!("Sign in to Google first."))?;
+        devices.decide(id, revision, decision, devices::now_ms())?;
+        if let Some(job) = &self.state.lock().unwrap().job {
+            job.signal(if matches!(decision, Decision::Add) {
+                FAST
+            } else {
+                0
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn opened(&self) {
+        if let Some(job) = &self.state.lock().unwrap().job {
+            job.signal(OPENED);
+        }
+    }
+
     pub(crate) fn wake(&self, reset: bool) {
         if let Some(job) = &self.state.lock().unwrap().job {
             job.signal(if reset { RESET } else { 0 });
@@ -509,39 +663,47 @@ impl<A: Login> Service<A> {
         };
         let collections = rt.with_shelf_settings(|s| s.device_sync.collections);
         let mut state = self.state.lock().unwrap();
-        if state.closed || rt.is_shutdown() {
+        if state.closed || state.signing_in.is_some() || rt.is_shutdown() {
             return;
         }
-        if rt
-            .peers
-            .get()
-            .is_some_and(|peers| peers.take_cloud_departure())
-        {
-            if auth.sign_out().is_err() {
-                auth.sign_in_again();
-                rt.record_error("Could not clear the saved Google sign-in".into());
+        if let Some(peers) = rt.peers.get().filter(|peers| peers.take_cloud_departure()) {
+            let leaving = peers.take_cloud_leave();
+            state.signing_out = auth.scope().is_ok();
+            state.leaving = state.signing_out && leaving;
+            if !state.signing_out {
+                self.stop_job(&mut state);
+                return;
             }
-            self.stop_job(&mut state);
-            state.snapshot = Snapshot::default();
-            return;
         }
         let scope = auth.scope().ok();
         let deleting = scope.is_some() && scope == state.prefs.deleting;
-        let sync =
-            scope.is_some() && state.prefs.deleting.is_none() && state.prefs.enabled && collections;
+        let sync = scope.is_some()
+            && state.prefs.deleting.is_none()
+            && state.prefs.enabled
+            && (collections || rt.peers.get().is_some());
         if let Some(job) = &state.job {
-            if (job.deleting && deleting) || (!job.deleting && sync) {
+            if state.signing_out
+                || (job.deleting && deleting)
+                || (!job.deleting && sync && job.collections == collections)
+            {
                 job.signal(0);
             } else {
                 self.stop_job(&mut state);
             }
             return;
         }
-        if !(deleting || sync) || state.blocked {
+        if !(deleting || sync || state.signing_out) || (state.blocked && !state.signing_out) {
             return;
         }
-        let scope = scope.unwrap();
-        if let Err(error) = self.start(&mut state, auth, scope, deleting) {
+        let Some(scope) = scope else {
+            state.signing_out = false;
+            return;
+        };
+        if let Err(error) = self.start(&mut state, auth, scope, deleting, collections) {
+            if state.signing_out {
+                self.finish_sign_out(&mut state, auth, false);
+                return;
+            }
             state.blocked = true;
             state.snapshot.activity = if deleting {
                 Activity::DeleteFailed
@@ -558,18 +720,37 @@ impl<A: Login> Service<A> {
         auth: &A,
         scope: String,
         deleting: bool,
+        collections: bool,
     ) -> io::Result<()> {
         let (store, stop) = auth.connect(self.shelf.clone())?;
+        let signing_out = state.signing_out;
+        let devices = if deleting || signing_out {
+            None
+        } else {
+            self.runtime
+                .upgrade()
+                .and_then(|rt| rt.peers.get().cloned())
+                .map(|peers| Devices::new(peers, collections.then_some(scope.as_str())))
+                .transpose()?
+                .map(Arc::new)
+        };
+        let mut flags = 0;
+        if !deleting && !signing_out {
+            if state.flush_on_start {
+                flags |= RESET | FLUSH;
+            }
+            if state.fast_on_start {
+                flags |= FAST;
+            }
+        }
         let job = Arc::new(Job {
             stop,
             wake: Wake::new(),
-            flags: AtomicU8::new(if state.flush_on_start && !deleting {
-                RESET | FLUSH
-            } else {
-                0
-            }),
+            flags: AtomicU8::new(flags),
             cancelled: AtomicBool::new(false),
             deleting,
+            collections,
+            devices,
         });
         let service = self.clone();
         let run = job.clone();
@@ -577,7 +758,10 @@ impl<A: Login> Service<A> {
             .name("cloud-backup".into())
             .stack_size(512 * 1024)
             .spawn(move || {
-                let result = if deleting {
+                let result = if signing_out {
+                    service.sign_out(&store, &scope);
+                    Ok(())
+                } else if deleting {
                     service.delete(&store, &scope, &run)
                 } else {
                     service.sync(store, &scope, &run)
@@ -610,8 +794,57 @@ impl<A: Login> Service<A> {
         };
         state.snapshot.message = None;
         state.flush_on_start = false;
+        state.fast_on_start = false;
         state.job = Some(job);
         Ok(())
+    }
+
+    fn finish_sign_out(&self, state: &mut State, auth: &A, removed: bool) {
+        state.signing_out = false;
+        state.leaving = false;
+        let cleared = auth.sign_out().is_ok();
+        if !cleared {
+            auth.sign_in_again();
+        }
+        self.stop_job(state);
+        state.snapshot = Snapshot::default();
+        state.snapshot.message = if !cleared {
+            Some("Could not clear the saved Google sign-in.")
+        } else if !removed {
+            Some("Could not remove this device from Google Drive.")
+        } else {
+            None
+        };
+    }
+
+    fn sign_out(&self, store: &A::Store, scope: &str) {
+        let leaving = self.state.lock().unwrap().leaving;
+        let removed = Publication::load(&self.shelf, scope)
+            .and_then(|mut publication| {
+                if leaving {
+                    let runtime = self
+                        .runtime
+                        .upgrade()
+                        .ok_or_else(|| anyhow::anyhow!("Slipstream is quitting"))?;
+                    let peers = runtime
+                        .peers
+                        .get()
+                        .ok_or_else(|| anyhow::anyhow!("Devices unavailable"))?;
+                    publication.publish(
+                        store,
+                        &self.shelf,
+                        scope,
+                        &peers.members,
+                        devices::now_ms(),
+                    )
+                } else {
+                    publication.remove(store, &self.shelf, scope)
+                }
+            })
+            .is_ok();
+        if let Some(auth) = &self.auth {
+            self.finish_sign_out(&mut self.state.lock().unwrap(), auth, removed);
+        }
     }
 
     fn delete(&self, store: &A::Store, scope: &str, job: &Job) -> anyhow::Result<()> {
@@ -619,6 +852,7 @@ impl<A: Login> Service<A> {
         let mut state = self.state.lock().unwrap();
         if !job.cancelled.load(Ordering::Relaxed) {
             self.shelf.cloud_bind_account("")?;
+            Publication::default().save(&self.shelf, scope)?;
             let mut prefs = state.prefs.clone();
             prefs.deleting = None;
             if let Some(auth) = &self.auth {
@@ -633,7 +867,9 @@ impl<A: Login> Service<A> {
     }
 
     fn sync(&self, store: A::Store, scope: &str, job: &Arc<Job>) -> anyhow::Result<()> {
-        self.shelf.cloud_bind_account(scope)?;
+        if job.collections {
+            self.shelf.cloud_bind_account(scope)?;
+        }
         let mut limits = self.state.lock().unwrap().prefs.limits;
         let clock = self.clock.clone();
         let mut engine = Engine::new(
@@ -643,7 +879,12 @@ impl<A: Login> Service<A> {
             self.device.clone(),
             limits,
         )?;
-        let mut last_refresh_policy = None;
+        if let Some(devices) = &job.devices {
+            engine.set_devices(devices.clone());
+        }
+        if !job.collections {
+            engine.pause_library();
+        }
         let files = engine.file_handle();
         files.set_lan_files(Some(self.lan.clone()));
         let weak_job = Arc::downgrade(job);
@@ -657,7 +898,9 @@ impl<A: Login> Service<A> {
             if job.cancelled.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            self.install_files(Arc::new(files.clone()));
+            if job.collections {
+                self.install_files(Arc::new(files.clone()));
+            }
         }
         let wake = job.wake.hook();
         let (events, overflow) = self.shelf.subscribe_bounded_with_wake(move || {
@@ -667,6 +910,9 @@ impl<A: Login> Service<A> {
             let mut schedule = Schedule::default();
             let mut due = i64::MIN;
             let mut quota_due = i64::MIN;
+            let mut polling = Polling::new();
+            let mut resolved_revision = None;
+            let mut published = None;
             loop {
                 if job.cancelled.load(Ordering::Relaxed) {
                     return Ok(());
@@ -675,46 +921,108 @@ impl<A: Login> Service<A> {
                     return Ok(());
                 };
                 let now = (self.clock)();
-                let (all_on_lan, removed) = rt
-                    .peers
-                    .get()
-                    .map(|p| p.cloud_devices())
-                    .unwrap_or_default();
                 let flags = job.flags.swap(0, Ordering::Relaxed);
-                let new_limits = self.state.lock().unwrap().prefs.limits;
+                let (new_limits, signing_out, since) = {
+                    let state = self.state.lock().unwrap();
+                    (
+                        state.prefs.limits,
+                        state.signing_out,
+                        state
+                            .prefs
+                            .introduction
+                            .as_ref()
+                            .filter(|(account, _)| account == scope)
+                            .map(|(_, since)| *since),
+                    )
+                };
+                if signing_out {
+                    files.stop();
+                    self.sign_out(engine.store(), scope);
+                    return Ok(());
+                }
                 if limits != new_limits {
                     limits = new_limits;
                     engine.set_limits(limits);
                     due = now;
                 }
-                if let Some(previous) = last_refresh_policy.replace(all_on_lan) {
-                    if previous != all_on_lan {
-                        engine.change_poll_interval(previous, all_on_lan);
-                        due = engine.next_due(now)?;
+                let activity =
+                    events.try_iter().count() != 0 || overflow.swap(false, Ordering::Relaxed);
+                let check = polling.update(now, flags, activity);
+                let interval_changed = engine.set_poll_interval(polling.interval(now));
+                if check {
+                    engine.poll_sooner(now);
+                }
+                let revision = job
+                    .devices
+                    .as_ref()
+                    .map(|devices| devices.peers.members.revision());
+                if revision != resolved_revision {
+                    if let Some(devices) = &job.devices {
+                        devices.dirty();
                     }
                 }
-                if flags & RESET != 0 {
-                    engine.poll_sooner(now);
+                if published != revision.map(|rev| (rev, since))
+                    || revision != resolved_revision
+                    || check
+                {
+                    due = now;
+                } else if interval_changed && schedule.failures == 0 {
+                    due = engine.next_due(now)?;
+                }
+                if activity && job.collections && self.shelf.cloud_dirty_pending()? {
                     due = now;
                 }
-                if events.try_iter().count() != 0 || overflow.swap(false, Ordering::Relaxed) {
-                    if self.shelf.cloud_dirty_pending()? {
-                        due = now;
-                    }
-                }
-                if let Some(flush) = schedule.tick(now, due, flags) {
+                if let Some(flush) = schedule.tick(now, due, flags & !OPENED) {
                     let tip = self.shelf.library_tip()?;
+                    let removed = rt.peers.get().map(|peers| peers.removed_devices());
                     let result = if let Some(kind) = files.take_error().filter(|kind| {
                         *kind == io::ErrorKind::NotConnected
                             || flags & RESET == 0 && retry_activity(*kind).is_some()
                     }) {
                         Err(io::Error::from(kind).into())
                     } else {
-                        engine.tick(Tick {
-                            all_devices_on_lan: all_on_lan,
-                            removed_devices: Some(&removed),
-                            flush,
-                        })
+                        engine
+                            .tick(Tick {
+                                removed_devices: removed.as_ref(),
+                                flush,
+                                ..Tick::default()
+                            })
+                            .and_then(|status| {
+                                if let Some(devices) = &job.devices {
+                                    let now = devices::now_ms();
+                                    let notices = devices.resolve(now).map_err(|error| {
+                                        devices.dirty();
+                                        error
+                                    })?;
+                                    resolved_revision = revision;
+                                    if self.state.lock().unwrap().signing_out {
+                                        return Ok(status);
+                                    }
+                                    if let Some(ui) = rt.shelf_ui.get() {
+                                        for card in notices {
+                                            ui.cloud_device_request(card.name);
+                                        }
+                                    }
+                                    let target = (devices.peers.members.revision(), since);
+                                    if published != Some(target) {
+                                        let mut publication =
+                                            Publication::load(&self.shelf, scope)?;
+                                        if let Some(since) = since {
+                                            publication.since = publication.since.max(since);
+                                        }
+                                        publication.publish(
+                                            engine.store(),
+                                            &self.shelf,
+                                            scope,
+                                            &devices.peers.members,
+                                            now,
+                                        )?;
+                                        published = Some(target);
+                                        engine.store().close_idle();
+                                    }
+                                }
+                                Ok(status)
+                            })
                     };
                     if tip != self.shelf.library_tip()? {
                         self.shelf.wake_peer_feed();
@@ -745,7 +1053,7 @@ impl<A: Login> Service<A> {
                             (activity, engine.status())
                         }
                     };
-                    let usage = if schedule.failures == 0 && now >= quota_due {
+                    let usage = if job.collections && schedule.failures == 0 && now >= quota_due {
                         quota_due = now.saturating_add(900);
                         match engine.store().usage() {
                             Ok(usage) => Some(usage.available),
@@ -760,8 +1068,12 @@ impl<A: Login> Service<A> {
                     let mut state = self.state.lock().unwrap();
                     if !job.cancelled.load(Ordering::Relaxed) {
                         let snapshot = &mut state.snapshot;
-                        snapshot.activity = activity;
-                        if activity == Activity::UpToDate {
+                        snapshot.activity = if !job.collections && activity == Activity::UpToDate {
+                            Activity::Paused
+                        } else {
+                            activity
+                        };
+                        if job.collections && activity == Activity::UpToDate {
                             snapshot.last_sync = Some(now);
                         }
                         if usage.is_some() || snapshot.backed_up != status.backed_up {
@@ -773,7 +1085,14 @@ impl<A: Login> Service<A> {
                         apply_counts(snapshot, status);
                     }
                 }
-                let delay = schedule.deadline(due).saturating_sub((self.clock)()).max(0) as u64;
+                if self.state.lock().unwrap().signing_out {
+                    continue;
+                }
+                let delay = schedule
+                    .deadline(due)
+                    .min(polling.boundary(now))
+                    .saturating_sub((self.clock)())
+                    .max(0) as u64;
                 job.wake.wait(Duration::from_secs(delay));
             }
         })();

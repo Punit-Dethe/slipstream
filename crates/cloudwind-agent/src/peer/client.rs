@@ -486,6 +486,9 @@ impl Client {
             return Ok(response);
         }
         let error: super::pairing::Failure = read_json(response)?;
+        if error.error == "unknown_device" {
+            return Err(PeerError::AwaitingApproval);
+        }
         if error.error != "session_expired" {
             return Err(PeerError::NeedsPairing);
         }
@@ -506,7 +509,7 @@ impl Client {
         };
         let response = self.request(method, path, headers, Some(&token), body, idle)?;
         if response.status == 401 {
-            return Err(PeerError::NeedsPairing);
+            return denied_session(response);
         }
         Ok(response)
     }
@@ -560,7 +563,7 @@ impl Client {
         )?;
         match response.status {
             200 => read_json(response),
-            401 => Err(PeerError::NeedsPairing),
+            401 => denied_session(response),
             _ => Err(PeerError::Offline(invalid("peer session refused"))),
         }
     }
@@ -662,6 +665,15 @@ impl Client {
             body: Box::new(body),
         })
     }
+}
+
+fn denied_session<T>(response: PeerResponse) -> Result<T, PeerError> {
+    let error: super::pairing::Failure = read_json(response)?;
+    Err(if error.error == "unknown_device" {
+        PeerError::AwaitingApproval
+    } else {
+        PeerError::NeedsPairing
+    })
 }
 
 pub(super) fn read_json<T: serde::de::DeserializeOwned>(

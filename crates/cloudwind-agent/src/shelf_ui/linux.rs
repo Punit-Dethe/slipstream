@@ -169,10 +169,32 @@ pub(super) fn dispatch_feedback(feedback: CaptureFeedback) {
             // No positioned overlay windows for regular Wayland clients: log it instead.
             let (notice, device) = super::capture_notice(&feedback);
             let (lead, name) = cloudwind_shelf_ui::status_notch_text(notice, &device);
-            with_host(|host| host.runtime.record_info(format!("{lead} {name}").trim().to_owned()));
+            with_host(|host| {
+                host.runtime
+                    .record_info(format!("{lead} {name}").trim().to_owned())
+            });
             return;
         }
         super::notch_presenter::feedback(feedback, |message| {
+            with_host(|host| {
+                if let Some(controller) = host.controller.borrow().as_ref() {
+                    controller.show_toast(message);
+                }
+            });
+        });
+    });
+}
+
+pub(super) fn dispatch_device_request(name: String) {
+    let _ = slint::invoke_from_event_loop(move || {
+        if linux::is_wayland() {
+            with_host(|host| {
+                host.runtime
+                    .record_info(format!("Add {name} to your devices? Open Send to review."))
+            });
+            return;
+        }
+        super::notch_presenter::device_request(name, |message| {
             with_host(|host| {
                 if let Some(controller) = host.controller.borrow().as_ref() {
                     controller.show_toast(message);
