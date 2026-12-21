@@ -1,0 +1,24 @@
+# slipstream-hub (Cloudflare Workers free plan; SQLite-backed Durable Object with WebSocket Hibernation).
+# No secrets or account ids live in this file.
+name = "slipstream-hub"
+main = "src/index.js"
+compatibility_date = "2026-04-07"
+workers_dev = true
+
+[observability]
+enabled = false
+
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]
+
+# Workers rate limiting binding (free plan). Per IP, per Cloudflare location.
+# Connects: at most 30 per minute per IP.
+[[ratelimits]]
+name = "CONNECT_LIMITER"
+namespace_id = "2201"
+simple = { limit = 30, period = 60 }
