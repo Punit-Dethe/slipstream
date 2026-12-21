@@ -37,7 +37,7 @@ class ShelfDb private constructor(private val appCtx: Context) :
     private val sql = AndroidSqlDb { writableDatabase }
     private val files = ShelfFiles(appCtx)
 
-    val library = SharedLibrary(this, files) { shown, local ->
+    val library = SharedLibrary(this, files, HubClock::now) { shown, local ->
         if (shown) DataChangeBus.notifyShelfChanged()
         if (local) DataChangeBus.notifyLocalEdit()
     }

@@ -7,7 +7,7 @@ package dev.cloudwind.core
  * the phone knows about the user's cloud, so that none of it has to stay in memory.
  */
 object ShelfSchema {
-    const val VERSION = 7
+    const val VERSION = 8
 
     private val DISPLAY = listOf(
         "CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)",
@@ -114,10 +114,14 @@ object ShelfSchema {
             WITHOUT ROWID""",
     )
 
+    private const val HUB = """CREATE TABLE cloud_hub (id INTEGER PRIMARY KEY CHECK (id = 1), file TEXT NOT NULL,
+        sha256 TEXT NOT NULL, body TEXT NOT NULL)"""
+
     fun create(db: SqlDb) {
         DISPLAY.forEach { db.run(it) }
         LIBRARY.forEach { db.run(it) }
         CLOUD.forEach { db.run(it) }
+        db.run(HUB)
     }
 
     fun upgrade(db: SqlDb, from: Int) {
@@ -156,6 +160,7 @@ object ShelfSchema {
             )
         }
         if (from < 7) CLOUD.forEach { db.run(it) }
+        if (from < 8) db.run(HUB)
     }
 
     /** Empties everything, as after a first start. The next library is a new participant. */
@@ -173,7 +178,7 @@ object ShelfSchema {
 
     private val CLOUD_CONTENTS = listOf(
         "cloud_objects", "cloud_links", "cloud_rows", "cloud_local", "cloud_dirty", "cloud_writes", "cloud_owned", "cloud_texts",
-        "cloud_uploads", "cloud_introductions", "cloud_devices",
+        "cloud_uploads", "cloud_introductions", "cloud_devices", "cloud_hub",
     )
 
     private val CONTENTS = listOf(

@@ -107,6 +107,9 @@ class SecureStore(context: Context) {
         }.apply()
     }
 
+    internal fun hubRotation(): String? = sp.getString("cloud_hub_rotation", null)
+    internal fun hubRotation(value: String?) { sp.edit().putString("cloud_hub_rotation", value).apply() }
+
     internal fun lastRemoval(): Long = sp.getLong("own_removal", 0)
 
     fun clear() = clearAfterRemoval(0)

@@ -13,6 +13,30 @@ class CloudSchedule(private val clock: () -> Long) {
     private var watchUntil = 0L
     private var pause = 0L
     private var wakeAt: Long? = null
+    private var relayAt: Long? = null
+
+    @Synchronized fun relayIn(wait: Long) {
+        val at = clock() + wait.coerceAtLeast(1_000)
+        relayAt = minOf(relayAt ?: at, at)
+    }
+    private data class Hint(val attempt: Int, val at: Long)
+    private val hints = LinkedHashMap<String, Hint>()
+    private var checking = emptyMap<String, Hint>()
+
+    @Synchronized fun hint(keys: List<String>) {
+        val now = clock()
+        for (key in keys) if (hints.size < 256) hints[key] = Hint(0, now)
+    }
+
+    @Synchronized fun looked(has: (String) -> Boolean) {
+        val now = clock()
+        for ((key, hint) in checking) {
+            if (hints[key] !== hint) continue
+            if (has(key) || hint.attempt >= LOOK_RETRIES.size) hints.remove(key)
+            else hints[key] = Hint(hint.attempt + 1, now + LOOK_RETRIES[hint.attempt])
+        }
+        checking = emptyMap()
+    }
 
     /** There are changes that no finished pass has included. */
     @get:Synchronized var unsaved = false
@@ -35,6 +59,8 @@ class CloudSchedule(private val clock: () -> Long) {
 
     /** Everything known so far goes into the pass that begins. True when it is more than a look. */
     @Synchronized fun started(): Boolean {
+        if (relayAt?.let { it <= clock() } == true) relayAt = null
+        checking = hints.filterValues { it.at <= clock() }
         val wanted = asked || firstEdit != null
         asked = false
         firstEdit = null
@@ -59,7 +85,7 @@ class CloudSchedule(private val clock: () -> Long) {
     }
 
     /** Milliseconds until the next pass, or null when nothing is to be done until something happens. */
-    @Synchronized fun due(allConnected: Boolean): Long? {
+    @Synchronized fun due(allConnected: Boolean, hubConnected: Boolean = false): Long? {
         if (asked) return 0
         val now = clock()
         val ended = endedAt ?: return 0
@@ -67,8 +93,13 @@ class CloudSchedule(private val clock: () -> Long) {
         firstEdit?.let { times += minOf(lastEdit + QUIET_MS, it + LATEST_MS) }
         if (pause > 0) times += ended + pause else {
             wakeAt?.let { times += it }
-            if (now < watchUntil) times += ended + WATCH_EVERY_MS
-            if (!allConnected) times += ended + POLL_MS
+            relayAt?.let { times += it }
+            hints.values.minOfOrNull { it.at }?.let(times::add)
+            if (hubConnected) times += ended + HUB_POLL_MS
+            else {
+                if (now < watchUntil) times += ended + WATCH_EVERY_MS
+                if (!allConnected) times += ended + POLL_MS
+            }
         }
         return times.minOrNull()?.let { (it - now).coerceAtLeast(0) }
     }
@@ -79,6 +110,8 @@ class CloudSchedule(private val clock: () -> Long) {
         const val POLL_MS = 60_000L
         const val WATCH_EVERY_MS = 5_000L
         const val WATCH_MS = 180_000L
+        private const val HUB_POLL_MS = 15 * 60_000L
+        private val LOOK_RETRIES = longArrayOf(2_000, 2_000, 4_000)
         private const val RETRY_MS = 5_000L
         private const val RETRY_MAX_MS = 900_000L
     }

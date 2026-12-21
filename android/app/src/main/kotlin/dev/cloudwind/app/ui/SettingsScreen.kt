@@ -333,7 +333,7 @@ private fun DeviceRows(devices: List<DeviceRow>, onOpen: (DeviceRow) -> Unit) {
                 Text(
                     text = device.stateText,
                     fontSize = 15.5.sp,
-                    color = if (device.connected) col.green else col.ink2,
+                    color = if (device.online) col.green else col.ink2,
                 )
                 ChevronIcon(col.ink3, Modifier.size(12.dp))
             }
