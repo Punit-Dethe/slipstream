@@ -15,6 +15,7 @@ use crate::{api::Api, MainWindow, SettingsState};
 
 const ENDPOINT: &str = "/api/cloud-backup";
 const MIB: u64 = 1024 * 1024;
+const GIB: u64 = 1024 * MIB;
 
 #[derive(Deserialize)]
 struct Snapshot {
@@ -96,18 +97,21 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let weak = window.as_weak();
         settings.on_cloud_save_limits(move |file, total, reserve| {
-            let bytes = |mib: &str| {
-                mib.trim()
-                    .parse::<u64>()
+            let bytes = |gb: &str| {
+                gb.trim()
+                    .replace(',', ".")
+                    .parse::<f64>()
                     .ok()
-                    .and_then(|value| value.checked_mul(MIB))
+                    .filter(|gb| (0.0..=1e6).contains(gb))
+                    .map(|gb| (gb * GIB as f64) as u64)
             };
             let (Some(file), Some(total), Some(reserve)) =
                 (bytes(&file), bytes(&total), bytes(&reserve))
             else {
                 if let Some(w) = weak.upgrade() {
-                    w.global::<SettingsState>()
-                        .set_cloud_message("Enter each limit as a whole number of MiB.".into());
+                    w.global::<SettingsState>().set_cloud_message(
+                        "Enter each limit as a number of GB, such as 2 or 0.5.".into(),
+                    );
                 }
                 return;
             };
@@ -165,13 +169,13 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
             "Sign in again to finish deleting the backup.".into()
         }
         ("sign_in_again", _) => "Sign in again to resume cloud backup.".into(),
-        (_, "deleting") => "Deleting the backup from Google Drive?".into(),
+        (_, "deleting") => "Deleting the backup from Google Drive…".into(),
         (_, "delete_failed") => "Could not finish deleting the backup. You can retry.".into(),
         ("signed_in", "paused") if snapshot.enabled => {
             "Paused while collection syncing is off.".into()
         }
         ("signed_in", "paused") => "Cloud backup is off.".into(),
-        (_, "syncing") => "Syncing?".into(),
+        (_, "syncing") => "Syncing…".into(),
         (_, "offline") => "Offline. Slipstream will try again.".into(),
         (_, "rate_limited") => {
             "Google Drive is limiting requests. Slipstream will try again.".into()
@@ -179,14 +183,14 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
         (_, "over_limit") => "Backup is waiting for space or a higher limit.".into(),
         (_, "error") => "Some changes could not sync.".into(),
         (_, "up_to_date") => match snapshot.last_sync {
-            Some(when) => format!("Up to date ? checked {}", ago(when)),
+            Some(when) => format!("Up to date · checked {}", ago(when)),
             None => "Up to date".into(),
         },
         _ => String::new(),
     };
     let usage = match snapshot.drive_free {
         Some(free) => format!(
-            "{} used by Slipstream ? {} free in Google Drive",
+            "{} used by Slipstream · {} free in Google Drive",
             size(snapshot.bytes_used),
             size(free)
         ),
@@ -201,25 +205,31 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
     settings.set_cloud_delete_pending(snapshot.deletion_pending);
     settings.set_cloud_activity(activity.into());
     settings.set_cloud_usage(usage.into());
-    settings.set_cloud_counts(
-        format!(
-            "{} backed up  ?  {} waiting  ?  {} over the limit",
-            snapshot.backed_up, snapshot.waiting, snapshot.over_limit
-        )
-        .into(),
-    );
-    settings.set_cloud_file_mib((snapshot.limits.file_bytes / MIB).to_string().into());
-    settings.set_cloud_total_mib((snapshot.limits.total_bytes / MIB).to_string().into());
-    settings.set_cloud_reserve_mib((snapshot.limits.reserve_bytes / MIB).to_string().into());
+    let mut counts = format!("{} backed up", snapshot.backed_up);
+    if snapshot.waiting > 0 {
+        counts += &format!(" · {} waiting", snapshot.waiting);
+    }
+    if snapshot.over_limit > 0 {
+        counts += &format!(" · {} over the limit", snapshot.over_limit);
+    }
+    settings.set_cloud_counts(counts.into());
+    settings.set_cloud_file_gb(gigabytes(snapshot.limits.file_bytes));
+    settings.set_cloud_total_gb(gigabytes(snapshot.limits.total_bytes));
+    settings.set_cloud_reserve_gb(gigabytes(snapshot.limits.reserve_bytes));
     settings.set_cloud_message(snapshot.message.unwrap_or_default().into());
+}
+
+fn gigabytes(bytes: u64) -> slint::SharedString {
+    let text = format!("{:.2}", bytes as f64 / GIB as f64);
+    text.trim_end_matches('0').trim_end_matches('.').into()
 }
 
 fn size(bytes: u64) -> String {
     match bytes {
         0 => "0 MB".into(),
-        1..MIB => "less than 1 MiB".into(),
-        _ if bytes >= 1024 * MIB => format!("{:.1} GiB", bytes as f64 / (1024 * MIB) as f64),
-        _ => format!("{:.0} MiB", bytes as f64 / MIB as f64),
+        1..MIB => "less than 1 MB".into(),
+        _ if bytes >= GIB => format!("{:.1} GB", bytes as f64 / GIB as f64),
+        _ => format!("{:.0} MB", bytes as f64 / MIB as f64),
     }
 }
 

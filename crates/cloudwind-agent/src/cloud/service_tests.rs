@@ -137,10 +137,12 @@ fn deadlines_back_off_and_only_explicit_sync_flushes() {
         .enumerate()
     {
         let now = 120 + 1000 * failure as i64;
-        schedule.fail(now);
+        schedule.fail(now, false);
         assert_eq!(schedule.deadline(now), now + delay);
         assert_eq!(schedule.tick(now + delay - 1, now, FILES), None);
     }
+    schedule.fail(20_000, true);
+    assert_eq!(schedule.deadline(20_000), 20_060);
     assert_eq!(schedule.tick(99, 100, RESET), Some(false));
     assert_eq!(schedule.tick(100, 200, RESET | FLUSH), Some(true));
     assert_eq!(schedule.tick(101, 200, FILES), Some(false));
