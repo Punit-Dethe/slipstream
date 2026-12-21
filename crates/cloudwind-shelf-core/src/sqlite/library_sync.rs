@@ -2349,6 +2349,9 @@ impl SqliteStore {
                 return Ok((false, false));
             }
             let current = fields(&tx, ITEM, &uid)?;
+            if deleted(&current) || withdrawn(&current) {
+                return Ok((false, false));
+            }
             let content = get::<LibraryContent>(&current, "content")?;
             if content.as_ref().and_then(|s| s.v.sha256.as_ref()) != Some(&hash) {
                 return Ok((false, false));
@@ -2392,7 +2395,7 @@ impl SqliteStore {
             if !events.is_empty() {
                 self.emit(events);
             }
-            Ok((!still_pending && keep_path, keep_path))
+            Ok((!still_pending, keep_path))
         })();
         if !matches!(result, Ok((_, true))) {
             self.discard_blob(&path);
