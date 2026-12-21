@@ -111,8 +111,7 @@ data class DeviceRow(
 
     val stateText: String get() = when {
         thisPhone -> "This phone"
-        hubOnline != null && online -> "Online"
-        connected -> "Connected"
+        online -> "Online"
         !computer && hubOnline == null -> "Phone"
         else -> "Offline"
     }

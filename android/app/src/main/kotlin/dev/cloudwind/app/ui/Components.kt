@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -241,15 +242,15 @@ fun PillPrimaryButton(
         calm -> c.fillSecondary
         else -> c.blue
     }
-    val fg = if (calm) c.ink1 else Color.White
+    val fg = (if (calm) c.ink1 else Color.White).let { if (enabled) it else it.copy(alpha = 0.55f) }
     Box(
         modifier = modifier
             .widthIn(min = 200.dp)
-            .height(52.dp)
+            .heightIn(min = 52.dp)
             .clip(CircleShape)
             .background(bg)
             .springClickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 30.dp),
+            .padding(horizontal = 30.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = fg, maxLines = 1)
@@ -261,18 +262,19 @@ fun PillSecondaryButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val c = CwTheme.colors
     Box(
         modifier = modifier
-            .height(48.dp)
+            .heightIn(min = 48.dp)
             .clip(CircleShape)
-            .background(c.fillSecondary)
-            .springClickable(onClick = onClick)
-            .padding(horizontal = 22.dp),
+            .background(if (enabled) c.fillSecondary else c.fillSecondary.copy(alpha = 0.55f))
+            .springClickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 22.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = c.ink1, maxLines = 1)
+        Text(text, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (enabled) c.ink1 else c.ink1.copy(alpha = 0.5f), maxLines = 1)
     }
 }
 
@@ -285,14 +287,20 @@ fun TintedBluePill(
     val c = CwTheme.colors
     Box(
         modifier = modifier
-            .height(32.dp)
-            .clip(CircleShape)
-            .background(c.blueTint)
-            .springClickable(onClick = onClick)
-            .padding(horizontal = 13.dp),
+            .heightIn(min = 48.dp)
+            .springClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = c.blue, maxLines = 1)
+        Box(
+            modifier = Modifier
+                .heightIn(min = 34.dp)
+                .clip(CircleShape)
+                .background(c.blueTint)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = c.blue, maxLines = 1)
+        }
     }
 }
 
@@ -304,18 +312,32 @@ fun SheetFullButton(
     bg: Color = CwTheme.colors.blue,
     fg: Color = Color.White,
     enabled: Boolean = true,
+    cornerRadius: Dp = 14.dp,
 ) {
+    val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .heightIn(min = 52.dp)
+            .clip(shape)
             .background(if (enabled) bg else bg.copy(alpha = 0.55f))
-            .springClickable(enabled = enabled, pressedScale = 0.98f, onClick = onClick),
+            .springClickable(enabled = enabled, pressedScale = 0.98f, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = fg, maxLines = 1)
+        Text(text, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) fg else fg.copy(alpha = 0.5f), maxLines = 1)
     }
+}
+
+@Composable
+fun SheetDragHandle() {
+    Box(
+        Modifier
+            .padding(top = 10.dp, bottom = 6.dp)
+            .size(width = 36.dp, height = 4.5.dp)
+            .clip(CircleShape)
+            .background(CwTheme.colors.ink3),
+    )
 }
 
 @Composable

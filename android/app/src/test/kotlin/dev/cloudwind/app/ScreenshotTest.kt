@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,8 +26,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.PI
@@ -319,7 +322,7 @@ class ScreenshotTest {
     }
 
     private val devices = listOf(
-        DeviceRow("p", "Pixel 9", thisPhone = true, connected = false, computer = false),
+        DeviceRow("p", "Pixel 8 Pro", thisPhone = true, connected = false, computer = false),
         DeviceRow("a", "Studio PC", thisPhone = false, connected = true, computer = true),
     )
 
@@ -342,6 +345,58 @@ class ScreenshotTest {
     fun cloud_settings_no_play_services_dark() = cloudSettings(
         sampleShelfState().copy(devices = devices, cloud = CloudState(missing = "Cloud backup needs Google Play services, which this phone doesn't have.")),
     )
+
+    @Test
+    fun cloud_settings_signing_in_dark() = cloudSettings(
+        sampleShelfState().copy(devices = devices, cloud = CloudState(busy = true)),
+    )
+
+    @Test
+    fun cloud_settings_syncing_dark() = cloudSettings(
+        sampleShelfState().copy(
+            deviceName = "Alex's Pixel 8 Pro (Work)",
+            devices = listOf(
+                DeviceRow("p", "Alex's Pixel 8 Pro (Work)", thisPhone = true, connected = false, computer = false),
+                DeviceRow("a", "Studio Workstation Desktop", thisPhone = false, connected = true, computer = true),
+                DeviceRow("b", "Travel Laptop", thisPhone = false, connected = false, computer = true),
+            ),
+            cloud = CloudState(email = "alexander.very.long.email@company-example.com", status = "Syncing…"),
+        ),
+    )
+
+    @Test
+    fun cloud_settings_error_dark() = cloudSettings(
+        sampleShelfState().copy(
+            devices = devices,
+            cloud = CloudState(email = "someone@example.com", status = "Connect to the internet and try again."),
+        ),
+    )
+
+    @Test
+    fun settings_large_font_dark() = paparazzi.snapshot {
+        val base = LocalDensity.current
+        CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale = 1.3f)) {
+            CloudwindTheme(dark = true, dynamic = false) {
+                Surface(Modifier.fillMaxSize()) {
+                    dev.cloudwind.app.ui.SettingsScreen(
+                        ui = sampleShelfState().copy(
+                            deviceName = "Alex's Pixel 8 Pro",
+                            devices = listOf(
+                                DeviceRow("p", "Alex's Pixel 8 Pro", thisPhone = true, connected = false, computer = false),
+                                DeviceRow("a", "Studio Workstation", thisPhone = false, connected = true, computer = true),
+                            ),
+                            cloud = CloudState(email = "alexander.long.name@example.com", status = "Up to date"),
+                        ),
+                        onBack = {},
+                        onSetDeviceName = {},
+                        onSyncNow = {},
+                        onOpenHomePc = {},
+                        onOpenNotifications = {},
+                    )
+                }
+            }
+        }
+    }
 
     @Test
     fun cloud_marks_dark() = paparazzi.snapshot {

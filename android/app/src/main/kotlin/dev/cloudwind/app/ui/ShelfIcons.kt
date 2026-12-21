@@ -97,8 +97,8 @@ fun relativeTimeAgo(timeMs: Long, nowMs: Long): String {
     if (timeMs <= 0L) return ""
     val diffSec = ((nowMs - timeMs) / 1000L).coerceAtLeast(0L)
     return when {
-        diffSec < 45L -> "now"
-        diffSec < 3600L -> "${diffSec / 60} min ago"
+        diffSec < 45L -> "Just now"
+        diffSec < 3600L -> "${(diffSec / 60).coerceAtLeast(1)} min ago"
         diffSec < 86400L -> "${diffSec / 3600} hr ago"
         diffSec < 86400L * 2 -> "1 day ago"
         else -> "${diffSec / 86400} days ago"

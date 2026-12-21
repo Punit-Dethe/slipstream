@@ -34,6 +34,9 @@ data class CloudActions(
 
 internal const val NOT_ENCRYPTED = "Your files are stored in your Google Drive without additional encryption from Slipstream."
 
+private fun isCalmCloudStatus(status: String): Boolean =
+    status.isEmpty() || status == "Up to date" || status == "Syncing…" || "waiting for" in status
+
 @Composable
 internal fun CloudBackupSection(cloud: CloudState, actions: CloudActions) {
     val col = CwTheme.colors
@@ -42,14 +45,23 @@ internal fun CloudBackupSection(cloud: CloudState, actions: CloudActions) {
         if (cloud.email == null) {
             if (cloud.missing != null) return SectionFootnote(cloud.missing)
             InsetCard {
-                CloudRow(if (cloud.busy) "Signing in…" else "Sign in with Google", cloud.status, col.blue, col.amber, enabled = !cloud.busy, onClick = actions.signIn)
+                CloudRow(
+                    title = if (cloud.busy) "Signing in…" else "Sign in with Google",
+                    status = cloud.status,
+                    titleColor = if (cloud.busy) col.ink2 else col.blue,
+                    statusColor = col.amber,
+                    enabled = !cloud.busy,
+                    onClick = actions.signIn,
+                )
             }
             SectionFootnote("Back up your collections and keep them in sync away from home. $NOT_ENCRYPTED")
             return
         }
         InsetCard {
             // The button below says it already.
-            CloudRow(cloud.email, cloud.status.takeIf { it != "Sign in again" }.orEmpty(), col.ink1, if (cloud.signInAgain) col.amber else col.ink2)
+            val shownStatus = cloud.status.takeIf { it != "Sign in again" }.orEmpty()
+            val warn = cloud.signInAgain || !isCalmCloudStatus(shownStatus)
+            CloudRow(cloud.email, shownStatus, col.ink1, if (warn) col.amber else col.ink2)
             Hairline(indent = 58.dp)
             val syncing = cloud.status == "Syncing…"
             if (cloud.signInAgain) ActionRow(if (cloud.busy) "Signing in…" else "Sign In Again", col.blue, !cloud.busy, actions.signIn)
@@ -68,14 +80,14 @@ private fun CloudRow(title: String, status: String, titleColor: Color, statusCol
             .fillMaxWidth()
             .heightIn(min = 54.dp)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 9.dp),
+            .padding(horizontal = 16.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IosIconTile(CwTheme.colors.blue) { CloudIcon(Color.White) }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, fontSize = 16.sp, color = titleColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (status.isNotEmpty()) Text(status, fontSize = 13.sp, lineHeight = 17.sp, color = statusColor)
+            if (status.isNotEmpty()) Text(status, fontSize = 13.sp, lineHeight = 17.5.sp, color = statusColor)
         }
     }
 }
@@ -87,10 +99,10 @@ internal fun ActionRow(text: String, color: Color, enabled: Boolean, onClick: ()
             .fillMaxWidth()
             .heightIn(min = 54.dp)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(start = 58.dp, end = 16.dp),
+            .padding(start = 58.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, fontSize = 16.sp, color = if (enabled) color else CwTheme.colors.ink3)
+        Text(text, fontSize = 16.sp, color = if (enabled) color else color.copy(alpha = 0.42f))
     }
 }
 
