@@ -350,13 +350,15 @@ struct LibraryState {
         let hasLiveMembership = memberships.contains { uid, field in
             field.v && (!cloud || collections[collectionIndex.resolve(uid)]?.visible != false)
         }
-        if memberships.isEmpty, item.membership?.isEmpty == false { return nil }
-        if cloud, memberships.isEmpty, !row.suppressed { return nil }
+        if memberships.isEmpty, item.membership?.isEmpty == false {
+            return cloud && item.suppressed ? row.withoutPayload : nil
+        }
+        if cloud, memberships.isEmpty, !item.suppressed { return nil }
         return hasLiveMembership ? row.wire : row.withoutPayload
     }
 
     func isWithheldForCloud(_ item: LibraryItem) -> Bool {
-        item.membership?.isEmpty == false && outgoing(item, cloud: true) == nil
+        !item.suppressed && item.membership?.isEmpty == false && outgoing(item, cloud: true) == nil
     }
 
     mutating func refreshCollectionKeys(comparedTo prior: [String: LibraryCollection]) -> Set<String> {

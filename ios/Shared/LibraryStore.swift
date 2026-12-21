@@ -158,6 +158,7 @@ struct LibraryStore {
         var imported: Set<String> = []
         var hiddenHistory: Set<String>? = nil
         var privateCollections: Set<String>? = nil
+        var cloudRemerge: Int64? = nil
     }
 
     private final class Engine {
@@ -352,6 +353,32 @@ struct LibraryStore {
         let version = try db.dataVersion()
         if let meta = engine.meta, engine.dataVersion == version { return meta.revision }
         return try metadata(db).revision
+    }
+
+    func cloudRemergeGeneration() throws -> Int64 {
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
+        let version = try db.dataVersion()
+        if let meta = engine.meta, engine.dataVersion == version { return meta.cloudRemerge ?? 0 }
+        return try metadata(db).cloudRemerge ?? 0
+    }
+
+    func cloudMembershipFilter() throws -> (String) -> String? {
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
+        return try db.transaction(writing: false) {
+            try engine.ensureLoaded(db: db)
+            guard let state = engine.state else { return { $0 } }
+            let aliases = state.collectionIndex.aliases
+            let privateSet = state.privateCollections
+            let cloudOff = Set(state.collections.values.filter { $0.cloud?.v == false }.map(\.uid))
+            return { uid in
+                let canonical = aliases[uid] ?? uid
+                return privateSet.contains(canonical) || cloudOff.contains(canonical) ? nil : canonical
+            }
+        }
     }
 
     func legacyID(for uid: String) throws -> String? {
@@ -798,6 +825,7 @@ struct LibraryStore {
         case "categories":
             let id = state.collectionIndex.resolve(meta.legacyCollections[raw] ?? raw)
             let current = state.collections[id]
+            var reshared = false
             if let shared = body["shared"] as? Bool {
                 let wasPrivate = state.isPrivate(id)
                 if !shared && !wasPrivate {
@@ -817,11 +845,13 @@ struct LibraryStore {
                     let prior = state.collections
                     extraDelta.collectionsChanged.formUnion(state.refreshCollectionKeys(comparedTo: prior))
                     if current != nil {
+                        reshared = true
                         extraDelta.collectionsChanged.insert(id)
                         for item in state.items.values where item.membership?[id] != nil {
                             extraDelta.itemsChanged.insert(item.uid)
                         }
                         try resetPullCursors(db)
+                        meta.cloudRemerge = (meta.cloudRemerge ?? 0) + 1
                     }
                 }
             }
@@ -830,16 +860,31 @@ struct LibraryStore {
             if deleting { row.deleted = Field(v: true, t: stamp) }
             if let name = body["name"] as? String, historical || current?.name?.v != name {
                 row.name = Field(v: name, t: stamp)
+            } else if reshared, let current, current.visible, let name = current.name {
+                row.name = Field(v: name.v, t: stamp)
             }
             let color = body["color"] as? String
             if body["color"] != nil, historical || current?.color?.v != color { row.color = Field(v: color, t: stamp) }
+            else if reshared, let current, current.visible {
+                row.color = Field(v: current.color.flatMap(\.v), t: stamp)
+            }
             if let order = body["order"] as? Int, historical || current?.order?.v != order {
                 row.order = Field(v: order, t: stamp)
+            } else if reshared, let current, current.visible {
+                row.order = Field(v: max(0, current.order?.v ?? 0), t: stamp)
             }
             if let cloud = body["cloud"] as? Bool, historical || (current?.cloud?.v ?? true) != cloud {
                 row.cloud = Field(v: cloud, t: stamp)
             }
             if !row.stamps.isEmpty { page.collections = [row] }
+            if reshared, let current, current.visible {
+                for item in state.items.values.sorted(by: { $0.uid < $1.uid })
+                where item.membership?[id]?.v == true && !item.suppressed {
+                    let itemStamp = historical ? actionStamp
+                        : LibraryClock.advancing(actionStamp, beyond: item.stamps.max(), writer: writer)
+                    page.items.append(LibraryItem(uid: item.uid, membership: [id: Field(v: true, t: itemStamp)]))
+                }
+            }
         case "items":
             let id = state.itemIndex.resolve(meta.legacyItems[raw] ?? raw)
             let current = state.items[id]

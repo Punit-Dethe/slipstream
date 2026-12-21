@@ -37,6 +37,7 @@ actor CloudEngine {
         var rebuild = true
         var dirty: Set<Int>?
         var crossShard: [String: Bool]?
+        var remerged: Int64?
     }
 
     private struct Selection {
@@ -230,7 +231,9 @@ actor CloudEngine {
         // When every computer has caught up on the LAN, defer a read-only check. Relay and
         // publication always check the feed first, including after an interrupted write.
         let before = try store.revision()
-        if deferFetch, journal.token != nil, journal.pending.isEmpty, journal.relay.isEmpty,
+        let remergeGen = try store.cloudRemergeGeneration()
+        let needsRemerge = remergeGen != (journal.remerged ?? 0)
+        if deferFetch, !needsRemerge, journal.token != nil, journal.pending.isEmpty, journal.relay.isEmpty,
            !journal.rebuild, lastRevision == before {
             return result()
         }
@@ -268,6 +271,7 @@ actor CloudEngine {
         let oldStates = stateObjects(journal.objects)
         var newStates = stateObjects(inventory.objects)
         let refreshCoverage = journal.rebuild || oldStates != newStates || !journal.unreadable.isEmpty
+        var importedAll = false
         if refreshCoverage {
             let previouslyUnreadable = journal.unreadable
             let hadCrossShardAliases = journal.crossShard?.values.contains(true) == true
@@ -285,28 +289,36 @@ actor CloudEngine {
                 journal.objects[$0.id] != $0 || previouslyUnreadable.contains($0.id) != journal.unreadable.contains($0.id)
             }.compactMap { $0.key.flatMap(CloudStateKey.init)?.bucket })
             var dirty = changed.union(journal.dirty ?? (journal.rebuild ? Set(0...CloudStateKey.collections) : []))
+            if needsRemerge { dirty = Set(0...CloudStateKey.collections) }
             if (hadCrossShardAliases || journal.crossShard?.values.contains(true) == true),
                dirty.contains(where: { $0 != CloudStateKey.collections }) {
                 dirty.formUnion(0..<CloudStateKey.collections)
             }
-            let importRemote = journal.token == nil || oldStates != newStates || previouslyUnreadable != journal.unreadable
-            if !dirty.isEmpty { try rebuild(newStates, buckets: dirty, importRemote: importRemote) }
+            let importRemote = needsRemerge || journal.token == nil || oldStates != newStates || previouslyUnreadable != journal.unreadable
+            if !dirty.isEmpty {
+                try rebuild(newStates, buckets: dirty, importRemote: importRemote)
+                importedAll = importRemote && dirty.count == CloudStateKey.collections + 1
+            }
             journal.rebuild = false
             journal.dirty = []
             removeUnusedSnapshots(keeping: Set(newStates.map(snapshotName)))
+        }
+        if needsRemerge, !importedAll {
+            try remergeCoverage()
         }
         let inventoryChanged = journal.objects != inventory.objects
         if inventoryChanged {
             journal.objects = inventory.objects
             mediaIndex = nil
         }
-        if inventoryChanged || refreshCoverage || journal.token != inventory.token {
+        if inventoryChanged || refreshCoverage || needsRemerge || journal.token != inventory.token {
             journal.token = inventory.token
+            journal.remerged = remergeGen
             try save()
         }
 
         let revision = try store.revision()
-        if !refreshCoverage, lastRevision == revision, journal.pending.isEmpty,
+        if !refreshCoverage, !needsRemerge, lastRevision == revision, journal.pending.isEmpty,
            journal.relay.values.allSatisfy({ $0 > now }) {
             if !journal.obsolete.isEmpty { try await cleanReplaced() }
             fileCheckpointFresh = true
@@ -546,6 +558,34 @@ actor CloudEngine {
         try flush()
     }
 
+    private func remergeCoverage() throws {
+        let aggregate = try LibraryDatabase(directory.appendingPathComponent("coverage.sqlite"))
+        let decoder = JSONDecoder()
+        var collectionAliases = Aliases()
+        for uid in try aggregate.ids(Self.collectionKind, after: -1) {
+            guard let body = try aggregate.row(Self.collectionKind, id: uid) else { continue }
+            let row = try decoder.decode(LibraryCollection.self, from: body)
+            collectionAliases.join(uid, row.aliases ?? [])
+        }
+        try importCoverage(aggregate, rebuildCollections: true,
+                           itemBuckets: Set(0..<CloudStateKey.collections),
+                           collectionAliases: collectionAliases.groups())
+    }
+
+    private static func normalizeCovered(_ item: LibraryItem, includeCollection: (String) -> String?) -> LibraryItem {
+        var row = item
+        if let fields = item.membership {
+            var kept: [String: Field<Bool>] = [:]
+            for (id, value) in fields {
+                guard let canonical = includeCollection(id) else { continue }
+                kept[canonical] = newest(kept[canonical], value)
+            }
+            row.membership = kept.isEmpty ? nil : kept
+        }
+        row.keys = nil
+        return row.wire
+    }
+
     private func itemForCloud(_ item: LibraryItem) throws -> LibraryItem? {
         var row = item
         guard var field = row.content, field.v.text == nil, !["file", "image"].contains(field.v.kind) else { return row }
@@ -593,11 +633,24 @@ actor CloudEngine {
             let covered = try raw.map { CloudRecord.collection(try decoder.decode(LibraryCollection.self, from: $0)) }
             _ = try consider(.collection(row), covered: covered)
         }, item: { _ in })
+        let includeCollection = try store.cloudMembershipFilter()
         try store.visitCloudRows(collections: false, collection: { _ in }, item: { item in
             guard let row = try itemForCloud(item) else { return }
-            let raw = try db.row(Self.itemKind, id: row.uid)
-            var covered = try raw.map { try decoder.decode(LibraryItem.self, from: $0) }
-            covered = covered?.wire
+            var raw = try db.row(Self.itemKind, id: row.uid)
+            if raw == nil, let aliases = row.aliases {
+                for alias in aliases {
+                    if let found = try db.row(Self.itemKind, id: alias) {
+                        raw = found
+                        break
+                    }
+                }
+            }
+            let bareSuppressed = row.suppressed && (row.membership?.isEmpty ?? true)
+            let own = owned.contains(row.uid) || (row.aliases ?? []).contains(where: owned.contains)
+            if bareSuppressed, raw == nil, !own { return }
+            let covered = try raw.map {
+                Self.normalizeCovered(try decoder.decode(LibraryItem.self, from: $0), includeCollection: includeCollection)
+            }
             if try consider(.item(row), covered: covered.map(CloudRecord.item)),
                let content = row.content?.v, let hash = content.hash, let size = content.size {
                 files.append(FileRow(uid: row.uid, hash: hash, size: size, mime: content.mime))
