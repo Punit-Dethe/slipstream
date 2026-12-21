@@ -75,10 +75,15 @@ final class CloudBackup {
     private var generation = 0
     private var downloads = 0
     private var signingOut = false
+    private var signOutTask: Task<Void, Never>?
+    private var committing = false
     private var fastPollingUntil: Date?
     private let client = Bundle.main.object(forInfoDictionaryKey: "SlipstreamGoogleClientID") as? String ?? ""
 
     var signedIn: Bool { account != nil }
+
+    /// Right after a sign-in the computers have not read it yet. Until then they may answer with an earlier removal.
+    var justJoined: Bool { committing || (fastPollingUntil.map { $0 > Date() } ?? false) }
 
     init() {
         do {
@@ -156,6 +161,11 @@ final class CloudBackup {
             guard !client.isEmpty else { throw CloudError.configuration }
             let authorization = try GoogleAuthorization.create(client: client)
             let code = try await GoogleSignIn().authorize(authorization)
+            // A removal may have signed out while Google's sheet was open. This sign-in comes after it.
+            await signOutTask?.value
+            committing = true
+            defer { committing = false }
+            state.signingIn = true
             let newDrive = DriveStore(client: client, account: nil)
             let signedIn = try await newDrive.completeSignIn(authorization, code: code)
             let priorWork = work, priorFiles = files
@@ -175,12 +185,15 @@ final class CloudBackup {
             fastPollingUntil = Date().addingTimeInterval(180)
             updatePolling()
             run()
-        } catch CloudError.cancelled {}
-        catch { state.status = error.localizedDescription }
+        } catch CloudError.cancelled {
+            // An earlier failure says nothing any more; what the user has to allow in Google stays.
+            if state.status != CloudError.permission.localizedDescription { state.status = state.needsSignIn ? "Sign in again" : "" }
+        } catch { state.status = error.localizedDescription }
     }
 
     func signOut(withdraw: Bool = true) {
-        guard !signingOut else { return }
+        // The removal is older than the sign-in being completed.
+        guard !signingOut, !committing else { return }
         state.signingIn = true
         signingOut = true
         let priorWork = work, priorFiles = files, previousEngine = engine
@@ -188,7 +201,7 @@ final class CloudBackup {
         let previous = drive
         drive = nil
         engine = nil
-        Task {
+        signOutTask = Task {
             defer { state.signingIn = false; signingOut = false }
             await priorWork?.value
             await priorFiles?.value
@@ -281,8 +294,13 @@ final class CloudBackup {
     }
 
     func networkChanged() {
-        guard active, !signingOut, !state.needsSignIn, let client = hub?.client else { return }
-        client.update(active: true, key: client.key, wake: true)
+        guard active, !signingOut, !state.needsSignIn else { return }
+        if let client = hub?.client { client.update(active: true, key: client.key, wake: true) }
+        // Without a hub nothing else notices that the connection is back before the next retry.
+        if retryDelay > 0 {
+            retryDelay = 0
+            run()
+        }
     }
 
     private func updatePolling() {
@@ -368,7 +386,8 @@ final class CloudBackup {
             defer {
                 if generation == epoch {
                     work = nil
-                    if pending, !Task.isCancelled { pending = false; run() }
+                    // Also after a cancelled pass, or "Syncing…" stays until the next poll.
+                    if pending { pending = false; run() }
                     else if !active, files == nil { endBackground() }
                 }
             }

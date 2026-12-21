@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.os.SystemClock
 import androidx.work.Configuration
 import androidx.work.NetworkType
 import androidx.work.WorkInfo
@@ -18,6 +19,7 @@ import dev.cloudwind.core.ConnectionState
 import dev.cloudwind.core.FakeDrive
 import dev.cloudwind.core.HubConnector
 import dev.cloudwind.core.HubSocket
+import dev.cloudwind.core.LanRevoked
 import dev.cloudwind.core.Pairing
 import dev.cloudwind.core.StagedFile
 import java.security.MessageDigest
@@ -50,6 +52,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
+import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.shadows.ShadowStatFs
 
 /** Signing in and out, and the files of the app, with a pretended Google and a pretended Drive. */
@@ -246,7 +249,7 @@ class CloudBackupTest {
     @Test fun anOlderComputerHasToBeUpdatedFirst() {
         SecureStore(ctx).savePairing(Pairing(lanFingerprint = "a".repeat(64), lanPort = 1234, deviceId = "d", lanToken = "t", pcName = "Desk"))
         signIn()
-        assertTrue(state.status, state.status.startsWith("Update Slipstream on Desk first"))
+        assertEquals("Couldn't add this phone yet. Open the latest Slipstream on Desk on the same Wi-Fi, then try again.", state.status)
         assertFalse(cloud.signedIn)
         assertNotNull(SecureStore(ctx).loadPairing())
     }
@@ -269,6 +272,100 @@ class CloudBackupTest {
         assertFalse(state.signInAgain)
         assertNull(finish())
         assertEquals("Up to date", state.status)
+    }
+
+    @Test fun cancellingGoogleKeepsThePermissionInstructions() = runBlocking {
+        cloud.signIn()
+        google.next = { throw CloudException(Reason.PERMISSION) }
+        drive.revoked = true
+        assertNotNull(finish())
+        val status = state.status
+        assertTrue(state.signInAgain)
+
+        google.ask = PendingIntent.getActivity(ctx, 0, Intent(), PendingIntent.FLAG_IMMUTABLE)
+        assertNotNull(cloud.signIn())
+        google.next = { Grant() }
+        cloud.answer(null)
+
+        assertFalse(state.busy)
+        assertTrue(state.signInAgain)
+        assertEquals(status, state.status)
+    }
+
+    @Test fun anOldConnectionErrorIsGoneAtTheNextAttempt() = runBlocking {
+        fun offline() { google.ask = null; google.next = { throw IOException("no route") } }
+        suspend fun cancel() {
+            google.ask = PendingIntent.getActivity(ctx, 0, Intent(), PendingIntent.FLAG_IMMUTABLE)
+            assertNotNull(cloud.signIn())
+            google.next = { Grant() }
+            cloud.answer(null)
+        }
+        offline()
+        cloud.signIn()
+        assertEquals("Connect to the internet and try again.", state.status)
+        cancel()
+        assertEquals("", state.status)
+
+        google.ask = null
+        google.next = { Grant("good") }
+        cloud.signIn()
+        drive.revoked = true
+        google.next = { Grant("newer") }
+        assertNotNull(finish())
+        offline()
+        cloud.signIn()
+        assertEquals("Connect to the internet and try again.", state.status)
+        cancel()
+        assertEquals("Sign in again", state.status)
+        assertTrue(state.signInAgain)
+    }
+
+    @Test fun anEarlierRemovalDoesNotUndoANewSignIn() {
+        signIn()
+        // A computer that has not read the sign-in yet still answers with the removal before it.
+        RevocationHandler.handleRevoked(ctx, LanRevoked(removed = true))
+        assertTrue(cloud.signedIn)
+        assertNotNull(YourDevices.current(ctx))
+        assertNull(finish())
+        // Later the same answer counts, as does a signed removal at any time.
+        SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + 181_000)
+        RevocationHandler.handleRevoked(ctx, LanRevoked(removed = true))
+        assertFalse(cloud.signedIn)
+        signIn()
+        RevocationHandler.handleRevoked(ctx, LanRevoked(removed = true, removalMillis = System.currentTimeMillis()))
+        assertFalse(cloud.signedIn)
+        assertNull(YourDevices.current(ctx))
+    }
+
+    @Test fun aReturningConnectionIsUsedAtOnce() = runBlocking {
+        signIn()
+        drive.fault = { _, _, _, _ -> throw IOException("no route") }
+        val screen = launch(Dispatchers.Default) { cloud.follow() }
+        try {
+            withTimeout(20_000) { cloud.state.first { it.status == "Waiting for an internet connection." } }
+            drive.fault = { _, _, _, _ -> null }
+            val network = ShadowNetwork.newInstance(77)
+            shadowOf(ctx.getSystemService(ConnectivityManager::class.java)).networkCallbacks.toList().forEach { it.onAvailable(network) }
+            // The next regular attempt is at least five seconds away.
+            withTimeout(4_000) { cloud.state.first { it.status == "Up to date" } }
+            Unit
+        } finally {
+            screen.cancelAndJoin()
+        }
+    }
+
+    @Test fun queuedBackupWaitsForTheUserAfterGoogleAccessIsLost() {
+        signIn()
+        drive.revoked = true
+        assertNotNull(finish())
+        assertTrue(state.signInAgain)
+        val requests = AtomicInteger()
+        drive.fault = { _, _, _, _ -> requests.incrementAndGet(); null }
+
+        assertNull(finish())
+
+        assertEquals(0, requests.get())
+        assertTrue(state.signInAgain)
     }
 
     @Test fun signingOutStopsAnUploadAndKeepsTheBackup() {

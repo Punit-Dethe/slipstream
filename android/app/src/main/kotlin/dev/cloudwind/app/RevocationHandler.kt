@@ -36,6 +36,8 @@ object RevocationHandler {
         val removalMillis = cause?.removalMillis ?: 0
         if (leaving) return
         if (removed != SecureStore(app).hasGroup()) return
+        // A signed removal has its time, which was compared with the sign-in. An answer without one may be older.
+        if (removed && removalMillis == 0L && CloudBackup.signedIn(app)?.justJoined == true) return
         val settings = Settings(app)
         if (!removed) settings.earlierComputer = SecureStore(app).loadPairing()?.lanFingerprint?.lowercase()
         val rememberedPc = settings.pcName ?: settings.revokedPcName

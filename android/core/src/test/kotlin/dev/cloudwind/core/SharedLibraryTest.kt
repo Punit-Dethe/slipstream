@@ -53,6 +53,31 @@ class SharedLibraryTest {
 
     private fun JsonObject.count(name: String) = getValue(name).jsonPrimitive.int
 
+    @Test fun identicalItemsSeenApartInTheCloudBecomeOneWhenAComputerSendsOne() {
+        val t = at(1_000)
+        val one = "4".repeat(32)
+        val two = "5".repeat(32)
+        fun item(uid: String, collection: String = ideas, withdrawn: Boolean = false) = LibraryItem(
+            uid, Field(LibraryContent("text", "same note"), t), memberships = mapOf(collection to Field(true, t)),
+            withdrawn = if (withdrawn) Field(true, at(2_000)) else null,
+        )
+        val folders = listOf(LibraryCollection(ideas, Field("Ideas", t), deleted = Field(false, t)))
+        fun device(lan: LibraryItem, vararg collections: LibraryCollection): TestDevice = TestDevice(1).apply {
+            library.applyCloud(folders + collections, listOf(item(one), item(two)), setOf(ideas, other))
+            assertEquals(2, library.viewSince(0).items.size)
+            library.apply("pc", LibraryPage(cursor = "1", collections = collections.toList(), items = listOf(lan)))
+        }
+        // The same as on the computers and the iPhone: one item, which remembers the other id.
+        val joined = device(item(two)).library.snapshot().items.single()
+        assertEquals(one to listOf(two), joined.uid to joined.aliases)
+        // Also when the computer knows the collection by another id.
+        val renamed = device(item(two, other), LibraryCollection(ideas, Field("Ideas", t), aliases = listOf(other))).library
+        assertEquals(listOf(one), renamed.viewSince(0).items.map { it.id })
+        // A withdrawn item stays apart.
+        assertEquals(listOf(one), device(item(two, withdrawn = true)).library.viewSince(0).items.map { it.id })
+        assertEquals(2, device(item(two, withdrawn = true)).library.snapshot().items.size)
+    }
+
     // ==================== Times ====================
 
     @Test fun onlyTheChangedFieldsGetTheTimeOfAnAction() {

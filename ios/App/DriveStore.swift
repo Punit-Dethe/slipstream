@@ -669,11 +669,19 @@ actor DriveStore {
                     bearer = try await token(rejected: bearer)
                     continue
                 }
-                if [403, 429, 500, 502, 503, 504].contains(http.statusCode), attempt < 3 {
+                let errorBody: Data
+                if http.statusCode == 403 {
+                    let errorFile = try FileHandle(forReadingFrom: temporary)
+                    defer { try? errorFile.close() }
+                    errorBody = try errorFile.read(upToCount: 16 * 1024) ?? Data()
+                } else {
+                    errorBody = Data()
+                }
+                do { _ = try Self.check(errorBody, http) }
+                catch let CloudError.http(status) where [403, 429, 500, 502, 503, 504].contains(status) && attempt < 3 {
                     try await Task.sleep(for: .seconds(Double(1 << attempt)))
                     continue
                 }
-                _ = try Self.check(Data(), http)
                 guard fileSize(temporary) == end - offset + 1,
                       ranged ? http.statusCode == 206 && http.value(forHTTPHeaderField: "Content-Range") == "bytes \(offset)-\(end)/\(size)"
                              : http.statusCode == 200 else { throw CloudError.invalid }
