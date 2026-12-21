@@ -177,6 +177,7 @@ actor DriveStore {
         var url = URLComponents(string: path)!
         if !query.isEmpty {
             url.queryItems = query.sorted(by: { $0.key < $1.key }).map { URLQueryItem(name: $0.key, value: $0.value) }
+            url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         }
         return url.url!
     }
@@ -278,6 +279,7 @@ actor DriveStore {
         if let token {
             do { return try await changes(token, known: known) }
             catch CloudError.http(410) {}
+            catch CloudError.http(400) {}
             catch CloudError.missing {}
         }
         let start: Page = try await get("changes/startPageToken", ["supportsAllDrives": "true"])
@@ -408,7 +410,7 @@ actor DriveStore {
             if upload.started {
                 do {
                     let existing = try await metadata(upload.id)
-                    if existing.live {
+                    if existing.live, existing.sha256Checksum == sha || CloudStateKey(key) != nil {
                         try verify(existing, key: key, size: size, sha: sha)
                         return existing
                     }
@@ -456,6 +458,12 @@ actor DriveStore {
 
     func finish(_ key: String, id: String, directory: URL) {
         finishUpload(id, journal: directory.appendingPathComponent("upload-" + CloudWire.hash(key)))
+    }
+
+    func abandon(_ key: String, directory: URL) {
+        let journal = directory.appendingPathComponent("upload-" + CloudWire.hash(key))
+        guard let data = try? Data(contentsOf: journal), let upload = try? JSONDecoder().decode(Upload.self, from: data) else { return }
+        finishUpload(upload.id, journal: journal)
     }
 
     private func finishUpload(_ id: String, journal: URL) {

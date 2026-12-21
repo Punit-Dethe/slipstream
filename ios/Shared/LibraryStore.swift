@@ -90,12 +90,22 @@ final class LibraryDatabase {
     }
 
     func ids(_ kind: Int32, after revision: Int64) throws -> [String] {
+        try recordIDs(kind, tail: "revision > ?", revision: revision)
+    }
+
+    func ids(_ kind: Int32, inRevisions revisions: Set<Int>) throws -> [String] {
+        guard !revisions.isEmpty else { return [] }
+        let list = revisions.sorted().map(String.init).joined(separator: ",")
+        return try recordIDs(kind, tail: "revision IN (\(list))")
+    }
+
+    private func recordIDs(_ kind: Int32, tail: String, revision: Int64? = nil) throws -> [String] {
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, "SELECT id FROM records WHERE kind=? AND revision>? ORDER BY id", -1, &statement, nil) == SQLITE_OK,
+        guard sqlite3_prepare_v2(handle, "SELECT id FROM records WHERE kind=? AND \(tail) ORDER BY id", -1, &statement, nil) == SQLITE_OK,
               let statement else { throw LANError(status: 0, code: "storage") }
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_int(statement, 1, kind)
-        sqlite3_bind_int64(statement, 2, revision)
+        if let revision { sqlite3_bind_int64(statement, 2, revision) }
         var result: [String] = []
         var status = sqlite3_step(statement)
         while status == SQLITE_ROW {
@@ -375,7 +385,9 @@ struct LibraryStore {
 
     func applyCloud(collections: [LibraryCollection], items: [LibraryItem], identities: Set<String>) throws {
         let page = LibraryPage(cursor: "", full: false, more: false, collections: collections, items: items)
-        try update { state, _, _ in ((), state.applyTracking(page, cloudCollections: identities)) }
+        let _: Void = try update { state, _, _ in
+            ((), state.applyTracking(page, cloudCollections: identities))
+        }
     }
 
     func visitCloudRows(collections: Bool, ids: [String]? = nil,

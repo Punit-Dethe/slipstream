@@ -119,6 +119,7 @@ struct GoogleAuthorization {
 final class GoogleSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
     private var session: ASWebAuthenticationSession?
     private var window: UIWindow?
+    private var completion: CheckedContinuation<URL, Error>?
 
     func authorize(_ request: GoogleAuthorization) async throws -> String {
         guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
@@ -126,21 +127,37 @@ final class GoogleSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         else { throw CloudError.unavailable }
         self.window = window
         defer { session = nil; self.window = nil }
-        let callback: URL = try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(url: request.url, callbackURLScheme: request.scheme) { url, error in
-                if let url { continuation.resume(returning: url) }
-                else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
-                    continuation.resume(throwing: CloudError.cancelled)
-                } else { continuation.resume(throwing: CloudError.unavailable) }
+        let callback = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
+                completion = continuation
+                let session = ASWebAuthenticationSession(url: request.url, callbackURLScheme: request.scheme) { [weak self] url, error in
+                    Task { @MainActor in
+                        if let url { self?.finish(.success(url)) }
+                        else { self?.finish(.failure(Self.callbackError(error))) }
+                    }
+                }
+                session.presentationContextProvider = self
+                self.session = session
+                if Task.isCancelled { finish(.failure(CloudError.cancelled)) }
+                else if !session.start() { finish(.failure(CloudError.unavailable)) }
             }
-            session.presentationContextProvider = self
-            self.session = session
-            if !session.start() {
-                // A session that fails to start has no completion callback.
-                continuation.resume(throwing: CloudError.unavailable)
+        } onCancel: {
+            Task { @MainActor in
+                self.session?.cancel()
+                self.finish(.failure(CloudError.cancelled))
             }
         }
         return try request.code(callback)
+    }
+
+    nonisolated static func callbackError(_ error: Error?) -> CloudError {
+        (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin ? .cancelled : .unavailable
+    }
+
+    private func finish(_ result: Result<URL, Error>) {
+        let waiting = completion
+        completion = nil
+        waiting?.resume(with: result)
     }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {

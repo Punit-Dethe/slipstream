@@ -31,6 +31,7 @@ final class CloudBackup {
     private var background: UIBackgroundTaskIdentifier = .invalid
     private var generation = 0
     private var lastCheck: Date?
+    private var downloads = 0
     private let client = Bundle.main.object(forInfoDictionaryKey: "SlipstreamGoogleClientID") as? String ?? ""
 
     var signedIn: Bool { account != nil }
@@ -60,31 +61,36 @@ final class CloudBackup {
             guard !client.isEmpty else { throw CloudError.configuration }
             let authorization = try GoogleAuthorization.create(client: client)
             let code = try await GoogleSignIn().authorize(authorization)
-            let library = try library()
-            let newDrive = DriveStore(client: client, account: nil)
-            let signedIn = try await newDrive.completeSignIn(authorization, code: code)
             stop()
             if let drive { await drive.invalidate() }
             engine = nil
+            let newDrive = DriveStore(client: client, account: nil)
+            let signedIn = try await newDrive.completeSignIn(authorization, code: code)
             drive = newDrive
             account = signedIn
             state = ViewState(email: signedIn.email, signingIn: true)
-            try attach(library)
+            try attach(library())
             run(force: true)
         } catch CloudError.cancelled {}
         catch { state.status = error.localizedDescription }
     }
 
     func signOut() {
-        do { try CloudKeychain.remove(DriveStore.credential) }
-        catch { state.status = error.localizedDescription; return }
+        guard !state.signingIn else { return }
+        state.signingIn = true
         stop()
-        if let drive { Task { await drive.invalidate() } }
+        let previous = drive
         drive = nil
         engine = nil
-        account = nil
-        root = nil
-        state = ViewState()
+        Task {
+            defer { state.signingIn = false }
+            if let previous { await previous.invalidate() }
+            do { try CloudKeychain.remove(DriveStore.credential) }
+            catch { state.status = error.localizedDescription; state.needsSignIn = true; return }
+            account = nil
+            root = nil
+            state = ViewState(signingIn: true)
+        }
     }
 
     private func stop() {
@@ -141,6 +147,7 @@ final class CloudBackup {
         guard active, engine != nil, !state.needsSignIn else { return }
         let now = Date()
         if firstEdit == nil { firstEdit = now }
+        files?.cancel()
         schedule(at: min(now.addingTimeInterval(10), (firstEdit ?? now).addingTimeInterval(60)))
     }
 
@@ -163,7 +170,7 @@ final class CloudBackup {
 
     private func run(force: Bool, deferFetch: Bool = false) {
         guard let engine, !state.needsSignIn, active || background != .invalid else { return }
-        if work != nil { if force { pending = true }; return }
+        if work != nil { pending = true; return }
         wake?.cancel()
         wake = nil
         firstEdit = nil
@@ -200,7 +207,8 @@ final class CloudBackup {
     }
 
     private func startFiles() {
-        guard let engine, files == nil, !state.needsSignIn, active || background != .invalid else { return }
+        guard let engine, files == nil, downloads == 0, firstEdit == nil, !state.needsSignIn,
+              active || background != .invalid else { return }
         let epoch = generation
         let wifi = self.wifi
         files = Task { [weak self] in
@@ -208,6 +216,7 @@ final class CloudBackup {
             defer {
                 if generation == epoch {
                     files = nil
+                    if Task.isCancelled, active, work == nil { startFiles() }
                     if !active, work == nil { endBackground() }
                 }
             }
@@ -215,6 +224,7 @@ final class CloudBackup {
                 let result = try await engine.backupFiles(wifi: wifi)
                 guard generation == epoch, !Task.isCancelled else { return }
                 show(result)
+                if firstEdit == nil, let next = result.wake { schedule(at: next) }
             } catch {
                 guard generation == epoch, !Task.isCancelled else { return }
                 fail(error, retry: true)
@@ -251,6 +261,12 @@ final class CloudBackup {
     func fetch(_ media: CloudEngine.Media, hash: String, size: Int64, target: URL) async throws -> URL {
         guard let engine, !state.needsSignIn else { throw CloudError.unavailable }
         let epoch = generation
+        downloads += 1
+        files?.cancel()
+        defer {
+            downloads -= 1
+            if active, work == nil { startFiles() }
+        }
         do {
             let url = try await engine.fetch(media, hash: hash, size: size, target: target)
             guard epoch == generation else { throw CancellationError() }

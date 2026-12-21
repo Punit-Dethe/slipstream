@@ -71,35 +71,35 @@ struct ShelfHome: View {
                 }
                 if model.pairing != nil || model.hasLocalLibrary {
                     if model.pairing != nil {
-                    Section {
-                        Button {
-                            path.append(.settings)
-                        } label: {
-                            HStack {
-                                Label(model.usesGroup ? "Your devices" : model.pairing?.pcName ?? "Computer",
-                                      systemImage: "desktopcomputer")
-                                Spacer()
-                                Text(model.connectionState.label).font(.subheadline).foregroundStyle(.secondary)
+                        Section {
+                            Button {
+                                path.append(.settings)
+                            } label: {
+                                HStack {
+                                    Label(model.usesGroup ? "Your devices" : model.pairing?.pcName ?? "Computer",
+                                          systemImage: "desktopcomputer")
+                                    Spacer()
+                                    Text(model.connectionState.label).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                            if model.queued > 0 {
+                                Label("Transfers queued", systemImage: "clock").foregroundStyle(.secondary)
                             }
                         }
-                        if model.queued > 0 {
-                            Label("Transfers queued", systemImage: "clock").foregroundStyle(.secondary)
+                        Section(model.usesGroup ? "From Your Devices" : "From Computer") {
+                            if model.inbox.pending.isEmpty && model.inbox.received.isEmpty {
+                                Text("Received items appear here.").foregroundStyle(.secondary)
+                            }
+                            ForEach(model.inbox.pending.prefix(2)) { pending in
+                                pendingRow(pending)
+                            }
+                            ForEach(model.inbox.received.prefix(3)) { entry in
+                                receivedRow(entry)
+                            }
+                            if model.inbox.received.count > 3 || model.inbox.pending.count > 2 {
+                                NavigationLink("See all", value: Route.inbox)
+                            }
                         }
-                    }
-                    Section(model.usesGroup ? "From Your Devices" : "From Computer") {
-                        if model.inbox.pending.isEmpty && model.inbox.received.isEmpty {
-                            Text("Received items appear here.").foregroundStyle(.secondary)
-                        }
-                        ForEach(model.inbox.pending.prefix(2)) { pending in
-                            pendingRow(pending)
-                        }
-                        ForEach(model.inbox.received.prefix(3)) { entry in
-                            receivedRow(entry)
-                        }
-                        if model.inbox.received.count > 3 || model.inbox.pending.count > 2 {
-                            NavigationLink("See all", value: Route.inbox)
-                        }
-                    }
                     }
                     Section("Shelf") {
                         let counts = model.shelf.counts()

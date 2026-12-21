@@ -1,3 +1,4 @@
+import AVFoundation
 import CryptoKit
 import Foundation
 import ImageIO
@@ -15,6 +16,13 @@ actor CloudEngine {
         let key, digest, sha: String
         let size: Int64
         let uids: [String]
+        var id: String?
+    }
+
+    private struct Previous: Codable {
+        let sha: String
+        var id: String?
+        var confirmedGone: Date?
     }
 
     private struct Journal: Codable {
@@ -23,10 +31,12 @@ actor CloudEngine {
         var objects: [String: DriveObject] = [:]
         var active: [Int: Write] = [:]
         var pending: [Int: Write] = [:]
-        var obsolete: [String: String] = [:]
+        var obsolete: [String: Previous] = [:]
         var relay: [String: Date] = [:]
         var unreadable: Set<String> = []
         var rebuild = true
+        var dirty: Set<Int>?
+        var crossShard: [String: Bool]?
     }
 
     private struct Selection {
@@ -36,6 +46,7 @@ actor CloudEngine {
     private struct FileRow {
         let uid, hash: String
         let size: Int64
+        let mime: String?
     }
 
     private struct Aliases {
@@ -68,9 +79,9 @@ actor CloudEngine {
 
     enum Media: Equatable { case blob, thumbnail }
 
-    static let fileLimit: Int64 = 2_000_000_000
-    static let totalLimit: Int64 = 10_000_000_000
-    static let diskReserve: Int64 = 1_000_000_000
+    static let fileLimit: Int64 = 2 * 1024 * 1024 * 1024
+    static let totalLimit: Int64 = 10 * 1024 * 1024 * 1024
+    static let diskReserve: Int64 = 1024 * 1024 * 1024
     static let wifiLimit: Int64 = 10_000_000
     private static let gzipLimit = Int64(CloudWire.stateLimit + 1024 * 1024)
     private static let thumbLimit: Int64 = 30 * 1024
@@ -135,7 +146,10 @@ actor CloudEngine {
 
         let oldStates = stateObjects(journal.objects)
         var newStates = stateObjects(inventory.objects)
-        if journal.rebuild || oldStates != newStates || !journal.unreadable.isEmpty {
+        let refreshCoverage = journal.rebuild || oldStates != newStates || !journal.unreadable.isEmpty
+        if refreshCoverage {
+            let previouslyUnreadable = journal.unreadable
+            let hadCrossShardAliases = journal.crossShard?.values.contains(true) == true
             do { try await cacheStates(newStates) }
             catch CloudError.missing {
                 // A writer may replace a shard between listing and download.
@@ -144,22 +158,47 @@ actor CloudEngine {
                 newStates = stateObjects(inventory.objects)
                 try await cacheStates(newStates)
             }
-            try rebuild(newStates)
+            let changed = Set(oldStates.filter { old in inventory.objects[old.id] != old }.compactMap {
+                $0.key.flatMap(CloudStateKey.init)?.bucket
+            }).union(newStates.filter {
+                journal.objects[$0.id] != $0 || previouslyUnreadable.contains($0.id) != journal.unreadable.contains($0.id)
+            }.compactMap { $0.key.flatMap(CloudStateKey.init)?.bucket })
+            var dirty = changed.union(journal.dirty ?? (journal.rebuild ? Set(0...CloudStateKey.collections) : []))
+            if (hadCrossShardAliases || journal.crossShard?.values.contains(true) == true),
+               dirty.contains(where: { $0 != CloudStateKey.collections }) {
+                dirty.formUnion(0..<CloudStateKey.collections)
+            }
+            let importRemote = journal.token == nil || oldStates != newStates || previouslyUnreadable != journal.unreadable
+            if !dirty.isEmpty { try rebuild(newStates, buckets: dirty, importRemote: importRemote) }
             journal.rebuild = false
+            journal.dirty = []
             removeUnusedSnapshots(keeping: Set(newStates.map(snapshotName)))
         }
-        journal.objects = inventory.objects
-        mediaIndex = nil
+        if journal.objects != inventory.objects {
+            journal.objects = inventory.objects
+            mediaIndex = nil
+        }
         journal.token = inventory.token
         try save()
 
+        let revision = try store.revision()
+        if !refreshCoverage, lastRevision == revision, journal.pending.isEmpty,
+           journal.relay.values.allSatisfy({ $0 > now }) {
+            if !journal.obsolete.isEmpty { try await cleanReplaced() }
+            return result()
+        }
         let aggregate = try LibraryDatabase(directory.appendingPathComponent("coverage.sqlite"))
         let (selected, files, waiting) = try select(using: aggregate, now: now)
         waitingRecords = waiting
         try save()
         try await publish(selected)
+        let committed = Set(selected.flatMap { bucket, rows in
+            rows.map { "\(bucket):\($0.uid):\($0.digest)" }
+        })
+        journal.relay = journal.relay.filter { !committed.contains($0.key) }
+        try save()
         try await cleanReplaced()
-        lastRevision = before == (try store.revision()) ? before : nil
+        lastRevision = revision == (try store.revision()) ? revision : nil
         filesToUpload = files.sorted { ($0.size, $0.uid) < ($1.size, $1.uid) }
         return result()
     }
@@ -177,8 +216,9 @@ actor CloudEngine {
         })
         let thumbnails = Set(index.keys.filter { $0.hasPrefix(CloudWire.thumb) }.map { String($0.dropFirst(CloudWire.thumb.count)) })
         let waitingFiles = filesToUpload.filter { !blobs.contains($0.hash) }.count
+        let fileRetry = retry.filter { !$0.key.hasPrefix("get:") && $0.value.date > Date() }.values.map(\.date).min()
         return Result(waiting: waitingRecords + waitingFiles, overLimit: overLimit, unreadable: !journal.unreadable.isEmpty,
-                      blobs: blobs, thumbnails: thumbnails, wake: journal.relay.values.min())
+                      blobs: blobs, thumbnails: thumbnails, wake: [fileRetry, journal.relay.values.min()].compactMap { $0 }.min())
     }
 
     private func stateObjects(_ objects: [String: DriveObject]) -> [DriveObject] {
@@ -193,18 +233,32 @@ actor CloudEngine {
     private func cacheStates(_ states: [DriveObject]) async throws {
         let previous = journal.unreadable
         var unreadable: Set<String> = []
+        var crossShard: [String: Bool] = [:]
         for object in states {
             try Task.checkCancellation()
             guard let path = object.key, let key = CloudStateKey(path) else { continue }
             let target = directory.appendingPathComponent(snapshotName(object))
-            if FileManager.default.fileExists(atPath: target.path), !previous.contains(object.id) { continue }
+            let cached = FileManager.default.fileExists(atPath: target.path) && !previous.contains(object.id)
+            if cached, let indexed = journal.crossShard?[snapshotName(object)] {
+                crossShard[snapshotName(object)] = indexed
+                continue
+            }
             let partial = target.appendingPathExtension("partial")
             do {
-                try await drive.download(object, to: partial, maximum: Self.gzipLimit)
-                if let sha = object.sha256Checksum, try fileDigest(partial).sha != sha { throw CloudError.invalid }
-                try CloudWire.read(partial, key: key) { _ in }
-                if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
-                try FileManager.default.moveItem(at: partial, to: target)
+                if !cached {
+                    try await drive.download(object, to: partial, maximum: Self.gzipLimit)
+                    if let sha = object.sha256Checksum, try fileDigest(partial).sha != sha { throw CloudError.invalid }
+                }
+                var linked = false
+                try CloudWire.read(cached ? target : partial, key: key) { record in
+                    if key.bucket != CloudStateKey.collections,
+                       record.aliases.contains(where: { CloudWire.bucket($0) != key.bucket }) { linked = true }
+                }
+                if !cached {
+                    if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+                    try FileManager.default.moveItem(at: partial, to: target)
+                }
+                crossShard[snapshotName(object)] = linked
             } catch CloudError.invalid {
                 try? FileManager.default.removeItem(at: partial)
                 unreadable.insert(object.id)
@@ -214,6 +268,7 @@ actor CloudEngine {
             }
         }
         journal.unreadable = unreadable
+        journal.crossShard = crossShard
     }
 
     private func removeUnusedSnapshots(keeping names: Set<String>) {
@@ -224,27 +279,52 @@ actor CloudEngine {
         }
     }
 
-    private func rebuild(_ states: [DriveObject]) throws {
+    private func rebuild(_ states: [DriveObject], buckets: Set<Int>, importRemote: Bool) throws {
         journal.rebuild = true
+        journal.dirty = buckets
         try save()
         let aggregate = try LibraryDatabase(directory.appendingPathComponent("coverage.sqlite"))
         let readable = states.filter { !journal.unreadable.contains($0.id) }
+        let decoder = JSONDecoder()
+        var oldCollections = Aliases()
+        for uid in try aggregate.ids(Self.collectionKind, after: -1) {
+            guard let body = try aggregate.row(Self.collectionKind, id: uid) else { continue }
+            let row = try decoder.decode(LibraryCollection.self, from: body)
+            oldCollections.join(uid, row.aliases ?? [])
+        }
+        let rebuildCollections = buckets.contains(CloudStateKey.collections)
         var collectionAliases = Aliases()
+        if rebuildCollections {
+            for file in readable {
+                guard let key = file.key.flatMap(CloudStateKey.init), key.bucket == CloudStateKey.collections else { continue }
+                try CloudWire.read(directory.appendingPathComponent(snapshotName(file)), key: key) { record in
+                    collectionAliases.join(record.uid, record.aliases)
+                }
+            }
+        } else { collectionAliases = oldCollections }
+        let collections = collectionAliases.groups()
+        var itemBuckets = buckets.subtracting([CloudStateKey.collections])
+        if rebuildCollections, collections != oldCollections.groups() { itemBuckets = Set(0..<CloudStateKey.collections) }
         var itemAliases = Aliases()
         for file in readable {
-            guard let key = file.key.flatMap(CloudStateKey.init) else { continue }
+            guard let key = file.key.flatMap(CloudStateKey.init), itemBuckets.contains(key.bucket) else { continue }
             try CloudWire.read(directory.appendingPathComponent(snapshotName(file)), key: key) { row in
-                if key.bucket == CloudStateKey.collections { collectionAliases.join(row.uid, row.aliases) }
-                else { itemAliases.join(row.uid, row.aliases) }
+                itemAliases.join(row.uid, row.aliases)
             }
         }
-        let collections = collectionAliases.groups()
         let items = itemAliases.groups()
-        let decoder = JSONDecoder()
+        journal.dirty = rebuildCollections ? itemBuckets.union([CloudStateKey.collections]) : itemBuckets
+        try save()
         try aggregate.transaction {
-            try aggregate.exec("DELETE FROM records")
+            if rebuildCollections { try aggregate.exec("DELETE FROM records WHERE kind=1") }
+            if !itemBuckets.isEmpty {
+                let list = itemBuckets.sorted().map(String.init).joined(separator: ",")
+                try aggregate.exec("DELETE FROM records WHERE kind=2 AND revision IN (\(list))")
+            }
             for file in readable {
-                guard let key = file.key.flatMap(CloudStateKey.init) else { continue }
+                guard let key = file.key.flatMap(CloudStateKey.init),
+                      key.bucket == CloudStateKey.collections ? rebuildCollections : itemBuckets.contains(key.bucket)
+                else { continue }
                 try CloudWire.read(directory.appendingPathComponent(snapshotName(file)), key: key) { record in
                     switch record {
                     case .collection(let incoming):
@@ -266,16 +346,20 @@ actor CloudEngine {
                         incoming.membership = membership.isEmpty ? nil : membership
                         row.merge(incoming)
                         row.aliases = items[id]
-                        try aggregate.put(row, kind: Self.itemKind, id: id, revision: 0)
+                        try aggregate.put(row, kind: Self.itemKind, id: id, revision: Int64(CloudWire.bucket(id)))
                     }
                 }
             }
         }
-        try importCoverage(aggregate, collectionAliases: collections)
+        if importRemote {
+            try importCoverage(aggregate, rebuildCollections: rebuildCollections, itemBuckets: itemBuckets,
+                               collectionAliases: collections)
+        }
     }
 
-    private func importCoverage(_ db: LibraryDatabase, collectionAliases: [String: [String]]) throws {
-        let collectionIDs = try db.ids(Self.collectionKind, after: -1)
+    private func importCoverage(_ db: LibraryDatabase, rebuildCollections: Bool, itemBuckets: Set<Int>,
+                                collectionAliases: [String: [String]]) throws {
+        let collectionIDs = rebuildCollections ? try db.ids(Self.collectionKind, after: -1) : []
         var identities = Set(collectionIDs)
         for aliases in collectionAliases.values { identities.formUnion(aliases) }
         let decoder = JSONDecoder()
@@ -297,7 +381,7 @@ actor CloudEngine {
             if collections.count >= 128 || bytes >= 256 * 1024 { try flush() }
         }
         try flush()
-        for uid in try db.ids(Self.itemKind, after: -1) {
+        for uid in try db.ids(Self.itemKind, inRevisions: itemBuckets) {
             guard let data = try db.row(Self.itemKind, id: uid) else { continue }
             var item = try decoder.decode(LibraryItem.self, from: data)
             item.dropWithdrawnContent()
@@ -324,7 +408,7 @@ actor CloudEngine {
 
     private func select(using db: LibraryDatabase, now: Date) throws -> ([Int: [Selection]], [FileRow], Int) {
         let decoder = JSONDecoder()
-        let owned = Set(journal.active.values.flatMap(\.uids))
+        let owned = Set(journal.active.values.flatMap(\.uids) + journal.pending.values.flatMap(\.uids))
         var relay: [String: Date] = [:]
         var selected: [Int: [Selection]] = [:]
         var files: [FileRow] = []
@@ -342,11 +426,11 @@ actor CloudEngine {
             guard !covered else { return true }
             let key = "\(record.bucket):\(record.uid):\(digest)"
             let due = journal.relay[key] ?? now.addingTimeInterval(300)
+            relay[key] = due
             if due <= now {
                 selected[record.bucket, default: []].append(Selection(uid: record.uid, digest: digest))
                 return true
             }
-            relay[key] = due
             waiting += 1
             return false
         }
@@ -362,7 +446,7 @@ actor CloudEngine {
             covered = covered?.wire
             if try consider(.item(row), covered: covered.map(CloudRecord.item)),
                let content = row.content?.v, let hash = content.hash, let size = content.size {
-                files.append(FileRow(uid: row.uid, hash: hash, size: size))
+                files.append(FileRow(uid: row.uid, hash: hash, size: size, mime: content.mime))
             }
         })
         journal.relay = relay
@@ -378,7 +462,20 @@ actor CloudEngine {
             let digest = CloudWire.hash(rows.map(\.digest).joined())
             if let active, active.digest == digest, journal.objects.values.contains(where: {
                 $0.key == active.key && $0.sha256Checksum == active.sha && $0.bytes == active.size
-            }) { continue }
+            }) {
+                if let pending = journal.pending.removeValue(forKey: bucket) {
+                    if pending.key != active.key { journal.obsolete[pending.key] = Previous(sha: pending.sha, id: pending.id) }
+                    try save()
+                    await drive.abandon(pending.key, directory: directory)
+                    try? FileManager.default.removeItem(at: directory.appendingPathComponent("write-" + CloudWire.hash(pending.key)))
+                }
+                let payload = directory.appendingPathComponent("write-" + CloudWire.hash(active.key))
+                if let id = active.id, FileManager.default.fileExists(atPath: payload.path) {
+                    await drive.finish(active.key, id: id, directory: directory)
+                    try? FileManager.default.removeItem(at: payload)
+                }
+                continue
+            }
             let pending = journal.pending[bucket]
             let write: Write
             let payload: URL
@@ -394,21 +491,37 @@ actor CloudEngine {
                 (write, payload) = try prepare(rows, bucket: bucket, digest: digest)
             }
             if let pending, pending.key != write.key {
-                journal.obsolete[pending.key] = pending.sha
+                journal.obsolete[pending.key] = Previous(sha: pending.sha, id: pending.id)
             }
             journal.pending[bucket] = write
             try save()
             if let pending, pending.key != write.key {
+                await drive.abandon(pending.key, directory: directory)
                 try? FileManager.default.removeItem(at: directory.appendingPathComponent("write-" + CloudWire.hash(pending.key)))
             }
 
-            let object = try await drive.put(write.key, file: payload, size: write.size, sha: write.sha, directory: directory)
+            let object: DriveObject
+            do {
+                object = try await drive.put(write.key, file: payload, size: write.size, sha: write.sha, directory: directory)
+            } catch CloudError.invalid {
+                journal.obsolete[write.key] = Previous(sha: write.sha, id: write.id)
+                journal.pending[bucket] = nil
+                try save()
+                await drive.abandon(write.key, directory: directory)
+                try? FileManager.default.removeItem(at: payload)
+                throw CloudError.invalid
+            }
             try Task.checkCancellation()
-            if let active, active.key != write.key { journal.obsolete[active.key] = active.sha }
-            journal.active[bucket] = write
+            if let active, active.key != write.key {
+                journal.obsolete[active.key] = Previous(sha: active.sha, id: active.id)
+            }
+            var committed = write
+            committed.id = object.id
+            journal.active[bucket] = committed
             journal.pending[bucket] = nil
             journal.objects[object.id] = object
             journal.rebuild = true
+            journal.dirty = (journal.dirty ?? []).union([bucket])
             try save()
             let snapshot = directory.appendingPathComponent(snapshotName(object))
             if !FileManager.default.fileExists(atPath: snapshot.path) {
@@ -448,21 +561,37 @@ actor CloudEngine {
     }
 
     private func cleanReplaced() async throws {
-        let previous = journal.objects.values.filter { file in
-            guard let key = file.key, let sha = journal.obsolete[key] else { return false }
-            return file.sha256Checksum == sha && !journal.unreadable.contains(file.id)
+        let cutoff = Date().addingTimeInterval(-7 * 86_400)
+        let visible = Dictionary(grouping: journal.objects.values.compactMap { file -> DriveObject? in
+            guard let key = file.key, let old = journal.obsolete[key], old.sha == file.sha256Checksum,
+                  !journal.unreadable.contains(file.id) else { return nil }
+            return file
+        }, by: { $0.key ?? "" })
+        for (key, previous) in journal.obsolete {
+            let listed = visible[key] ?? []
+            if listed.isEmpty, let gone = previous.confirmedGone {
+                if gone < cutoff { journal.obsolete[key] = nil }
+                continue
+            }
+            var ids = Set(listed.map(\.id))
+            if let id = previous.id, !journal.unreadable.contains(id) { ids.insert(id) }
+            for id in ids {
+                try Task.checkCancellation()
+                do {
+                    let actual = try await drive.metadata(id)
+                    guard actual.key == key, actual.sha256Checksum == previous.sha else { continue }
+                    try await drive.delete(id)
+                } catch CloudError.missing {}
+                journal.obsolete[key]?.confirmedGone = Date()
+                journal.objects[id] = nil
+                journal.rebuild = true
+                if let bucket = CloudStateKey(key)?.bucket {
+                    journal.dirty = (journal.dirty ?? []).union([bucket])
+                }
+                try save()
+            }
         }
-        for file in previous {
-            try Task.checkCancellation()
-            do {
-                let actual = try await drive.metadata(file.id)
-                guard actual.key == file.key, actual.sha256Checksum == file.sha256Checksum else { continue }
-                try await drive.delete(file.id)
-            } catch CloudError.missing {}
-            journal.objects[file.id] = nil
-            journal.rebuild = true
-            try save()
-        }
+        try save()
     }
 
     private func mediaObjects() -> [String: [DriveObject]] {
@@ -493,59 +622,95 @@ actor CloudEngine {
         for row in filesToUpload where done.insert(row.hash).inserted {
             try Task.checkCancellation()
             let key = CloudWire.blob + row.hash
+            let thumbnailKey = CloudWire.thumb + row.hash
             let known = mediaObjects()[key] ?? []
-            if known.contains(where: { $0.sha256Checksum == row.hash && $0.bytes == row.size }) {
-                // Inventory proves backup status. Verify by id immediately before releasing an only-copy hold.
-                if FileManager.default.fileExists(atPath: store.awaiting(row.hash).path),
-                   let object = known.first(where: { $0.sha256Checksum == row.hash && $0.bytes == row.size }),
-                   let current = try? await drive.metadata(object.id),
-                   current.live, current.key == key, current.sha256Checksum == row.hash, current.bytes == row.size {
-                    try Task.checkCancellation()
+            var verified = known.first { $0.sha256Checksum == row.hash && $0.bytes == row.size }
+            // Verify by id immediately before releasing an only-copy hold.
+            if let object = verified, FileManager.default.fileExists(atPath: store.awaiting(row.hash).path) {
+                let current: DriveObject?
+                do { current = try await drive.metadata(object.id) }
+                catch CloudError.missing { current = nil }
+                try Task.checkCancellation()
+                if let current, current.live, current.key == key, current.sha256Checksum == row.hash,
+                   current.bytes == row.size {
                     try store.confirm(row.hash)
+                } else {
+                    verified = nil
+                    journal.objects[object.id] = current
+                    mediaIndex = nil
+                    try save()
                 }
+            }
+            if verified == nil {
+                guard row.size <= Self.fileLimit else {
+                    retry[key] = nil
+                    overLimit += 1
+                    continue
+                }
+                guard let file = localFile(row.hash), wifi || row.size <= Self.wifiLimit else {
+                    retry[key] = nil
+                    retry[thumbnailKey] = nil
+                    continue
+                }
+                guard retry[key]?.date ?? .distantPast <= Date() else { continue }
+                do {
+                    guard try isLive(row) else { continue }
+                    if available == nil { available = try await drive.available() }
+                    guard row.size <= Self.totalLimit - used,
+                          row.size <= (available ?? 0) - Self.diskReserve else { overLimit += 1; continue }
+                    let digest = try fileDigest(file)
+                    guard digest.size == row.size, digest.sha == row.hash else { continue }
+                    // Another device may have published this key since the change checkpoint.
+                    let existing = try await drive.list(key: key)
+                    let object: DriveObject
+                    if let verified = existing.first(where: { $0.sha256Checksum == row.hash && $0.bytes == row.size }) {
+                        object = verified
+                    } else {
+                        guard try isLive(row) else { continue }
+                        object = try await drive.put(key, file: file, size: row.size, sha: row.hash, directory: directory,
+                                                     wifiOnly: row.size > Self.wifiLimit)
+                        used += row.size
+                        available = available.map { $0 - row.size }
+                    }
+                    try Task.checkCancellation()
+                    journal.objects[object.id] = object
+                    mediaIndex = nil
+                    try save()
+                    await drive.finish(key, id: object.id, directory: directory)
+                    try store.confirm(row.hash)
+                    retry[key] = nil
+                    for extra in existing where extra.id != object.id {
+                        guard let checksum = extra.sha256Checksum, checksum != row.hash else { continue }
+                        do {
+                            let actual = try await drive.metadata(extra.id)
+                            guard actual.key == key, actual.sha256Checksum == checksum else { continue }
+                            try await drive.delete(extra.id)
+                            journal.objects[extra.id] = nil
+                            mediaIndex = nil
+                            try save()
+                        } catch CloudError.missing {}
+                    }
+                } catch CloudError.quota { overLimit += 1 }
+                catch CloudError.signInAgain { throw CloudError.signInAgain }
+                catch {
+                    try Task.checkCancellation()
+                    backoff(key)
+                    if error is URLError { throw error }
+                }
+            } else { retry[key] = nil }
+
+            guard mediaObjects()[thumbnailKey] == nil, let source = localFile(row.hash) else {
+                retry[thumbnailKey] = nil
                 continue
             }
-            guard row.size <= Self.fileLimit else { overLimit += 1; continue }
-            guard let file = localFile(row.hash), (wifi || row.size <= Self.wifiLimit),
-                  retry[key]?.date ?? .distantPast <= Date() else { continue }
-            do {
-                guard try isLive(row) else { continue }
-                if available == nil { available = try await drive.available() }
-                guard row.size <= Self.totalLimit - used,
-                      row.size <= (available ?? 0) - Self.diskReserve else { overLimit += 1; continue }
-                let digest = try fileDigest(file)
-                guard digest.size == row.size, digest.sha == row.hash else { continue }
-                // The folder can be shared by several devices. A previous listing may have missed this key.
-                let existing = try await drive.list(key: key)
-                let object: DriveObject
-                if let verified = existing.first(where: { $0.sha256Checksum == row.hash && $0.bytes == row.size }) {
-                    object = verified
-                } else {
-                    guard try isLive(row) else { continue }
-                    object = try await drive.put(key, file: file, size: row.size, sha: row.hash, directory: directory,
-                                                 wifiOnly: row.size > Self.wifiLimit)
-                    used += row.size
-                    available = available.map { $0 - row.size }
-                }
-                try Task.checkCancellation()
-                journal.objects[object.id] = object
-                mediaIndex = nil
-                try save()
-                await drive.finish(key, id: object.id, directory: directory)
-                try store.confirm(row.hash)
-                retry[key] = nil
-            } catch CloudError.quota { overLimit += 1 }
-            catch CloudError.signInAgain { throw CloudError.signInAgain }
-            catch {
-                try Task.checkCancellation()
-                backoff(key)
-                if error is URLError { throw error }
+            guard retry[thumbnailKey]?.date ?? .distantPast <= Date() else { continue }
+            guard let thumbnail = await Self.thumbnail(source, mime: row.mime) else {
+                retry[thumbnailKey] = nil
+                continue
             }
-
-            let thumbnailKey = CloudWire.thumb + row.hash
-            guard mediaObjects()[thumbnailKey] == nil, retry[thumbnailKey]?.date ?? .distantPast <= Date(),
-                  let source = localFile(row.hash), let thumbnail = Self.thumbnail(source) else { continue }
             do {
+                try Task.checkCancellation()
+                if available == nil { available = try await drive.available() }
                 let bytes = Int64(thumbnail.count)
                 guard try isLive(row), bytes <= Self.totalLimit - used,
                       bytes <= (available ?? 0) - Self.diskReserve else { continue }
@@ -575,16 +740,36 @@ actor CloudEngine {
         return live
     }
 
-    private static func thumbnail(_ file: URL) -> Data? {
-        guard let image = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+    private static func thumbnail(_ file: URL, mime: String?) async -> Data? {
+        let image = CGImageSourceCreateWithURL(file as CFURL, nil)
+        let preview: CGImage?
+        if mime?.hasPrefix("video/") == true {
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file))
+            generator.maximumSize = CGSize(width: 256, height: 256)
+            generator.appliesPreferredTrackTransform = true
+            preview = try? await generator.image(at: .zero).image
+        } else if mime == "application/pdf", let pdf = CGPDFDocument(file as CFURL), let page = pdf.page(at: 1) {
+            let bounds = CGRect(x: 0, y: 0, width: 256, height: 256)
+            guard let canvas = CGContext(data: nil, width: 256, height: 256, bitsPerComponent: 8,
+                                         bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+            canvas.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+            canvas.fill(bounds)
+            canvas.concatenate(page.getDrawingTransform(.mediaBox, rect: bounds, rotate: 0, preserveAspectRatio: true))
+            canvas.drawPDFPage(page)
+            preview = canvas.makeImage()
+        } else { preview = nil }
+        guard image != nil || preview != nil else { return nil }
         for pixels in [256, 160, 96] {
             let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                             kCGImageSourceThumbnailMaxPixelSize: pixels,
                                             kCGImageSourceCreateThumbnailWithTransform: true]
-            guard let scaled = CGImageSourceCreateThumbnailAtIndex(image, 0, options as CFDictionary) else { return nil }
+            let scaled = preview ?? image.flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, options as CFDictionary) }
+            guard let scaled else { return nil }
             let data = NSMutableData()
             guard let jpeg = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
-            CGImageDestinationAddImage(jpeg, scaled, [kCGImageDestinationLossyCompressionQuality: 0.68] as CFDictionary)
+            CGImageDestinationAddImage(jpeg, scaled,
+                                       [kCGImageDestinationLossyCompressionQuality: 0.68 * Double(pixels) / 256] as CFDictionary)
             if CGImageDestinationFinalize(jpeg), Int64(data.length + 32) <= thumbLimit {
                 let bytes = data as Data
                 var checked = Data(SHA256.hash(data: bytes))

@@ -206,7 +206,14 @@ struct LibraryItem: Codable, Equatable {
     }
 
     mutating func merge(_ other: Self) {
-        content = newest(content, other.content)
+        if let current = content, let incoming = other.content, current.t == incoming.t,
+           current.v.text == nil, let inline = incoming.v.text, current.v.kind == incoming.v.kind,
+           current.v.size == Int64(inline.utf8.count), current.v.hash == hex(SHA256.hash(data: Data(inline.utf8))) {
+            // A LAN record can carry the digest of text that arrives inline through Drive.
+            content = incoming
+        } else {
+            content = newest(content, other.content)
+        }
         title = newest(title, other.title)
         favorite = newest(favorite, other.favorite)
         deleted = newest(deleted, other.deleted)

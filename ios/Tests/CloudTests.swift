@@ -161,6 +161,55 @@ final class CloudTests: XCTestCase {
         }
     }
 
+    func testUnreadableStateDoesNotBlockRestoreOrGetDeleted() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let unreadable = CloudStateKey(writer: CloudWire.id(), bucket: 64).path
+        try fake.seed(unreadable, Data("unreadable".utf8))
+        for fixture in try fixtures() { try fake.seed(fixture.key, bytes(fixture.gzip)) }
+        let library = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")),
+                                   writer: String(repeating: "e", count: 64))
+        let drive = fake.store()
+        let result = try await CloudEngine(store: library, drive: drive, account: "account").sync()
+        let retained = try await drive.list(key: unreadable)
+        XCTAssertTrue(result.unreadable)
+        XCTAssertEqual(retained.count, 1)
+        XCTAssertEqual(try library.shelf().items.count, 1)
+    }
+
+    func testLANRelayWaitsAndChecksTheFeedBeforeUploading() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let fixtures = try fixtures()
+        let collection = fixtures[0]
+        let incoming = fixtures[1]
+        try fake.seed(collection.key, bytes(collection.gzip))
+        let library = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")),
+                                   writer: String(repeating: "e", count: 64))
+        let engine = try CloudEngine(store: library, drive: fake.store(), account: "account")
+        let start = Date(timeIntervalSince1970: 1000)
+        _ = try await engine.sync(now: start)
+        let record = try JSONDecoder().decode(CloudRecord.self, from: Data(incoming.swift_json.utf8))
+        guard case .item(var item) = record else { return XCTFail("Expected item fixture") }
+        _ = try library.apply(LibraryPage(cursor: "first", full: true, more: false, collections: [], items: [item]),
+                              from: "lan", since: nil)
+        let waiting = try await engine.sync(now: start)
+        XCTAssertEqual(waiting.wake, start.addingTimeInterval(300))
+        XCTAssertTrue(fake.published.isEmpty)
+        try fake.seed(incoming.key, bytes(incoming.gzip), changed: true)
+        _ = try await engine.sync(now: start.addingTimeInterval(301))
+        XCTAssertTrue(fake.published.isEmpty)
+
+        item.uid = CloudWire.id()
+        item.content?.v.text = "Another note"
+        _ = try library.apply(LibraryPage(cursor: "second", full: false, more: false, collections: [], items: [item]),
+                              from: "lan", since: "first")
+        _ = try await engine.sync(now: start.addingTimeInterval(302))
+        XCTAssertTrue(fake.published.isEmpty)
+        _ = try await engine.sync(now: start.addingTimeInterval(602))
+        XCTAssertEqual(fake.published.count, 1)
+    }
+
     func testInlineCloudTextCompletesAnExistingLANRecord() throws {
         let root = try directory()
         let library = LibraryStore(disk: try Disk(root: root), writer: String(repeating: "e", count: 64))
@@ -284,7 +333,7 @@ private final class FakeDrive {
 
     private func id() -> String { next += 1; return "test-\(next)" }
 
-    func seed(_ key: String, _ data: Data, mime: String = "application/octet-stream") throws {
+    func seed(_ key: String, _ data: Data, mime: String = "application/octet-stream", changed: Bool = false) throws {
         let id = id()
         let file = root.appendingPathComponent(id)
         try data.write(to: file)
@@ -292,6 +341,7 @@ private final class FakeDrive {
                                       "size": String(data.count), "sha256Checksum": hex(SHA256.hash(data: data)),
                                       "modifiedTime": "2026-12-21T00:00:00Z"]
         entries[id] = Entry(metadata: metadata, path: file)
+        if changed { events.append(["fileId": id, "file": metadata]) }
     }
 
     func ownRecords() throws -> [CloudRecord] {

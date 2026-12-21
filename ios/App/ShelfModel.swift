@@ -81,8 +81,10 @@ final class ShelfModel: ObservableObject {
         if demo == nil {
             cloud.changed = { [weak self] in self?.cloudState = $0 }
             cloud.merged = { [weak self] in
-                self?.refreshLocalLibrary()
-                self?.nudgeGroup()
+                guard let self else { return }
+                let previous = self.displayedRevision
+                self.refreshLocalLibrary()
+                if previous != self.displayedRevision { self.nudgeGroup() }
             }
             cloudState = cloud.state
             if cloud.signedIn {
@@ -475,7 +477,10 @@ final class ShelfModel: ObservableObject {
                 let task = Task {
                     do { return try await GroupSync.download(clip, hash: hash, store: library, computers: computers) }
                     catch let error as LANError where error.code == "removed" { throw error }
-                    catch { try Task.checkCancellation() }
+                    catch {
+                        try Task.checkCancellation()
+                        if !cloud.signedIn { throw error }
+                    }
                     return try await cloud.fetch(.blob, hash: hash, size: clip.size, target: library.blob(hash))
                 }
                 downloadTasks[hash] = task

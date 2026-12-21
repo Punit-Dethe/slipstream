@@ -61,6 +61,7 @@ targets:
         buildPhase: resources
     dependencies:
       - target: Slipstream
+      - sdk: libz.tbd
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

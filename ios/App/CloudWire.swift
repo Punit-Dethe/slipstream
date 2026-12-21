@@ -123,25 +123,41 @@ enum CloudRecord: Codable {
 
     func validate() throws {
         func collectionID(_ id: String) -> Bool { CloudWire.isHex(id, 32) }
-        func itemID(_ id: String) -> Bool { collectionID(id) || matches(id, #"^it-[0-9]+-[0-9a-f]{12}$"#) }
+        func itemID(_ id: String) -> Bool { collectionID(id) || matches(id, #"^it-[0-9]{1,20}-[0-9a-fA-F]{12}$"#) }
         guard stamps.allSatisfy({ matches($0, #"^[0-9a-f]{12}-[0-9a-f]{4}-[0-9a-f]{16}$"#) })
         else { throw CloudError.invalid }
         switch self {
         case .collection(let row):
             guard collectionID(row.uid), aliases.allSatisfy(collectionID),
+                  (row.sources ?? [:]).allSatisfy({ collectionID($0.key) && collectionID($0.value) }),
+                  (row.keys ?? []).allSatisfy({ $0.utf8.count <= 4096 }),
+                  row.name.map({ !$0.v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.v.utf8.count <= 4096 }) ?? true,
+                  row.color?.v.map({ matches($0.trimmingCharacters(in: .whitespacesAndNewlines),
+                                             #"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"#) }) ?? true,
                   row.order.map({ UInt32(exactly: $0.v) != nil }) ?? true else { throw CloudError.invalid }
         case .item(let row):
             guard itemID(row.uid), aliases.allSatisfy(itemID),
+                  (row.title?.v?.utf8.count ?? 0) <= 4096,
+                  (row.keys ?? []).allSatisfy({ key in
+                      key.utf8.count <= 128 && key.split(separator: "/", maxSplits: 1).first.map {
+                          collectionID(String($0))
+                      } == true && key.contains("/")
+                  }),
                   (row.membership ?? [:]).keys.allSatisfy(collectionID), (row.created ?? 0) >= 0
             else { throw CloudError.invalid }
             if let content = row.content?.v {
                 guard ["text", "link", "color", "file", "image"].contains(content.kind), (content.size ?? 0) >= 0,
+                      (content.name?.utf8.count ?? 0) <= 4096, (content.mime?.utf8.count ?? 0) <= 255,
+                      content.text == nil || !["file", "image"].contains(content.kind),
                       content.sha256 == nil || content.hash != nil else { throw CloudError.invalid }
                 if let formats = content.formats {
-                    guard case .object(let values) = formats, values.values.allSatisfy({
-                        if case .string = $0 { return true }
-                        return false
-                    }) else { throw CloudError.invalid }
+                    guard case .object(let values) = formats else { throw CloudError.invalid }
+                    var total = 0
+                    for (format, value) in values {
+                        guard format == "html" || format == "rtf", case .string(let encoded) = value else { throw CloudError.invalid }
+                        total += encoded.utf8.count
+                        guard total <= 1_398_112, Data(base64Encoded: encoded) != nil else { throw CloudError.invalid }
+                    }
                 }
             }
         }
