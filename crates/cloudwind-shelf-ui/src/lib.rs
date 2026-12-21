@@ -1594,6 +1594,23 @@ impl ControllerState {
         if self.suspended || events.is_empty() {
             return;
         }
+        if !self.preview.is_editing() {
+            if let Some(id) = self.preview.target_id() {
+                let previous = self.window_items.iter().find(|item| item.id == id);
+                if events.iter().any(|event| matches!(event, ShelfEvent::Changed(changed) if changed == &id))
+                    && previous.is_some_and(|item| item.payload.is_pending())
+                {
+                    if let Some((item, rich)) = self.full_item_for_preview(&id) {
+                        if !item.payload.is_pending() || item.thumb.is_some() {
+                            self.preview.show_with_rich(&item, rich);
+                            if item.kind == Kind::Video && !item.payload.is_pending() {
+                                self.preview.video_toggle();
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if self.stack_view_active {
             self.reload_stack_items(window);
             return;
@@ -1627,19 +1644,6 @@ impl ControllerState {
                         self.reload_all(window);
                         return;
                     };
-                    let old = &self.window_items[rel];
-                    if old.payload.is_pending()
-                        && (old.thumb != item.thumb || !item.payload.is_pending())
-                        && !self.preview.is_editing()
-                        && self.preview.target_id().as_ref() == Some(id)
-                    {
-                        if let Some((full_item, rich)) = self.full_item_for_preview(id) {
-                            self.preview.show_with_rich(&full_item, rich);
-                            if full_item.kind == Kind::Video && !full_item.payload.is_pending() {
-                                self.preview.video_toggle();
-                            }
-                        }
-                    }
                     self.window_items[rel] = item;
                     if let Some(slot) = self.visible_ids.iter().position(|visible| visible == id) {
                         let order = self
