@@ -10,6 +10,12 @@ internal class LibraryChange(
     private val files: LibraryFiles,
     private val now: () -> Long,
     val state: LibraryState,
+    /**
+     * Every collection the cloud already tells apart, while its records are merged. Then only ids join
+     * items, and a name joins a collection that is not among these: a view of the cloud can hold a new
+     * collection or item before the change that made room for it.
+     */
+    private val cloud: Set<String>? = null,
 ) {
     private val view = state.view + 1
     private val queue = LinkedHashSet<String>()
@@ -213,11 +219,7 @@ internal class LibraryChange(
     }
 
     fun mergeCollection(peer: String, entry: LibraryCollection): String {
-        val incoming = HashMap<String, Field<String>>()
-        entry.name?.let { incoming["name"] = Field(quote(it.v), it.t) }
-        entry.color?.let { incoming["color"] = Field(quote(it.v), it.t) }
-        entry.order?.let { incoming["order"] = Field(it.v.toString(), it.t) }
-        entry.deleted?.let { incoming["deleted"] = Field(it.v.toString(), it.t) }
+        val incoming = fieldsOf(entry)
         incoming.values.forEach { observe(it.t) }
         val (uid, joined) = joinCollection(entry)
         val current = db.fields(CATEGORY, uid)
@@ -232,22 +234,7 @@ internal class LibraryChange(
     }
 
     fun mergeItem(peer: String, entry: LibraryItem): String {
-        val incoming = HashMap<String, Field<String>>()
-        for ((category, member) in entry.memberships) {
-            val target = db.canonical(CATEGORY, category)
-            val field = Field(member.v.toString(), member.t)
-            if (newer(field, incoming[target])) incoming[target] = field
-        }
-        entry.content?.let { incoming["content"] = Field(encode(it.v.copy(preview = null)), it.t) }
-        entry.title?.let { incoming["title"] = Field(quote(it.v), it.t) }
-        entry.favorite?.let { incoming["favorite"] = Field(it.v.toString(), it.t) }
-        entry.deleted?.let { incoming["deleted"] = Field(it.v.toString(), it.t) }
-        entry.withdrawn?.let { incoming["withdrawn"] = Field(it.v.toString(), it.t) }
-        (entry.metaStamp ?: entry.content?.t)?.let { t ->
-            entry.origin?.let { incoming["origin"] = Field(quote(it), t) }
-            entry.app?.let { incoming["app"] = Field(quote(it), t) }
-            entry.created?.let { incoming["created"] = Field(it.toString(), t) }
-        }
+        val incoming = fieldsOf(entry) { db.canonical(CATEGORY, it) }
         var keys: Set<String> = if (entry.keys.isNotEmpty()) {
             entry.keys.mapTo(LinkedHashSet()) { db.canonical(CATEGORY, it.substring(0, 32)) + it.substring(32) }
         } else {
@@ -296,9 +283,10 @@ internal class LibraryChange(
         // A collection never seen here continues the only one with its current name. Without a key
         // the sender saw several with that name and cannot say which one it is.
         val name = entry.name?.v?.let(::normalizedName)
-        if (name != null && (entry.sources.isEmpty() || entry.keys.isNotEmpty()) && !db.shows(CATEGORY, original)) {
+        if (name != null && (cloud != null || entry.sources.isEmpty() || entry.keys.isNotEmpty()) && !db.shows(CATEGORY, original)) {
             named(name).singleOrNull()?.let { match ->
-                if (compatible(evidence, db.owners(match))) group += match
+                val apart = cloud != null && (match in cloud || db.aliases(CATEGORY, match).any(cloud::contains))
+                if (!apart && compatible(evidence, db.owners(match))) group += match
             }
         }
         val uid = group.first()
@@ -336,7 +324,7 @@ internal class LibraryChange(
     private fun joinItem(id: String, aliases: List<String>, keys: Set<String>, now: LibraryContent?): Pair<String, Boolean> {
         val group = sortedSetOf(db.canonical(ITEM, id))
         aliases.mapTo(group) { db.canonical(ITEM, it) }
-        for (key in keys) for (uid in db.query("SELECT uid FROM library_keys WHERE kind = 1 AND key = ?", key) { it.string(0) }) {
+        if (cloud == null) for (key in keys) for (uid in db.query("SELECT uid FROM library_keys WHERE kind = 1 AND key = ?", key) { it.string(0) }) {
             if (uid in group || now == null || matchKey(key.substring(0, 32), now) != key) continue
             val other = db.fields(ITEM, uid)
             if (content(other)?.let { matchKey(key.substring(0, 32), it) } != key) continue

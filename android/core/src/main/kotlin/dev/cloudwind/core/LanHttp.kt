@@ -205,7 +205,7 @@ internal class LanHttp(
             val te = headers["transfer-encoding"]?.lowercase()
             val len = headers["content-length"]?.toLongOrNull()
             val body: InputStream = when {
-                method == "HEAD" || code == 204 || code == 304 -> InputStream.nullInputStream()
+                method == "HEAD" || code == 204 || code == 304 -> ByteArray(0).inputStream()
                 te != null && te.contains("chunked") -> Chunked(c.input)
                 len != null -> Bounded(c.input, len)
                 else -> { keep = false; c.input } // until the PC closes
@@ -228,7 +228,7 @@ internal class LanHttp(
                 if (b.size() > 16 * 1024) throw IOException("response head too large")
                 b.write(x)
             }
-            return b.toString(Charsets.ISO_8859_1).removeSuffix("\r")
+            return String(b.toByteArray(), Charsets.ISO_8859_1).removeSuffix("\r")
         }
 
         /** Read and discard up to [limit] bytes; true if the stream ended within it. */
