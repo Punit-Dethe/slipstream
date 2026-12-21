@@ -139,7 +139,7 @@ fn cloud_text(cloud: &Fake) -> String {
 }
 
 fn connect_hub(
-    server: &hub::tests::FakeHub,
+    url: &url::Url,
     cloud: &Fake,
     scope: &str,
     device: &str,
@@ -147,7 +147,7 @@ fn connect_hub(
 ) -> hub::Hub {
     let clock = shelf.clone();
     let connection = hub::Hub::start(
-        server.url.clone(),
+        url.clone(),
         shelf.clone(),
         true,
         || {},
@@ -176,8 +176,8 @@ fn hub_edit_is_visible_before_drive_and_uploaded_once() {
     flush(&mut ca);
     flush(&mut cb);
 
-    let ha = connect_hub(&server, &cloud, "account", "a-device", a.clone());
-    let hb = connect_hub(&server, &cloud, "account", "b-device", b.clone());
+    let ha = connect_hub(&server.url, &cloud, "account", "a-device", a.clone());
+    let hb = connect_hub(&server.url, &cloud, "account", "b-device", b.clone());
     ca.attach_hub(ha.socket().clone());
     cb.attach_hub(hb.socket().clone());
     hub::tests::wait_for(|| ha.socket().online("b-device") && hb.socket().online("a-device"));
@@ -199,6 +199,36 @@ fn hub_edit_is_visible_before_drive_and_uploaded_once() {
     assert_eq!(cloud.uploads(), before.1 + 1);
 }
 
+/// Two libraries in a new room of the hub in SLIPSTREAM_HUB_URL. Nothing of it stays there.
+#[test]
+#[ignore = "uses the hub on the internet"]
+fn a_live_hub_carries_edits() {
+    let url = hub::resolve_url(Some(&std::env::var("SLIPSTREAM_HUB_URL").unwrap())).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let cat = cat(&a, "Shared notes");
+    flush(&mut computer(a.clone(), &cloud, 1));
+    flush(&mut computer(b.clone(), &cloud, 2));
+    let started = std::time::Instant::now();
+    let ha = connect_hub(&url, &cloud, "account", "a-device", a.clone());
+    let hb = connect_hub(&url, &cloud, "account", "b-device", b.clone());
+    hub::tests::wait_for(|| ha.socket().online("b-device") && hb.socket().online("a-device"));
+    println!("connected after {:?}", started.elapsed());
+    for n in 0..5 {
+        let text = format!("Live edit {n}");
+        let started = std::time::Instant::now();
+        note(&a, &cat, &text);
+        hub::tests::wait_for(|| remote_texts(&b).contains(&text));
+        println!("edit arrived after {:?}", started.elapsed());
+    }
+    let started = std::time::Instant::now();
+    drop(ha);
+    hub::tests::wait_for(|| !hb.socket().online("a-device"));
+    println!("offline after {:?}", started.elapsed());
+}
+
 #[test]
 fn hub_rooms_are_isolated_and_disconnects_can_recover_through_drive() {
     let server = hub::tests::FakeHub::start();
@@ -213,10 +243,10 @@ fn hub_rooms_are_isolated_and_disconnects_can_recover_through_drive() {
     let mut cb = computer(b.clone(), &cloud, 2);
     flush(&mut ca);
     flush(&mut cb);
-    let ha = connect_hub(&server, &cloud, "account", "a", a.clone());
-    let hb = connect_hub(&server, &cloud, "account", "b", b.clone());
+    let ha = connect_hub(&server.url, &cloud, "account", "a", a.clone());
+    let hb = connect_hub(&server.url, &cloud, "account", "b", b.clone());
     let unrelated = connect_hub(
-        &server,
+        &server.url,
         &other_cloud,
         "another account",
         "other",
@@ -266,8 +296,8 @@ fn hub_corrects_the_clock_before_a_local_edit() {
     flush(&mut ca);
     flush(&mut cb);
     a.set_library_clock_offset(2 * 60 * 60 * 1000).unwrap();
-    let ha = connect_hub(&server, &cloud, "account", "clock-a", a.clone());
-    let hb = connect_hub(&server, &cloud, "account", "clock-b", b.clone());
+    let ha = connect_hub(&server.url, &cloud, "account", "clock-a", a.clone());
+    let hb = connect_hub(&server.url, &cloud, "account", "clock-b", b.clone());
     hub::tests::wait_for(|| ha.socket().online("clock-b") && hb.socket().online("clock-a"));
     a.update_category(&category, Some("First"), None).unwrap();
     let find = |shelf: &SqliteStore, name: &str| {

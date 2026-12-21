@@ -78,6 +78,7 @@ Nothing is confirmed or repeated. **A device that was not connected misses messa
 - **Computers:** while signed in with cloud backup on. **Phones:** while the app is on screen.
 - After a failure try again in 1 s, doubling up to 5 minutes, each with ±20 % jitter. A new network, waking up or opening the app tries at once.
 - While connected the regular look at Drive is every 15 minutes, instead of the shorter intervals of CLOUD.md including those after signing in. Losing the connection returns to those.
+- A computer connects again when its clock was set or it slept, so the correction never outlives the mistake. It is cleared on sign-out.
 - **Clock:** compare `now` in `hello`, plus half the time since the request, with the local clock. A difference over 2 s is remembered and added to the local time for new stamps, sign-in times and
   introductions, until the next `hello`. Smaller differences count as 0.
 - **Online** in Your devices means: linked on the local network, or here. It says nothing about whether the local network reaches it.
@@ -86,7 +87,8 @@ Nothing is confirmed or repeated. **A device that was not connected misses messa
 ## Setup
 
 Worker source and tests: [`hub/`](../hub/README.md). Runs on Cloudflare's free plan. Ours is `https://slipstream-hub.slipstreamconnect.workers.dev` (since 2026-12-22). Measured from one home connection
-that day: a message from device to device 60 ms, connecting 0.4 s, a 20 MiB binary stream 46 Mbit/s. The app takes the address from `slipstream_hub_url` in the config, or `SLIPSTREAM_HUB_URL` when it was built. Without either there is
+that day: a message from device to device 60 ms, connecting 0.4 s, a 20 MiB binary stream 46 Mbit/s. On a computer the connection takes about 0.3 MB of memory, and an edit is on the other one after 0.4 s
+including the 0.3 s that wait for more typing. The app takes the address from `slipstream_hub_url` in the config, or `SLIPSTREAM_HUB_URL` when it was built. Without either there is
 no hub and nothing about it shows. Anyone can run their own.
 
 Shared examples: [`fixtures/hub.json`](fixtures/hub.json).

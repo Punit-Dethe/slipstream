@@ -76,7 +76,7 @@ impl Poller {
         // An address of a kind the network only pretends to carry must not use up all the time.
         let mut addresses: Vec<_> = (host, port).to_socket_addrs().ok()?.collect();
         addresses.sort_by_key(|address| address.is_ipv6());
-        for address in addresses {
+        for (index, address) in addresses.into_iter().enumerate() {
             let until = deadline.min(Instant::now() + TIMEOUT / 3);
             if cancelled() || Instant::now() >= deadline {
                 return None;
@@ -84,19 +84,24 @@ impl Poller {
             let Ok(mut tcp) = TcpStream::connect(address) else {
                 continue;
             };
+            let token = Token(SOCKET.0 + 2 + index);
             self.poll
                 .registry()
-                .register(&mut tcp, SOCKET, Interest::READABLE | Interest::WRITABLE)
+                .register(&mut tcp, token, Interest::READABLE | Interest::WRITABLE)
                 .ok()?;
             loop {
+                self.wait(Some(until));
                 if cancelled() || Instant::now() >= until || tcp.take_error().ok()?.is_some() {
                     break;
                 }
-                if tcp.peer_addr().is_ok() {
+                // Windows names the other end before it has answered, so that alone means nothing.
+                let answered = |event: &mio::event::Event| {
+                    event.token() == token && event.is_writable() && !event.is_error()
+                };
+                if self.events.iter().any(answered) && tcp.peer_addr().is_ok() {
                     stream = Some(tcp);
                     break;
                 }
-                self.wait(Some(until));
             }
             if stream.is_some() {
                 break;
