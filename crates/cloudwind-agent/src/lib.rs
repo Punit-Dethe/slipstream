@@ -1043,8 +1043,9 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                         if let Some(outbox) = rt_maintenance.outbox.get() {
                             let _ = outbox.sweep(now_s);
                         }
-                        if resumed {
-                            if let Some(api) = rt_maintenance.shelf_api() {
+                        if let Some(api) = rt_maintenance.shelf_api() {
+                            api.finish_reshare();
+                            if resumed {
                                 api.runtime_wake.wake();
                             }
                         }

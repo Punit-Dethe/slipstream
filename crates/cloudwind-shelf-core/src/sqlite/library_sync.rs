@@ -57,6 +57,8 @@ pub struct LibraryCollection {
     pub order: Option<Stamped<u32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted: Option<Stamped<bool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<Stamped<bool>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -139,7 +141,12 @@ pub struct CloudRow {
     pub local: bool,
 }
 
-fn cloud_wire_record(conn: &Connection, kind: i64, uid: String) -> Result<Option<CloudRecord>> {
+fn cloud_wire_record(
+    conn: &Connection,
+    kind: i64,
+    uid: String,
+    outbound: bool,
+) -> Result<Option<CloudRecord>> {
     if !conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM library_objects WHERE kind = ?1 AND uid = ?2)",
@@ -154,7 +161,7 @@ fn cloud_wire_record(conn: &Connection, kind: i64, uid: String) -> Result<Option
         Ok(read_category(conn, uid)?
             .map(|collection| CloudRecord::Collection(Box::new(collection))))
     } else {
-        Ok(read_item(conn, uid, true)?.map(|item| CloudRecord::Item(Box::new(item))))
+        Ok(read_item(conn, uid, true, outbound)?.map(|item| CloudRecord::Item(Box::new(item))))
     }
 }
 
@@ -312,7 +319,8 @@ fn canonical(conn: &Connection, kind: i64, uid: &str) -> Result<String> {
 
 fn private(conn: &Connection, uid: &str) -> Result<bool> {
     conn.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM categories WHERE sync_uid = ?1 AND shared = 0)",
+        "SELECT EXISTS(SELECT 1 FROM categories WHERE sync_uid = ?1 AND shared = 0)
+            OR EXISTS(SELECT 1 FROM library_fields WHERE kind = 0 AND uid = ?1 AND field = 'local:private')",
     )
     .db()?
     .query_row([uid], |r| r.get(0))
@@ -389,6 +397,10 @@ fn deleted_collection(fields: &Fields) -> bool {
                 .iter()
                 .all(|name| fields.get(*name).is_none_or(|f| f.t <= d.t))
     })
+}
+
+fn backup_off(fields: &Fields) -> bool {
+    fields.get("cloud").is_some_and(|field| field.v == "false")
 }
 
 fn withdrawn(fields: &Fields) -> bool {
@@ -912,6 +924,7 @@ fn category_fields(page: &LibraryCollection) -> Result<Fields> {
     put(&mut result, "color", page.color.as_ref())?;
     put(&mut result, "order", page.order.as_ref())?;
     put(&mut result, "deleted", page.deleted.as_ref())?;
+    put(&mut result, "cloud", page.cloud.as_ref())?;
     Ok(result)
 }
 
@@ -1393,6 +1406,7 @@ fn read_category(conn: &Connection, uid: String) -> Result<Option<LibraryCollect
         color: get(&f, "color")?,
         order: get(&f, "order")?,
         deleted: get(&f, "deleted")?,
+        cloud: get(&f, "cloud")?,
         aliases: aliases(conn, CATEGORY, &uid)?,
         keys,
         sources: owners(conn, &uid)?,
@@ -1400,7 +1414,12 @@ fn read_category(conn: &Connection, uid: String) -> Result<Option<LibraryCollect
     }))
 }
 
-fn read_item(conn: &Connection, uid: String, cloud: bool) -> Result<Option<LibraryItem>> {
+fn read_item(
+    conn: &Connection,
+    uid: String,
+    cloud: bool,
+    outbound: bool,
+) -> Result<Option<LibraryItem>> {
     let f = fields(conn, ITEM, &uid)?;
     if cloud
         && !withdrawn(&f)
@@ -1417,10 +1436,22 @@ fn read_item(conn: &Connection, uid: String, cloud: bool) -> Result<Option<Libra
     let mut memberships = BTreeMap::new();
     let mut any_shared = false;
     let mut any_removed = false;
+    let mut withheld = false;
     for (field, s) in &f {
-        if is_member(field) && !private(conn, field)? {
+        if is_member(field) {
             let present = s.v == "true";
-            let live = present && (!cloud || !deleted_collection(&fields(conn, CATEGORY, field)?));
+            let category = if cloud {
+                fields(conn, CATEGORY, field)?
+            } else {
+                Fields::new()
+            };
+            if private(conn, field)?
+                || (outbound && cloud && (backup_off(&category) || !category.contains_key("name")))
+            {
+                withheld |= present;
+                continue;
+            }
+            let live = present && (!cloud || !deleted_collection(&category));
             any_shared |= live;
             any_removed |= !live;
             memberships.insert(
@@ -1433,7 +1464,20 @@ fn read_item(conn: &Connection, uid: String, cloud: bool) -> Result<Option<Libra
         }
     }
     let redacted = withdrawn(&f) || deleted(&f);
-    if !any_shared && !any_removed && !redacted {
+    if cloud && redacted && withheld && !any_shared {
+        // A delete or protection always reaches Drive and the hub, even from collections that
+        // are private or backed up nowhere: a bare record without content or memberships.
+        return Ok(Some(LibraryItem {
+            uid: uid.clone(),
+            deleted: get(&f, "deleted")?,
+            withdrawn: get(&f, "withdrawn")?,
+            aliases: aliases(conn, ITEM, &uid)?,
+            ..LibraryItem::default()
+        }));
+    }
+    // Leaving the last collection this route may carry still sends those removals, without
+    // content. Only an item with nothing left to send on this route is withheld entirely.
+    if !any_shared && ((withheld && memberships.is_empty()) || (!any_removed && !redacted)) {
         return Ok(None);
     }
     // An item that is only in History tells the others no more than where it was removed.
@@ -1763,7 +1807,7 @@ impl SqliteStore {
                         }
                         page.collections.push(category);
                     }
-                } else if let Some(item) = read_item(&tx, uid.clone(), false)? {
+                } else if let Some(item) = read_item(&tx, uid.clone(), false, true)? {
                     bytes += json(&item)?.len();
                     if bytes > 4 * 1024 * 1024 && count > 0 {
                         page.more = true;
@@ -1837,7 +1881,23 @@ impl SqliteStore {
             .db()?;
         tx.execute("DELETE FROM library_sent WHERE peer = ?1", [peer])
             .db()?;
+        tx.execute(
+            "DELETE FROM meta WHERE key = 'library_reread:' || ?1",
+            [peer],
+        )
+        .db()?;
+        super::library_sync_schema::finish_reshare(&tx)?;
         tx.commit().db()
+    }
+
+    /// Restamp collections whose sync was turned back on once the other devices were read again,
+    /// or once that took too long. Called periodically.
+    pub fn library_finish_reshare(&self) -> Result<bool> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().db()?;
+        let restamped = super::library_sync_schema::finish_reshare(&tx)?;
+        tx.commit().db()?;
+        Ok(restamped)
     }
 
     pub fn apply_library_page(&self, peer: &str, page: &LibraryPage) -> Result<Vec<String>> {
@@ -1914,13 +1974,25 @@ impl SqliteStore {
     pub fn hub_take_records(&self, mut send: impl FnMut(CloudRecord) -> bool) -> Result<()> {
         let conn = self.lock();
         let mut query = conn.prepare(
-            "SELECT kind, uid FROM temp.hub_changes h WHERE EXISTS (
-                SELECT 1 FROM library_fields f WHERE f.kind = h.kind AND f.uid = h.uid AND f.stamp = h.stamp
-             ) ORDER BY kind, uid",
+            "WITH changed AS (
+                SELECT kind, uid, stamp FROM temp.hub_changes h WHERE EXISTS (
+                    SELECT 1 FROM library_fields f WHERE f.kind = h.kind AND f.uid = h.uid AND f.stamp = h.stamp
+                )
+             )
+             SELECT kind, uid FROM changed
+             UNION
+             SELECT 1, m.uid FROM changed h
+             JOIN library_fields c ON c.kind = 0 AND c.uid = h.uid AND c.field = 'cloud'
+                 AND c.value = 'true' AND c.stamp = h.stamp
+             JOIN library_fields m ON m.kind = 1 AND m.field = h.uid AND m.value = 'true'
+             WHERE h.kind = 0
+             ORDER BY 1, 2",
         ).db()?;
         let mut rows = query.query([]).db()?;
         while let Some(row) = rows.next().db()? {
-            if let Some(record) = cloud_wire_record(&conn, row.get(0).db()?, row.get(1).db()?)? {
+            if let Some(record) =
+                cloud_wire_record(&conn, row.get(0).db()?, row.get(1).db()?, true)?
+            {
                 if !send(record) {
                     break;
                 }
@@ -1978,7 +2050,7 @@ impl SqliteStore {
             .db()?;
         Ok(CloudRow {
             uid: uid.into(),
-            record: cloud_wire_record(&conn, kind, uid.into())?,
+            record: cloud_wire_record(&conn, kind, uid.into(), true)?,
             local,
         })
     }
@@ -1987,10 +2059,71 @@ impl SqliteStore {
         canonical(&self.lock(), CATEGORY, uid)
     }
 
+    pub fn cloud_collection_is_private(&self, uid: &str) -> Result<bool> {
+        let conn = self.lock();
+        private(&conn, &canonical(&conn, CATEGORY, uid)?)
+    }
+
+    /// Include aliases so previous Drive objects can be checked against today's switches.
+    pub fn cloud_withheld_collections(&self) -> Result<BTreeSet<String>> {
+        let conn = self.lock();
+        let mut query = conn
+            .prepare_cached(
+                "WITH withheld(uid) AS (
+                 SELECT uid FROM library_fields WHERE kind = 0
+                   AND (field = 'local:private' OR (field = 'cloud' AND value = 'false'))
+                 UNION
+                 SELECT sync_uid FROM categories WHERE shared = 0 AND sync_uid IS NOT NULL
+             )
+             SELECT uid FROM withheld
+             UNION
+             SELECT alias FROM library_aliases WHERE kind = 0 AND uid IN withheld",
+            )
+            .db()?;
+        let rows = query.query_map([], |row| row.get(0)).db()?;
+        rows.collect::<rusqlite::Result<_>>().db()
+    }
+
     pub fn cloud_record(&self, kind: i64, uid: &str) -> Result<Option<CloudRecord>> {
         let conn = self.lock();
         let uid = canonical(&conn, kind, uid)?;
-        cloud_wire_record(&conn, kind, uid)
+        cloud_wire_record(&conn, kind, uid, true)
+    }
+
+    /// Whether this device keeps its previous Drive row of the object unchanged: the object is
+    /// still here but withheld from cloud routes, as a private collection or as an item whose
+    /// remaining collections are all private or not backed up. Deleted and protected items are
+    /// never kept: they publish a bare record instead.
+    pub fn cloud_preserves(&self, kind: i64, uid: &str) -> Result<bool> {
+        let conn = self.lock();
+        let uid = canonical(&conn, kind, uid)?;
+        let exists = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM library_objects WHERE kind = ?1 AND uid = ?2)",
+                params![kind, uid],
+                |row| row.get::<_, bool>(0),
+            )
+            .db()?;
+        if !exists || cloud_wire_record(&conn, kind, uid.clone(), true)?.is_some() {
+            return Ok(false);
+        }
+        if kind == CATEGORY {
+            return private(&conn, &uid);
+        }
+        let f = fields(&conn, ITEM, &uid)?;
+        if withdrawn(&f) || deleted(&f) {
+            return Ok(false);
+        }
+        for (field, s) in &f {
+            if is_member(field) && s.v == "true" {
+                let category = fields(&conn, CATEGORY, field)?;
+                if private(&conn, field)? || backup_off(&category) || !category.contains_key("name")
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     pub fn cloud_next_record(&self, kind: i64, after: &str) -> Result<Option<CloudRow>> {
@@ -2007,7 +2140,7 @@ impl SqliteStore {
             .optional()
             .db()?;
         row.map(|(uid, local)| {
-            let record = cloud_wire_record(&conn, kind, uid.clone())?;
+            let record = cloud_wire_record(&conn, kind, uid.clone(), false)?;
             Ok(CloudRow { uid, record, local })
         })
         .transpose()
@@ -2066,7 +2199,11 @@ impl SqliteStore {
     }
 
     pub fn cloud_pending_item(&self, uid: &str) -> Result<Option<LibraryPending>> {
-        let Some(CloudRecord::Item(item)) = self.cloud_record(1, uid)? else {
+        let record = {
+            let conn = self.lock();
+            cloud_wire_record(&conn, ITEM, canonical(&conn, ITEM, uid)?, false)?
+        };
+        let Some(CloudRecord::Item(item)) = record else {
             let conn = self.lock();
             let uid = canonical(&conn, ITEM, uid)?;
             return conn
@@ -2198,7 +2335,14 @@ impl SqliteStore {
             };
             if merge_fields(&tx, CATEGORY, &uid, &incoming)? || identity {
                 let merged = fields(&tx, CATEGORY, &uid)?;
+                let projected = events.len();
                 project_category(&tx, &uid, &merged, !by_uid, &mut events)?;
+                if events.len() == projected
+                    && c.cloud.is_some()
+                    && local_id(&tx, CATEGORY, &uid)?.is_some()
+                {
+                    events.push(ShelfEvent::CountsChanged);
+                }
                 mark_revision(&tx, CATEGORY, &uid, deleted_collection(&merged))?;
             }
         }
@@ -2208,13 +2352,23 @@ impl SqliteStore {
             advance_clock(&tx, &incoming, now)?;
             let old_uid = canonical(&tx, ITEM, &item.uid)?;
             let previous = fields(&tx, ITEM, &old_uid)?;
-            if !item.memberships.is_empty()
-                && incoming.keys().all(|k| !is_member(k))
-                && previous
-                    .keys()
-                    .all(|k| !is_member(k) || private(&tx, k).unwrap_or(true))
-            {
-                continue;
+            if incoming.keys().all(|k| !is_member(k)) {
+                let mut has_private_membership = false;
+                let mut has_shared_membership = false;
+                for (uid, membership) in &previous {
+                    if is_member(uid) && membership.v == "true" {
+                        if private(&tx, uid)? {
+                            has_private_membership = true;
+                        } else {
+                            has_shared_membership = true;
+                        }
+                    }
+                }
+                if !has_shared_membership
+                    && (has_private_membership || !item.memberships.is_empty())
+                {
+                    continue;
+                }
             }
             let withdrawal = previous
                 .get("withdrawn")
@@ -2326,6 +2480,14 @@ impl SqliteStore {
                 params![peer, page.cursor],
             )
             .db()?;
+            if !page.more {
+                tx.execute(
+                    "DELETE FROM meta WHERE key = 'library_reread:' || ?1",
+                    [peer],
+                )
+                .db()?;
+                super::library_sync_schema::finish_reshare(&tx)?;
+            }
         }
         let changed = state(&tx)?.1 != prior_rev;
         tx.commit().db()?;

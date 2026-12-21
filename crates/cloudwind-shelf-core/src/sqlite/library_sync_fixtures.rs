@@ -313,7 +313,26 @@ offline_case!(new_or_absent_member_merges_both_copies, 8, 2, 0);
 
 #[test]
 fn collection_merge_fixtures() {
-    let cases: Vec<_> = offline_cases().into_iter().chain(extra_cases()).collect();
+    let mut cases: Vec<_> = offline_cases().into_iter().chain(extra_cases()).collect();
+    cases.extend([
+        run(
+            "cloud off survives stale and legacy collection records",
+            starting(),
+            vec![
+                c(json!({"uid": CAT, "cloud": field(false, 4)})),
+                c(json!({"uid": CAT, "cloud": field(true, 3)})),
+                c(json!({"uid": CAT, "order": field(1000, 5)})),
+            ],
+        ),
+        run(
+            "newer cloud on wins even when cloud off arrives later",
+            starting(),
+            vec![
+                c(json!({"uid": CAT, "cloud": field(true, 5)})),
+                c(json!({"uid": CAT, "cloud": field(false, 4)})),
+            ],
+        ),
+    ]);
     assert_eq!(
         cases[9]["expected"]["collections"]
             .as_array()

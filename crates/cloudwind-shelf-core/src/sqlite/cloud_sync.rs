@@ -510,10 +510,13 @@ impl SqliteStore {
     }
 
     pub fn cloud_clear_rebuild(&self, bucket: u8) -> Result<()> {
-        self.lock()
-            .execute("DELETE FROM cloud_rebuild WHERE bucket = ?1", [bucket])
+        let mut conn = self.lock();
+        let tx = conn.transaction().db()?;
+        tx.execute("DELETE FROM cloud_rebuild WHERE bucket = ?1", [bucket])
             .db()?;
-        Ok(())
+        // Drive was read again: a re-shared collection may now be restamped.
+        super::library_sync_schema::finish_reshare(&tx)?;
+        tx.commit().db()
     }
 
     pub fn cloud_take_dirty(&self) -> Result<Option<(i64, String, String)>> {
@@ -647,6 +650,26 @@ impl SqliteStore {
         tx.execute("UPDATE cloud_writes SET phase = 1 WHERE key = ?1", [key])
             .db()?;
         tx.commit().db()
+    }
+
+    /// Select a tracked row for the write being prepared. Returns whether it was tracked as is.
+    pub fn cloud_claim_row(&self, kind: i64, uid: &str, digest: &str) -> Result<bool> {
+        Ok(self
+            .lock()
+            .execute(
+                "UPDATE cloud_rows SET selected = 1 WHERE (kind, uid, digest) = (?1, ?2, ?3)",
+                params![kind, uid, digest],
+            )
+            .db()?
+            != 0)
+    }
+
+    pub fn cloud_owns_record(&self, kind: i64, uid: &str, digest: &str) -> Result<bool> {
+        self.lock().query_row(
+            "SELECT EXISTS (SELECT 1 FROM cloud_coverage WHERE kind = ?1 AND uid = ?2 AND own AND own_digest = ?3)",
+            params![kind, uid, digest],
+            |row| row.get(0),
+        ).db()
     }
 
     pub fn cloud_drop_write(&self, key: &str) -> Result<()> {
@@ -1001,8 +1024,8 @@ impl SqliteStore {
         self.lock()
             .execute(
                 "UPDATE cloud_inventory SET unused_since = CASE WHEN
-                  EXISTS(SELECT 1 FROM cloud_refs WHERE hash = substr(key, length(?1) + 1))
-                  OR EXISTS(SELECT 1 FROM cloud_rows WHERE hash = substr(key, length(?1) + 1))
+                  EXISTS(SELECT 1 FROM cloud_refs WHERE hash = substr(cloud_inventory.key, length(?1) + 1))
+                  OR EXISTS(SELECT 1 FROM cloud_rows WHERE hash = substr(cloud_inventory.key, length(?1) + 1))
                 THEN NULL ELSE coalesce(unused_since, ?3) END WHERE key > ?1 AND key < ?2",
                 params![start, end, now],
             )

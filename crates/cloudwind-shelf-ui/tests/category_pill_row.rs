@@ -418,6 +418,12 @@ fn category_pill_row_pinned_plus_context_menu_and_colors() {
         assert!(tab.private_cat);
         assert!(w.get_pill_menu_private());
 
+        // Backup cannot change while device sync is off.
+        let color_id = CategoryId::from(CAT_COLORS);
+        w.invoke_category_set_cloud(CAT_COLORS.into(), false);
+        assert_ne!(api.category_cloud(&color_id), Some(false));
+        assert!(!w.get_pill_menu_cloud_off());
+
         // Toggle back to shared.
         w.invoke_category_toggle_private(CAT_COLORS.into());
         layout(w);
@@ -428,6 +434,22 @@ fn category_pill_row_pinned_plus_context_menu_and_colors() {
             .find(|t| t.id.as_str() == CAT_COLORS)
             .unwrap();
         assert!(!tab.private_cat);
+
+        w.invoke_category_set_cloud(CAT_COLORS.into(), false);
+        layout(w);
+        assert_eq!(api.category_cloud(&color_id), Some(false));
+        assert!(w.get_pill_menu_cloud_off());
+        let tab = w
+            .get_tabs()
+            .iter()
+            .find(|tab| tab.id.as_str() == CAT_COLORS)
+            .unwrap();
+        assert!(tab.cloud_off);
+
+        w.invoke_category_set_cloud(CAT_COLORS.into(), true);
+        layout(w);
+        assert_eq!(api.category_cloud(&color_id), Some(true));
+        assert!(!w.get_pill_menu_cloud_off());
 
         // Esc dismisses the open pill menu.
         press(w, Key::Escape);

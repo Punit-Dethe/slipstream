@@ -15,6 +15,7 @@ fn swift_cloud_state_fixtures() {
         r#"{"collection":{"uid":"00000000000000000000000000000001","name":{"v":"Ideas / 📝","t":"000000000001-0000-aaaaaaaaaaaaaaaa"},"color":{"v":null,"t":"000000000001-0000-aaaaaaaaaaaaaaaa"},"order":{"v":1000,"t":"000000000001-0000-aaaaaaaaaaaaaaaa"}}}"#,
         r#"{"item":{"uid":"00000000000000000000000000000002","content":{"v":{"kind":"text","text":"line one\nline two / 📝","formats":{"html":"PGI+eDwvYj4="}},"t":"000000000002-0000-bbbbbbbbbbbbbbbb"},"title":{"v":null,"t":"000000000002-0000-bbbbbbbbbbbbbbbb"},"in":{"00000000000000000000000000000001":{"v":true,"t":"000000000002-0000-bbbbbbbbbbbbbbbb"}},"origin":"Mac","created":2,"meta_t":"000000000002-0000-bbbbbbbbbbbbbbbb"}}"#,
         r#"{"item":{"uid":"00000000000000000000000000000003","in":{"00000000000000000000000000000001":{"v":false,"t":"000000000003-0000-cccccccccccccccc"}},"deleted":{"v":true,"t":"000000000003-0000-cccccccccccccccc"}}}"#,
+        r#"{"collection":{"uid":"00000000000000000000000000000001","name":{"v":"Ideas / 📝","t":"000000000001-0000-aaaaaaaaaaaaaaaa"},"color":{"v":null,"t":"000000000001-0000-aaaaaaaaaaaaaaaa"},"order":{"v":1000,"t":"000000000001-0000-aaaaaaaaaaaaaaaa"},"cloud":{"v":false,"t":"000000000004-0000-dddddddddddddddd"}}}"#,
     ];
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/fixtures/cloud_state.json");
     if std::env::var_os("SLIPSTREAM_WRITE_CLOUD_STATE_FIXTURES").is_some() {

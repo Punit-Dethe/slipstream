@@ -67,6 +67,12 @@ The sealed text is JSON with `k`. Ignore an unknown `k`.
   and at most 1 s after the first, collections before items. Records received from others are never sent on. At most 180,000 bytes of JSON per message and 4 messages per batch. What does not
   fit is left to `look`. The same records as for the cloud: no private collections, no protected or concealed items.
   The receiver merges them like records from the cloud, so its own upload waits the usual 5 minutes for the sender's. Repeats and any order are harmless.
+  Shared collection records include the stamped `cloud` field even with backup off. Item records carry only cloud-on shared
+  memberships. An item with only cloud-off or private memberships sends no content: only a record with the membership changes
+  when it leaves its last cloud-on shared collection, and a bare record (uid and `deleted` or `withdrawn` stamp) when it is
+  deleted or protected. Otherwise it is withheld. An omitted row or membership never deletes anything on a receiver. Private
+  collections and their memberships are excluded on every route. The full send rules are in
+  [COLLECTION_SYNC.md](COLLECTION_SYNC.md#what-each-device-sends).
 - `{"k":"look","keys":["<object key>",…]}`: these objects are in Drive now, at most 64. Sent after every publication: state, device introduction, hub key, file, thumbnail. Combine what is written within a second.
   The receiver looks at Drive at once, and again after 2, 4 and 8 s while a named key is missing, because Drive's list of changes lags by about 3 s. More messages meanwhile extend the same look.
 - Send nothing while no other device is online.

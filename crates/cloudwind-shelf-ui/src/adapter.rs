@@ -429,7 +429,7 @@ pub fn build_tab_chips(
     active: &ActiveTab,
     is_private: impl Fn(&CategoryId) -> bool,
 ) -> Vec<TabChipData> {
-    build_tab_chips_for_theme(counts, categories, active, is_private, false)
+    build_tab_chips_for_theme(counts, categories, active, is_private, |_| false, false)
 }
 
 /// Build the tab chips list with theme-aware pill colouring (`is_light = true` adapts dark
@@ -439,6 +439,7 @@ pub fn build_tab_chips_for_theme(
     categories: &[Category],
     active: &ActiveTab,
     is_private: impl Fn(&CategoryId) -> bool,
+    cloud_off: impl Fn(&CategoryId) -> bool,
     is_light: bool,
 ) -> Vec<TabChipData> {
     let mut chips = Vec::with_capacity(1 + categories.len());
@@ -450,6 +451,7 @@ pub fn build_tab_chips_for_theme(
         active: *active == ActiveTab::History,
         is_category: false,
         private_cat: false,
+        cloud_off: false,
         has_color: false,
         color_hex: SharedString::default(),
         pill_bg: zero,
@@ -468,6 +470,7 @@ pub fn build_tab_chips_for_theme(
             active: is_active,
             is_category: true,
             private_cat: is_private(&cat.id),
+            cloud_off: cloud_off(&cat.id),
             has_color,
             color_hex: cat.color.as_deref().unwrap_or("").into(),
             pill_bg,

@@ -109,6 +109,11 @@ impl AgentShelfApi {
         api
     }
 
+    /// Restamp collections whose sync was turned back on, once the wait for a re-read is over.
+    pub(crate) fn finish_reshare(&self) {
+        let _ = self.bridge.store().library_finish_reshare();
+    }
+
     #[cfg(test)]
     fn with_fakes(mut self, auth: Authenticator, io: SecretIo) -> Self {
         self.authenticator = auth;
@@ -703,6 +708,14 @@ impl ShelfApi for AgentShelfApi {
         .in_category(category)
         .with_custom_title(custom_title);
         self.bridge.store().insert(item)
+    }
+
+    fn category_cloud(&self, id: &CategoryId) -> Option<bool> {
+        self.bridge.store().category_cloud(id)
+    }
+
+    fn set_category_cloud(&self, id: &CategoryId, cloud: bool) -> Result<()> {
+        self.bridge.store().set_category_cloud(id, cloud)
     }
 
     fn category_shared(&self, id: &CategoryId) -> Option<bool> {

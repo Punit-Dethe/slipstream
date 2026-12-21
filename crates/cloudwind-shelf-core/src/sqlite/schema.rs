@@ -178,6 +178,7 @@ pub(crate) fn user_version(conn: &Connection) -> rusqlite::Result<i32> {
 /// Migrate to [`SCHEMA_VERSION`]. Returns whether the FTS5 index is available.
 pub(crate) fn migrate(conn: &mut Connection) -> Result<bool> {
     migrate_to(conn, SCHEMA_VERSION)?;
+    super::library_sync_schema::migrate_category_switches(conn)?;
     backfill_secret_search_titles(conn)?;
     fts_enabled(conn).db()
 }

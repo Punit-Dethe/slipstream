@@ -1,4 +1,4 @@
-# Collection sync between computers, contract v1
+# Collection sync between your devices, contract v1
 
 Collections are the part of Slipstream people keep, so they are the same on every paired computer **and** phone. Create,
 rename, recolor, reorder or delete a collection, add, move, title, star, edit or delete an item in it, on any device, online
@@ -17,9 +17,8 @@ clean-room rule applies: do not read CrossPaste's source.
 - **Older phones keep talking to the computer they are paired with.** Their edits are applied there as today, then travel on to the other
   computers; changes from other computers reach the phone through the normal `/shelf/changes`. Computers pass on what
   they receive, so three or more don't all need to see each other.
-- Synced: shared collections and every item in at least one of them, with title, star and all memberships.
-- Not synced: private collections (a choice made per computer: the collection stays here, stops sending and ignores incoming
-  changes; other computers keep their copy), concealed secrets and protected items, History, Quick Send.
+- Synced on the local network: shared collections and every item in at least one of them, with title, star and shared memberships.
+- Private collections, concealed secrets, protected items, History and Quick Send are outside collection sync.
 - Protecting a synced item, or turning it into a concealed secret, withdraws it from the other devices, as it does for phones today.
 - Thumbnails, link previews and file locations are local and rebuilt on each computer.
 
@@ -51,7 +50,7 @@ clean-room rule applies: do not read CrossPaste's source.
 - Edits to an item that has left all shared collections are still recorded with their time, but are sent only once it is in a
   shared collection again. Until then a page carries only its memberships and delete fields.
 - Newest stamp wins **per field**, so renaming on one computer and recoloring on another keeps both:
-  - collection: `name`, `color`, `order`, `deleted`
+  - collection: `name`, `color`, `order`, `deleted`, `cloud`
   - item: `content` (kind, text, formats, file hash, name, size, mime), `title`, `favorite`, `deleted`, and one per membership
     `(collection, present)`
 - An item change newer than the item's delete brings it back (an edit is never lost to an older delete). For a collection, a newer name or color edit brings it back.
@@ -77,7 +76,7 @@ clean-room rule applies: do not read CrossPaste's source.
 - The feed poll answer and its wait also cover the library: it includes `"library":"<tip>"`, and a changed tip ends the wait.
 
 ```json
-{"uid":"…","name":{"v":"Ideas","t":"<stamp>"},"color":{"v":"#A1B2C3","t":"…"},"order":{"v":3000,"t":"…"},"deleted":{"v":false,"t":"…"}}
+{"uid":"…","name":{"v":"Ideas","t":"<stamp>"},"color":{"v":"#A1B2C3","t":"…"},"order":{"v":3000,"t":"…"},"deleted":{"v":false,"t":"…"},"cloud":{"v":false,"t":"<stamp>"}}
 {"uid":"…","content":{"v":{"kind":"text|link|color|image|file","text":"…","formats":{…},"name":"…","mime":"…","size":1,"sha256":"…"},"t":"…"},
  "title":{"v":null,"t":"…"},"favorite":{"v":true,"t":"…"},"in":{"<collection uid>":{"v":true,"t":"…"}},"deleted":{"v":false,"t":"…"},
  "origin":"Pixel 8","app":"Firefox","created":1764849000000}
@@ -88,6 +87,53 @@ clean-room rule applies: do not read CrossPaste's source.
   connection, and other items don't wait for it. Files above `max_file_mb` are not sent.
 
 ## Settings and permissions
+
+Each collection has two switches on computers and phones:
+
+- **Sync with your devices** defaults on and is local to this device. When off, the collection is private. Its records and
+  membership changes stop going out by any route, apart from deletes and protections (rule 1 below), and incoming changes to it are ignored. Other devices keep their copies.
+  A collection created private never appears elsewhere. On computers, the Grain dictation collection identified by
+  `meta.grain_category` is created private. Upgrading makes the existing Grain collection private once, so a later user
+  decision to share it survives restarts. Show a lock and the footnote “Only on this device. Your other devices keep what they already have.”
+- **Back up to Google Drive** defaults on and applies to all your devices. A missing `cloud` field means on for a collection
+  without a recorded value. A page without the field leaves an existing explicit value alone. Like `name` and `color`, the newest
+  stamp wins. Only a user changing the switch stamps it. Older apps can ignore the field. A cloud change alone does not revive
+  a deleted collection. Disabling local sync disables this control without changing its stored value.
+- With backup off, the shared collection record still travels over the local network, Drive and the hub. Its items and memberships
+  travel only directly over the local network. An item also in a cloud-on shared collection can travel through Drive and the hub
+  with only the cloud-on shared memberships. An item whose only shared memberships are cloud-off sends no content, file or
+  thumbnail through either cloud route; it sends a record only for the membership changes and deletes in the rules below.
+  Turning backup off deletes nothing locally, remotely or in Drive. A missing row or membership on a cloud route never counts as a
+  deletion. Turning backup on again makes the current items eligible for cloud sync.
+  Show a crossed-out cloud and the footnote “Syncs only over your Wi-Fi. What's already in Google Drive stays there.”
+
+### What each device sends
+
+Computers, Android and iPhone follow these rules exactly. A route is the local network, Drive or the hub. A collection is
+allowed on a route when it is shared on this device, and for Drive and the hub also cloud-on. The merge rules above do not
+change: newest stamp wins per field, a `cloud` tie goes to true, a missing `cloud` means on.
+
+1. **Deletes and protections always reach Drive and the hub.** When an item that may already be in Drive, or was sent over the
+   hub, is deleted or protected, send a bare record: its uid and its `deleted` or `withdrawn` stamp, no content and no
+   memberships. This holds even when all its collections are backup-off or private. Drive never keeps an old row of a deleted
+   or protected item. The local network keeps the private rule: there the delete waits until sync is turned back on (rule 6).
+2. **Leaving the last allowed collection sends the removal.** When an item loses its last membership allowed on a route, send
+   a record with only the membership changes (`{"<collection>": false}` with their stamps), no content. An item is withheld
+   from a route entirely only when it has nothing left to send there.
+3. **One current Drive file per shard.** A device keeps the rows it withholds one by one: the next write of a shard carries
+   the previous row of each withheld item or private collection unchanged, minus what rules 1 and 7 drop. It never keeps a
+   whole superseded shard file.
+4. **Changes made while a collection is private are recorded.** Removing an item from a private collection or deleting it is
+   stamped like any other change, and sent when “Sync with your devices” is turned back on.
+5. **Incoming edits and deletes to an item that is only in private collections on this device are ignored.**
+6. **Turning “Sync with your devices” back on reads again first.** The device first reads again from every route: a full pull
+   from each computer on the network and a re-merge of Drive. Then it restamps the collection's name, colour, order and current
+   memberships. It never restamps `cloud`. Computers restamp after those reads finish, or after two minutes at most.
+7. **Mixed items.** An item in a backup-on and a backup-off collection keeps only its backup-on memberships in Drive. A
+   republish drops an old backup-off membership. A check whether Drive already has an up-to-date row ignores withheld
+   memberships.
+8. **Making a collection private deletes nothing in Drive.** Its collection record and its items stay there (rule 3).
+9. **Devices without these switches ignore `cloud`.** See CLOUD.md.
 
 - `device_sync.collections` (default true) and, per paired computer, `sync_collections` (default true, both directions). Both are independent of the
   clipboard switches: collections can sync while live clipboard is off. `hello` carries `"collections":bool`; both sides must agree.
@@ -131,8 +177,8 @@ delete, and traffic stops.
 - An unreadable file never becomes a deletion. Pending metadata survives a restart, and a
   completed transfer is checked before it can replace a visible payload. A sender may advertise
   the metadata of a file beyond a peer's transfer limit. The blob endpoint enforces the cap.
-- A local private toggle leaves other computers' copies alone and suppresses that category's
-  membership fields locally. A protect or conceal transition is a relayed withdrawal. Its
+- A local private toggle leaves other devices' copies alone and holds back that category's
+  membership fields until sync is turned back on. A protect or conceal transition is a relayed withdrawal. Its
   separate `withdrawn` field keeps stale edits from reintroducing the payload while the item is
   protected. Unprotect writes a newer withdrawal field with `false`. Other devices may retain a
   local file referenced by a private item.

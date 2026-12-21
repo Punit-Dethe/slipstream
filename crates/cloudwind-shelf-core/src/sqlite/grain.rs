@@ -86,8 +86,8 @@ impl SqliteStore {
                     // A fresh sync ID keeps the deleted category's tombstone independent.
                     let id = format!("cat-{}", sync::random_hex(&tx, 8).db()?);
                     tx.execute(
-                        "INSERT INTO categories (id, name, position, color)
-                         SELECT ?1, 'Grain', COALESCE(MAX(position) + 1, 0), '#24323C'
+                        "INSERT INTO categories (id, name, position, color, shared)
+                         SELECT ?1, 'Grain', COALESCE(MAX(position) + 1, 0), '#24323C', 0
                          FROM categories",
                         [&id],
                     )

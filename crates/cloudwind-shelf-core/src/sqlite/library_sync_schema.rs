@@ -1,6 +1,6 @@
 use super::{now_ms_db, sync, DbResult};
 use crate::Result;
-use rusqlite::Transaction;
+use rusqlite::{Connection, Transaction};
 
 pub(super) const NOW: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 /// Set by `tick` at the start of every local change.
@@ -8,6 +8,11 @@ const STAMP: &str = "(SELECT stamp FROM library_state)";
 const REV: &str = "(SELECT rev FROM library_state)";
 pub(super) const CATEGORY: i64 = 0;
 pub(super) const ITEM: i64 = 1;
+/// A collection whose "Sync with your devices" was turned back on and that still waits for the
+/// other devices to be read again before it is restamped. Local only (empty stamp).
+pub(super) const RESHARE: &str = "local:reshare";
+/// Restamp anyway after this long, so an unreachable device cannot hold a re-share back.
+const RESHARE_WAIT_MS: i64 = 120_000;
 
 const TABLES: &str = "
 ALTER TABLE categories ADD COLUMN sync_uid TEXT;
@@ -290,12 +295,15 @@ CREATE TRIGGER library_cat_ai AFTER INSERT ON categories WHEN {LOCAL} BEGIN
     {cat_tick} {cat_touch} {cat_init} {cat_owner} {cat_live}
 END;
 CREATE TRIGGER library_cat_au AFTER UPDATE OF name, color, position, shared ON categories
-WHEN {LOCAL} AND new.shared = 1 AND (old.shared = 0 OR old.name IS NOT new.name
-     OR old.color IS NOT new.color OR old.position IS NOT new.position)
+WHEN {LOCAL} AND new.shared = 1 AND ((old.shared = 0 AND NOT EXISTS (SELECT 1 FROM library_fields
+         WHERE kind = 0 AND uid = new.sync_uid AND field = '{RESHARE}'))
+     OR (old.shared = 1 AND (old.name IS NOT new.name
+         OR old.color IS NOT new.color OR old.position IS NOT new.position)))
 BEGIN
     {cat_tick} {cat_touch} {cat_edit} {cat_live}
     UPDATE library_objects SET rev = {REV} WHERE kind = 1 AND old.shared = 0 AND uid IN
-        (SELECT i.sync_uid FROM items i JOIN item_categories ic ON ic.item_id = i.id WHERE ic.category_id = new.id);
+        (SELECT i.sync_uid FROM items i JOIN item_categories ic ON ic.item_id = i.id WHERE ic.category_id = new.id
+         UNION SELECT uid FROM library_fields WHERE kind = 1 AND field = new.sync_uid);
     INSERT INTO item_categories(item_id, category_id, added_at)
         SELECT item_id, category_id, added_at FROM item_categories WHERE category_id = new.id AND old.shared = 0
         AND true ON CONFLICT(item_id, category_id) DO UPDATE SET added_at = excluded.added_at;
@@ -306,9 +314,8 @@ WHEN {LOCAL} AND old.shared = 1 BEGIN
     UPDATE library_objects SET rev = {REV}, removed_at = {NOW} WHERE kind = 0 AND uid = old.sync_uid;
 END;
 CREATE TRIGGER library_item_bd BEFORE DELETE ON items
-WHEN {LOCAL} AND old.secret_concealed = 0 AND EXISTS (
-    SELECT 1 FROM item_categories ic JOIN categories c ON c.id = ic.category_id
-    WHERE ic.item_id = old.id AND c.shared = 1)
+WHEN {LOCAL} AND old.secret_concealed = 0
+AND EXISTS (SELECT 1 FROM item_categories WHERE item_id = old.id)
 AND EXISTS (SELECT 1 FROM library_objects WHERE kind = 1 AND uid = old.sync_uid)
 BEGIN
     {item_gone} {item_delete}
@@ -331,7 +338,7 @@ BEGIN
     DELETE FROM library_keys WHERE kind = 1 AND uid = new.sync_uid;
 END;
 CREATE TRIGGER library_member_ad AFTER DELETE ON item_categories
-WHEN {LOCAL} AND EXISTS (SELECT 1 FROM categories WHERE id = old.category_id AND shared = 1)
+WHEN {LOCAL} AND EXISTS (SELECT 1 FROM categories WHERE id = old.category_id)
 AND EXISTS (SELECT 1 FROM items JOIN library_objects o ON o.uid = items.sync_uid AND o.kind = 1
             WHERE items.id = old.item_id AND o.removed_at IS NULL AND items.secret_concealed = 0)
 BEGIN
@@ -424,6 +431,154 @@ pub(super) fn migrate_clock(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(&triggers()).db()
 }
 
+// The replicated field uses the existing field table. Keep this migration additive
+// so a v26 build can still open the same database.
+pub(super) fn migrate_category_switches(conn: &mut Connection) -> Result<()> {
+    const MIGRATION: &str = "collection_switches_v1";
+    if super::schema::get_meta(conn, MIGRATION).db()?.is_none() {
+        migrate_category_switches_v1(conn, MIGRATION)?;
+    }
+    // Record removals and deletes in private collections, and wait for a re-read before a
+    // re-share restamps. Only the library triggers change.
+    const TRIGGERS: &str = "collection_switches_v2";
+    if super::schema::get_meta(conn, TRIGGERS).db()?.is_none() {
+        let tx = conn.transaction().db()?;
+        migrate_clock(&tx)?;
+        super::schema::set_meta(&tx, TRIGGERS, "1").db()?;
+        tx.commit().db()?;
+    }
+    Ok(())
+}
+
+fn migrate_category_switches_v1(conn: &mut Connection, migration: &str) -> Result<()> {
+    let tx = conn.transaction().db()?;
+    super::sync::migrate_private_visibility(&tx)?;
+    for (trigger, operation, fields) in [
+        ("cloud_category_insert", "INSERT", "'cloud', 'name'"),
+        ("cloud_category_update", "UPDATE", "'cloud'"),
+    ] {
+        tx.execute_batch(&format!(
+            "CREATE TRIGGER IF NOT EXISTS {trigger} AFTER {operation} ON library_fields
+             WHEN new.kind = 0 AND new.field IN ({fields})
+                  AND EXISTS (SELECT 1 FROM cloud_state)
+             BEGIN
+                 INSERT INTO cloud_dirty
+                     SELECT kind, uid, hex(randomblob(8)) FROM library_fields
+                     WHERE kind = 1 AND field = new.uid
+                     ON CONFLICT(kind, uid) DO UPDATE SET version = excluded.version;
+             END;"
+        ))
+        .db()?;
+    }
+    tx.execute(
+        "UPDATE categories SET shared = 0 WHERE id = (SELECT value FROM meta WHERE key = 'grain_category')",
+        [],
+    ).db()?;
+    super::schema::set_meta(&tx, migration, "1").db()?;
+    tx.commit().db()
+}
+
+/// Turning "Sync with your devices" back on first reads again from every route: a full pull from
+/// each computer on the network and a re-merge of Drive. The restamp waits for that, see
+/// [`finish_reshare`]. Call before the `shared` column changes.
+pub(super) fn begin_reshare(tx: &Transaction<'_>, id: &str) -> Result<()> {
+    let marked = tx
+        .execute(
+            "INSERT INTO library_fields(kind, uid, field, value, stamp)
+             SELECT 0, c.sync_uid, ?2, ?3, '' FROM categories c
+             JOIN library_objects o ON o.kind = 0 AND o.uid = c.sync_uid
+             WHERE c.id = ?1 AND c.shared = 0
+             ON CONFLICT(kind, uid, field) DO UPDATE SET value = excluded.value",
+            rusqlite::params![id, RESHARE, now_ms_db().to_string()],
+        )
+        .db()?;
+    if marked == 0 {
+        return Ok(());
+    }
+    tx.execute_batch(
+        "INSERT OR IGNORE INTO meta(key, value)
+             SELECT 'library_reread:' || peer, '1' FROM library_source;
+         DELETE FROM library_source;
+         INSERT OR IGNORE INTO cloud_rebuild(bucket)
+             WITH RECURSIVE b(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM b WHERE n < 64)
+             SELECT n FROM b WHERE EXISTS (SELECT 1 FROM cloud_state);",
+    )
+    .db()
+}
+
+/// Restamp re-shared collections once every route was read again (or after a bound): name,
+/// colour, order and current memberships. `cloud` is never restamped. Returns whether any
+/// collection was restamped. Run with `applying = 0`.
+pub(super) fn finish_reshare(conn: &Connection) -> Result<bool> {
+    let mut query = conn
+        .prepare_cached(
+            "SELECT uid FROM library_fields WHERE kind = 0 AND field = ?1 AND (
+                CAST(value AS INTEGER) <= ?2
+                OR (NOT EXISTS (SELECT 1 FROM meta WHERE key GLOB 'library_reread:*')
+                    AND NOT (EXISTS (SELECT 1 FROM cloud_state) AND EXISTS (SELECT 1 FROM cloud_rebuild))))",
+        )
+        .db()?;
+    let due = query
+        .query_map(
+            rusqlite::params![RESHARE, now_ms_db() - RESHARE_WAIT_MS],
+            |row| row.get::<_, String>(0),
+        )
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()?;
+    drop(query);
+    for uid in &due {
+        // Flip the column back and forth so `library_cat_au` does exactly what an immediate
+        // re-share does. The first flip is not a local change.
+        conn.execute(
+            "DELETE FROM library_fields WHERE kind = 0 AND uid = ?1 AND field = ?2",
+            rusqlite::params![uid, RESHARE],
+        )
+        .db()?;
+        conn.execute_batch("UPDATE library_state SET applying = 1;")
+            .db()?;
+        let flipped = conn
+            .execute(
+                "UPDATE categories SET shared = 0 WHERE sync_uid = ?1 AND shared = 1",
+                [uid],
+            )
+            .db()?;
+        conn.execute_batch("UPDATE library_state SET applying = 0;")
+            .db()?;
+        if flipped != 0 {
+            conn.execute(
+                "UPDATE categories SET shared = 1 WHERE sync_uid = ?1",
+                [uid],
+            )
+            .db()?;
+        }
+    }
+    conn.execute(
+        "DELETE FROM meta WHERE key GLOB 'library_reread:*'
+         AND NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 0 AND field = ?1)",
+        [RESHARE],
+    )
+    .db()?;
+    Ok(!due.is_empty())
+}
+
+pub(super) fn set_category_cloud(tx: &Transaction<'_>, uid: &str, cloud: bool) -> Result<()> {
+    let target: String = tx.query_row("SELECT quote(?1)", [uid], |r| r.get(0)).db()?;
+    tx.execute_batch(&format!(
+        "{} {} {}",
+        tick(CATEGORY, &target),
+        touch(CATEGORY, &target),
+        field(
+            CATEGORY,
+            &target,
+            "'cloud'",
+            if cloud { "'true'" } else { "'false'" },
+            "1"
+        )
+    ))
+    .db()
+}
+
 pub(super) fn mark_category_deleted(tx: &Transaction<'_>, id: &str) -> Result<()> {
     let shared = tx
         .query_row("SELECT shared FROM categories WHERE id = ?1", [id], |r| {
@@ -450,6 +605,15 @@ pub(super) fn mark_category_deleted(tx: &Transaction<'_>, id: &str) -> Result<()
         tx.execute("UPDATE library_objects SET rev = (SELECT rev FROM library_state), removed_at = ?2
                 WHERE kind = 0 AND uid = (SELECT sync_uid FROM categories WHERE id = ?1 AND shared = 1)",
                rusqlite::params![id, now_ms_db()]).db()?;
+    } else {
+        // A private UID stays private even after its local row is gone.
+        tx.execute(
+            "INSERT INTO library_fields(kind, uid, field, value, stamp)
+             SELECT 0, sync_uid, 'local:private', 'true', '' FROM categories WHERE id = ?1
+             ON CONFLICT DO NOTHING",
+            [id],
+        )
+        .db()?;
     }
     tx.execute_batch("UPDATE library_state SET applying = 1;")
         .db()
