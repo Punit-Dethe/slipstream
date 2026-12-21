@@ -1048,6 +1048,10 @@ impl ShelfApi for FakeShelfApi {
         self.store.lock().category_cloud.get(id).copied()
     }
 
+    fn set_category_cloud(&self, id: &CategoryId, cloud: bool) -> Result<()> {
+        self.store.set_category_cloud(id, cloud)
+    }
+
     fn category_shared(&self, id: &CategoryId) -> Option<bool> {
         self.store.category_shared(id)
     }

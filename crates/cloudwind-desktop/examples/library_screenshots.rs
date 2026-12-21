@@ -159,7 +159,7 @@ impl library::Backend for Fake {
                 "counts": { "history": self.items.len(), "favorites": 1, "all": self.items.len(), "quick_send": 2 },
                 "categories": [
                     { "id": "c1", "name": "Project files", "count": 4, "shared": true },
-                    { "id": "c2", "name": "Palette", "count": 6, "shared": true, "cloud": false },
+                    { "id": "c2", "name": "Palette", "count": 6, "shared": true },
                     { "id": "c3", "name": "Draft replies", "count": 3, "shared": false },
                 ],
             }),
@@ -277,7 +277,6 @@ fn main() -> Result<()> {
     let queue: Queue = Arc::new(Mutex::new(tx));
     let poster: library::Poster = Arc::new(move |f| queue.lock().unwrap().send(f).is_ok());
     let _lib = library::install(&window, Arc::new(Fake::new()), poster);
-    window.set_page("library".into());
     window.show()?;
     pump(&rx);
     // The grid reports its size during the first layout pass; render once so it does.
@@ -318,19 +317,13 @@ fn main() -> Result<()> {
     click(1100.0, 700.0, PointerEventButton::Left); // close the menu
     pump(&rx);
 
-    // Show the category switches in the private and Wi-Fi-only states.
-    click(830.0, 111.0, PointerEventButton::Right);
+    // Category tab menu: rename, private (do not sync to the phone), delete.
+    click(800.0, 77.0, PointerEventButton::Right);
     pump(&rx);
     save(&out.join("library-category-menu.png"))?;
-    click(860.0, 254.0, PointerEventButton::Left);
+    click(870.0, 161.0, PointerEventButton::Left);
     pump(&rx);
     save(&out.join("library-category-delete.png"))?;
-    click(1100.0, 700.0, PointerEventButton::Left);
-    pump(&rx);
-
-    click(725.0, 111.0, PointerEventButton::Right);
-    pump(&rx);
-    save(&out.join("library-category-cloud-off.png"))?;
     click(1100.0, 700.0, PointerEventButton::Left);
     pump(&rx);
 

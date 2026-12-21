@@ -123,7 +123,6 @@ struct CategoryView {
     count: u32,
     /// `false`: private, stays on this PC (not synced to the phone).
     shared: bool,
-    cloud: bool,
     color: Option<String>,
 }
 
@@ -911,7 +910,6 @@ fn overview(stream: &mut TcpStream, runtime: &Runtime, store: Option<&Arc<Sqlite
                         id: c.id.0,
                         name: c.name,
                         shared: c.shared,
-                        cloud: c.cloud,
                         color: c.color,
                     })
                     .collect();

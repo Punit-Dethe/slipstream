@@ -4916,6 +4916,26 @@ impl ShelfController {
             });
         }
 
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_category_set_cloud(move |cat_id, cloud| {
+                if let Some(w) = weak.upgrade() {
+                    let mut s = st.borrow_mut();
+                    let id = CategoryId(cat_id.to_string());
+                    match s.api.set_category_cloud(&id, cloud) {
+                        Ok(()) => {
+                            s.reload_all(&w);
+                            if w.get_pill_menu_open() && w.get_pill_menu_cat_id() == cat_id {
+                                w.set_pill_menu_cloud_off(s.api.category_cloud(&id) == Some(false));
+                            }
+                        }
+                        Err(err) => s.show_error(&w, format!("Could not update backup: {err}")),
+                    }
+                }
+            });
+        }
+
         // Category pill right-click menu: Delete category (S7; items stay uncategorized)
         {
             let st = Rc::clone(state);

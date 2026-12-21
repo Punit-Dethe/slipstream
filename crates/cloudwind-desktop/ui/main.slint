@@ -2,10 +2,10 @@ import { NotificationToast, NotificationState } from "notification.slint";
 // Slipstream desktop app shell: unified Home, Send (phones + QR + queue), and Settings.
 import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "desktop_theme.slint";
-import { GridIcon, SendIcon } from "../../cloudwind-shelf-ui/ui/icons.slint";
+import { SendIcon } from "../../cloudwind-shelf-ui/ui/icons.slint";
 import { ButtonFocus, PathDisplay, PillButton } from "settings/controls.slint";
 import { CustomTitleBar, ResizeHandles, TitleBarState, TitleDragArea } from "titlebar.slint";
-import { LibraryPage, LibraryState } from "pages/library.slint";
+import { LibraryState } from "pages/library.slint";
 import { SendPage, SendState, SendTarget, OutgoingItemView, ReceivedItemView } from "pages/send.slint";
 import { DevicesState, PairedPhoneView } from "pages/devices.slint";
 import { ComputersState, DeviceView, NearbyComputerView } from "pages/computers.slint";
@@ -212,7 +212,7 @@ export component MainWindow inherits Window {
     min-height: 500px;
     background: DesktopTheme.canvas-bg;
 
-    // "settings" | "send" | "library"
+    // "settings" | "send"
     in-out property <string> page: "settings";
     callback page-changed(string);
     in property <bool> agent-offline: false;
@@ -229,15 +229,6 @@ export component MainWindow inherits Window {
             root.page = "settings";
             root.page-changed("settings");
         }
-    }
-
-    function open-library() {
-        SettingsState.set-recording(false);
-        if SettingsState.keep-shelf-open {
-            SettingsState.set-keep-shelf-open(false);
-        }
-        root.page = "library";
-        root.page-changed("library");
     }
 
     function open-send-tab(open-add: bool) {
@@ -327,13 +318,6 @@ export component MainWindow inherits Window {
                     Rectangle { height: 8px; }
                     Rectangle { height: 1px; background: DesktopTheme.hairline; }
                     Rectangle { height: 8px; }
-
-                    if SettingsState.shelf-available: SidebarItem {
-                        label: "Library";
-                        active: root.page == "library";
-                        clicked => { root.open-library(); }
-                        GridIcon { icon-color: root.page == "library" ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
-                    }
 
                     // Settings group
                     if SettingsState.shelf-available: SidebarItem {
@@ -464,11 +448,7 @@ export component MainWindow inherits Window {
                 background: DesktopTheme.canvas-bg;
 
                 if !root.agent-offline && root.page == "send": SendPage { }
-                if !root.agent-offline && root.page == "library": LibraryPage {
-                    window-width: root.width;
-                    window-height: root.height;
-                }
-                if !root.agent-offline && root.page == "settings": SettingsPage {
+                if !root.agent-offline && root.page != "send": SettingsPage {
                     open-send(open-qr) => { root.open-send-tab(open-qr); }
                 }
 

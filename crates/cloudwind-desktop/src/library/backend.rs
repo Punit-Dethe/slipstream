@@ -190,10 +190,6 @@ pub struct Counts {
     pub quick_send: u32,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 #[derive(Deserialize, Debug, Clone)]
 pub struct CategoryDto {
     pub id: String,
@@ -202,8 +198,6 @@ pub struct CategoryDto {
     /// `false`: private, stays on this PC.
     #[serde(default = "yes")]
     pub shared: bool,
-    #[serde(default = "default_true")]
-    pub cloud: bool,
 }
 
 fn yes() -> bool {

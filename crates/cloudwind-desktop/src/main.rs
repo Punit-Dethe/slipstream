@@ -389,12 +389,11 @@ fn start_agent() -> anyhow::Result<()> {
 }
 
 /// Switch to `page`; `shortcuts` is Settings opened on its Shortcuts category.
+/// Library is hidden in the desktop app, so legacy `"library"` routes to Settings.
 fn show_page(window: &MainWindow, page: &str) {
     if page == "shortcuts" {
         window.global::<SettingsState>().set_category("Shortcuts".into());
         window.set_page("settings".into());
-    } else if page == "library" {
-        window.set_page("library".into());
     } else if page == "devices" || page == "send" {
         window.set_page("send".into());
     } else {

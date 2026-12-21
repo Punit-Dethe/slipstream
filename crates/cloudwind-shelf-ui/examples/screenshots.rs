@@ -284,6 +284,69 @@ fn screenshots_dir() -> PathBuf {
         .join("shelf")
 }
 
+fn collection_menu_shots(out: &Path) -> anyhow::Result<()> {
+    let api = Arc::new(FakeShelfApi::with_now(FIXED_NOW));
+    api.fake_store()
+        .set_category_shared(&CategoryId::from(CAT_PROMPTS), false)?;
+    api.fake_store()
+        .set_category_cloud(&CategoryId::from(CAT_ASSETS), false)?;
+    let ctrl = ShelfController::attach_deterministic(screenshot_window()?, api, FIXED_NOW);
+    ctrl.set_reduced_motion(true);
+    let window = ctrl.window();
+    window.show()?;
+
+    for (theme, theme_name, light) in [
+        (ThemeMode::Dark, "dark", false),
+        (ThemeMode::Light, "light", true),
+    ] {
+        ctrl.set_theme(theme);
+        mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+        for (id, state) in [
+            (CAT_COLORS, "shared"),
+            (CAT_PROMPTS, "private"),
+            (CAT_ASSETS, "backup-off"),
+        ] {
+            let slot = window
+                .get_tabs()
+                .iter()
+                .position(|tab| tab.id.as_str() == id)
+                .expect("sample collection");
+            let x = window.get_tab_clip_x() + 155.0;
+            let y = window.get_tab_row_y() + window.get_tab_row_height() + 4.0;
+            window.invoke_open_pill_menu_for_slot(slot as i32, x, y);
+            render_window_to_png(&out.join(format!("{theme_name}-{state}.png")), light)?;
+            window.set_pill_menu_open(false);
+        }
+    }
+
+    let slot = window
+        .get_tabs()
+        .iter()
+        .position(|tab| tab.id.as_str() == CAT_ASSETS)
+        .expect("backup-off sample collection");
+    for (edge, name, theme, light) in [
+        (ShelfEdge::Left, "left", ThemeMode::Dark, false),
+        (ShelfEdge::Right, "right", ThemeMode::Light, true),
+    ] {
+        ctrl.set_theme(theme);
+        mount(&ctrl, edge, 1032.0, 1920.0);
+        let x = if edge == ShelfEdge::Left {
+            24.0
+        } else {
+            window.get_shelf_canvas_width() - 24.0
+        };
+        let y = window.get_tab_row_y() + window.get_tab_row_height() + 4.0;
+        window.invoke_open_pill_menu_for_slot(slot as i32, x, y);
+        render_edge_to_png(
+            &out.join(format!("{name}-edge-backup-off.png")),
+            light,
+            edge,
+        )?;
+        window.set_pill_menu_open(false);
+    }
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     slint::platform::set_platform(Box::new(HeadlessPlatform))
         .expect("install headless software platform");
@@ -292,6 +355,9 @@ fn main() -> anyhow::Result<()> {
     fs::create_dir_all(&out_dir)?;
 
     if let Some(scale) = std::env::args().nth(1) {
+        if scale == "category-sync-menu" {
+            return collection_menu_shots(&out_dir);
+        }
         if scale == "pending-files" {
             return pending_file_shots(&out_dir);
         }

@@ -550,6 +550,7 @@ component MenuRow inherits Rectangle {
     in property <string> detail: "";
     in property <bool> submenu: false;
     in property <bool> checked: false;
+    in property <bool> switch-row: false;
     callback clicked();
 
     height: MenuMetrics.row-height;
@@ -565,10 +566,10 @@ component MenuRow inherits Rectangle {
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
-        spacing: 8px;
+        spacing: root.switch-row ? 6px : 8px;
 
         Rectangle {
-            width: 14px;
+            width: root.switch-row ? 0px : 14px;
             opacity: root.enabled ? 1 : 0.4;
             @children
         }
@@ -591,7 +592,24 @@ component MenuRow inherits Rectangle {
             vertical-alignment: center;
         }
 
-        if root.checked : CheckIcon {
+        if root.switch-row : Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 23px;
+            height: 13px;
+            border-radius: 6.5px;
+            background: root.checked ? Theme.accent : Theme.pill-chip-border;
+            opacity: root.enabled ? 1 : 0.45;
+            Rectangle {
+                x: root.checked ? parent.width - self.width - 2px : 2px;
+                y: 2px;
+                width: 9px;
+                height: 9px;
+                border-radius: 4.5px;
+                background: root.checked ? #ffffff : Theme.ink-2;
+            }
+        }
+
+        if root.checked && !root.switch-row : CheckIcon {
             y: 7px;
             width: 12px;
             height: 12px;
@@ -604,6 +622,30 @@ component MenuRow inherits Rectangle {
             height: 10px;
             icon-color: Theme.ink-3;
         }
+    }
+}
+
+component CollectionSwitchRow inherits MenuRow {
+    switch-row: true;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+}
+
+component CollectionMenuFootnote inherits VerticalLayout {
+    in property <string> text;
+    padding-left: 14px;
+    padding-right: 8px;
+    padding-bottom: 3px;
+
+    Text {
+        text: root.text;
+        color: Theme.ink-2;
+        font-family: Theme.font-sans;
+        font-size: 10.5px;
+        wrap: word-wrap;
     }
 }
 
@@ -988,6 +1030,7 @@ export component ShelfWindow inherits Window {
     in-out property <string> pill-menu-cat-id: "";
     in-out property <string> pill-menu-cat-name: "";
     in-out property <bool> pill-menu-private: false;
+    in-out property <bool> pill-menu-cloud-off: false;
     in-out property <string> pill-menu-color: "";
     in-out property <bool> pill-menu-color-expanded: false;
     in-out property <length> pill-menu-x: 200px;
@@ -1157,6 +1200,7 @@ export component ShelfWindow inherits Window {
     callback add-category-submitted(name: string);
     callback category-set-color(category-id: string, color-hex: string);
     callback category-toggle-private(category-id: string);
+    callback category-set-cloud(category-id: string, cloud: bool);
     callback category-delete(category-id: string);
     callback category-shortcut(category-id: string);
     callback cycle-tab(step: int);
@@ -1584,6 +1628,7 @@ export component ShelfWindow inherits Window {
         root.pill-menu-cat-id = tab.id;
         root.pill-menu-cat-name = tab.label;
         root.pill-menu-private = tab.private-cat;
+        root.pill-menu-cloud-off = tab.cloud-off;
         root.pill-menu-color = tab.color-hex;
         root.pill-menu-color-expanded = false;
         root.pill-menu-page = "main";
@@ -3423,247 +3468,270 @@ export component ShelfWindow inherits Window {
                     // Swallow clicks on the menu chrome so they don't dismiss it.
                     TouchArea {}
 
-                    pill-main-col := VerticalLayout {
+                    Flickable {
                         visible: root.pill-menu-page == "main";
-                        padding: 5px;
-                        spacing: 1px;
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: self.width;
+                        content-height: pill-main-col.preferred-height;
 
-                        // F4: Compact "Colour" row showing current choice (swatch dot + name, or
-                        // "None"). Clicking expands inline into the 6x2 swatches + None; picking
-                        // one applies it and collapses the drawer.
-                        VerticalLayout {
-                            spacing: 0px;
+                        pill-main-col := VerticalLayout {
+                            width: parent.width;
+                            height: self.preferred-height;
+                            padding: 5px;
+                            spacing: 1px;
 
-                            Rectangle {
-                                height: MenuMetrics.row-height;
-                                border-radius: 7px;
-                                background: color-row-ta.has-hover ? Theme.popup-hover : transparent;
+                            // F4: Compact "Colour" row showing current choice (swatch dot + name, or
+                            // "None"). Clicking expands inline into the 6x2 swatches + None; picking
+                            // one applies it and collapses the drawer.
+                            VerticalLayout {
+                                spacing: 0px;
 
-                                accessible-role: button;
-                                accessible-label: "Colour: " + root.pill-menu-current-swatch.name;
+                                Rectangle {
+                                    height: MenuMetrics.row-height;
+                                    border-radius: 7px;
+                                    background: color-row-ta.has-hover ? Theme.popup-hover : transparent;
 
-                                color-row-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        root.pill-menu-color-expanded = !root.pill-menu-color-expanded;
-                                    }
-                                }
+                                    accessible-role: button;
+                                    accessible-label: "Colour: " + root.pill-menu-current-swatch.name;
 
-                                HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 8px;
-                                    spacing: 8px;
-
-                                    Rectangle {
-                                        width: 14px;
-                                        PaletteIcon {
-                                            x: 0.5px;
-                                            y: 6.5px;
-                                            width: 13px;
-                                            height: 13px;
-                                            icon-color: Theme.ink-2;
-                                        }
-                                    }
-
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        text: "Colour";
-                                        color: Theme.ink;
-                                        font-family: Theme.font-sans;
-                                        font-size: 11.5px;
-                                        vertical-alignment: center;
-                                    }
-
-                                    // Current colour chip in the same pill style as the "None" chip.
-                                    Rectangle {
-                                        y: (parent.height - self.height) / 2;
-                                        height: 18px;
-                                        width: min(100px, current-color-chip.preferred-width);
-                                        border-radius: 9px;
-                                        background: root.pill-menu-color-expanded
-                                            ? Theme.pill-chip-active-bg
-                                            : color-row-ta.has-hover ? Theme.pill-chip-hover-bg : transparent;
-                                        border-width: 1px;
-                                        border-color: root.pill-menu-color-expanded ? Theme.pill-chip-active-border : Theme.pill-chip-border;
-
-                                        current-color-chip := HorizontalLayout {
-                                            padding-left: 6px;
-                                            padding-right: 7px;
-                                            spacing: 4px;
-                                            alignment: center;
-
-                                            if root.pill-menu-current-swatch.hex == "" : SlashIcon {
-                                                y: 4px;
-                                                width: 10px;
-                                                height: 10px;
-                                                icon-color: Theme.ink-2;
-                                            }
-
-                                            if root.pill-menu-current-swatch.hex != "" : Rectangle {
-                                                y: 5px;
-                                                width: 8px;
-                                                height: 8px;
-                                                border-radius: 4px;
-                                                background: root.pill-menu-current-swatch.color;
-                                                border-width: 1px;
-                                                border-color: Theme.swatch-dot-border;
-                                            }
-
-                                            Text {
-                                                text: root.pill-menu-current-swatch.name;
-                                                color: root.pill-menu-current-swatch.hex != "" ? Theme.ink : Theme.ink-2;
-                                                font-family: Theme.font-sans;
-                                                font-size: 10px;
-                                                font-weight: 500;
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Inline animated swatch drawer: 6 hues x 2 shades + None.
-                            Rectangle {
-                                height: root.pill-swatch-drawer-h;
-                                opacity: root.pill-swatch-drawer-h / 76px;
-                                clip: true;
-
-                                if root.pill-swatch-drawer-h > 0px || root.pill-menu-color-expanded : VerticalLayout {
-                                    x: 0px;
-                                    y: 0px;
-                                    width: parent.width;
-                                    height: 76px;
-                                    padding-left: 8px;
-                                    padding-right: 8px;
-                                    padding-top: 4px;
-                                    padding-bottom: 4px;
-                                    spacing: 5px;
-
-                                    HorizontalLayout {
-                                        height: 20px;
-                                        alignment: space-between;
-
-                                        for sw in root.color-swatches-muted : ColorSwatch {
-                                            swatch-color: sw.color;
-                                            selected: root.pill-menu-color == sw.hex;
-                                            enabled: root.pill-menu-color-expanded;
-                                            accessible-name: sw.name;
-                                            clicked => {
-                                                root.pill-menu-color = sw.hex;
-                                                root.pill-menu-color-expanded = false;
-                                                root.category-set-color(root.pill-menu-cat-id, sw.hex);
-                                            }
+                                    color-row-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.pill-menu-color-expanded = !root.pill-menu-color-expanded;
                                         }
                                     }
 
                                     HorizontalLayout {
-                                        height: 20px;
-                                        alignment: space-between;
-
-                                        for sw in root.color-swatches-tonal : ColorSwatch {
-                                            swatch-color: sw.color;
-                                            selected: root.pill-menu-color == sw.hex;
-                                            enabled: root.pill-menu-color-expanded;
-                                            accessible-name: sw.name;
-                                            clicked => {
-                                                root.pill-menu-color = sw.hex;
-                                                root.pill-menu-color-expanded = false;
-                                                root.category-set-color(root.pill-menu-cat-id, sw.hex);
-                                            }
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        height: 18px;
-                                        alignment: start;
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        spacing: 8px;
 
                                         Rectangle {
-                                            height: 18px;
-                                            width: none-row.preferred-width;
-                                            border-radius: 9px;
-                                            background: root.pill-menu-color == ""
-                                                ? Theme.pill-chip-active-bg
-                                                : none-ta.has-hover ? Theme.popup-hover : transparent;
-                                            border-width: 1px;
-                                            border-color: root.pill-menu-color == "" ? Theme.pill-chip-active-border : Theme.pill-chip-border;
-
-                                            none-ta := TouchArea {
-                                                enabled: root.pill-menu-color-expanded;
-                                                mouse-cursor: root.pill-menu-color-expanded ? pointer : default;
-                                                clicked => {
-                                                    root.pill-menu-color = "";
-                                                    root.pill-menu-color-expanded = false;
-                                                    root.category-set-color(root.pill-menu-cat-id, "");
-                                                }
+                                            width: 14px;
+                                            PaletteIcon {
+                                                x: 0.5px;
+                                                y: 6.5px;
+                                                width: 13px;
+                                                height: 13px;
+                                                icon-color: Theme.ink-2;
                                             }
+                                        }
 
-                                            none-row := HorizontalLayout {
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: "Colour";
+                                            color: Theme.ink;
+                                            font-family: Theme.font-sans;
+                                            font-size: 11.5px;
+                                            vertical-alignment: center;
+                                        }
+
+                                        // Current colour chip in the same pill style as the "None" chip.
+                                        Rectangle {
+                                            y: (parent.height - self.height) / 2;
+                                            height: 18px;
+                                            width: min(100px, current-color-chip.preferred-width);
+                                            border-radius: 9px;
+                                            background: root.pill-menu-color-expanded
+                                                ? Theme.pill-chip-active-bg
+                                                : color-row-ta.has-hover ? Theme.pill-chip-hover-bg : transparent;
+                                            border-width: 1px;
+                                            border-color: root.pill-menu-color-expanded ? Theme.pill-chip-active-border : Theme.pill-chip-border;
+
+                                            current-color-chip := HorizontalLayout {
                                                 padding-left: 6px;
                                                 padding-right: 7px;
-                                                spacing: 3px;
+                                                spacing: 4px;
                                                 alignment: center;
 
-                                                SlashIcon {
+                                                if root.pill-menu-current-swatch.hex == "" : SlashIcon {
                                                     y: 4px;
                                                     width: 10px;
                                                     height: 10px;
-                                                    icon-color: root.pill-menu-color == "" ? Theme.ink : Theme.ink-2;
+                                                    icon-color: Theme.ink-2;
+                                                }
+
+                                                if root.pill-menu-current-swatch.hex != "" : Rectangle {
+                                                    y: 5px;
+                                                    width: 8px;
+                                                    height: 8px;
+                                                    border-radius: 4px;
+                                                    background: root.pill-menu-current-swatch.color;
+                                                    border-width: 1px;
+                                                    border-color: Theme.swatch-dot-border;
                                                 }
 
                                                 Text {
-                                                    text: "None";
-                                                    color: root.pill-menu-color == "" ? Theme.ink : Theme.ink-2;
+                                                    text: root.pill-menu-current-swatch.name;
+                                                    color: root.pill-menu-current-swatch.hex != "" ? Theme.ink : Theme.ink-2;
                                                     font-family: Theme.font-sans;
                                                     font-size: 10px;
                                                     font-weight: 500;
                                                     vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Inline animated swatch drawer: 6 hues x 2 shades + None.
+                                Rectangle {
+                                    height: root.pill-swatch-drawer-h;
+                                    opacity: root.pill-swatch-drawer-h / 76px;
+                                    clip: true;
+
+                                    if root.pill-swatch-drawer-h > 0px || root.pill-menu-color-expanded : VerticalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: 76px;
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        padding-top: 4px;
+                                        padding-bottom: 4px;
+                                        spacing: 5px;
+
+                                        HorizontalLayout {
+                                            height: 20px;
+                                            alignment: space-between;
+
+                                            for sw in root.color-swatches-muted : ColorSwatch {
+                                                swatch-color: sw.color;
+                                                selected: root.pill-menu-color == sw.hex;
+                                                enabled: root.pill-menu-color-expanded;
+                                                accessible-name: sw.name;
+                                                clicked => {
+                                                    root.pill-menu-color = sw.hex;
+                                                    root.pill-menu-color-expanded = false;
+                                                    root.category-set-color(root.pill-menu-cat-id, sw.hex);
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            height: 20px;
+                                            alignment: space-between;
+
+                                            for sw in root.color-swatches-tonal : ColorSwatch {
+                                                swatch-color: sw.color;
+                                                selected: root.pill-menu-color == sw.hex;
+                                                enabled: root.pill-menu-color-expanded;
+                                                accessible-name: sw.name;
+                                                clicked => {
+                                                    root.pill-menu-color = sw.hex;
+                                                    root.pill-menu-color-expanded = false;
+                                                    root.category-set-color(root.pill-menu-cat-id, sw.hex);
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            height: 18px;
+                                            alignment: start;
+
+                                            Rectangle {
+                                                height: 18px;
+                                                width: none-row.preferred-width;
+                                                border-radius: 9px;
+                                                background: root.pill-menu-color == ""
+                                                    ? Theme.pill-chip-active-bg
+                                                    : none-ta.has-hover ? Theme.popup-hover : transparent;
+                                                border-width: 1px;
+                                                border-color: root.pill-menu-color == "" ? Theme.pill-chip-active-border : Theme.pill-chip-border;
+
+                                                none-ta := TouchArea {
+                                                    enabled: root.pill-menu-color-expanded;
+                                                    mouse-cursor: root.pill-menu-color-expanded ? pointer : default;
+                                                    clicked => {
+                                                        root.pill-menu-color = "";
+                                                        root.pill-menu-color-expanded = false;
+                                                        root.category-set-color(root.pill-menu-cat-id, "");
+                                                    }
+                                                }
+
+                                                none-row := HorizontalLayout {
+                                                    padding-left: 6px;
+                                                    padding-right: 7px;
+                                                    spacing: 3px;
+                                                    alignment: center;
+
+                                                    SlashIcon {
+                                                        y: 4px;
+                                                        width: 10px;
+                                                        height: 10px;
+                                                        icon-color: root.pill-menu-color == "" ? Theme.ink : Theme.ink-2;
+                                                    }
+
+                                                    Text {
+                                                        text: "None";
+                                                        color: root.pill-menu-color == "" ? Theme.ink : Theme.ink-2;
+                                                        font-family: Theme.font-sans;
+                                                        font-size: 10px;
+                                                        font-weight: 500;
+                                                        vertical-alignment: center;
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        MenuSeparator {}
+                            MenuSeparator {}
 
-                        MenuRow {
-                            text: "Only on this device";
-                            checked: root.pill-menu-private;
-                            clicked => {
-                                root.pill-menu-private = !root.pill-menu-private;
-                                root.category-toggle-private(root.pill-menu-cat-id);
-                                root.close-pill-menu();
+                            CollectionSwitchRow {
+                                text: "Sync with your devices";
+                                checked: !root.pill-menu-private;
+                                clicked => {
+                                    root.category-toggle-private(root.pill-menu-cat-id);
+                                    root.close-pill-menu();
+                                }
                             }
-                            LockIcon { y: 7px; width: 12px; height: 12px; icon-color: Theme.ink-2; }
-                        }
-
-                        MenuRow {
-                            text: "Shortcut…";
-                            clicked => {
-                                root.close-pill-menu();
-                                root.category-shortcut(root.pill-menu-cat-id);
+                            if root.pill-menu-private : CollectionMenuFootnote {
+                                text: "Only on this device. Your other devices keep what they already have.";
                             }
-                            // A keycap.
-                            Rectangle {
-                                y: 7.5px;
-                                width: 13px;
-                                height: 11px;
-                                border-radius: 2.5px;
-                                border-width: 1.2px;
-                                border-color: Theme.ink-2;
-                                Rectangle { y: 6.5px; x: 3.5px; width: 6px; height: 1.2px; background: Theme.ink-2; }
+
+                            CollectionSwitchRow {
+                                text: "Back up to Google Drive";
+                                checked: !root.pill-menu-cloud-off;
+                                enabled: !root.pill-menu-private;
+                                clicked => {
+                                    root.category-set-cloud(root.pill-menu-cat-id, root.pill-menu-cloud-off);
+                                    root.close-pill-menu();
+                                }
                             }
-                        }
+                            if root.pill-menu-cloud-off : CollectionMenuFootnote {
+                                text: "Syncs only over your Wi-Fi. What's already in Google Drive stays there.";
+                            }
 
-                        MenuSeparator {}
+                            MenuRow {
+                                text: "Shortcut…";
+                                clicked => {
+                                    root.close-pill-menu();
+                                    root.category-shortcut(root.pill-menu-cat-id);
+                                }
+                                // A keycap.
+                                Rectangle {
+                                    y: 7.5px;
+                                    width: 13px;
+                                    height: 11px;
+                                    border-radius: 2.5px;
+                                    border-width: 1.2px;
+                                    border-color: Theme.ink-2;
+                                    Rectangle { y: 6.5px; x: 3.5px; width: 6px; height: 1.2px; background: Theme.ink-2; }
+                                }
+                            }
 
-                        MenuRow {
-                            text: "Delete category";
-                            danger: true;
-                            clicked => { root.pill-menu-page = "confirm-delete"; }
-                            TrashIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.red; }
+                            MenuSeparator {}
+
+                            MenuRow {
+                                text: "Delete category";
+                                danger: true;
+                                clicked => { root.pill-menu-page = "confirm-delete"; }
+                                TrashIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.red; }
+                            }
                         }
                     }
 

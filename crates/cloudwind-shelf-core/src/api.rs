@@ -769,12 +769,15 @@ pub trait ShelfApi: Send + Sync {
         .with_custom_title(custom_title);
         self.store().insert(item)
     }
-    /// Whether a category is shared with the paired phone (`docs/SHELF_SYNC.md`); `None` if
-    /// unknown or the implementation has no sync.
+    /// Whether a shared category is eligible for cloud backup.
     fn category_cloud(&self, _id: &CategoryId) -> Option<bool> {
         None
     }
-
+    /// Set the replicated backup choice for a shared category.
+    fn set_category_cloud(&self, _id: &CategoryId, _cloud: bool) -> Result<()> {
+        Err(crate::ShelfError::Unsupported("collection backup".into()))
+    }
+    /// Whether a category syncs with the user's devices. `None` if unknown or unsupported.
     fn category_shared(&self, _id: &CategoryId) -> Option<bool> {
         None
     }
