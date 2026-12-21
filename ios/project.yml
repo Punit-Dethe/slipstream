@@ -24,6 +24,7 @@ targets:
     dependencies:
       - target: SlipstreamShare
         embed: true
+      - sdk: libz.tbd
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(SLIPSTREAM_BUNDLE_ID)
@@ -55,6 +56,8 @@ targets:
       - path: ../docs/fixtures/collection_merge.json
         buildPhase: resources
       - path: ../docs/fixtures/device_group.json
+        buildPhase: resources
+      - path: ../docs/fixtures/cloud_state.json
         buildPhase: resources
     dependencies:
       - target: Slipstream

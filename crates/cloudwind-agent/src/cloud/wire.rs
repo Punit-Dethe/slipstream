@@ -8,6 +8,9 @@ use flate2::{bufread::GzDecoder, write::GzEncoder, Compression};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
+mod fixtures;
+
 const HEADER_BYTES: u64 = 4096;
 // JSON control characters can expand to six bytes; allow rich formats and metadata too.
 pub(super) const LINE_BYTES: u64 =
