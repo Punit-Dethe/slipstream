@@ -80,3 +80,6 @@ Not decided yet: private-category UX details. Clipboard, shared categories and p
 - Behaviour is matched to CrossPaste, but its code (AGPL) is never copied.
 - **Cloud backup and sync through Google Drive**, S3-compatible stores later. Collections by default, All optional. LAN on the same
   network, the cloud for other networks and switched-off devices. Keep the architecture simple. Design: docs/CLOUD.md.
+- **Signing in with Google is the group (2026-12-22):** no codes, numbers or questions between devices of one account. A code or QR is only for people who don't sign in.
+- **A small hub on Cloudflare (2026-12-22)** connects all open devices live: changes at once, who is online, later Quick Send and live clipboard away from home. It stores nothing and cannot
+  read what passes through. The user's own Drive keeps the data, and everything works without the hub, only slower. Design: docs/HUB.md.
