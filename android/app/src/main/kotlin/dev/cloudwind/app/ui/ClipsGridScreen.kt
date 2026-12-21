@@ -359,7 +359,7 @@ fun ClipsGridScreen(
             ) {
                 items(filtered, key = { it.id }) { item ->
                     if (item.has_thumb && item.id !in ui.shelfThumbPaths) {
-                        LaunchedEffect(item.id, ui.cloud.files) { onRequestThumb(item.id) }
+                        LaunchedEffect(item.id, ui.cloud.files, ui.pcOnNetwork) { onRequestThumb(item.id) }
                     }
                     ClipGridCard(
                         item = item,

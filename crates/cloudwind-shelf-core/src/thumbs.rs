@@ -15,8 +15,9 @@ use std::{
 };
 
 use image::{
-    codecs::png::PngEncoder, metadata::Orientation, DynamicImage, ImageDecoder, ImageEncoder,
-    ImageFormat, ImageReader, Limits,
+    codecs::{jpeg::JpegEncoder, png::PngEncoder},
+    metadata::Orientation,
+    DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits,
 };
 
 use crate::{ItemId, Kind};
@@ -1143,6 +1144,41 @@ impl Drop for ThumbCache {
     }
 }
 
+/// The bytes of a stored thumbnail, at most `limit` long, as the backup keeps them. A larger one
+/// is made again as a JPEG, smaller until it fits. Transparent parts turn black, as on phones.
+pub fn compact_thumbnail(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    if fs::metadata(path)?.len() <= limit as u64 {
+        let data = fs::read(path)?;
+        if data.len() <= limit {
+            return Ok(data);
+        }
+    }
+    let image = decode_thumbnail(path, MAX_THUMBNAIL_DIMENSION)?;
+    let mut rgb = image::RgbImage::new(image.width(), image.height());
+    for (out, px) in rgb.pixels_mut().zip(image.pixels()) {
+        let alpha = u16::from(px[3]);
+        *out = image::Rgb([0, 1, 2].map(|i| (u16::from(px[i]) * alpha / 255) as u8));
+    }
+    drop(image);
+    let mut out = Vec::with_capacity(limit);
+    loop {
+        for quality in [80, 65, 50] {
+            out.clear();
+            JpegEncoder::new_with_quality(&mut out, quality)
+                .write_image(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
+                .map_err(invalid_image)?;
+            if out.len() <= limit {
+                return Ok(out);
+            }
+        }
+        let side = rgb.width().max(rgb.height()) * 3 / 4;
+        if side < 64 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "thumbnail does not fit"));
+        }
+        rgb = DynamicImage::ImageRgb8(rgb).thumbnail(side, side).into_rgb8();
+    }
+}
+
 fn write_thumbnail(dir: &Path, item_id: &ItemId, thumbnail: &Thumbnail) -> io::Result<PathBuf> {
     let path = dir.join(format!("{}.png", item_id.0));
     // SqliteStore's startup cleanup also recognizes this temporary-file suffix.
@@ -1170,6 +1206,27 @@ mod tests {
     use super::*;
 
     const TIMEOUT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn compacts_a_large_thumbnail_to_a_jpeg_within_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let noisy = Thumbnail::from_fn(256, 200, |x, y| {
+            let n = x.wrapping_mul(7919) ^ y.wrapping_mul(104_729);
+            let alpha = if x < 20 { 0 } else { 255 };
+            image::Rgba([n as u8, (n >> 8) as u8, (n >> 16) as u8, alpha])
+        });
+        let path = write_thumbnail(dir.path(), &ItemId("big".into()), &noisy).unwrap();
+        assert!(fs::metadata(&path).unwrap().len() > 30 * 1024);
+        let bytes = compact_thumbnail(&path, 30 * 1024).unwrap();
+        assert!(bytes.len() <= 30 * 1024);
+        assert_eq!(image::guess_format(&bytes).unwrap(), ImageFormat::Jpeg);
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert!(decoded.width() <= 256 && decoded.height() <= 200);
+
+        let small = Thumbnail::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]));
+        let path = write_thumbnail(dir.path(), &ItemId("small".into()), &small).unwrap();
+        assert_eq!(compact_thumbnail(&path, 30 * 1024).unwrap(), fs::read(&path).unwrap());
+    }
 
     #[test]
     fn fits_aspect_ratio_without_upscaling_or_rounding_to_zero() {

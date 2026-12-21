@@ -857,20 +857,14 @@ impl<S: ObjectStore> FileHandle<S> {
         let Some((_, Some(path))) = self.inner.shelf.cloud_thumbnail(uid, hash)? else {
             return Ok(());
         };
-        let Ok(file) = File::open(path) else {
+        // Shelf thumbnails are PNGs, often larger than the backup keeps.
+        let Ok(data) = cloudwind_shelf_core::thumbs::compact_thumbnail(&path, THUMB_BYTES as usize)
+        else {
             return Ok(());
         };
-        let len = file.metadata()?.len();
-        if len > THUMB_BYTES {
-            return Ok(());
-        }
+        let len = data.len() as u64;
         if !self.reserve_room(limits, budget, len + 32, len + 32)? {
             return Err(io::Error::from(io::ErrorKind::StorageFull).into());
-        }
-        let mut data = Vec::new();
-        file.take(THUMB_BYTES + 1).read_to_end(&mut data)?;
-        if data.len() as u64 != len {
-            return Ok(());
         }
         let mut stream = tempfile::tempfile()?;
         stream.write_all(&Sha256::digest(&data))?;
