@@ -17,12 +17,19 @@ interface CloudFiles {
     fun here(): Map<String, File>
     /** A small JPEG of at most [limit] bytes, or null when this phone cannot show the file. */
     fun thumbnail(file: File, mime: String?, limit: Int): ByteArray?
+    /** Whether every computer can get a file from the cloud, so that this phone need not keep the original for one. */
+    val releases: Boolean
     /** Drive provably holds this original, so it follows the ordinary cache rules from now on. */
     fun confirmed(sha256: String)
 }
 
-/** [waiting] counts changes and files that are not in the cloud yet. [wakeAt] is when there may be more to do. */
-data class CloudStatus(val waiting: Int = 0, val overLimit: Int = 0, val unreadable: Boolean = false, val wakeAt: Long? = null)
+/**
+ * [waiting] counts changes and files that are not in the cloud yet, [metered] says that some of them
+ * wait for another network. [wakeAt] is when there may be more to do.
+ */
+data class CloudStatus(
+    val waiting: Int = 0, val overLimit: Int = 0, val unreadable: Boolean = false, val wakeAt: Long? = null, val metered: Boolean = false,
+)
 
 /**
  * Keeps the collections in the user's cloud (docs/CLOUD.md). It reads the current state that every
@@ -104,13 +111,16 @@ class CloudEngine(
 
     fun status(): CloudStatus {
         val here = files.here().keys
-        val missing = db.query("SELECT DISTINCT l.sha256 FROM cloud_local l WHERE l.sha256 IS NOT NULL AND ${mine("l")} AND NOT ${stored("l")}") { it.string(0) }
+        val missing = db.query(
+            "SELECT DISTINCT l.sha256, l.size FROM cloud_local l WHERE l.sha256 IS NOT NULL AND ${mine("l")} AND NOT ${stored("l")}",
+        ) { it.string(0) to it.long(1) }.filter { it.first in here }
         return CloudStatus(
             waiting = (db.first("SELECT count(*) FROM cloud_local l WHERE l.digest IS NOT NULL AND ${uncovered("l")}") { it.long(0) } ?: 0).toInt() +
-                (missing.count { it in here } - overLimit).coerceAtLeast(0),
+                (missing.size - overLimit).coerceAtLeast(0),
             overLimit = overLimit,
             unreadable = db.exists("SELECT 1 FROM cloud_objects WHERE read = 2 AND bucket IS NOT NULL"),
             wakeAt = listOfNotNull(db.first("SELECT min(due) FROM cloud_local") { it.text(0)?.toLong() }, retry.values.minOfOrNull { it.first }).minOrNull(),
+            metered = missing.any { it.second in METERED_LIMIT + 1..FILE_LIMIT },
         )
     }
 
@@ -666,7 +676,7 @@ class CloudEngine(
             check(stop)
             val file = here.getValue(row.sha256)
             val key = CloudWire.BLOB + row.sha256
-            if (row.stored && row.sha256 in originals) {
+            if (row.stored && row.sha256 in originals && files.releases) {
                 // Before the phone may drop its only copy, Drive has to say that it still has the file.
                 val id = db.first("SELECT id FROM cloud_objects WHERE key = ? AND sha256 = ? AND size = ?", key, row.sha256, row.size) { it.string(0) } ?: continue
                 val now = drive.metadata(id)
@@ -719,7 +729,7 @@ class CloudEngine(
         val made = drive.put(key, content, stop) { file.inputStream() }
         db.transaction { seen(made, pass()) }
         drive.finished(key)
-        if (original) files.confirmed(row.sha256)
+        if (original && files.releases) files.confirmed(row.sha256)
     }
 
     private fun sendThumb(key: String, file: File, mime: String?, stop: () -> Boolean) {
@@ -732,6 +742,11 @@ class CloudEngine(
 
     /** Whether a file can be loaded from the cloud, as far as this phone knows. */
     fun has(sha256: String) = db.exists("SELECT 1 FROM cloud_objects WHERE key = ? AND sha256 = ?", CloudWire.BLOB + sha256, sha256)
+
+    /** The checksums of all files that can be loaded from the cloud. */
+    fun stored(): Set<String> = db.query(
+        "SELECT sha256 FROM cloud_objects WHERE key > ? AND key < ? AND sha256 IS NOT NULL", CloudWire.BLOB, CloudWire.BLOB.dropLast(1) + "0",
+    ) { it.string(0) }.toHashSet()
 
     /** Loads a file into [target], continuing what is there, and checks it. */
     fun fetch(sha256: String, size: Long, target: File, stop: () -> Boolean = DriveStore.NEVER, onBytes: (Long) -> Unit = {}) {

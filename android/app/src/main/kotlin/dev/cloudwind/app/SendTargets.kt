@@ -16,7 +16,7 @@ internal object SendTargets {
      * first computer that answers gets it. Looks for computers, so it can take a few seconds.
      */
     fun choices(ctx: Context): List<SendTarget> {
-        if ((YourDevices.current(ctx)?.computers?.size ?: 0) < 2) return emptyList()
+        if ((YourDevices.current(ctx)?.reachable?.size ?: 0) < 2) return emptyList()
         val started = SystemClock.elapsedRealtime()
         var firstAt = 0L
         val found = LinkedHashSet<String>()

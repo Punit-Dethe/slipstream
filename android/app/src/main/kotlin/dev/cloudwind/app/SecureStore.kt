@@ -14,7 +14,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Keeps LAN pairing credentials encrypted with an Android Keystore key.
+ * Keeps LAN pairing credentials, the devices and the cloud account encrypted with an Android Keystore key.
  */
 class SecureStore(context: Context) {
     private val sp = context.applicationContext.getSharedPreferences("cloudwind_secure", Context.MODE_PRIVATE)
@@ -34,15 +34,20 @@ class SecureStore(context: Context) {
     }
 
     private fun SharedPreferences.Editor.putEncrypted(name: String, bytes: ByteArray) {
-        val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.ENCRYPT_MODE, wrapKey())
-        val blob = c.iv + c.doFinal(bytes)
-        putString(name, Base64.encodeToString(blob, Base64.NO_WRAP))
+        putString(name, encrypt(bytes))
     }
 
-    private fun get(name: String): ByteArray? {
-        val blob = sp.getString(name, null)?.let { Base64.decode(it, Base64.NO_WRAP) } ?: return null
+    private fun get(name: String): ByteArray? = sp.getString(name, null)?.let(::decrypt)
+
+    internal fun encrypt(bytes: ByteArray): String {
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, wrapKey())
+        return Base64.encodeToString(c.iv + c.doFinal(bytes), Base64.NO_WRAP)
+    }
+
+    internal fun decrypt(sealed: String): ByteArray? {
         return try {
+            val blob = Base64.decode(sealed, Base64.NO_WRAP)
             val c = Cipher.getInstance("AES/GCM/NoPadding")
             c.init(Cipher.DECRYPT_MODE, wrapKey(), GCMParameterSpec(128, blob, 0, 12))
             c.doFinal(blob, 12, blob.size - 12)
@@ -73,6 +78,13 @@ class SecureStore(context: Context) {
     fun hasGroup(): Boolean = sp.contains("device_group")
     internal fun loadGroup(): ByteArray? = get("device_group")
     internal fun saveGroup(value: ByteArray): Boolean = sp.edit().apply { putEncrypted("device_group", value) }.commit()
+
+    /** The Google account whose Drive has the collections: its id there and its address. */
+    fun hasCloud(): Boolean = sp.contains("cloud_account")
+    internal fun loadCloud(): Pair<String, String>? = get("cloud_account")?.toString(Charsets.UTF_8)?.split('\n')?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
+    internal fun saveCloud(account: Pair<String, String>?): Boolean =
+        sp.edit().apply { putOptional("cloud_account", account?.let { "${it.first}\n${it.second}" }) }.commit()
+
     internal fun clearLegacyPairing() {
         sp.edit().remove("lan_fp").remove("lan_port").remove("pair_token").remove("lan_token")
             .remove("device_id").remove("pc_name").remove("lan_addrs").commit()

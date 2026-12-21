@@ -496,6 +496,20 @@ class CloudEngineTest {
         assertNotNull(cloud.blob(content.sha256))
     }
 
+    @Test fun theOriginalStaysWhileAComputerCouldNotGetItFromDrive() {
+        val phone = phone(1).apply { releases = false }
+        val file = phone.add(phone.library.createCollection("Files"), "a.pdf", ByteArray(3_000) { it.toByte() })
+        repeat(2) { phone.sync(); phone.files() }
+        assertEquals(setOf(file.sha256), phone.engine.stored())
+        assertEquals(1, phone.library.originals().size)
+        val before = cloud.requests.size
+        phone.files()
+        assertEquals(before, cloud.requests.size)
+        phone.releases = true
+        phone.files()
+        assertTrue(phone.library.originals().isEmpty())
+    }
+
     @Test fun aWrongChecksumNeverReleasesTheOriginal() {
         val a = phone(1)
         val content = a.add(a.library.createCollection("Ideas"), "one.pdf", ByteArray(500) { 1 })

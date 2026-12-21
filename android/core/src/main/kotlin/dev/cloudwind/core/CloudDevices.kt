@@ -26,7 +26,8 @@ data class DeviceCard(
     val check: String,
     val alreadyAdded: Boolean,
     val waiting: Boolean,
-    internal val revision: String,
+    /** Which request this is, so that one that changed meanwhile is not answered. */
+    val revision: String = "",
 )
 
 enum class DeviceDecision { ADD, NOT_NOW, IGNORE }
@@ -169,6 +170,9 @@ class CloudDevices(
         db.run("DELETE FROM cloud_devices WHERE writer NOT IN (SELECT writer FROM cloud_devices ORDER BY at DESC, writer LIMIT ?)", MAX_DEVICES)
     }
 
+    /** Whether a device has signed in to the same account. */
+    fun knows(id: String) = db.exists("SELECT 1 FROM cloud_devices WHERE writer = ?", id)
+
     /** One at a time, as each may be large. */
     private fun introduction(writer: String): Introduction? =
         db.first("SELECT key, body FROM cloud_devices WHERE writer = ?", writer) { it.string(0) to it.string(1) }
@@ -223,7 +227,7 @@ class CloudDevices(
         if (waiting != list.waiting) keeper.change { it.copy(waiting = it.waiting intersect waiting) }
         cards = questions + waiting.sorted().map { id ->
             val device = group[id]!!
-            DeviceCard(id, device.name.v, device.os, emptyList(), checkNumber(list.own, id), false, true, "")
+            DeviceCard(id, device.name.v, device.os, emptyList(), checkNumber(list.own, id), false, true)
         }
     }
 

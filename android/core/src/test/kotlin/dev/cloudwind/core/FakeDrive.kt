@@ -247,6 +247,7 @@ class CloudPhone(number: Int, private val cloud: FakeDrive, root: File) : CloudF
     val dir = File(root, "phone-$number").apply { mkdirs() }
     val cache = HashMap<String, File>()
     var unmetered = true
+    override var releases = true
     lateinit var drive: DriveStore
     lateinit var engine: CloudEngine
     init {
