@@ -59,6 +59,10 @@ pub struct LibraryCollection {
     pub deleted: Option<Stamped<bool>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<Stamped<bool>>,
+    /// "Remove it from Drive" chosen with turning backup off (ACCOUNT_AND_ALL.md section 4). It
+    /// counts while `cloud` is off and this stamp is not older than the `cloud` stamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive_removed: Option<Stamped<bool>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -159,8 +163,18 @@ fn cloud_wire_record(
         return Ok(None);
     }
     if kind == CATEGORY {
-        Ok(read_category(conn, uid)?
-            .map(|collection| CloudRecord::Collection(Box::new(collection))))
+        let removed = removed_from_drive(&fields(conn, CATEGORY, &uid)?);
+        Ok(read_category(conn, uid)?.map(|mut collection| {
+            if removed {
+                // Drive keeps only what tells other devices to drop their rows too: no name,
+                // colour or order. A record without a name never shows as a collection.
+                collection.name = None;
+                collection.color = None;
+                collection.order = None;
+                collection.keys.clear();
+            }
+            CloudRecord::Collection(Box::new(collection))
+        }))
     } else {
         Ok(read_item(conn, uid, route, outbound)?.map(|item| CloudRecord::Item(Box::new(item))))
     }
@@ -407,6 +421,16 @@ fn deleted_collection(fields: &Fields) -> bool {
 
 fn backup_off(fields: &Fields) -> bool {
     fields.get("cloud").is_some_and(|field| field.v == "false")
+}
+
+/// Backup was turned off with "Remove it from Drive", and not turned on or off again since.
+fn removed_from_drive(fields: &Fields) -> bool {
+    match (fields.get("cloud"), fields.get("drive_removed")) {
+        (Some(cloud), Some(removed)) => {
+            cloud.v == "false" && removed.v == "true" && removed.t >= cloud.t
+        }
+        _ => false,
+    }
 }
 
 fn withdrawn(fields: &Fields) -> bool {
@@ -913,6 +937,7 @@ fn category_fields(page: &LibraryCollection) -> Result<Fields> {
     let mut result = Fields::new();
     if page.uid == "all" {
         put(&mut result, "cloud", page.cloud.as_ref())?;
+        put(&mut result, "drive_removed", page.drive_removed.as_ref())?;
         return Ok(result);
     }
     if !hex(&page.uid, 32)
@@ -939,6 +964,7 @@ fn category_fields(page: &LibraryCollection) -> Result<Fields> {
     put(&mut result, "order", page.order.as_ref())?;
     put(&mut result, "deleted", page.deleted.as_ref())?;
     put(&mut result, "cloud", page.cloud.as_ref())?;
+    put(&mut result, "drive_removed", page.drive_removed.as_ref())?;
     Ok(result)
 }
 
@@ -1481,6 +1507,7 @@ fn read_category(conn: &Connection, uid: String) -> Result<Option<LibraryCollect
         order: get(&f, "order")?,
         deleted: get(&f, "deleted")?,
         cloud: get(&f, "cloud")?,
+        drive_removed: get(&f, "drive_removed")?,
         aliases: aliases(conn, CATEGORY, &uid)?,
         keys,
         sources: owners(conn, &uid)?,
@@ -1688,7 +1715,7 @@ pub(super) fn begin_session(conn: &mut Connection) -> Result<()> {
     tx.commit().db()
 }
 
-fn rotate_session(conn: &Connection, now: i64, reset: bool) -> Result<()> {
+pub(super) fn rotate_session(conn: &Connection, now: i64, reset: bool) -> Result<()> {
     if reset {
         conn.execute("DELETE FROM library_sessions", []).db()?;
     } else {
@@ -1976,6 +2003,16 @@ impl SqliteStore {
                 params![peer, cursor],
             )
             .db()?;
+        // A computer that took everything up to the tip has every local change stamped so far.
+        self.lock()
+            .execute(
+                "INSERT INTO meta(key, value)
+                 SELECT 'library_sent_stamp', stamp FROM library_state
+                 WHERE epoch || '.' || rev = ?1 AND stamp != ''
+                 ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)",
+                [cursor],
+            )
+            .db()?;
         Ok(())
     }
 
@@ -2193,6 +2230,30 @@ impl SqliteStore {
         rows.collect::<rusqlite::Result<_>>().db()
     }
 
+    /// Collections whose backup was turned off with "Remove it from Drive", with their aliases.
+    /// Rows this device keeps from its previous Drive write lose their memberships in them.
+    pub fn cloud_removed_collections(&self) -> Result<BTreeSet<String>> {
+        let conn = self.lock();
+        let uids = conn
+            .prepare_cached(
+                "SELECT c.uid FROM library_fields c JOIN library_fields r
+                   ON r.kind = 0 AND r.uid = c.uid AND r.field = 'drive_removed'
+                 WHERE c.kind = 0 AND c.field = 'cloud' AND c.value = 'false'
+                   AND r.value = 'true' AND r.stamp >= c.stamp",
+            )
+            .db()?
+            .query_map([], |row| row.get::<_, String>(0))
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
+        let mut removed = BTreeSet::new();
+        for uid in uids {
+            removed.extend(aliases(&conn, CATEGORY, &uid)?);
+            removed.insert(uid);
+        }
+        Ok(removed)
+    }
+
     pub fn cloud_record(&self, kind: i64, uid: &str) -> Result<Option<CloudRecord>> {
         let conn = self.lock();
         let uid = canonical(&conn, kind, uid)?;
@@ -2217,7 +2278,9 @@ impl SqliteStore {
             return Ok(false);
         }
         if kind == CATEGORY {
-            return private(&conn, &uid);
+            return Ok(
+                private(&conn, &uid)? && !removed_from_drive(&fields(&conn, CATEGORY, &uid)?)
+            );
         }
         let f = fields(&conn, ITEM, &uid)?;
         if withdrawn(&f) || deleted(&f) {
@@ -2226,6 +2289,13 @@ impl SqliteStore {
         for (field, s) in &f {
             if is_member(field) && s.v == "true" {
                 let category = fields(&conn, CATEGORY, field)?;
+                // A collection removed from Drive keeps nothing there, and All has nothing there
+                // until its backup is first turned on.
+                if removed_from_drive(&category)
+                    || (field == "all" && !category.contains_key("cloud"))
+                {
+                    continue;
+                }
                 if private(&conn, field)? || !backup_membership(field, &category) {
                     return Ok(true);
                 }
@@ -2486,7 +2556,7 @@ impl SqliteStore {
             };
             if merge_fields(&tx, CATEGORY, &uid, &incoming)? || identity {
                 if stricter_join {
-                    super::library_sync_schema::set_category_cloud(&tx, &uid, false)?;
+                    super::library_sync_schema::set_category_cloud(&tx, &uid, false, false)?;
                 }
                 let merged = fields(&tx, CATEGORY, &uid)?;
                 let projected = events.len();

@@ -504,7 +504,7 @@ class CloudEngine(
 
     /** True when the object is withheld by a switch rather than deleted, protected, removed from Drive, or missing a text file. */
     private fun withheldForCloud(kind: Int, uid: String): Boolean = if (kind == CATEGORY) {
-        db.private(uid) && !db.exists("SELECT 1 FROM cloud_removed WHERE uid = ?", uid)
+        db.private(uid) && !db.removedFromDrive(uid)
     } else {
         val fields = db.fields(ITEM, uid)
         if (deleted(fields) || withdrawn(fields) || db.readItem(uid, cloud = true) != null) {
@@ -512,7 +512,7 @@ class CloudEngine(
         } else {
             val live = fields.entries.filter { isMember(it.key) && it.value.v == "true" }.map { it.key }
             // Section 4: when any membership was removed from Drive and no backed-up collection remains, drop from Drive state.
-            live.none { db.exists("SELECT 1 FROM cloud_removed WHERE uid = ?", it) }
+            live.none(db::removedFromDrive)
         }
     }
 
@@ -531,11 +531,11 @@ class CloudEngine(
     /** As it goes to Drive, or with [hub] over the hub using [HubRoutePolicy]. */
     private fun record(kind: Int, uid: String, hub: Boolean = false): CloudRecord? {
         val record = if (kind == CATEGORY) {
-            if (!hub && db.exists("SELECT 1 FROM cloud_removed WHERE uid = ?", uid)) return null
             val col = db.readCollection(uid)?.takeIf {
                 it.name != null || it.deleted != null || (it.uid == SharedLibrary.ALL_UID && it.cloud != null)
             } ?: return null
-            CloudRecord(col)
+            // Only what tells the other devices to drop their rows too: a record without a name is never shown.
+            CloudRecord(if (db.removedFromDrive(uid)) col.copy(name = null, color = null, order = null, keys = emptyList()) else col)
         } else {
             val item = if (hub) {
                 db.readItem(uid, withheld = { HubRoutePolicy.withheld(db, it) }, bareRedacted = inCloud(uid) || sentOnHub(uid))

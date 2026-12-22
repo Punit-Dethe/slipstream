@@ -113,6 +113,8 @@ struct LibraryCollection: Codable, Equatable {
     var order: Field<Int>?
     var deleted: Field<Bool>?
     var cloud: Field<Bool>?
+    /// "Remove it from Drive" (ACCOUNT_AND_ALL.md section 4). Counts while `cloud` is off and not newer.
+    var drive_removed: Field<Bool>?
     var aliases: [String]?
     var keys: [String]?
     var sources: [String: String]?
@@ -123,7 +125,24 @@ struct LibraryCollection: Codable, Equatable {
         return max(name?.t ?? "", color?.t ?? "") > deleted.t
     }
 
-    var stamps: [String] { [name?.t, color?.t, order?.t, deleted?.t, cloud?.t].compactMap { $0 } }
+    var stamps: [String] { [name?.t, color?.t, order?.t, deleted?.t, cloud?.t, drive_removed?.t].compactMap { $0 } }
+
+    /// Backup was turned off with "Remove it from Drive" on any device, and not switched again since.
+    var removedFromDrive: Bool {
+        guard let cloud, let drive_removed else { return false }
+        return !cloud.v && drive_removed.v && drive_removed.t >= cloud.t
+    }
+
+    /// What Drive keeps of a removed collection: only what tells the other devices to drop their rows too.
+    var forCloud: Self {
+        guard removedFromDrive else { return self }
+        var row = self
+        row.name = nil
+        row.color = nil
+        row.order = nil
+        row.keys = nil
+        return row
+    }
 
     mutating func merge(_ other: Self) {
         name = newest(name, other.name)
@@ -131,6 +150,7 @@ struct LibraryCollection: Codable, Equatable {
         order = newest(order, other.order)
         deleted = newest(deleted, other.deleted)
         if let incoming = other.cloud { cloud = newest(cloud, incoming) }
+        if let incoming = other.drive_removed { drive_removed = newest(drive_removed, incoming) }
         aliases = joined(aliases, other.aliases, excluding: uid)
         if let otherSources = other.sources {
             // The greater uid wins, so the order of exchange does not matter.

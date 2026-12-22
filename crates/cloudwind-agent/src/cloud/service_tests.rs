@@ -13,6 +13,7 @@ struct FakeLogin {
     store: Fake,
     account: Arc<Mutex<Account>>,
     stops: Arc<Mutex<Vec<Shutdown>>>,
+    scope: Arc<Mutex<String>>,
 }
 
 impl FakeLogin {
@@ -21,6 +22,7 @@ impl FakeLogin {
             store: Fake::default(),
             account: Arc::new(Mutex::new(account)),
             stops: Arc::default(),
+            scope: Arc::new(Mutex::new("fake-account".into())),
         }
     }
 }
@@ -58,7 +60,7 @@ impl Login for FakeLogin {
 
     fn scope(&self) -> io::Result<String> {
         if matches!(self.state(), SignInState::SignedIn { .. }) {
-            Ok("fake-account".into())
+            Ok(self.scope.lock().unwrap().clone())
         } else {
             Err(io::ErrorKind::NotConnected.into())
         }
@@ -712,4 +714,191 @@ fn removing_a_device_rotates_the_hub_and_disconnects_the_removed_device() {
     b.shutdown();
     a_peers.shutdown();
     b_peers.shutdown();
+}
+
+fn add_note(service: &Service<FakeLogin>, text: &str) {
+    use cloudwind_shelf_core::{ItemStore, Lane, NewItem, Origin};
+
+    let category = service
+        .shelf
+        .sync_create_category(text, text, None)
+        .unwrap()
+        .category
+        .id;
+    service
+        .shelf
+        .insert_with_status(
+            NewItem::from_text(Lane::Clipboard, text, Origin::pc(None), 1000)
+                .in_category(Some(category)),
+            false,
+        )
+        .unwrap();
+}
+
+fn notes(service: &Service<FakeLogin>) -> usize {
+    use cloudwind_shelf_core::{ItemStore, Query};
+
+    service.shelf.list(&Query::All, 1000, 0).len()
+}
+
+/// A device that last synced with `last` is now signed in to the fake login's account.
+fn last_synced_with(service: &Service<FakeLogin>, last: &str) {
+    let mut state = service.state.lock().unwrap();
+    let mut prefs = state.prefs.clone();
+    prefs.account = Some(last.into());
+    service.save(&mut state, prefs).unwrap();
+}
+
+#[test]
+fn a_sign_in_to_another_account_syncs_nothing_until_the_warning_is_answered() {
+    let auth = FakeLogin::new(Account::SignedIn);
+    let (_dir, _rt, service) = setup(Some(auth.clone()));
+    service.shelf.library_set_device(&"a".repeat(64)).unwrap();
+    add_note(&service, "kept until the user answers");
+    last_synced_with(&service, "old-account");
+    service.reconcile();
+    let snapshot = service.snapshot();
+    let switch = snapshot.switch.expect("the warning is shown");
+    assert!(switch.devices.is_empty());
+    assert_eq!(
+        switch.unsent, 2,
+        "the collection and its note reached no other device"
+    );
+    assert!(service.state.lock().unwrap().job.is_none());
+    assert!(
+        auth.store.keys().is_empty(),
+        "nothing went to the new Drive"
+    );
+    let json = serde_json::to_value(service.snapshot()).unwrap();
+    assert_eq!(json["switch"]["unsent"], 2);
+
+    // Restoring a copy is refused until the switch is answered.
+    assert!(service
+        .action(Action::RestoreCopy {
+            path: "missing.tar".into()
+        })
+        .is_err());
+
+    service.action(Action::CancelSwitch).unwrap();
+    assert_eq!(service.snapshot().account, Account::SignedOut);
+    assert!(service.snapshot().switch.is_none());
+    assert_eq!(notes(&service), 1, "cancelling keeps everything");
+    assert_eq!(
+        service.state.lock().unwrap().prefs.account.as_deref(),
+        Some("old-account")
+    );
+    assert!(auth.store.keys().is_empty());
+
+    // Signing in to the old account again just carries on.
+    *auth.scope.lock().unwrap() = "old-account".into();
+    *auth.account.lock().unwrap() = Account::SignedIn;
+    service.reconcile();
+    assert!(service.snapshot().switch.is_none());
+    wait_for(|| service.state.lock().unwrap().job.is_some());
+    service.shutdown();
+    wait_for(|| service.state.lock().unwrap().job.is_none());
+}
+
+#[test]
+fn switching_saves_a_copy_wipes_this_computer_and_joins_the_new_account() {
+    let auth = FakeLogin::new(Account::SignedIn);
+    let (dir, _rt, service) = setup(Some(auth.clone()));
+    service.shelf.library_set_device(&"a".repeat(64)).unwrap();
+    add_note(&service, "from the old account");
+    last_synced_with(&service, "old-account");
+    service.shelf.set_meta("cloud_hub_key", "old-hub").unwrap();
+    service
+        .shelf
+        .set_meta("drive_unrelated_setting_kept", "x")
+        .unwrap();
+    std::fs::create_dir_all(dir.path().join("cloud-devices-old")).unwrap();
+    let copy = dir.path().join("copy.tar");
+    service
+        .action(Action::SwitchAccount {
+            copy: Some(copy.to_string_lossy().into_owned()),
+        })
+        .unwrap();
+    wait_for(|| !service.state.lock().unwrap().replacing);
+    assert_eq!(service.snapshot().message, None);
+    assert!(copy.is_file(), "the copy was saved first");
+    assert_eq!(notes(&service), 0, "the old account's library is gone");
+    assert_eq!(service.shelf.try_meta("cloud_hub_key").unwrap(), None);
+    assert_eq!(
+        service
+            .shelf
+            .try_meta("drive_unrelated_setting_kept")
+            .unwrap()
+            .as_deref(),
+        Some("x"),
+        "settings that are not data stay"
+    );
+    assert_eq!(
+        service.state.lock().unwrap().prefs.account.as_deref(),
+        Some("fake-account")
+    );
+    assert!(service.snapshot().switch.is_none());
+    wait_for(|| service.snapshot().activity == Activity::UpToDate);
+    assert!(
+        !auth.store.keys().iter().any(|key| key.contains("old")),
+        "nothing about the old account reached the new Drive"
+    );
+
+    // While syncing with Google, a copy cannot be restored.
+    let path = copy.to_string_lossy().into_owned();
+    assert!(service
+        .action(Action::RestoreCopy { path: path.clone() })
+        .is_err());
+    service.action(Action::SignOut).unwrap();
+    wait_for(|| service.snapshot().account == Account::SignedOut);
+    wait_for(|| service.state.lock().unwrap().job.is_none());
+
+    // Signed out, the copy brings everything back without Google.
+    service.action(Action::RestoreCopy { path }).unwrap();
+    wait_for(|| !service.state.lock().unwrap().replacing);
+    assert_eq!(
+        service.snapshot().message,
+        Some("Restored this computer from the copy.")
+    );
+    assert_eq!(notes(&service), 1);
+    assert_eq!(
+        service.state.lock().unwrap().prefs.account.as_deref(),
+        Some("fake-account"),
+        "a restore keeps which account this computer uses"
+    );
+}
+
+#[test]
+fn a_failed_copy_removes_nothing() {
+    let auth = FakeLogin::new(Account::SignedIn);
+    let (dir, _rt, service) = setup(Some(auth.clone()));
+    add_note(&service, "stays");
+    last_synced_with(&service, "old-account");
+    let blocked = dir.path().join("not-a-folder");
+    std::fs::write(&blocked, b"file").unwrap();
+    service
+        .action(Action::SwitchAccount {
+            copy: Some(blocked.join("copy.tar").to_string_lossy().into_owned()),
+        })
+        .unwrap();
+    wait_for(|| !service.state.lock().unwrap().replacing);
+    assert_eq!(
+        service.snapshot().message,
+        Some("Could not save the copy, so nothing was removed. Try another folder.")
+    );
+    assert_eq!(notes(&service), 1);
+    assert!(service.snapshot().switch.is_some(), "the warning stays up");
+
+    // A file that is not a copy changes nothing either.
+    service.action(Action::CancelSwitch).unwrap();
+    service
+        .action(Action::RestoreCopy {
+            path: blocked.to_string_lossy().into_owned(),
+        })
+        .unwrap();
+    wait_for(|| !service.state.lock().unwrap().replacing);
+    assert_eq!(
+        service.snapshot().message,
+        Some("This file is not a Slipstream copy, or it is damaged.")
+    );
+    assert_eq!(notes(&service), 1);
 }

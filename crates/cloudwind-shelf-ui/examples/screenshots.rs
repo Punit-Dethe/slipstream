@@ -1740,6 +1740,11 @@ fn main() -> anyhow::Result<()> {
                 &out_dir.join("46f_category_pill_menu_delete_confirm.png"),
                 false,
             )?;
+            muted_ctrl.window().set_pill_menu_page("backup-off".into());
+            render_window_to_png(
+                &out_dir.join("46g_category_pill_menu_backup_off.png"),
+                false,
+            )?;
             muted_ctrl.window().set_pill_menu_open(false);
 
             // 46d: All 6 brighter Material You tonal shades (with a coloured pill selected).

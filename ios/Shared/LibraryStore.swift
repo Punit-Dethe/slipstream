@@ -159,8 +159,6 @@ struct LibraryStore {
         var hiddenHistory: Set<String>? = nil
         var privateCollections: Set<String>? = nil
         var cloudRemerge: Int64? = nil
-        /// Collections whose backup was turned off with "Remove it from Drive", with the stamp of that choice.
-        var driveRemoved: [String: String]? = nil
     }
 
     private final class Engine {
@@ -474,7 +472,7 @@ struct LibraryStore {
                 let selected = try ids ?? revision.map { try db.ids(Self.collection, after: $0) } ?? state.collections.keys.sorted()
                 for uid in selected {
                     if let row = state.collections[uid], !state.isPrivate(uid) {
-                        if !row.stamps.isEmpty { try collection(row) }
+                        if !row.stamps.isEmpty { try collection(row.forCloud) }
                     }
                 }
             } else {
@@ -487,19 +485,17 @@ struct LibraryStore {
         }
     }
 
-    /// Collection uids, aliases included, whose backup was turned off here with "Remove it from Drive". A later change
-    /// of that switch by anyone ends it.
+    /// Collection uids, aliases included, whose backup was turned off with "Remove it from Drive" on any device. A later
+    /// change of that switch by anyone ends it.
     func driveRemovals() throws -> Set<String> {
         engine.lock.lock()
         defer { engine.lock.unlock() }
         let db = try engine.database()
         return try db.transaction(writing: false) {
             try engine.ensureLoaded(db: db)
-            guard let state = engine.state, let removed = engine.meta?.driveRemoved else { return [] }
+            guard let state = engine.state else { return [] }
             var result: Set<String> = []
-            for (uid, stamp) in removed {
-                guard let row = state.collections[state.collectionIndex.resolve(uid)],
-                      row.cloud?.v == false, row.cloud?.t == stamp else { continue }
+            for row in state.collections.values where row.removedFromDrive {
                 result.insert(row.uid)
                 result.formUnion(row.aliases ?? [])
             }
@@ -707,7 +703,6 @@ struct LibraryStore {
             meta.hiddenHistory = nil
             meta.legacyCollections = [:]
             meta.legacyItems = [:]
-            meta.driveRemoved = nil
             try db.exec("DELETE FROM records WHERE kind=4")
             return ((), delta)
         }
@@ -1009,12 +1004,11 @@ struct LibraryStore {
             if let cloud = body["cloud"] as? Bool, historical || state.backedUp(id) != cloud {
                 row.cloud = Field(v: cloud, t: stamp)
             }
-            // ACCOUNT_AND_ALL.md section 4: what is in Drive stays unless the user chose to remove it.
-            if let cloud = row.cloud {
-                var removed = meta.driveRemoved ?? [:]
-                let remove = !cloud.v && (body["drive"] as? String) == "remove"
-                removed[id] = remove ? cloud.t : nil
-                meta.driveRemoved = removed.isEmpty ? nil : removed
+            // ACCOUNT_AND_ALL.md section 4: what is in Drive stays unless the user chose to remove it. Both fields get
+            // one stamp, which is how the other devices recognise the choice.
+            if (body["cloud"] as? Bool) == false, (body["drive"] as? String) == "remove" {
+                row.cloud = Field(v: false, t: stamp)
+                row.drive_removed = Field(v: true, t: stamp)
             }
             if !row.stamps.isEmpty { page.collections = [row] }
             if reshared, isAll || current?.visible == true {

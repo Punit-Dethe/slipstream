@@ -1238,7 +1238,7 @@ internal fun CategoryEditorBody(
 }
 
 internal const val ONLY_HERE = "Only on this device. Your other devices keep what they already have."
-internal const val ONLY_WIFI = "Syncs only over your Wi-Fi. What's already in Google Drive stays there."
+internal const val ONLY_WIFI = "Syncs only over your Wi-Fi."
 
 /** Bottom sheet for the built-in All collection's two switches (docs/ACCOUNT_AND_ALL.md §1). */
 @OptIn(ExperimentalMaterial3Api::class)

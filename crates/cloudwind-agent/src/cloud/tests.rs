@@ -2462,3 +2462,102 @@ fn all_only_drive_state_waits_for_five_minute_batches() {
     assert!(deleted.content.is_none());
     assert!(deleted.deleted.as_ref().unwrap().v);
 }
+
+#[test]
+fn remove_it_from_drive_takes_the_collection_out_of_drive_and_the_hub_but_not_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    a.hub_capture(true).unwrap();
+    let wifi = cat(&a, "Wi-Fi");
+    let backup = cat(&a, "Backup");
+    let only = note(&a, &wifi, "only in wifi");
+    let mixed = note(&a, &backup, "mixed");
+    a.add_category(&mixed.id, &wifi).unwrap();
+    let mut ca = computer(a.clone(), &cloud, 1);
+    flush(&mut ca);
+    hub::tests::deliver_records(&a, &b, true);
+    assert!(cloud_text(&cloud).contains("Wi-Fi"));
+    assert!(drive_items(&cloud).contains_key(&only.id.0));
+
+    a.set_category_backup(&wifi, false, true).unwrap();
+    flush(&mut ca);
+    cloud.advance(31 * 24 * 60 * 60);
+    flush(&mut ca);
+    // Drive keeps no name, no item only in it and no membership in it.
+    assert_eq!(one_file_per_shard(&cloud), Ok(()));
+    let text = cloud_text(&cloud);
+    assert!(!text.contains("Wi-Fi"));
+    assert!(!text.contains("only in wifi"));
+    let rows = drive_items(&cloud);
+    assert!(!rows.contains_key(&only.id.0));
+    assert_eq!(rows[&mixed.id.0].memberships.len(), 1);
+
+    // The hub carries the change; the other device keeps the collection and its items.
+    hub::tests::deliver_records(&a, &b, true);
+    let b_wifi = b
+        .sync_categories()
+        .into_iter()
+        .find(|c| c.name == "Wi-Fi")
+        .unwrap();
+    assert!(!b_wifi.cloud);
+    assert!(!b.cloud_removed_collections().unwrap().is_empty());
+    assert!(remote_texts(&b).contains("only in wifi"));
+    // This device keeps everything too.
+    assert!(a.sync_categories().iter().any(|c| c.name == "Wi-Fi"));
+}
+
+#[test]
+fn removing_all_from_drive_keeps_items_that_other_collections_back_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let all = CategoryId("all".into());
+    let add = |text: &str| {
+        a.insert_with_status(
+            NewItem::from_text(
+                Lane::Clipboard,
+                text,
+                Origin::pc(None),
+                cloudwind_shelf_core::now_secs(),
+            ),
+            false,
+        )
+        .unwrap()
+        .0
+        .id
+    };
+    let loose = add("only in all");
+    let wifi = cat(&a, "Wi-Fi");
+    let filed = note(&a, &wifi, "filed");
+    a.set_category_cloud(&all, true).unwrap();
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    flush(&mut ca);
+    cloud.advance(301);
+    flush(&mut ca);
+    flush(&mut cb);
+    assert!(drive_items(&cloud).contains_key(&loose.0));
+    assert!(remote_texts(&b).contains("only in all"));
+
+    a.set_category_backup(&all, false, true).unwrap();
+    for _ in 0..3 {
+        flush(&mut ca);
+        cloud.advance(301);
+        flush(&mut cb);
+        cloud.advance(301);
+    }
+    cloud.advance(31 * 24 * 60 * 60);
+    flush(&mut ca);
+    flush(&mut cb);
+    let rows = drive_items(&cloud);
+    assert!(!rows.contains_key(&loose.0));
+    assert_eq!(rows[&filed.id.0].memberships.len(), 1);
+    assert!(!cloud_text(&cloud).contains("only in all"));
+    assert_eq!(b.category_cloud(&all), Some(false));
+    // Nothing is deleted on either device.
+    assert!(a.get(&loose).is_some());
+    assert!(remote_texts(&b).contains("only in all"));
+}

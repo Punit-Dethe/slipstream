@@ -432,6 +432,15 @@ final class AllAndAccountTests: XCTestCase {
         let engine = try CloudEngine(store: store, drive: fake.store(), account: "account")
         _ = try await engine.sync()
         XCTAssertTrue(try driveItems(fake).contains { $0.uid == onlyWork })
+        // A second device with something of its own in the collection.
+        let other = LibraryStore(disk: try Disk(root: root.appendingPathComponent("tablet")), writer: String(repeating: "d", count: 64))
+        try other.migrate()
+        let otherEngine = try CloudEngine(store: other, drive: fake.store(), account: "account")
+        _ = try await otherEngine.sync()
+        let fromOther = try add(other, "From the tablet", to: work)
+        _ = try await otherEngine.sync()
+        _ = try await engine.sync()
+        XCTAssertTrue(try driveItems(fake).contains { $0.uid == fromOther })
 
         // "Keep what's in Drive" removes nothing.
         _ = try edit(store, "shelf/categories/\(work)/update", ["cloud": false])
@@ -445,7 +454,15 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(try store.driveRemovals(), [work])
         _ = try await engine.sync()
         XCTAssertFalse(try driveItems(fake).contains { $0.uid == onlyWork })
-        XCTAssertFalse(try driveCollections(fake).contains { $0.uid == work })
+        // The other device drops what it wrote itself once it hears of the choice, and keeps its own copy.
+        _ = try await otherEngine.sync()
+        XCTAssertEqual(try other.driveRemovals(), [work])
+        XCTAssertFalse(try driveItems(fake).contains { $0.uid == fromOther })
+        XCTAssertEqual(try other.shelf().items[fromOther]?.effectiveCategories, [work])
+        // Drive keeps only the choice itself, without a name.
+        let left = try driveCollections(fake).filter { $0.uid == work }
+        XCTAssertFalse(left.isEmpty)
+        XCTAssertTrue(left.allSatisfy { $0.name == nil && $0.color == nil && $0.removedFromDrive })
         let kept = try XCTUnwrap(try driveItems(fake).first { $0.uid == both })
         XCTAssertEqual(kept.membership?.keys.sorted(), [ideas])
         // Nothing is deleted on the device, and the local network still has everything.

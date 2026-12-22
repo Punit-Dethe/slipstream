@@ -155,6 +155,17 @@ internal fun SqlDb.cloudOff(uid: String): Boolean = if (uid == SharedLibrary.ALL
     exists("SELECT 1 FROM library_fields WHERE kind = 0 AND uid = ? AND field = 'cloud' AND value = 'false'", uid)
 }
 
+internal const val DRIVE_REMOVED = "drive_removed"
+
+/** Backup was turned off with "Remove it from Drive" on any device, and not switched again since. */
+internal fun removedFromDrive(fields: Fields): Boolean {
+    val cloud = fields["cloud"] ?: return false
+    val removed = fields[DRIVE_REMOVED] ?: return false
+    return cloud.v == "false" && removed.v == "true" && removed.t >= cloud.t
+}
+
+internal fun SqlDb.removedFromDrive(uid: String): Boolean = removedFromDrive(fields(CATEGORY, uid))
+
 /**
  * Single policy point for what the hub carries (docs/ACCOUNT_AND_ALL.md §6).
  * Default: the hub follows "Back up to Google Drive" for collections and All.
@@ -171,7 +182,7 @@ internal fun SqlDb.readCollection(uid: String): LibraryCollection? {
     val fields = fields(CATEGORY, uid)
     if (uid == SharedLibrary.ALL_UID) {
         val cloud = fields["cloud"]?.let { Field(it.v == "true", it.t) } ?: return null
-        return LibraryCollection(uid = SharedLibrary.ALL_UID, cloud = cloud)
+        return LibraryCollection(uid = SharedLibrary.ALL_UID, cloud = cloud, driveRemoved = fields[DRIVE_REMOVED]?.let { Field(it.v == "true", it.t) })
     }
     // Without a key the others know that this name does not identify one collection here.
     val key = fields["name"]?.takeUnless { deletedCollection(fields) }?.let { normalizedName(unquote(it.v).orEmpty()) }?.takeIf {
@@ -190,6 +201,7 @@ internal fun collectionRecord(uid: String, fields: Fields, aliases: List<String>
         order = fields["order"]?.let { Field(it.v.toLong(), it.t) },
         deleted = fields["deleted"]?.let { Field(it.v == "true", it.t) },
         cloud = fields["cloud"]?.let { Field(it.v == "true", it.t) },
+        driveRemoved = fields[DRIVE_REMOVED]?.let { Field(it.v == "true", it.t) },
         aliases = aliases, keys = keys, sources = sources,
     )
 
@@ -241,6 +253,7 @@ internal fun fieldsOf(entry: LibraryCollection): MutableMap<String, Field<String
     entry.order?.let { put("order", Field(it.v.toString(), it.t)) }
     entry.deleted?.let { put("deleted", Field(it.v.toString(), it.t)) }
     entry.cloud?.let { put("cloud", Field(it.v.toString(), it.t)) }
+    entry.driveRemoved?.let { put(DRIVE_REMOVED, Field(it.v.toString(), it.t)) }
 }
 
 /** [collection] gives the id under which a collection is known now. */

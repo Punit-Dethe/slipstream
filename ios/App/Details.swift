@@ -573,7 +573,7 @@ struct CategorySyncSheet: View {
                         .disabled(!shared)
                     } footer: {
                         if shared && !backedUp {
-                            Text("Syncs only over your Wi-Fi. What's already in Google Drive stays there.")
+                            Text("Syncs only over your Wi-Fi.")
                         }
                     }
                 }
@@ -1042,11 +1042,16 @@ struct ItemDetail: View {
                                     editingTitle = true
                                 }
                             }
-                            if !model.hasLocalLibrary || deletePlace != nil {
-                                Button("Delete", systemImage: "trash", role: .destructive) { deleting = true }
-                            }
-                            if model.hasLocalLibrary && (places.count > 1 || deletePlace == nil) {
-                                Button("Delete Everywhere", systemImage: "trash.slash", role: .destructive) { deletingEverywhere = true }
+                            if current.favorite {
+                                // A starred item is protected from deleting, as on the other devices.
+                                Button("Unstar to Delete", systemImage: "trash") {}.disabled(true)
+                            } else {
+                                if !model.hasLocalLibrary || deletePlace != nil {
+                                    Button("Delete", systemImage: "trash", role: .destructive) { deleting = true }
+                                }
+                                if model.hasLocalLibrary && (places.count > 1 || deletePlace == nil) {
+                                    Button("Delete Everywhere", systemImage: "trash.slash", role: .destructive) { deletingEverywhere = true }
+                                }
                             }
                         } label: {
                             Image(systemName: "ellipsis.circle")

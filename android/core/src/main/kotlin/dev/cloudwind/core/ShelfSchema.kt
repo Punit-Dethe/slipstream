@@ -133,8 +133,6 @@ object ShelfSchema {
         // Last Drive write that included an All-only item, and the scheduled time for the next All batch.
         "ALTER TABLE cloud_state ADD COLUMN all_written_at INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE cloud_state ADD COLUMN all_batch_due INTEGER",
-        // Collections (or `all`) whose user chose "Remove it from Drive" when turning backup off.
-        "CREATE TABLE cloud_removed (uid TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID",
     )
 
     private const val HUB ="""CREATE TABLE cloud_hub (id INTEGER PRIMARY KEY CHECK (id = 1), file TEXT NOT NULL,
@@ -227,7 +225,7 @@ object ShelfSchema {
 
     private val CLOUD_CONTENTS = listOf(
         "cloud_objects", "cloud_links", "cloud_rows", "cloud_local", "cloud_dirty", "cloud_writes", "cloud_owned", "cloud_texts",
-        "cloud_uploads", "cloud_introductions", "cloud_devices", "cloud_hub", "cloud_removed",
+        "cloud_uploads", "cloud_introductions", "cloud_devices", "cloud_hub",
     )
 
     private val CONTENTS = listOf(

@@ -710,6 +710,19 @@ impl SqliteStore {
     }
 
     pub fn set_category_cloud(&self, id: &CategoryId, cloud: bool) -> Result<()> {
+        self.set_category_backup(id, cloud, false)
+    }
+
+    /// Turn "Back up to Google Drive" on or off. Off with `remove_from_drive` is the "Remove it
+    /// from Drive" answer: the collection record and the memberships of its items leave Drive
+    /// state on every device, and nothing is deleted on any device. Off without it keeps what is
+    /// in Drive.
+    pub fn set_category_backup(
+        &self,
+        id: &CategoryId,
+        cloud: bool,
+        remove_from_drive: bool,
+    ) -> Result<()> {
         let mut conn = self.lock();
         let tx = conn.transaction().db()?;
         if id.0 == "all" {
@@ -723,7 +736,7 @@ impl SqliteStore {
                 )
                 .db()?;
             if shared && enabled != cloud {
-                super::library_sync_schema::set_category_cloud(&tx, "all", cloud)?;
+                super::library_sync_schema::set_category_cloud(&tx, "all", cloud, remove_from_drive)?;
                 tx.commit().db()?;
                 drop(conn);
                 self.emit([ShelfEvent::CountsChanged]);
@@ -743,7 +756,7 @@ impl SqliteStore {
                 |r| r.get(0),
             )
             .db()?;
-        super::library_sync_schema::set_category_cloud(&tx, &uid, cloud)?;
+        super::library_sync_schema::set_category_cloud(&tx, &uid, cloud, remove_from_drive)?;
         tx.commit().db()?;
         drop(conn);
         self.emit([ShelfEvent::CountsChanged]);

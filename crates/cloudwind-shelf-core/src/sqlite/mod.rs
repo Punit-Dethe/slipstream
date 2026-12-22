@@ -28,11 +28,13 @@
 //! empty value if the database fails; mutations return `ShelfError::Other`.
 
 pub mod cloud_drive;
+mod account;
 mod cloud_sync;
 mod grain;
 mod library;
 mod library_sync;
 mod library_sync_schema;
+pub use account::CopySummary;
 pub use cloud_sync::*;
 pub use library_sync::*;
 mod maintenance;

@@ -4952,6 +4952,21 @@ impl ShelfController {
             });
         }
 
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_category_backup_off(move |cat_id, remove_from_drive| {
+                if let Some(w) = weak.upgrade() {
+                    let mut s = st.borrow_mut();
+                    let id = CategoryId(cat_id.to_string());
+                    match s.api.turn_off_category_backup(&id, remove_from_drive) {
+                        Ok(()) => s.reload_all(&w),
+                        Err(err) => s.show_error(&w, format!("Could not update backup: {err}")),
+                    }
+                }
+            });
+        }
+
         // Category pill right-click menu: Delete category (S7; items stay uncategorized)
         {
             let st = Rc::clone(state);

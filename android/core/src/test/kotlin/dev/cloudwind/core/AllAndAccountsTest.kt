@@ -466,8 +466,12 @@ class AllAndAccountsTest {
         val pdf = a.add(ideas, "doc.pdf", ByteArray(1024) { 3 })
         a.sync(); a.files()
         b.sync()
+        val fromB = b.library.addText(ideas, "text", "from the other phone", "Phone 2")
+        b.sync()
+        a.sync()
         assertNotNull(cloud.blob(pdf.sha256))
-        assertTrue(driveRecords().any { it.collection?.uid == ideas })
+        assertTrue(driveRecords().any { it.item?.uid == fromB })
+        assertTrue(driveRecords().any { it.collection?.uid == ideas && it.collection?.name != null })
         assertTrue(driveRecords().any { it.item?.uid == onlyIdeas })
 
         // Turn backup off for Ideas with "Remove it from Drive".
@@ -475,9 +479,14 @@ class AllAndAccountsTest {
         a.library.setCloud(ideas, false, removeFromDrive = true)
         a.sync()
 
-        // Drive state no longer contains Ideas record, onlyIdeas item, or Ideas membership on mixed.
+        // The other device drops what it wrote itself once it hears of the choice.
+        b.sync()
+
+        // Drive only keeps the choice itself: no name, onlyIdeas item, or Ideas membership on mixed.
         val afterDrive = driveRecords()
-        assertTrue(afterDrive.none { it.collection?.uid == ideas }, "Collection record removed from Drive state")
+        val left = afterDrive.mapNotNull { it.collection }.filter { it.uid == ideas }
+        assertTrue(left.isNotEmpty() && left.all { it.name == null && it.color == null && it.driveRemoved?.v == true && it.cloud?.v == false })
+        assertTrue(afterDrive.none { it.item?.uid == fromB }, "The other device's items leave too")
         assertTrue(afterDrive.none { it.item?.uid == onlyIdeas }, "Items only in Ideas removed from Drive state")
         val driveMixed = afterDrive.mapNotNull { it.item }.single { it.uid == mixed }
         assertEquals(setOf(work), driveMixed.memberships.keys)
@@ -486,10 +495,17 @@ class AllAndAccountsTest {
 
         // Nothing is deleted on either device!
         b.sync()
-        assertEquals(listOf("in both", "only ideas"), a.device.texts())
-        assertEquals(listOf("in both", "only ideas"), b.device.texts())
+        assertEquals(listOf("from the other phone", "in both", "only ideas"), a.device.texts())
+        assertEquals(listOf("from the other phone", "in both", "only ideas"), b.device.texts())
         assertEquals(listOf("Ideas", "Work"), a.device.names())
         assertEquals(listOf("Ideas", "Work"), b.device.names())
+
+        // Turning it on again, on the other device, brings everything back to Drive.
+        b.device.time += 1000
+        b.library.setCloud(ideas, true)
+        b.sync(); a.device.time += 1000; a.sync()
+        assertTrue(driveRecords().any { it.collection?.uid == ideas && it.collection?.name?.v == "Ideas" })
+        assertTrue(driveRecords().any { it.item?.uid == onlyIdeas })
     }
 
     @Test fun turningAllBackupOffWithRemoveClearsAllFromDriveWhileKeepingLocalAll() {
@@ -507,7 +523,7 @@ class AllAndAccountsTest {
         a.library.setAllCloud(false, removeFromDrive = true)
         a.sync()
         val after = driveRecords()
-        assertTrue(after.none { it.collection?.uid == SharedLibrary.ALL_UID })
+        assertTrue(after.mapNotNull { it.collection }.single { it.uid == SharedLibrary.ALL_UID }.driveRemoved!!.v)
         assertTrue(after.none { it.item?.uid == clip })
         // Local All still has the clip!
         assertEquals(listOf("all clip"), a.device.allTexts())

@@ -195,7 +195,7 @@ enum CloudWire {
         }
         let order: [String]
         switch field {
-        case "collection": order = ["uid", "name", "color", "order", "deleted", "cloud", "aliases", "keys", "sources"]
+        case "collection": order = ["uid", "name", "color", "order", "deleted", "cloud", "drive_removed", "aliases", "keys", "sources"]
         case "item": order = ["uid", "content", "title", "favorite", "in", "deleted", "withdrawn",
                               "origin", "app", "created", "meta_t", "aliases", "keys"]
         case "contentValue": order = ["kind", "text", "name", "mime", "size", "sha256", "formats"]

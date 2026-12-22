@@ -27,6 +27,8 @@ val libraryJson = Json { ignoreUnknownKeys = true; encodeDefaults = false; expli
     val deleted: Field<Boolean>? = null,
     /** "Back up to Google Drive", the same on all devices. Absent means on. */
     val cloud: Field<Boolean>? = null,
+    /** "Remove it from Drive" (ACCOUNT_AND_ALL.md section 4). Counts while `cloud` is off and not newer. */
+    @SerialName("drive_removed") val driveRemoved: Field<Boolean>? = null,
     val aliases: List<String> = emptyList(),
     val keys: List<String> = emptyList(),
     val sources: Map<String, String> = emptyMap(),
@@ -122,7 +124,7 @@ internal object LibraryRules {
         entry.aliases.all { isHex(it, 32) } &&
         entry.sources.all { isHex(it.key, 32) && isHex(it.value, 32) } && entry.keys.all { bytes(it) <= 4096 } &&
         entry.name?.let { name(it.v) } != false && entry.color?.let { color(it.v) } != false &&
-        listOfNotNull(entry.name?.t, entry.color?.t, entry.order?.t, entry.deleted?.t, entry.cloud?.t).all(Stamps::valid)
+        listOfNotNull(entry.name?.t, entry.color?.t, entry.order?.t, entry.deleted?.t, entry.cloud?.t, entry.driveRemoved?.t).all(Stamps::valid)
 
     /** In the [cloud] long texts are inline, limited only by the length of a line. */
     fun valid(entry: LibraryItem, cloud: Boolean = false): Boolean = itemId(entry.uid) && entry.aliases.all(::itemId) &&

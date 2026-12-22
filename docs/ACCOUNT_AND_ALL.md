@@ -78,6 +78,7 @@ When a device signs in to a Google account other than the one it last used:
 2. **"Save a copy first"** (checked by default) writes one file with All, every category and their files to a folder the user picks
    (computers) or the Files app / Downloads (phones). Settings has "Restore from a copy", which replaces this device's data with the
    copy, while signed out or before syncing starts.
+   A copy restores on the same kind of device (computer, Android, iPhone); the others refuse it with a clear message.
 3. **Leave the old group.** The device publishes its signed removal to the old group (LAN and old Drive while access remains), then
    clears its Google access, as in CLOUD.md.
 4. **Wipe** the library, files, thumbnails, Drive bookkeeping, hub state and device-group records of this device. Settings that are
@@ -97,6 +98,13 @@ When "Back up to Google Drive" is turned off for a collection (or All), ask once
 - **Remove it from Drive:** the collection's record and the memberships of its items are removed from Drive state. Items that no longer
   belong to any backed-up collection are removed from Drive state too, and their files follow the 30-day unused-file rule of CLOUD.md.
   Nothing is deleted on any device.
+
+"Remove it from Drive" reaches every device, because each one has its own files in Drive. It is a stamped collection field,
+`drive_removed: {v: true, t}`, written after `cloud` in records and stamped with the same stamp as `cloud: {v: false, t}`. It counts
+while `cloud` is off and `drive_removed.t >= cloud.t`, so any later change of the switch ends it. While it counts:
+
+- records for Drive and the hub carry no name, colour, order or keys (records on the local network are complete);
+- a row a device keeps from its previous Drive file loses its memberships in the collection, and leaves when none is left.
 
 Signing out keeps its existing choice: keep the backup, or delete it from Drive.
 

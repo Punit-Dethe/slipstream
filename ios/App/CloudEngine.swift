@@ -648,11 +648,10 @@ actor CloudEngine {
             waiting += 1
             return false
         }
-        // ACCOUNT_AND_ALL.md section 4: with "Remove it from Drive" the collection's record and its memberships leave
+        // ACCOUNT_AND_ALL.md section 4: with "Remove it from Drive" the collection's name and its memberships leave
         // this device's Drive state, and so does an item left with nothing else there.
         let removed = try store.driveRemovals()
         try store.visitCloudRows(collections: true, collection: { row in
-            guard !removed.contains(row.uid) else { return }
             let raw = try db.row(Self.collectionKind, id: row.uid)
             let covered = try raw.map { CloudRecord.collection(try decoder.decode(LibraryCollection.self, from: $0)) }
             _ = try consider(.collection(row), covered: covered)

@@ -166,17 +166,13 @@ internal class LibraryChange(
         val current = db.fields(CATEGORY, uid)
         if (!isAll && current.isEmpty()) return
         val wasOn = if (isAll) current["cloud"]?.v == "true" else current["cloud"]?.v != "false"
-        if (on) {
-            db.run("DELETE FROM cloud_removed WHERE uid = ?", uid)
-        } else if (removeFromDrive) {
-            db.run("INSERT OR REPLACE INTO cloud_removed(uid, at) VALUES (?, ?)", uid, now())
-        }
-        val dropHeld = !on && removeFromDrive
-        if (wasOn != on) {
-            edit(CATEGORY, uid, current, mapOf("cloud" to on.toString()), at)
-            switched(uid, dropHeld = dropHeld)
-        } else if (dropHeld) {
+        if (!on && removeFromDrive) {
+            // Both with one stamp, which is how the other devices recognise the choice.
+            edit(CATEGORY, uid, current, mapOf("cloud" to "false", DRIVE_REMOVED to "true"), at, always = true)
             switched(uid, dropHeld = true)
+        } else if (wasOn != on) {
+            edit(CATEGORY, uid, current, mapOf("cloud" to on.toString()), at)
+            switched(uid)
         }
     }
 
@@ -373,15 +369,17 @@ internal class LibraryChange(
     fun mergeCollection(peer: String, entry: LibraryCollection): String {
         if (entry.uid == SharedLibrary.ALL_UID) {
             if (db.private(SharedLibrary.ALL_UID)) return SharedLibrary.ALL_UID
-            val cloudField = entry.cloud?.let { Field(it.v.toString(), it.t) } ?: return SharedLibrary.ALL_UID
-            observe(cloudField.t)
+            val incoming = fieldsOf(entry).filterKeys { it == "cloud" || it == DRIVE_REMOVED }
+            if (incoming.isEmpty()) return SharedLibrary.ALL_UID
+            incoming.values.forEach { observe(it.t) }
             newObject(CATEGORY, SharedLibrary.ALL_UID)
             val current = db.fields(CATEGORY, SharedLibrary.ALL_UID)
             val before = current["cloud"]?.v
-            if (mergeInto(CATEGORY, SharedLibrary.ALL_UID, current, mapOf("cloud" to cloudField))) {
-                if (current["cloud"]?.v == "true") db.run("DELETE FROM cloud_removed WHERE uid = ?", SharedLibrary.ALL_UID)
-                if (current["cloud"]?.v != before) switched(SharedLibrary.ALL_UID)
-                mark(CATEGORY, SharedLibrary.ALL_UID, removed = false, source = peer.takeIf { current["cloud"] == cloudField }, merged = true)
+            val removedBefore = removedFromDrive(current)
+            if (mergeInto(CATEGORY, SharedLibrary.ALL_UID, current, incoming)) {
+                val dropHeld = removedFromDrive(current) && !removedBefore
+                if (current["cloud"]?.v != before || dropHeld) switched(SharedLibrary.ALL_UID, dropHeld)
+                mark(CATEGORY, SharedLibrary.ALL_UID, removed = false, source = peer.takeIf { current.all { (name, field) -> incoming[name] == field } }, merged = true)
             }
             return SharedLibrary.ALL_UID
         }
@@ -393,6 +391,7 @@ internal class LibraryChange(
         val (uid, joined, cloudMismatch) = joinCollection(entry)
         val current = db.fields(CATEGORY, uid)
         val cloudBefore = current["cloud"]?.v
+        val removedBefore = removedFromDrive(current)
         var changed = mergeInto(CATEGORY, uid, current, incoming) || joined
         if (cloudMismatch) {
             // Section 2: joining same-name collections with different `cloud` gets off, stamped at join time.
@@ -402,9 +401,9 @@ internal class LibraryChange(
             changed = true
         }
         if (changed) {
-            if (current["cloud"]?.v == "true") db.run("DELETE FROM cloud_removed WHERE uid = ?", uid)
             showCollection(uid, current)
-            if (current["cloud"]?.v != cloudBefore) switched(uid)
+            val dropHeld = removedFromDrive(current) && !removedBefore
+            if (current["cloud"]?.v != cloudBefore || dropHeld) switched(uid, dropHeld)
             // The sender need not be told what it has just said itself.
             val complete = !cloudMismatch && uid == entry.uid && db.aliases(CATEGORY, uid).all(entry.aliases::contains) &&
                 db.owners(uid) == entry.sources && current.all { (name, field) -> name.startsWith(OWNER) || incoming[name] == field }
