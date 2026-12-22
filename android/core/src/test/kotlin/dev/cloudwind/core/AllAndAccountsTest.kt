@@ -664,4 +664,13 @@ class AllAndAccountsTest {
             "Writing a collection item in the same shard must not clear all_batch_due",
         )
     }
+
+    @Test fun videoFileItemsMarkHasThumbForPreviewLoading() {
+        val a = TestDevice(1)
+        val work = a.library.createCollection("Work")
+        val vid = a.library.addFile(work, false, "demo.mp4", "video/mp4", "/tmp/demo.mp4", StagedFile("a".repeat(64), 1024), "Phone")
+        val pdf = a.library.addFile(work, false, "doc.pdf", "application/pdf", "/tmp/doc.pdf", StagedFile("b".repeat(64), 1024), "Phone")
+        assertTrue(a.library.item(vid)!!.has_thumb)
+        assertFalse(a.library.item(pdf)!!.has_thumb)
+    }
 }

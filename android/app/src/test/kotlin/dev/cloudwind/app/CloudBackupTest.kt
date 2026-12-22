@@ -650,4 +650,20 @@ class CloudBackupTest {
         }
         assertTrue(cloud.signedIn)
     }
+
+    @Test fun loadingLongTextOnDemandPersistsItsPreviewInTheLibrary() {
+        signIn()
+        val col = library.createCollection("Notes")
+        val longText = "paragraph-0123456789\n".repeat(4_000)
+        val uid = library.addText(col, "text", longText, "Phone")
+        val sha = library.item(uid)!!.sha256!!
+        // Simulate a long text whose preview is missing locally (e.g. arrived over LAN past the per-sync cap).
+        ShelfDb(ctx).run("DELETE FROM library_previews WHERE sha256 = ?", sha)
+        ShelfDb(ctx).run("UPDATE items SET text = NULL WHERE id = ?", uid)
+        assertNull(library.item(uid)!!.text)
+
+        val loaded = ShelfCache.fetchFullText(ctx, uid, longText.toByteArray().size.toLong(), sha)
+        assertEquals(longText, loaded)
+        assertNotNull("Loading full text on demand must populate the missing preview", library.item(uid)!!.text)
+    }
 }

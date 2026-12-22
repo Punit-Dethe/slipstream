@@ -113,6 +113,7 @@ object ShelfCache {
         val hash = item.sha256 ?: return null
         val here = library.original(hash)?.let { File(it.path) }?.takeIf(File::isFile)
             ?: cachedContent(ctx, hash)
+        val isVideo = item.mime?.startsWith("video/") == true
         if (here == null) {
             for (lan in DeviceLinks.connected(ctx)) {
                 val found = try {
@@ -126,14 +127,16 @@ object ShelfCache {
             }
             val cloud = CloudBackup.signedIn(ctx)
             cloud?.thumbnail(hash)?.let { return saveThumb(ctx, itemId, it) }
-            if (item.size > THUMB_SOURCE_MAX_BYTES) return null
+            if (isVideo || item.size > THUMB_SOURCE_MAX_BYTES) return null
             if (cloud?.has(hash) == true && DeviceLinks.online.value.isEmpty()) return null
         }
         val source = here ?: (fetchFullFileResult(ctx, item.id, item.name, item.size, hash) as? ShelfFileResult.Ready)?.file ?: return null
         return try {
-            saveThumb(ctx, itemId, jpeg(image(source, THUMB_PIXELS), 82))
+            val bitmap = if (isVideo) ThumbnailUtils.createVideoThumbnail(source, Size(THUMB_PIXELS, THUMB_PIXELS), null)
+            else image(source, THUMB_PIXELS)
+            saveThumb(ctx, itemId, jpeg(bitmap, 82))
         } catch (_: IOException) {
-            null // Not an image this phone can read.
+            null // Not an image or video this phone can read.
         }
     }
 
@@ -400,13 +403,20 @@ object ShelfCache {
 
     /** Fetches the full UTF-8 text of a truncated (>64 KiB) text/code item on demand. */
     fun fetchFullText(ctx: Context, itemId: String, expectedSize: Long, expectedSha256: String? = null): String? {
-        Outbox.normalizeSha256(expectedSha256)?.let { CloudBackup.signedIn(ctx)?.text(it) }?.let { return it }
-        val f = fetchFullFile(ctx, itemId, TEXT_NAME, expectedSize, expectedSha256) ?: return null
-        return try {
-            f.readText(Charsets.UTF_8)
-        } catch (_: Exception) {
-            null
+        val hash = Outbox.normalizeSha256(expectedSha256)
+        val text = hash?.let { CloudBackup.signedIn(ctx)?.text(it) } ?: run {
+            val f = fetchFullFile(ctx, itemId, TEXT_NAME, expectedSize, expectedSha256) ?: return null
+            try {
+                f.readText(Charsets.UTF_8)
+            } catch (_: Exception) {
+                return null
+            }
         }
+        if (hash != null) {
+            val library = ShelfDb(ctx).library
+            if (library.active) library.preview(hash, text)
+        }
+        return text
     }
 
     private fun availableBytes(dir: File): Long = try {
