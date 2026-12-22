@@ -183,6 +183,44 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(state.places(of: try XCTUnwrap(state.items[uid])), [])
     }
 
+    func testADeleteOnAnotherDeviceLeavesTheItemInAPrivateCollectionHere() throws {
+        let (store, other) = try twoStores()
+        func send(_ from: LibraryStore, to target: LibraryStore) throws {
+            let (cols, rows) = try lan(from)
+            _ = try target.apply(LibraryPage(cursor: "1", full: true, more: false, collections: cols, items: rows),
+                                 from: "device", since: nil)
+        }
+        let work = try category(other, "Work")
+        let clip = try add(other, "clip", to: work), second = try add(other, "second", to: work)
+        try send(other, to: store)
+        let personal = try category(store, "Personal", ["shared": false])
+        for uid in [clip, second] { _ = try edit(store, "shelf/items/\(uid)/update", ["add_category": personal]) }
+
+        for uid in [clip, second] {
+            _ = try other.edit(Mutation(path: "shelf/items/\(uid)/delete", body: nil), now: Date().addingTimeInterval(5))
+        }
+        try send(other, to: store)
+        try send(other, to: store)
+        for uid in [clip, second] {
+            XCTAssertEqual(try store.shelf().items[uid]?.effectiveCategories, [personal])
+            XCTAssertEqual(try store.shelf().items[uid]?.inAll, false)
+        }
+        try send(store, to: other)
+        XCTAssertTrue(try other.shelf().items.isEmpty)
+
+        // Leaving that collection ends it, here and everywhere.
+        XCTAssertNil(try edit(store, "shelf/items/\(clip)/delete", ["place": personal]).items[clip])
+        try send(other, to: store)
+        XCTAssertNil(try store.shelf().items[clip])
+
+        // Sharing the collection sends what is in it.
+        _ = try edit(store, "shelf/categories/\(personal)/update", ["shared": true])
+        try send(store, to: other)
+        XCTAssertEqual(try other.shelf().items.keys.sorted(), [second])
+        _ = try edit(store, "shelf/items/\(second)/delete")
+        XCTAssertTrue(try store.shelf().items.isEmpty)
+    }
+
     func testDeleteEverywhereStampsADeleteThatReachesYourOtherDevices() throws {
         let (store, other) = try twoStores()
         let work = try category(store, "Work")

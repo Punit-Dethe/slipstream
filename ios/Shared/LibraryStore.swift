@@ -1038,8 +1038,11 @@ struct LibraryStore {
             }
             if !row.stamps.isEmpty { page.collections = [row] }
             if reshared, isAll || current?.visible == true {
-                for item in state.items.values.sorted(by: { $0.uid < $1.uid })
-                where item.membership?[id]?.v == true && !item.suppressed {
+                for item in state.items.values.sorted(by: { $0.uid < $1.uid }) {
+                    guard let member = item.membership?[id], member.v else { continue }
+                    // One that another device deleted and only this collection still held is shared again too.
+                    let kept = item.withdrawn?.v != true && member.t == item.deleted?.t
+                    guard kept || !item.suppressed else { continue }
                     let itemStamp = historical ? actionStamp
                         : LibraryClock.advancing(actionStamp, beyond: item.stamps.max(), writer: writer)
                     page.items.append(LibraryItem(uid: item.uid, membership: [id: Field(v: true, t: itemStamp)]))
@@ -1054,6 +1057,16 @@ struct LibraryStore {
             let hidden = meta.hiddenHistory?.contains { state.itemIndex.resolve($0) == id } ?? false
             let wasInAll = current.map { state.inAll($0, hidden: hidden) } ?? false
             func destination(_ raw: String) -> String { state.collectionIndex.resolve(meta.legacyCollections[raw] ?? raw) }
+            // Another device deleted it and only private places still hold it here. Leaving one needs no new time, which
+            // would bring the item back everywhere.
+            if !historical, let current, current.suppressed, let deletion = current.deleted?.t,
+               let place = (deleting ? body["place"] : body["remove_category"]) as? String,
+               state.holds(current, destination(place)) {
+                var kept = current
+                kept.membership?[destination(place)] = Field(v: false, t: deletion)
+                state.items[id] = kept
+                return (nil, LibraryDelta(itemsChanged: [id]))
+            }
             var memberships: [String: Field<Bool>] = [:]
             func setMembership(_ target: String, present: Bool) {
                 let now = target == all ? wasInAll : current?.membership?[target]?.v ?? false
