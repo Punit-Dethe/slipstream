@@ -1341,6 +1341,109 @@ mod tests {
     use crate::drops::DropMode;
     use cloudwind_shelf_core::{now_secs, sqlite::SqliteStore, NewItem, Origin};
 
+
+    #[test]
+    fn folder_actions_keep_other_places_and_protect_starred_search_results() {
+        use cloudwind_shelf_core::{LibraryFilter, LibraryTab, Query};
+
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Arc::new(Runtime::new(
+            None,
+            dir.path().join("received"),
+            3600,
+            0,
+            0,
+            String::new(),
+            None,
+            String::new(),
+        ));
+        let store = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+        let drops = Arc::new(DropStore::load(dir.path()).unwrap());
+        let bridge = Arc::new(ShelfBridge::new(store.clone(), 3600));
+        let api = AgentShelfApi::new(runtime, drops, bridge);
+        let folder = |name: &str| {
+            store
+                .sync_create_category(name, name, None)
+                .unwrap()
+                .category
+                .id
+        };
+        let work = folder("Work");
+        let ideas = folder("Ideas");
+        let item = store
+            .insert(
+                NewItem::from_text(
+                    Lane::Clipboard,
+                    "important note",
+                    Origin::pc(None),
+                    now_secs(),
+                )
+                .in_category(Some(work.clone())),
+            )
+            .unwrap();
+        api.add_category(&item.id, &ideas).unwrap();
+
+        api.delete_from_place(&item.id, Some(work.as_str()))
+            .unwrap();
+        assert!(!store.get(&item.id).unwrap().has_category(&work));
+        assert!(store.get(&item.id).unwrap().has_category(&ideas));
+        assert_eq!(store.list(&Query::Lane(Lane::Clipboard), 10, 0).len(), 1);
+
+        let search = LibraryFilter {
+            tab: LibraryTab::History,
+            search: "important".into(),
+            ..LibraryFilter::default()
+        };
+        assert_eq!(store.try_list_cards(&search).unwrap().len(), 1);
+        api.delete_from_place(&item.id, Some("all")).unwrap();
+        assert!(store.list(&Query::Lane(Lane::Clipboard), 10, 0).is_empty());
+        // Global search from All still finds the copy in Ideas.
+        assert_eq!(store.try_list_cards(&search).unwrap().len(), 1);
+        assert!(store.get(&item.id).unwrap().has_category(&ideas));
+        api.delete_from_place(&item.id, Some(ideas.as_str()))
+            .unwrap();
+        assert!(store.get(&item.id).is_none());
+        assert!(store.try_list_cards(&search).unwrap().is_empty());
+
+        let left_in_all = store
+            .insert(
+                NewItem::from_text(
+                    Lane::Clipboard,
+                    "still in All",
+                    Origin::pc(None),
+                    now_secs(),
+                )
+                .in_category(Some(work.clone())),
+            )
+            .unwrap();
+        api.delete_from_place(&left_in_all.id, Some(work.as_str()))
+            .unwrap();
+        assert!(!store.get(&left_in_all.id).unwrap().hidden_from_history);
+
+        let item = store
+            .insert(
+                NewItem::from_text(
+                    Lane::Clipboard,
+                    "starred note",
+                    Origin::pc(None),
+                    now_secs(),
+                )
+                .in_category(Some(work.clone())),
+            )
+            .unwrap();
+        api.add_category(&item.id, &ideas).unwrap();
+        api.set_favorite(&item.id, true).unwrap();
+        assert_eq!(store.list(&Query::Favorites, 10, 0).len(), 1);
+        assert!(api.delete_from_place(&item.id, None).is_err());
+        assert!(api.delete_from_place(&item.id, Some("all")).is_err());
+        assert!(api
+            .delete_from_place(&item.id, Some(ideas.as_str()))
+            .is_err());
+        api.set_favorite(&item.id, false).unwrap();
+        api.delete_from_place(&item.id, None).unwrap();
+        assert!(store.get(&item.id).is_none());
+    }
+
     #[test]
     fn quick_send_saved_copy_survives_expiry_without_duplicates() {
         for target in [None, Some("inbox")] {
