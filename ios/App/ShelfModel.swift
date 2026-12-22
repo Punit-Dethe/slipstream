@@ -19,6 +19,19 @@ final class ShelfModel: ObservableObject {
     @Published private(set) var devices = DeviceList()
     @Published private(set) var deviceStates: [String: ConnectionState] = [:]
     @Published private(set) var cloudState = CloudBackup.ViewState()
+    /// A sign-in to another Google account waits for the user here (ACCOUNT_AND_ALL.md section 3).
+    @Published private(set) var accountSwitch: AccountSwitchRequest?
+    /// A saved copy waiting for the user to pick where it goes.
+    @Published private(set) var copyToSave: URL?
+
+    struct AccountSwitchRequest: Identifiable {
+        let id = UUID()
+        let email: String
+        /// The devices this device will leave.
+        let devices: [String]
+        /// Changes made here that have not reached another device yet.
+        let unsynced: Int
+    }
 
     var connected: Bool { connectionState == .connected }
     func deviceOnline(_ id: String) -> Bool { deviceStates[id] == .connected || cloud.hubOnline(id) }
@@ -52,6 +65,8 @@ final class ShelfModel: ObservableObject {
     private var pendingManual = false
     private var pendingWork = false
     private var pendingMDNSHints: [LANEndpoint] = []
+    private var switchReply: CheckedContinuation<Bool?, Never>?
+    private var copyReply: CheckedContinuation<Bool, Never>?
 
     private var pathMonitor: NWPathMonitor?
     private let pathQueue = DispatchQueue(label: "app.slipstream.ios.net")
@@ -83,6 +98,9 @@ final class ShelfModel: ObservableObject {
             cloud.changed = { [weak self] in self?.cloudState = $0 }
             cloud.devicesChanged = { [weak self] in self?.applyCloudDevices($0) }
             cloud.removed = { [weak self] in self?.forgetGroup(retainDevices: true) }
+            cloud.accountSwitch = CloudBackup.AccountSwitch(
+                confirm: { [weak self] email in await self?.confirmAccountSwitch(email) ?? false },
+                wipe: { [weak self] in await self?.wipeForAccountSwitch() })
             cloud.merged = { [weak self] in
                 guard let self else { return }
                 let previous = self.displayedRevision
@@ -448,8 +466,26 @@ final class ShelfModel: ObservableObject {
         edit("shelf/categories/\(wireEncode(id))/update", ["shared": shared])
     }
 
-    func setCategoryCloud(_ id: String, _ cloud: Bool) {
-        edit("shelf/categories/\(wireEncode(id))/update", ["cloud": cloud])
+    /// Turning backup off asks first: keep what is in Drive, or remove it from Drive (ACCOUNT_AND_ALL.md section 4).
+    func setCategoryCloud(_ id: String, _ cloud: Bool, removeFromDrive: Bool = false) {
+        var body: [String: Any] = ["cloud": cloud]
+        if !cloud && removeFromDrive { body["drive"] = "remove" }
+        edit("shelf/categories/\(wireEncode(id))/update", body)
+    }
+
+    /// Deletes a clip from one place (All or a category), or everywhere when `place` is nil.
+    func delete(_ clip: Clip, from place: String?) {
+        let path = "shelf/items/\(wireEncode(clip.id))/delete"
+        if hasLocalLibrary, let place { edit(path, ["place": place]) }
+        else { edit(path) }
+    }
+
+    /// Puts a clip in All or takes it out. The last place a clip is in is left to Delete.
+    func toggleAll(for clip: Clip) {
+        let places = shelf.places(of: clip)
+        let inAll = places.contains(LibraryState.allUID)
+        guard hasLocalLibrary, !inAll || places.count > 1 else { return }
+        edit("shelf/items/\(wireEncode(clip.id))/update", [inAll ? "remove_category" : "add_category": LibraryState.allUID])
     }
 
     func createCategory(_ name: String) {
@@ -462,7 +498,8 @@ final class ShelfModel: ObservableObject {
         let endpoint = "shelf/items/\(wireEncode(clip.id))/update"
         if multiCategory {
             if clip.isInCategory(categoryID) {
-                guard hasLocalLibrary || clip.effectiveCategories.count > 1 else { return }
+                let last = hasLocalLibrary ? shelf.places(of: clip).count <= 1 : clip.effectiveCategories.count <= 1
+                guard !last else { return }
                 edit(endpoint, ["remove_category": categoryID])
             } else {
                 edit(endpoint, ["add_category": categoryID])
@@ -1186,6 +1223,123 @@ final class ShelfModel: ObservableObject {
             }
             if listing.count < 100 || !acknowledged { break }
         }
+    }
+
+    // MARK: - Switching Google accounts (ACCOUNT_AND_ALL.md section 3)
+
+    private func confirmAccountSwitch(_ email: String) async -> Bool {
+        let own = pairing?.deviceID
+        var names = devices.wire.filter { $0.live && $0.id != own }.map(\.name.v)
+        if names.isEmpty, !usesGroup, let pcName = pairing?.pcName { names = [pcName] }
+        let backedUp = await cloud.backedUpRevision()
+        let unsynced = (try? library?.unsyncedChanges(driveRevision: backedUp)) ?? 0
+        let choice: Bool? = await withCheckedContinuation { reply in
+            switchReply?.resume(returning: nil)
+            switchReply = reply
+            accountSwitch = AccountSwitchRequest(email: email, devices: names.sorted(), unsynced: unsynced)
+        }
+        // The warning stays up while the copy is saved, so picking where it goes happens on top of it.
+        defer { accountSwitch = nil }
+        guard let saveCopy = choice else { return false }
+        if saveCopy { return await saveCopyFirst() }
+        return true
+    }
+
+    /// Answers the warning: nil cancels, otherwise whether to save a copy first.
+    func answerAccountSwitch(saveCopy: Bool?) {
+        let reply = switchReply
+        switchReply = nil
+        reply?.resume(returning: saveCopy)
+    }
+
+    /// Writes the copy and waits until the user has put it somewhere. Not saving it cancels the switch.
+    private func saveCopyFirst() async -> Bool {
+        guard let library else { return true }
+        let name = phoneName
+        do {
+            let file = try await Task.detached(priority: .userInitiated) { try CopyArchive.write(library, device: name) }.value
+            defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+            return await withCheckedContinuation { reply in
+                copyReply?.resume(returning: false)
+                copyReply = reply
+                copyToSave = file
+            }
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
+    }
+
+    func finishSavingCopy(_ saved: Bool) {
+        let reply = copyReply
+        copyReply = nil
+        copyToSave = nil
+        reply?.resume(returning: saved)
+    }
+
+    /// Leaves the old group over the local network, stops every transfer and removes this device's data. Settings
+    /// that are not data (name, Google account digest) stay.
+    private func wipeForAccountSwitch() async {
+        if usesGroup, let disk, let own = pairing?.deviceID {
+            let group = GroupStore(disk: disk)
+            do {
+                let identity = try PhoneIdentity.load()
+                var leaving = try group.load()
+                try leaving.remove(own, identity: identity)
+                for lan in Array(groupLAN.values) {
+                    do {
+                        _ = try await lan.sendDevices(leaving, store: group, leaving: true)
+                        break
+                    } catch { continue }
+                }
+            } catch {}
+        }
+        let running = Array(links.values) + [loop].compactMap { $0 }
+        stopGroupLinks()
+        loop?.cancel()
+        loop = nil
+        wakeWait?()
+        wakeWait = nil
+        lan?.session.invalidateAndCancel()
+        lan = nil
+        for task in running { await task.value }
+        try? PairingStore.clear()
+        let oldRoot = disk?.root
+        disk = nil
+        library = nil
+        displayedRevision = nil
+        pairing = nil
+        devices = DeviceList()
+        shelf = Shelf()
+        inbox = Inbox()
+        progress = nil
+        queued = 0
+        lastSync = nil
+        multiCategory = false
+        approved.removeAll()
+        pendingMDNSHints.removeAll()
+        pendingWork = false
+        pendingManual = false
+        batchProgress = BatchProgress()
+        connectionState = .needsPairing
+        SharedConfig.retainedLibrary = nil
+        SharedConfig.lastComputer = nil
+        SharedConfig.clockOffset = 0
+        if let oldRoot { try? FileManager.default.removeItem(at: oldRoot) }
+    }
+
+    /// "Restore from a copy" replaces this device's data, so it is offered only before syncing starts: signed out and
+    /// not joined to your devices.
+    var canRestoreCopy: Bool { demo == nil && pairing == nil && cloudState.email == nil && !cloudState.signingIn }
+
+    func restoreCopy(from url: URL) async {
+        guard canRestoreCopy else { return }
+        do {
+            let library = try openLocalLibrary()
+            try await Task.detached(priority: .userInitiated) { try CopyArchive.restore(url, into: library) }.value
+            displayedRevision = nil
+            refreshLocalLibrary()
+        } catch { message = error.localizedDescription }
     }
 
     private func seedDemo() {

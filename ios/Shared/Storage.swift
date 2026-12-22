@@ -31,6 +31,8 @@ struct Clip: Codable, Identifiable {
     var categories: [String]? = nil
     var blobHash: String? = nil
     var syncUID: String? = nil
+    /// Whether the item is in All. Unknown for items mirrored from an older computer.
+    var inAll: Bool? = nil
 
     var effectiveCategories: [String] {
         let multi = unique((categories ?? [])
@@ -72,6 +74,12 @@ struct Shelf: Codable {
     var cursor: String?
     var categories: [String: Category] = [:]
     var items: [String: Clip] = [:]
+    /// All's "Sync with your devices" (on by default) and "Back up to Google Drive" (off by default).
+    var allShared: Bool? = nil
+    var allCloud: Bool? = nil
+
+    var isAllShared: Bool { allShared != false }
+    var isAllCloudBackedUp: Bool { allCloud == true }
     var ordered: [Category] {
         categories.values.sorted { left, right in
             if left.order != right.order { return left.order < right.order }
@@ -130,9 +138,7 @@ struct Shelf: Codable {
         var result = Counts()
         for clip in items.values {
             let cats = clip.effectiveCategories
-            if excluded.isEmpty || cats.isEmpty || !cats.allSatisfy({ excluded.contains($0) }) {
-                result.all += 1
-            }
+            if isInAll(clip, excluded: excluded) { result.all += 1 }
             if clip.favorite { result.favorites += 1 }
             for cat in cats { result.byCategory[cat, default: 0] += 1 }
         }
@@ -147,6 +153,17 @@ struct Shelf: Codable {
         guard !excluded.isEmpty else { return false }
         let cats = clip.effectiveCategories
         return !cats.isEmpty && cats.allSatisfy { excluded.contains($0) }
+    }
+
+    func isInAll(_ clip: Clip, excluded: Set<String>) -> Bool {
+        clip.inAll ?? !isExcludedFromAll(clip, excluded: excluded)
+    }
+
+    /// The places a clip is in: "all" first, then its categories in shelf order.
+    func places(of clip: Clip) -> [String] {
+        let excluded = Set(categories.values.filter(\.isExcludedFromAll).map(\.id))
+        let inAll = isInAll(clip, excluded: excluded) ? [LibraryState.allUID] : []
+        return inAll + ordered.filter { clip.isInCategory($0.id) }.map(\.id)
     }
 }
 
@@ -234,6 +251,13 @@ enum SharedConfig {
     static var lastComputer: String? {
         get { defaults.string(forKey: "lastComputer") }
         set { defaults.set(newValue, forKey: "lastComputer") }
+    }
+
+    /// A digest of the Google account this device last signed in to. It stays after signing out, so signing in to
+    /// another account is known to be a switch (ACCOUNT_AND_ALL.md section 3).
+    static var lastCloudAccount: String? {
+        get { defaults.string(forKey: "lastCloudAccount") }
+        set { defaults.set(newValue, forKey: "lastCloudAccount") }
     }
 }
 

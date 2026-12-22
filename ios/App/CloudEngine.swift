@@ -214,9 +214,9 @@ actor CloudEngine {
             bytes += size
             records.append(record)
         }
-        try store.visitCloudRows(collections: true, after: revision,
+        try store.visitCloudRows(collections: true, after: revision, route: .hub,
                                  collection: { try append(.collection($0)) }, item: { _ in })
-        try store.visitCloudRows(collections: false, after: revision, collection: { _ in }, item: {
+        try store.visitCloudRows(collections: false, after: revision, route: .hub, collection: { _ in }, item: {
             if let row = try itemForCloud($0) { try append(.item(row)) }
         })
         return try HubMessage.encodeRecords(records)
@@ -347,6 +347,11 @@ actor CloudEngine {
     private var lastRevision: Int64?
     private var waitingRecords = 0
     private var overLimit = 0
+
+    /// The library revision whose changes are all in Drive, if the last pass left nothing waiting.
+    func backedUpRevision() -> Int64? {
+        journal.pending.isEmpty && waitingRecords == 0 ? lastRevision : nil
+    }
 
     func result() -> Result {
         let index = mediaObjects()
@@ -586,6 +591,21 @@ actor CloudEngine {
         return row.wire
     }
 
+    /// A row kept from the previous shard file (rule 3), minus what "Remove it from Drive" took out of Drive.
+    static func keeping(_ record: CloudRecord, without removed: Set<String>) -> CloudRecord? {
+        guard !removed.isEmpty else { return record }
+        switch record {
+        case .collection(let row):
+            return removed.contains(row.uid) ? nil : record
+        case .item(var row):
+            guard let fields = row.membership, fields.keys.contains(where: removed.contains) else { return record }
+            let kept = fields.filter { !removed.contains($0.key) }
+            row.membership = kept.isEmpty ? nil : kept
+            guard row.suppressed || kept.values.contains(where: \.v) else { return nil }
+            return .item(row)
+        }
+    }
+
     private func itemForCloud(_ item: LibraryItem) throws -> LibraryItem? {
         var row = item
         guard var field = row.content, field.v.text == nil, !["file", "image"].contains(field.v.kind) else { return row }
@@ -628,7 +648,11 @@ actor CloudEngine {
             waiting += 1
             return false
         }
+        // ACCOUNT_AND_ALL.md section 4: with "Remove it from Drive" the collection's record and its memberships leave
+        // this device's Drive state, and so does an item left with nothing else there.
+        let removed = try store.driveRemovals()
         try store.visitCloudRows(collections: true, collection: { row in
+            guard !removed.contains(row.uid) else { return }
             let raw = try db.row(Self.collectionKind, id: row.uid)
             let covered = try raw.map { CloudRecord.collection(try decoder.decode(LibraryCollection.self, from: $0)) }
             _ = try consider(.collection(row), covered: covered)
@@ -672,7 +696,8 @@ actor CloudEngine {
             let live = Set((selected[bucket] ?? []).map(\.uid))
             var added = false
             for record in activeRecords where !live.contains(record.uid) && withheld.contains(record.uid) {
-                selected[bucket, default: []].append(Selection(uid: record.uid, digest: try record.fingerprint(), retained: record))
+                guard let kept = Self.keeping(record, without: removed) else { continue }
+                selected[bucket, default: []].append(Selection(uid: kept.uid, digest: try kept.fingerprint(), retained: kept))
                 added = true
             }
             if added { selected[bucket]?.sort { $0.uid < $1.uid } }

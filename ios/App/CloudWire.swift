@@ -123,13 +123,15 @@ enum CloudRecord: Codable {
 
     func validate() throws {
         func collectionID(_ id: String) -> Bool { CloudWire.isHex(id, 32) }
+        // All is a collection with a fixed uid.
+        func place(_ id: String) -> Bool { collectionID(id) || id == LibraryState.allUID }
         func itemID(_ id: String) -> Bool { collectionID(id) || matches(id, #"^it-[0-9]{1,20}-[0-9a-fA-F]{12}$"#) }
         guard stamps.allSatisfy({ matches($0, #"^[0-9a-f]{12}-[0-9a-f]{4}-[0-9a-f]{16}$"#) })
         else { throw CloudError.invalid }
         switch self {
         case .collection(let row):
-            guard collectionID(row.uid), aliases.allSatisfy(collectionID),
-                  (row.sources ?? [:]).allSatisfy({ collectionID($0.key) && collectionID($0.value) }),
+            guard place(row.uid), aliases.allSatisfy(collectionID),
+                  (row.sources ?? [:]).allSatisfy({ collectionID($0.key) && place($0.value) }),
                   (row.keys ?? []).allSatisfy({ $0.utf8.count <= 4096 }),
                   row.name.map({ !$0.v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.v.utf8.count <= 4096 }) ?? true,
                   row.color?.v.map({ matches($0.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -140,10 +142,10 @@ enum CloudRecord: Codable {
                   (row.title?.v?.utf8.count ?? 0) <= 4096,
                   (row.keys ?? []).allSatisfy({ key in
                       key.utf8.count <= 128 && key.split(separator: "/", maxSplits: 1).first.map {
-                          collectionID(String($0))
+                          place(String($0))
                       } == true && key.contains("/")
                   }),
-                  (row.membership ?? [:]).keys.allSatisfy(collectionID), (row.created ?? 0) >= 0
+                  (row.membership ?? [:]).keys.allSatisfy(place), (row.created ?? 0) >= 0
             else { throw CloudError.invalid }
             if let content = row.content?.v {
                 guard ["text", "link", "color", "file", "image"].contains(content.kind), (content.size ?? 0) >= 0,

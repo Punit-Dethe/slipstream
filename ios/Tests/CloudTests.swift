@@ -643,6 +643,12 @@ final class CloudTests: XCTestCase {
         }
     }
 
+    /// Items made here are in All too, and All syncs over the local network on its own (ACCOUNT_AND_ALL.md
+    /// section 1). Tests of the collections' send rules keep All on this device so they see only those rules.
+    private func keepAllOnThisDevice(_ store: LibraryStore) throws {
+        _ = try store.edit(Mutation(path: "shelf/categories/all/update", body: Data(#"{"shared":false}"#.utf8)))
+    }
+
     private func driveCollections(_ fake: FakeDrive) throws -> [LibraryCollection] {
         try fake.ownRecords().compactMap { record in
             if case .collection(let row) = record { return row }
@@ -733,6 +739,7 @@ final class CloudTests: XCTestCase {
         let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")),
                                  writer: String(repeating: "e", count: 64))
         try store.migrate()
+        try keepAllOnThisDevice(store)
 
         let s1 = try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"WasShared"}"#.utf8)))
         let colID = try XCTUnwrap(s1.ordered.first?.id)
@@ -790,6 +797,7 @@ final class CloudTests: XCTestCase {
         let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")),
                                  writer: String(repeating: "e", count: 64))
         try store.migrate()
+        try keepAllOnThisDevice(store)
 
         let sA = try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"On"}"#.utf8)))
         let onID = try XCTUnwrap(sA.ordered.first { $0.name == "On" }?.id)
@@ -863,6 +871,7 @@ final class CloudTests: XCTestCase {
         let storeA = LibraryStore(disk: try Disk(root: root.appendingPathComponent("a")),
                                   writer: String(repeating: "e", count: 64))
         try storeA.migrate()
+        try keepAllOnThisDevice(storeA)
 
         let s1 = try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"On"}"#.utf8)))
         let onID = try XCTUnwrap(s1.ordered.first { $0.name == "On" }?.id)
@@ -953,6 +962,7 @@ final class CloudTests: XCTestCase {
         let writer = String(repeating: "e", count: 64)
         let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")), writer: writer)
         try store.migrate()
+        try keepAllOnThisDevice(store)
 
         let t0 = Date()
         let t1 = t0.addingTimeInterval(10)
