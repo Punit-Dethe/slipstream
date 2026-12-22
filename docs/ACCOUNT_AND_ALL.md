@@ -34,6 +34,10 @@ folder too. An item is **one file** that can be in several places (All and any n
   "hidden from All" flag (hidden = not in All). Removing from All on one device removes it from All on the others when All syncs.
 - Each place follows its own folder's rules: a file in shared "Work" and private "Personal" is seen in Work and never in Personal on other
   devices. A rename made while looking at it in Personal shows in Work on the other devices too, because it is the same file.
+  If another device deletes the file while this device still holds it in a private place (a private collection, or All while All is private
+  here), that private copy splits off as its own item with a new uid and only its private places, while the old uid becomes an ordinary
+  deleted record. From then on, edits, stars, moves, collection deletes, or sharing again apply only to the copy and never revive the
+  deleted item.
 - Clearing old history (retention) only takes files out of All on this device, never out of collections, and never as a delete for
   other devices. A file that is then in no place is removed locally without a stamped delete.
 - Phones show the same places and the same actions, including Delete everywhere.

@@ -418,10 +418,10 @@ struct LibraryStore {
             }
             return false
         }
-        return try update { state, _, db in
+        return try update { state, meta, db in
             var progress = try self.progress(computer, db: db)
             guard progress.pull == since else { return (false, LibraryDelta()) }
-            let delta = state.applyTracking(page)
+            let delta = state.applyTracking(page, hidden: Self.hidden(state, meta: meta))
             if page.full { progress.pushed = 0 }
             progress.pull = page.cursor
             try save(progress, computer: computer, db: db)
@@ -431,8 +431,8 @@ struct LibraryStore {
 
     func applyCloud(collections: [LibraryCollection], items: [LibraryItem], identities: Set<String>) throws {
         let page = LibraryPage(cursor: "", full: false, more: false, collections: collections, items: items)
-        let _: Void = try update { state, _, _ in
-            ((), state.applyTracking(page, cloudCollections: identities))
+        let _: Void = try update { state, meta, _ in
+            ((), state.applyTracking(page, cloudCollections: identities, hidden: Self.hidden(state, meta: meta)))
         }
     }
 
@@ -1039,13 +1039,15 @@ struct LibraryStore {
             if !row.stamps.isEmpty { page.collections = [row] }
             if reshared, isAll || current?.visible == true {
                 for item in state.items.values.sorted(by: { $0.uid < $1.uid }) {
-                    guard let member = item.membership?[id], member.v else { continue }
-                    // One that another device deleted and only this collection still held is shared again too.
-                    let kept = item.withdrawn?.v != true && member.t == item.deleted?.t
-                    guard kept || !item.suppressed else { continue }
+                    guard let member = item.membership?[id], member.v, !item.suppressed else { continue }
                     let itemStamp = historical ? actionStamp
                         : LibraryClock.advancing(actionStamp, beyond: item.stamps.max(), writer: writer)
-                    page.items.append(LibraryItem(uid: item.uid, membership: [id: Field(v: true, t: itemStamp)]))
+                    var fields = [id: Field(v: true, t: itemStamp)]
+                    if !isAll, item.membership?[LibraryState.allUID] == nil, state.neverInAll(item, writer: writer),
+                       state.categories(of: item).allSatisfy({ $0 == id || state.isPrivate($0) }) {
+                        fields[LibraryState.allUID] = Field(v: false, t: itemStamp)
+                    }
+                    page.items.append(LibraryItem(uid: item.uid, membership: fields))
                 }
             }
         case "items":
@@ -1057,16 +1059,6 @@ struct LibraryStore {
             let hidden = meta.hiddenHistory?.contains { state.itemIndex.resolve($0) == id } ?? false
             let wasInAll = current.map { state.inAll($0, hidden: hidden) } ?? false
             func destination(_ raw: String) -> String { state.collectionIndex.resolve(meta.legacyCollections[raw] ?? raw) }
-            // Another device deleted it and only private places still hold it here. Leaving one needs no new time, which
-            // would bring the item back everywhere.
-            if !historical, let current, current.suppressed, let deletion = current.deleted?.t,
-               let place = (deleting ? body["place"] : body["remove_category"]) as? String,
-               state.holds(current, destination(place)) {
-                var kept = current
-                kept.membership?[destination(place)] = Field(v: false, t: deletion)
-                state.items[id] = kept
-                return (nil, LibraryDelta(itemsChanged: [id]))
-            }
             var memberships: [String: Field<Bool>] = [:]
             func setMembership(_ target: String, present: Bool) {
                 let now = target == all ? wasInAll : current?.membership?[target]?.v ?? false
@@ -1106,8 +1098,10 @@ struct LibraryStore {
                 // Being in All stays as it was unless that is what changed, also for items from before it was stamped.
                 if memberships[all] == nil, (current.membership?[all] == nil || (wasInAll && !current.suppressed)),
                    state.inAll(after, hidden: hidden) != wasInAll {
-                    if !wasInAll, state.categories(of: after).isEmpty,
-                       state.categories(of: current).allSatisfy({ state.isPrivate($0) }) {
+                    if !wasInAll, !state.neverInAll(current, writer: writer) {
+                        // Another device made it and has not said whether it is in All: nothing to tell the others.
+                    } else if !wasInAll, state.categories(of: after).isEmpty,
+                              state.categories(of: current).allSatisfy({ state.isPrivate($0) }) {
                         if row.deleted == nil {
                             row.deleted = Field(v: true, t: stamp)
                             after.deleted = row.deleted

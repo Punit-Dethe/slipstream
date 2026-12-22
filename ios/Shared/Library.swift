@@ -388,28 +388,22 @@ struct LibraryState {
         name?.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Grain") == .orderedSame
     }
 
-    /// A delete on another device does not reach a collection that stays on this device. A deleted item is still in the
-    /// private places whose membership was given the time of that delete when it arrived (see mergeItem).
-    func holds(_ item: LibraryItem, _ uid: String) -> Bool {
-        guard let field = item.membership?[uid], field.v else { return false }
-        guard item.suppressed else { return true }
-        return item.withdrawn?.v != true && field.t == item.deleted?.t && isPrivate(uid)
-    }
-
     /// The visible collections an item is in, by canonical uid. All is not one of them.
     func categories(of item: LibraryItem) -> [String] {
-        (item.membership ?? [:]).keys.compactMap { uid in
+        guard !item.suppressed else { return [] }
+        return Set((item.membership ?? [:]).compactMap { uid, field -> String? in
+            guard field.v else { return nil }
             let id = collectionIndex.resolve(uid)
-            guard holds(item, uid), id != Self.allUID, collections[id]?.visible == true else { return nil }
+            guard id != Self.allUID, collections[id]?.visible == true else { return nil }
             return id
-        }.sorted()
+        }).sorted()
     }
 
     /// Being in All is a stamped membership. An item from before that is in All unless it was hidden here or is only
     /// in collections that keep their items out of All (Grain).
     /// Deleting a collection never deletes its items: one it was the last place of is in All again.
     func inAll(_ item: LibraryItem, hidden: Bool = false) -> Bool {
-        if item.suppressed { return holds(item, Self.allUID) }
+        if item.suppressed { return false }
         let places = categories(of: item)
         if let field = item.membership?[Self.allUID] {
             return field.v || places.isEmpty && (item.membership ?? [:]).contains { uid, membership in
@@ -421,6 +415,14 @@ struct LibraryState {
         }
         if hidden { return false }
         return places.isEmpty || !places.allSatisfy { isPrivate($0) || Self.excludesFromAll(collections[$0]?.name?.v) }
+    }
+
+    /// For an item whose All membership is absent and that is not in All here: this device knows that no other has it
+    /// there, because it made the item or its collections keep their items out of All (Grain).
+    func neverInAll(_ item: LibraryItem, writer: String) -> Bool {
+        let places = categories(of: item)
+        return item.meta_t?.hasSuffix(writer.prefix(16)) == true
+            || !places.isEmpty && places.allSatisfy { Self.excludesFromAll(collections[$0]?.name?.v) }
     }
 
     /// The places (All and visible collections) an item is in.
@@ -499,7 +501,7 @@ struct LibraryState {
     @discardableResult
     mutating func applyTracking(_ page: LibraryPage, now: Int64 = LibraryClock.wallTime(),
                                 observeClock: Bool = true, cloudCollections: Set<String>? = nil,
-                                local: Bool = false) -> LibraryDelta {
+                                local: Bool = false, hidden: Set<String> = []) -> LibraryDelta {
         var delta = LibraryDelta()
         var remappedCollections: Set<String> = []
         let priorCollections = page.collections.isEmpty ? [:] : collections
@@ -606,7 +608,7 @@ struct LibraryState {
                 delta.itemsRemoved.insert(row.uid)
             }
             for row in affected {
-                mergeItem(row, remapping: true, matchContent: cloudCollections == nil, delta: &delta)
+                mergeItem(row, remapping: true, matchContent: cloudCollections == nil, now: now, hidden: hidden, delta: &delta)
             }
         }
         for row in page.items {
@@ -619,13 +621,14 @@ struct LibraryState {
                 if !hasShared && (hasPrivate || filteredAll) { continue }
             }
             if observeClock { for stamp in incoming.stamps { clock.observe(stamp, now: now) } }
-            mergeItem(incoming, matchContent: cloudCollections == nil, local: local, delta: &delta)
+            mergeItem(incoming, matchContent: cloudCollections == nil, local: local, now: now, hidden: hidden, delta: &delta)
         }
         return delta
     }
 
     private mutating func mergeItem(_ row: LibraryItem, remapping: Bool = false, matchContent: Bool = true,
-                                    local: Bool = false, delta: inout LibraryDelta) {
+                                    local: Bool = false, now: Int64 = LibraryClock.wallTime(),
+                                    hidden: Set<String> = [], delta: inout LibraryDelta) {
         let known = items[itemIndex.resolve(row.uid)]
         var incoming = row
         if let fields = row.membership {
@@ -671,13 +674,39 @@ struct LibraryState {
                 }
             }
         }
-        let held = local || privateCollections.isEmpty ? []
-            : (result.membership ?? [:]).keys.filter { isPrivate($0) && holds(result, $0) }
+        var privatePlaces: [String] = []
+        if !local, !privateCollections.isEmpty, !result.suppressed, result.content != nil {
+            privatePlaces = categories(of: result).filter(isPrivate)
+            let isHidden = hidden.contains(uid) || matches.contains(where: hidden.contains)
+            if isPrivate(Self.allUID), inAll(result, hidden: isHidden) {
+                privatePlaces.append(Self.allUID)
+            }
+        }
         result.merge(incoming)
-        if !held.isEmpty, result.suppressed, result.withdrawn?.v != true, result.deleted?.v == true,
-           let deletion = result.deleted?.t {
-            // The delete does not reach what stays on this device.
-            for place in held { result.membership?[place] = Field(v: true, t: deletion) }
+        if !privatePlaces.isEmpty, result.suppressed, result.withdrawn?.v != true, result.deleted?.v == true,
+           let content = result.content?.v {
+            // The delete does not reach what stays on this device: split the private copy onto its own uid.
+            let copyUID = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+            let author = writer ?? replica
+            let stamp = clock.stamp(writer: author, now: now)
+            let copy = LibraryItem(
+                uid: copyUID,
+                content: Field(v: content, t: stamp),
+                title: Field(v: result.title.flatMap(\.v), t: stamp),
+                favorite: Field(v: result.favorite?.v ?? false, t: stamp),
+                deleted: Field(v: false, t: stamp),
+                membership: Dictionary(uniqueKeysWithValues: privatePlaces.map { ($0, Field(v: true, t: stamp)) }),
+                origin: result.origin,
+                app: result.app,
+                meta_t: stamp,
+                created: result.created
+            )
+            items[copyUID] = copy
+            itemIndex.insert(copyUID, aliases: nil, keys: nil)
+            delta.itemsChanged.insert(copyUID)
+            let split = Set(privatePlaces)
+            result.membership = result.membership?.filter { !split.contains(collectionIndex.resolve($0.key)) }
+            if result.membership?.isEmpty == true { result.membership = nil }
         }
         result.dropWithdrawnContent()
         result.aliases = joined(result.aliases, Array(matches) + [row.uid], excluding: uid)
@@ -692,8 +721,8 @@ struct LibraryState {
     func projectClip(_ row: LibraryItem, categories: [String: Category],
                      collectionIDs: [String: String] = [:], itemIDs: [String: String] = [:],
                      hidden: Bool = false) -> (String, Clip)? {
-        guard row.withdrawn?.v != true, let content = row.content?.v else { return nil }
-        let memberships = (row.membership ?? [:]).keys.filter { holds(row, $0) }.compactMap { uid -> String? in
+        guard !row.suppressed, let content = row.content?.v else { return nil }
+        let memberships = categories(of: row).compactMap { uid -> String? in
             let id = collectionIDs[uid] ?? collections[uid]?.sources?[replica] ?? uid
             return categories[id] == nil ? nil : id
         }.sorted()

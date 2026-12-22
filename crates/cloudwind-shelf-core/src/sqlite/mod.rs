@@ -2720,16 +2720,6 @@ impl ItemStore for SqliteStore {
             }
             let item = query_one(&tx, "WHERE id = ?1", &[&id.0])?
                 .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
-            if let Some(removed) = library_sync::remove_deleted_private_place(&tx, id, Some(&c.0))? {
-                tx.commit().db()?;
-                if removed {
-                    self.remove_owned_files(&conn, std::slice::from_ref(&item));
-                    self.emit([ShelfEvent::Removed(id.clone()), ShelfEvent::CountsChanged]);
-                } else {
-                    self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
-                }
-                return Ok(());
-            }
             if item.lane == Lane::Clipboard
                 && item.hidden_from_history
                 && item.all_categories().as_slice() == [c.clone()]
@@ -2801,22 +2791,7 @@ impl ItemStore for SqliteStore {
 
     fn set_hidden_from_history(&self, id: &ItemId, hidden: bool) -> Result<()> {
         let res = (|| {
-            let mut conn = self.lock();
-            if hidden {
-                let tx = conn.transaction().db()?;
-                let item = query_one(&tx, "WHERE id = ?1", &[&id.0])?
-                    .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
-                if let Some(removed) = library_sync::remove_deleted_private_place(&tx, id, None)? {
-                    tx.commit().db()?;
-                    if removed {
-                        self.remove_owned_files(&conn, std::slice::from_ref(&item));
-                        self.emit([ShelfEvent::Removed(id.clone()), ShelfEvent::CountsChanged]);
-                    } else {
-                        self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
-                    }
-                    return Ok(());
-                }
-            }
+            let conn = self.lock();
             let n = conn
                 .execute(
                     "UPDATE items SET hidden_from_history = ?1 WHERE id = ?2",

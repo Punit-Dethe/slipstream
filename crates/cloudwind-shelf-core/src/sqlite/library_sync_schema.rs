@@ -658,6 +658,21 @@ pub(super) fn set_category_cloud(
     .db()
 }
 
+pub(super) fn seed_private_all_item(conn: &Connection, item_id: &str, uid: &str) -> Result<()> {
+    let target: String = conn.query_row("SELECT quote(?1)", [uid], |r| r.get(0)).db()?;
+    let id: String = conn
+        .query_row("SELECT quote(?1)", [item_id], |r| r.get(0))
+        .db()?;
+    conn.execute_batch(&format!(
+        "{} {} {} INSERT OR IGNORE INTO library_fields(kind, uid, field, value, stamp)
+         VALUES (1, {target}, '{PRIVATE_ALL_CAPTURE}', 'true', '');",
+        tick(ITEM, &target),
+        touch(ITEM, &target),
+        capture_member(&target, &id, "'all'", "0")
+    ))
+    .db()
+}
+
 pub(super) fn stamp_all_true(tx: &Transaction<'_>, uid: &str) -> Result<()> {
     let target: String = tx.query_row("SELECT quote(?1)", [uid], |r| r.get(0)).db()?;
     tx.execute_batch(&format!(
@@ -703,13 +718,6 @@ pub(super) fn mark_category_deleted(tx: &Transaction<'_>, id: &str) -> Result<()
              JOIN library_fields f ON f.kind = 1 AND f.uid = i.sync_uid AND f.field = 'all'
              WHERE ic.category_id = ?1 AND f.value = 'false' AND NOT EXISTS (
                  SELECT 1 FROM item_categories o WHERE o.item_id = i.id AND o.category_id != ?1)
-             AND NOT EXISTS (
-                 SELECT 1 FROM library_fields d WHERE d.kind = 1 AND d.uid = i.sync_uid
-                   AND d.field = 'deleted' AND d.value = 'true'
-                   AND NOT EXISTS (
-                       SELECT 1 FROM library_fields newer WHERE newer.kind = 1 AND newer.uid = i.sync_uid
-                         AND newer.field NOT IN ('deleted', 'withdrawn', 'origin', 'app', 'created')
-                         AND newer.stamp > d.stamp))
              ON CONFLICT(kind, uid, field) DO UPDATE SET value = excluded.value",
             rusqlite::params![id, ALL_KEPT],
         )

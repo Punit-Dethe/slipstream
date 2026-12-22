@@ -10,6 +10,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -199,6 +200,22 @@ class AllAndAccountsTest {
         assertNull(b.library.item(note))
     }
 
+    @Test fun leavingACollectionMadePrivateHereNeverDeletesAnotherDevicesItem() {
+        val a = CloudPhone(1, cloud, root)
+        val b = CloudPhone(2, cloud, root)
+        val work = a.library.createCollection("Work")
+        val note = a.library.addText(work, "text", "from the other phone", "Phone")
+        a.sync(); b.sync()
+
+        // Drive does not say that A has it in All too, and being only in a private collection here does not prove otherwise.
+        b.library.setShared(work, false)
+        b.device.time += 1000
+        b.library.removeFromCollection(note, work)
+        b.sync(); a.sync()
+        assertEquals(true to listOf(work), a.library.item(note)!!.let { it.inAll to it.effectiveCategories })
+        assertEquals(true to emptyList<String>(), b.library.item(note)!!.let { it.inAll to it.effectiveCategories })
+    }
+
     @Test fun removingFromTheLastPlaceStampsDeletedAndDeleteEverywhereRemovesAllPlaces() {
         val a = CloudPhone(1, cloud, root)
         val b = CloudPhone(2, cloud, root)
@@ -289,7 +306,8 @@ class AllAndAccountsTest {
         phone.library.addToCollection(clip, personal)
         phone.library.addToCollection(second, personal)
         val expected = false to listOf(personal)
-        fun TestDevice.place(id: String) = library.item(id)?.let { it.inAll to it.effectiveCategories }
+        fun TestDevice.placeByText(text: String) =
+            library.viewSince(0).items.firstOrNull { it.text == text }?.let { it.inAll to it.effectiveCategories }
 
         // All is the only place the other device knows of, so leaving it is a delete there.
         a.time += 5000
@@ -297,60 +315,141 @@ class AllAndAccountsTest {
         a.library.removeFromAll(second)
         assertNull(a.library.item(clip))
         transfer(a, phone)
-        assertEquals(expected, phone.place(clip))
+        assertNull(phone.library.item(clip), "old uid becomes an ordinary deleted record")
+        val clipCopy = phone.item("clip").id
+        val secondCopy = phone.item("second").id
+        assertNotEquals(clip, clipCopy)
+        assertNotEquals(second, secondCopy)
+        assertEquals(expected, phone.placeByText("clip"))
         phone.restart()
         phone.library.apply(a.id, wire(a.library.snapshot()), remember = false)
         phone.library.pruneHistory()
-        assertEquals(expected, phone.place(clip))
-        assertNull(phone.db.first("SELECT removed_at FROM library_objects WHERE uid = ?", clip) { it.text(0) })
+        assertEquals(expected, phone.placeByText("clip"))
+        assertNotNull(phone.db.first("SELECT removed_at FROM library_objects WHERE uid = ?", clip) { it.text(0) })
+        assertNull(phone.db.first("SELECT removed_at FROM library_objects WHERE uid = ?", clipCopy) { it.text(0) })
         transfer(phone, a)
         assertTrue(a.texts().isEmpty())
 
         // Leaving that collection ends it, and Undo brings it back only here.
         phone.time += 9000
-        phone.library.removeFromCollection(clip, personal)
-        assertNull(phone.library.item(clip))
-        phone.library.restoreItem(clip, listOf(personal))
-        assertEquals(expected, phone.place(clip))
+        phone.library.removeFromCollection(clipCopy, personal)
+        assertNull(phone.library.item(clipCopy))
+        phone.library.restoreItem(clipCopy, listOf(personal))
+        assertEquals(expected, phone.placeByText("clip"))
         transfer(phone, a)
         assertTrue(a.texts().isEmpty())
 
-        // Deleted here as well. Another delete elsewhere, or another collection made private, does not bring it back.
-        phone.library.deleteItem(clip)
-        assertNull(phone.library.item(clip))
+        // Deleted here as well. Another delete elsewhere does not bring it back.
+        phone.library.deleteItem(clipCopy)
+        assertNull(phone.library.item(clipCopy))
         a.time += 20_000
         a.library.restoreItem(clip, listOf(SharedLibrary.ALL_UID))
         a.library.deleteItem(clip)
         transfer(a, phone)
-        assertNull(phone.library.item(clip))
+        assertNull(phone.placeByText("clip"))
 
-        // Sharing the collection sends what is in it.
+        // Sharing the collection sends only the copy in Personal, without reviving the deleted item in All.
         phone.time += 20_000
         phone.library.setShared(personal, true)
         transfer(phone, a)
         assertEquals(listOf("second"), a.texts())
         assertEquals(listOf("second"), phone.texts())
+        val aSecond = a.item("second")
+        assertEquals(secondCopy, aSecond.id)
+        assertFalse(aSecond.inAll)
+        assertEquals(listOf(personal), aSecond.effectiveCategories)
     }
 
-    @Test fun deletingPrivateCollectionDoesNotResurrectRemotelyDeletedItemIntoAll() {
-        val a = TestDevice(1)
-        val phone = TestDevice(2)
+    @Test fun remoteDeleteSplitsPrivateCopiesForAllActionsAndDuplicateRoutes() {
+        val a = CloudPhone(1, cloud, root)
+        val phone = CloudPhone(2, cloud, root)
         val work = a.library.createCollection("Work")
-        val clip = a.library.addText(work, "text", "gone elsewhere", "PC")
-        transfer(a, phone)
+        val ideas = a.library.createCollection("Ideas")
+        val names = listOf("edit_star", "move_out", "add_shared", "reshare_col", "remove_last", "delete_col")
+        val oldIds = names.associateWith { a.library.addText(work, "text", it, "PC") }
+        transfer(a.device, phone.device)
+        a.sync()
+        phone.sync()
+
         val personal = phone.library.createCollection("Personal", private = true)
-        phone.time += 1000
-        phone.library.addToCollection(clip, personal)
+        val personal2 = phone.library.createCollection("Personal2", private = true)
+        phone.device.time += 1000
+        for (name in listOf("edit_star", "move_out", "add_shared", "reshare_col", "remove_last")) {
+            phone.library.addToCollection(oldIds.getValue(name), personal)
+        }
+        phone.library.addToCollection(oldIds.getValue("delete_col"), personal2)
 
-        a.time += 5000
-        a.library.deleteItem(clip)
-        transfer(a, phone)
-        assertEquals(false to listOf(personal), phone.library.item(clip)?.let { it.inAll to it.effectiveCategories })
+        // Device A deletes all items everywhere, delivered twice over LAN and again over Drive.
+        a.device.time += 5000
+        for (id in oldIds.values) a.library.deleteItem(id)
+        transfer(a.device, phone.device)
+        phone.library.apply(a.device.id, wire(a.library.snapshot()), remember = false)
+        a.sync()
+        phone.sync()
 
-        // Deleting Personal must not put the remotely-deleted item back into All.
-        phone.time += 9000
-        phone.library.deleteCollection(personal)
-        assertNull(phone.library.item(clip))
+        val copies = names.associateWith { name ->
+            val shown = phone.device.library.viewSince(0).items.filter { it.text == name }
+            assertEquals(1, shown.size, "duplicate deletes must keep exactly one copy for $name")
+            assertNotEquals(oldIds.getValue(name), shown.single().id)
+            shown.single().id
+        }
+
+        // 1. Edit title and star while private: stays private, old item stays deleted on A.
+        phone.device.time += 1000
+        phone.library.setTitle(copies.getValue("edit_star"), "Private title")
+        phone.library.setFavorite(copies.getValue("edit_star"), true)
+        transfer(phone.device, a.device)
+        assertTrue(a.device.texts().isEmpty())
+
+        // 2. Remove from last private place: disappears locally, sends nothing to A.
+        phone.device.time += 1000
+        phone.library.removeFromCollection(copies.getValue("remove_last"), personal)
+        assertNull(phone.library.item(copies.getValue("remove_last")))
+        transfer(phone.device, a.device)
+        assertTrue(a.device.texts().isEmpty())
+
+        // 3. Delete private collection Personal2: copy returns to All locally, old item stays deleted on A.
+        phone.device.time += 1000
+        phone.library.deleteCollection(personal2)
+        val afterColDel = phone.device.item("delete_col")
+        assertTrue(afterColDel.inAll)
+        assertTrue(afterColDel.effectiveCategories.isEmpty())
+        transfer(phone.device, a.device)
+        assertTrue(a.device.texts().isEmpty())
+
+        // 4. Move to shared Ideas: arrives on A ONLY in Ideas (not Work or All).
+        phone.device.time += 1000
+        phone.library.moveItem(copies.getValue("move_out"), ideas)
+        transfer(phone.device, a.device)
+        val aMoved = a.device.item("move_out")
+        assertEquals(copies.getValue("move_out"), aMoved.id)
+        assertEquals(listOf(ideas), aMoved.effectiveCategories)
+        assertFalse(aMoved.inAll)
+
+        // 5. Add to shared Ideas while keeping Personal: arrives on A ONLY in Ideas (not Work or All).
+        phone.device.time += 1000
+        phone.library.addToCollection(copies.getValue("add_shared"), ideas)
+        transfer(phone.device, a.device)
+        val aAdded = a.device.item("add_shared")
+        assertEquals(copies.getValue("add_shared"), aAdded.id)
+        assertEquals(listOf(ideas), aAdded.effectiveCategories)
+        assertFalse(aAdded.inAll)
+
+        // 6. Share Personal again: remaining copies arrive ONLY in Personal (not Work or All).
+        phone.device.time += 1000
+        phone.library.setShared(personal, true)
+        transfer(phone.device, a.device)
+        val aReshared = a.device.item("reshare_col")
+        assertEquals(copies.getValue("reshare_col"), aReshared.id)
+        assertEquals(listOf(personal), aReshared.effectiveCategories)
+        assertFalse(aReshared.inAll)
+        val aEdited = a.device.item("edit_star")
+        assertEquals("Private title", aEdited.custom_title)
+        assertTrue(aEdited.favorite)
+        assertEquals(listOf(personal), aEdited.effectiveCategories)
+        assertFalse(aEdited.inAll)
+        assertEquals(listOf("add_shared", "edit_star", "move_out", "reshare_col"), a.device.texts())
+        assertTrue(a.device.allTexts().isEmpty())
     }
 
     @Test fun aDeleteOnAnotherDeviceLeavesTheItemInAPrivateAllHere() {
@@ -363,10 +462,16 @@ class AllAndAccountsTest {
         a.time += 5000
         a.library.deleteItem(clip)
         transfer(a, phone)
-        assertEquals(true to emptyList<String>(), phone.library.item(clip)?.let { it.inAll to it.effectiveCategories })
-        phone.time += 9000
-        phone.library.removeFromAll(clip)
         assertNull(phone.library.item(clip))
+        val copy = phone.item("clip")
+        assertNotEquals(clip, copy.id)
+        assertTrue(copy.inAll)
+        assertTrue(copy.effectiveCategories.isEmpty())
+        phone.time += 9000
+        phone.library.removeFromAll(copy.id)
+        assertNull(phone.library.item(copy.id))
+        transfer(phone, a)
+        assertTrue(a.texts().isEmpty())
     }
 
     @Test fun allOnlyItemsSyncOverLanButStayOffDriveAndHubByDefault() {

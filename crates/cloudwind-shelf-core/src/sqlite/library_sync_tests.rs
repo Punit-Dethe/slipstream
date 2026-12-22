@@ -2284,83 +2284,206 @@ fn protecting_an_item_withdraws_it_even_from_a_private_collection_or_private_all
 }
 
 #[test]
-fn remotely_deleted_item_in_private_places_handles_all_removal_and_collection_delete_cleanly() {
+fn remote_delete_splits_private_copies_for_all_actions_and_duplicate_routes() {
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
     let work = cat(&a, "Work");
-    let first = text(&a, &work, "first");
-    let second = text(&a, &work, "second");
-    let third = text(&a, &work, "third");
+    let ideas = cat(&a, "Ideas");
+    let names = [
+        "edit_star",
+        "move_out",
+        "add_shared",
+        "reshare_col",
+        "remove_last",
+        "delete_col",
+        "private_all",
+    ];
+    let mut a_items = std::collections::BTreeMap::new();
+    for name in names {
+        a_items.insert(name, text(&a, &work, name));
+    }
     transfer(&a, &b, "a", 500);
 
     let personal = cat(&b, "Personal");
     b.set_category_shared(&personal, false).unwrap();
-    b.set_category_shared(&CategoryId("all".into()), false)
-        .unwrap();
+    let personal2 = cat(&b, "Personal2");
+    b.set_category_shared(&personal2, false).unwrap();
     let find_b = |t: &str| {
         b.list(&crate::Query::All, 100, 0)
             .into_iter()
+            .chain(
+                b.categories()
+                    .into_iter()
+                    .flat_map(|c| b.list(&crate::Query::Category(c.id), 100, 0)),
+            )
             .find(|i| i.payload.as_text() == Some(t))
-            .unwrap()
     };
-    let b1 = find_b("first");
-    let b2 = find_b("second");
-    let b3 = find_b("third");
-    for item in [&b1, &b2, &b3] {
-        b.add_category(&item.id, &personal).unwrap();
-    }
-    // Keep b2 and b3 only in Personal (not in private All); keep b1 in both Personal and private All.
-    b.set_hidden_from_history(&b2.id, true).unwrap();
-    b.set_hidden_from_history(&b3.id, true).unwrap();
+    let find_a = |t: &str| {
+        a.list(&crate::Query::All, 100, 0)
+            .into_iter()
+            .chain(
+                a.categories()
+                    .into_iter()
+                    .flat_map(|c| a.list(&crate::Query::Category(c.id), 100, 0)),
+            )
+            .find(|i| i.payload.as_text() == Some(t))
+    };
 
-    // A deletes all three everywhere.
-    for item in [&first, &second, &third] {
+    let mut old_uids = std::collections::BTreeMap::new();
+    let mut b_ids = std::collections::BTreeMap::new();
+    for name in names {
+        let item = find_b(name).unwrap();
+        old_uids.insert(name, uid_of(&b, "items", &item.id.0));
+        b_ids.insert(name, item.id.clone());
+    }
+    // Put most items in Personal (out of All), `delete_col` in Personal2, and `private_all` in private All.
+    for name in ["edit_star", "move_out", "add_shared", "reshare_col", "remove_last"] {
+        b.add_category(&b_ids[name], &personal).unwrap();
+        b.set_hidden_from_history(&b_ids[name], true).unwrap();
+    }
+    b.add_category(&b_ids["delete_col"], &personal2).unwrap();
+    b.set_hidden_from_history(&b_ids["delete_col"], true).unwrap();
+    b.set_category_shared(&CategoryId("all".into()), false).unwrap();
+
+    // Device A deletes all of them everywhere.
+    for item in a_items.values() {
         a.delete(&item.id).unwrap();
     }
+    // Deliver the delete twice over LAN and once over Drive.
     transfer(&a, &b, "a", 500);
-
-    // 1. Tombstone pruning must NOT wipe library_objects while held privately (removed_at is NULL).
-    let b1_uid = uid_of(&b, "items", &b1.id.0);
-    let b2_uid = uid_of(&b, "items", &b2.id.0);
-    let removed_at: Option<i64> = b
-        .lock()
-        .query_row(
-            "SELECT removed_at FROM library_objects WHERE kind = 1 AND uid = ?1",
-            [&b1_uid],
-            |r| r.get(0),
-        )
+    b.apply_library_page("a", &a.library_changes(None, 500).unwrap())
         .unwrap();
-    assert_eq!(removed_at, None, "held private item must not have removed_at");
+    over_drive(&a, &b);
 
-    // 2. Removing b1 from private All while still in Personal must NOT revive Work on A or B.
-    b.set_hidden_from_history(&b1.id, true).unwrap();
+    // Every split copy kept its local row id, got a fresh sync_uid, and the old uid is a normal tombstone.
+    for name in names {
+        let copy = find_b(name).expect(name);
+        assert_eq!(copy.id, b_ids[name], "{name} keeps its local row id");
+        let new_uid = uid_of(&b, "items", &copy.id.0);
+        assert_ne!(new_uid, old_uids[name], "{name} gets a fresh sync_uid");
+        let removed_at: Option<i64> = b
+            .lock()
+            .query_row(
+                "SELECT removed_at FROM library_objects WHERE kind = 1 AND uid = ?1",
+                [&old_uids[name]],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(removed_at.is_some(), "old uid for {name} is an ordinary deleted tombstone");
+    }
+    assert_eq!(in_place(&b, "private_all"), Some((true, 0)));
+    assert_eq!(in_place(&b, "edit_star"), Some((false, 1)));
+    assert_eq!(b.list(&crate::Query::Category(personal.clone()), 100, 0).len(), 5);
+
+    // 1. Edit text, title and star while private: stays private, old item on A stays deleted.
+    b.update_item(
+        &b_ids["edit_star"],
+        Some("edit_star edited".into()),
+        Some(Some("Private title".into())),
+    )
+    .unwrap();
+    b.set_favorite(&b_ids["edit_star"], true).unwrap();
     transfer(&b, &a, "b", 500);
-    assert_eq!(in_place(&a, "first"), None);
-    assert_eq!(in_place(&b, "first"), Some((false, 1)));
+    assert_eq!(find_a("edit_star"), None);
+    assert_eq!(find_a("edit_star edited"), None);
 
-    // 3. Removing b2 from its last private collection must NOT stamp a newer deleted time.
-    let del_stamp_before: String = b
-        .lock()
-        .query_row(
-            "SELECT stamp FROM library_fields WHERE kind = 1 AND uid = ?1 AND field = 'deleted'",
-            [&b2_uid],
-            |r| r.get(0),
-        )
-        .unwrap();
-    b.remove_category(&b2.id, &personal).unwrap();
-    assert_eq!(in_place(&b, "second"), None);
-    let del_stamp_after: String = b
-        .lock()
-        .query_row(
-            "SELECT stamp FROM library_fields WHERE kind = 1 AND uid = ?1 AND field = 'deleted'",
-            [&b2_uid],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(del_stamp_after, del_stamp_before);
+    // 2. Remove from last private place: disappears locally, sends nothing to A.
+    b.remove_category(&b_ids["remove_last"], &personal).unwrap();
+    assert_eq!(in_place(&b, "remove_last"), None);
+    transfer(&b, &a, "b", 500);
+    assert_eq!(find_a("remove_last"), None);
 
-    // 4. Deleting the private collection must NOT resurrect b3 into All locally.
-    b.delete_category(&personal).unwrap();
-    assert_eq!(in_place(&b, "third"), None);
-    assert_eq!(in_place(&b, "first"), None);
+    // 3. Delete private collection Personal2: copy returns to All locally, never revives on A.
+    b.delete_category(&personal2).unwrap();
+    assert_eq!(in_place(&b, "delete_col"), Some((true, 0)));
+    transfer(&b, &a, "b", 500);
+    assert_eq!(find_a("delete_col"), None);
+
+    // 4. Move to shared Ideas: arrives on A ONLY in Ideas (not Work or All), with the new uid.
+    let b_ideas = b.categories().into_iter().find(|c| c.name == "Ideas").unwrap().id;
+    b.set_category(&b_ids["move_out"], Some(b_ideas.clone())).unwrap();
+    transfer(&b, &a, "b", 500);
+    let a_moved = find_a("move_out").expect("moved copy arrives on A");
+    assert_eq!(a_moved.all_categories(), vec![ideas.clone()]);
+    assert!(a_moved.hidden_from_history);
+    assert_ne!(uid_of(&a, "items", &a_moved.id.0), old_uids["move_out"]);
+
+    // 5. Add to shared Ideas while keeping Personal: arrives on A ONLY in Ideas (not Work or All).
+    b.add_category(&b_ids["add_shared"], &b_ideas).unwrap();
+    transfer(&b, &a, "b", 500);
+    let a_added = find_a("add_shared").expect("added copy arrives on A");
+    assert_eq!(a_added.all_categories(), vec![ideas.clone()]);
+    assert!(a_added.hidden_from_history);
+    assert_ne!(uid_of(&a, "items", &a_added.id.0), old_uids["add_shared"]);
+
+    // 6. Share Personal again: computer re-reads peers first (Rule 6), then sends only the
+    // remaining Personal copies in Personal (never Work or All).
+    b.set_category_shared(&personal, true).unwrap();
+    transfer(&a, &b, "a", 500);
+    transfer(&b, &a, "b", 500);
+    let a_personal = a.categories().into_iter().find(|c| c.name == "Personal").unwrap().id;
+    let a_reshared = find_a("reshare_col").expect("reshared copy arrives on A");
+    assert_eq!(a_reshared.all_categories(), vec![a_personal.clone()]);
+    assert!(a_reshared.hidden_from_history);
+    assert_ne!(uid_of(&a, "items", &a_reshared.id.0), old_uids["reshare_col"]);
+    let a_edited = find_a("edit_star edited").expect("edited copy arrives with Personal");
+    assert_eq!(a_edited.custom_title.as_deref(), Some("Private title"));
+    assert!(a_edited.favorite);
+    assert_eq!(a_edited.all_categories(), vec![a_personal]);
+    assert!(a_edited.hidden_from_history);
+    assert_eq!(find_a("edit_star"), None);
+
+    // 7. Share All again: private_all arrives on A ONLY in All (not Work), while removed/private items stay off A.
+    b.set_category_shared(&CategoryId("all".into()), true).unwrap();
+    transfer(&b, &a, "b", 500);
+    let a_all = find_a("private_all").expect("private_all arrives when All is shared");
+    assert!(a_all.all_categories().is_empty());
+    assert!(!a_all.hidden_from_history);
+    assert_ne!(uid_of(&a, "items", &a_all.id.0), old_uids["private_all"]);
+    assert_eq!(find_a("remove_last"), None);
+    assert_eq!(find_a("delete_col"), None);
+    assert!(a.list(&crate::Query::Category(work.clone()), 100, 0).is_empty());
+
+    // 8. A pending file whose bytes have not arrived yet is dropped on remote delete (not split),
+    // and a local delete everywhere still removes private places too.
+    let private_files = cat(&b, "PrivateFiles");
+    b.set_category_shared(&private_files, false).unwrap();
+    let remote_file = owned_clip(&a, &work, true);
+    transfer(&a, &b, "a", 500);
+    let pending_item = b
+        .list(&crate::Query::All, 100, 0)
+        .into_iter()
+        .find(|i| i.payload.is_pending())
+        .unwrap();
+    b.add_category(&pending_item.id, &private_files).unwrap();
+    a.delete(&remote_file.id).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert!(b.get(&pending_item.id).is_none());
+    assert!(b.library_pending("a", "", 10).unwrap().is_empty());
+
+    let local_note = text(&b, &b_ideas, "delete locally");
+    b.add_category(&local_note.id, &private_files).unwrap();
+    b.delete(&local_note.id).unwrap();
+    assert!(b.get(&local_note.id).is_none());
+    assert!(b.list(&crate::Query::Category(private_files), 100, 0).is_empty());
+}
+
+#[test]
+fn leaving_a_collection_made_private_here_never_deletes_another_devices_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let work = cat(&a, "Work");
+    text(&a, &work, "from the other computer");
+    over_drive(&a, &b);
+
+    // Drive does not say that A has it in All too, and being only in a private collection here
+    // does not prove otherwise.
+    let here = b.categories().into_iter().find(|c| c.name == "Work").unwrap().id;
+    b.set_category_shared(&here, false).unwrap();
+    let received = b.list(&crate::Query::Category(here.clone()), 100, 0).pop().unwrap();
+    b.remove_category(&received.id, &here).unwrap();
+    over_drive(&b, &a);
+    transfer(&b, &a, "b", 500);
+    assert_eq!(in_place(&a, "from the other computer"), Some((true, 1)));
+    assert_eq!(in_place(&b, "from the other computer"), Some((true, 0)));
 }
