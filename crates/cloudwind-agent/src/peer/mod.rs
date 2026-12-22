@@ -4,6 +4,8 @@
 //! implements [`PeerConn`]. The *feed* half (what is sent and how it is received) implements
 //! [`PeerFeed`] and knows nothing about addresses, pairing or retries.
 
+#[cfg(feature = "shelf")]
+pub(crate) mod add;
 mod client;
 mod discovery;
 #[cfg(feature = "shelf")]
@@ -19,8 +21,6 @@ pub(crate) use link::{NoopFeed, PeerManager};
 pub(crate) use members::{key_id as member_key_id, MAX_LIST_BODY};
 pub(crate) use members::{Kind as MemberKind, Member};
 pub(crate) use pairing::Failure as MeshFailure;
-#[allow(unused_imports)] // Imported by the incoming pairing UI.
-pub(crate) use pairing::IncomingPair;
 pub(crate) use routes::{handle_local, DeviceSyncPatch};
 
 pub(crate) mod feed;

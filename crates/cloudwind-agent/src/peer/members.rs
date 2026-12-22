@@ -162,7 +162,7 @@ impl Member {
             .fold(self.newest(), |latest, grant| latest.max(&grant.t))
     }
 
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         let os = match self.kind {
             Kind::Computer => matches!(self.os.as_str(), "windows" | "macos" | "linux"),
             Kind::Phone => matches!(self.os.as_str(), "android" | "ios"),
@@ -1164,7 +1164,11 @@ impl Members {
                 remote.os.clone(),
                 remote.key.clone(),
                 remote.name.v.clone(),
-                vec![address],
+                if address.is_unspecified() {
+                    remote.addrs.clone()
+                } else {
+                    vec![address]
+                },
                 port,
                 None,
                 removal,

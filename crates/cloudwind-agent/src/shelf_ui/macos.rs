@@ -36,14 +36,13 @@ use winit::platform::macos::{
 };
 
 use super::{
-    default_edge_gap_logical, drop_input, finish_hide,
-    paste_stack_host::StackShelfStatus,
+    default_edge_gap_logical, drop_input, finish_hide, paste_stack_host::StackShelfStatus,
     platform_edge, resolve_theme, send_drop, Command, SlintShelfUi, Visibility,
 };
 use crate::{
     runtime::Runtime,
     shelf_api::AgentShelfApi,
-    shelf_runtime::{CaptureFeedback, IncomingPairNotice, ShelfUiHandle, ShowReason},
+    shelf_runtime::{CaptureFeedback, ShelfUiHandle, ShowReason},
     shortcuts::ShelfShortcuts,
 };
 
@@ -82,8 +81,12 @@ pub(crate) fn select_backend() -> Result<()> {
 pub(super) fn update_hotkey(
     patch: crate::runtime::SettingsPatch,
 ) -> Result<crate::runtime::SettingsSnapshot> {
-    with_host(|host| host.hotkey.borrow_mut().update_settings(&host.runtime, patch))
-        .ok_or_else(|| anyhow::anyhow!("Shelf is not ready"))?
+    with_host(|host| {
+        host.hotkey
+            .borrow_mut()
+            .update_settings(&host.runtime, patch)
+    })
+    .ok_or_else(|| anyhow::anyhow!("Shelf is not ready"))?
 }
 
 pub(super) fn dispatch(command: Command) {
@@ -146,22 +149,6 @@ pub(super) fn dispatch_device_joined(name: String) {
             });
         });
     });
-}
-
-pub(super) fn dispatch_pair(notice: Option<IncomingPairNotice>) {
-    let _ = slint::invoke_from_event_loop(move || {
-        super::notch_presenter::incoming_pair(notice, |message| {
-            with_host(|host| {
-                if let Some(controller) = host.controller.borrow().as_ref() {
-                    controller.show_toast(message);
-                }
-            });
-        });
-    });
-}
-
-pub(super) fn resume_pair() {
-    let _ = slint::invoke_from_event_loop(super::notch_presenter::resume_pair);
 }
 
 pub(super) fn hover_window_state() -> HoverWindowState {
@@ -304,7 +291,7 @@ impl Host {
                     settings.effective_card_text_weight(),
                 );
                 controller.set_card_tone(settings.effective_card_tone());
-        controller.set_shelf_bg_tone(settings.effective_shelf_bg_tone());
+                controller.set_shelf_bg_tone(settings.effective_shelf_bg_tone());
                 controller.set_card_size(settings.card_size);
                 controller.set_previews_enabled(settings.show_previews);
                 controller.set_link_previews_enabled(settings.link_preview_opt_in);
@@ -508,7 +495,9 @@ impl Host {
         // The session's one Paste Stack: it outlives this controller (dropped on every hide).
         controller.set_paste_stack(super::paste_stack_host::shared_stack());
         controller.on_closed_download(|event| {
-            let _ = slint::invoke_from_event_loop(move || super::notch_presenter::download_notice(event));
+            let _ = slint::invoke_from_event_loop(move || {
+                super::notch_presenter::download_notice(event)
+            });
         });
         let ui = controller.window();
         ui.on_request_close(|| SlintShelfUi.hide());
@@ -753,8 +742,7 @@ impl Host {
             return Ok(());
         }
         self.previous_app.replace(
-            cloudwind_platform::selection::foreground()
-                .filter(|app| app.pid != std::process::id()),
+            cloudwind_platform::selection::foreground().filter(|app| app.pid != std::process::id()),
         );
         if let Some(controller) = self.controller.borrow().as_ref() {
             controller.set_mode(ShelfMode::Normal);
@@ -763,7 +751,9 @@ impl Host {
         let initial_pick = read_pick_keys();
         self.pick_keys.set(initial_pick);
         if let Some(controller) = self.controller.borrow().as_ref() {
-            controller.window().set_os_pick_modifier_held(initial_pick.modifier);
+            controller
+                .window()
+                .set_os_pick_modifier_held(initial_pick.modifier);
             controller.window().invoke_focus_cards();
         }
         self.pick_timer
@@ -841,7 +831,7 @@ impl Host {
         ));
         controller.set_card_size(settings.card_size);
         controller.set_previews_enabled(settings.show_previews);
-                controller.set_link_previews_enabled(settings.link_preview_opt_in);
+        controller.set_link_previews_enabled(settings.link_preview_opt_in);
         controller.set_stack_status(status.can_advance, &status.note);
         controller.set_mode(ShelfMode::Stack);
         // Never capture or steal focus when opening the non-activating Stack Shelf.
@@ -994,10 +984,9 @@ impl Host {
         ));
         controller.set_card_size(settings.card_size);
         controller.set_previews_enabled(settings.show_previews);
-                controller.set_link_previews_enabled(settings.link_preview_opt_in);
+        controller.set_link_previews_enabled(settings.link_preview_opt_in);
         self.previous_app.replace(
-            cloudwind_platform::selection::foreground()
-                .filter(|app| app.pid != std::process::id()),
+            cloudwind_platform::selection::foreground().filter(|app| app.pid != std::process::id()),
         );
         self.placement.set(Some((work, edge)));
         controller.resume();
@@ -1075,9 +1064,10 @@ impl Host {
         let initial_pick = read_pick_keys();
         self.pick_keys.set(initial_pick);
         ui.set_os_pick_modifier_held(initial_pick.modifier);
-        self.pick_timer.start(TimerMode::Repeated, Duration::from_millis(25), || {
-            with_host(Host::sync_pick_keys);
-        });
+        self.pick_timer
+            .start(TimerMode::Repeated, Duration::from_millis(25), || {
+                with_host(Host::sync_pick_keys);
+            });
         ui.invoke_focus_cards();
         *self.search_hotkey.borrow_mut() = register_global_hotkey(
             "Cmd+F",
@@ -1225,10 +1215,8 @@ impl Host {
                 let alias = controller.window().get_selected_device_alias().to_string();
                 controller.track_send(alias, send_drop(&self.api, payload, device));
             } else {
-                controller.show_toast_kind(
-                    cloudwind_shelf_ui::ToastKind::Error,
-                    "Add a device to send",
-                );
+                controller
+                    .show_toast_kind(cloudwind_shelf_ui::ToastKind::Error, "Add a device to send");
             }
             controller.set_mode(ShelfMode::Normal);
             return;
@@ -1348,11 +1336,10 @@ impl Host {
     /// or stop collect mode.
     fn paste_stack_shortcut(&self) -> Result<()> {
         use super::paste_stack_host::{self as stack, ShortcutAction};
-        let controller = self
-            .controller
-            .borrow()
-            .clone()
-            .filter(|c| self.visibility.is_open() && c.window().get_mode() == UiShelfMode::Normal);
+        let controller =
+            self.controller.borrow().clone().filter(|c| {
+                self.visibility.is_open() && c.window().get_mode() == UiShelfMode::Normal
+            });
         let action = stack::shortcut_action(controller.is_some(), stack::is_collecting(), || {
             controller
                 .as_ref()
@@ -1478,7 +1465,8 @@ impl NativeDropTarget {
                 return None;
             }
             let scale = controller.window().window().scale_factor();
-            let tab = controller.card_drop_tab_at(point.x as f32 / scale, point.y as f32 / scale)?;
+            let tab =
+                controller.card_drop_tab_at(point.x as f32 / scale, point.y as f32 / scale)?;
             Some((items, tab))
         })
         .flatten()

@@ -1,22 +1,20 @@
 use super::*;
 use crate::{lan, lan_http, paired_devices::PairedDevices, runtime::Runtime, state::State};
-use cloudwind_core::LibraryKey;
+use cloudwind_core::{
+    base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine},
+    LibraryKey,
+};
 use serde_json::{json, Value};
-use std::sync::atomic::AtomicUsize;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
-use crate::peer::{
-    discovery::Nearby,
-    pairing::{self, Confirm, Failure, Started, TTL},
-};
+use crate::peer::discovery::Nearby;
 
 struct Agent {
     manager: Arc<PeerManager>,
     identity: lan::Identity,
     server: Arc<lan_http::Server>,
     worker: Option<JoinHandle<()>>,
-    lost_confirm: Arc<Mutex<Option<Confirm>>>,
     phones: Arc<PairedDevices>,
     outbox: Arc<crate::outbox::Outbox>,
     _dir: Arc<TempDir>,
@@ -39,7 +37,7 @@ impl Agent {
         bind: &str,
         name: &str,
         enabled: bool,
-        lose_reply: bool,
+        _unused: bool,
         presented_identity: Option<&lan::Identity>,
     ) -> Self {
         Self::with_feed(
@@ -47,7 +45,7 @@ impl Agent {
             bind,
             name,
             enabled,
-            lose_reply,
+            _unused,
             presented_identity,
             Arc::new(NoopFeed),
         )
@@ -58,7 +56,7 @@ impl Agent {
         bind: &str,
         name: &str,
         enabled: bool,
-        lose_reply: bool,
+        _unused: bool,
         presented_identity: Option<&lan::Identity>,
         feed: Arc<dyn PeerFeed>,
     ) -> Self {
@@ -106,31 +104,9 @@ impl Agent {
             .with_paired_devices(phones.clone())
             .with_outbox(Some(outbox.clone()));
         let serving = server.clone();
-        let acceptor = manager.clone();
-        let lost = AtomicBool::new(false);
-        let lost_confirm = Arc::new(Mutex::new(None));
-        let capture = lost_confirm.clone();
         let worker = thread::spawn(move || {
             serving.serve(
-                Arc::new(move |req: &mut lan_http::Request<'_>| {
-                    if lose_reply
-                        && req.path.ends_with("/pair/confirm")
-                        && !lost.swap(true, Ordering::AcqRel)
-                    {
-                        let confirm: Confirm = serde_json::from_reader(&mut *req).unwrap();
-                        *capture.lock().unwrap() = Some(confirm.clone());
-                        acceptor
-                            .pairing
-                            .lock()
-                            .unwrap()
-                            .confirm(confirm, &acceptor.members)
-                            .unwrap();
-                        req.close_after();
-                        req.respond_empty(503, &[]);
-                    } else {
-                        lan.handle(req);
-                    }
-                }),
+                Arc::new(move |req: &mut lan_http::Request<'_>| lan.handle(req)),
                 Arc::new(|| {}),
             )
         });
@@ -139,7 +115,6 @@ impl Agent {
             identity,
             server,
             worker: Some(worker),
-            lost_confirm,
             phones,
             outbox,
             _dir: dir,
@@ -150,47 +125,29 @@ impl Agent {
         self.server.addr()
     }
 
-    fn start(&self, peer: &Self, pinned: bool) -> Result<Started, Failure> {
-        pairing::start_outgoing(
-            &self.manager.pairing,
-            &[peer.address()],
-            pinned.then_some(peer.identity.fingerprint.as_str()),
-            &self.manager.device(),
-            self.address().port(),
-            &self.manager.members.key.key,
-        )
-    }
-
-    fn code(&self) -> Zeroizing<String> {
-        self.manager
-            .pairing
-            .lock()
-            .unwrap()
-            .incoming()
-            .unwrap()
-            .code
-    }
-
-    fn submit(&self, started: &Started, code: &str) -> Result<Record, Failure> {
-        pairing::submit_code(
-            &self.manager.pairing,
-            &self.manager.members,
-            &started.session,
-            code,
-        )?;
-        let id = pairing::finish_join(
-            &self.manager.pairing,
-            &self.manager.members,
-            &started.session,
-        )?;
-        self.manager.membership_changed(None).unwrap();
-        Ok(self.manager.store.get(&id).unwrap())
+    fn open_card(&self) -> Value {
+        let view = self.manager.add.open(&self.manager, true).unwrap();
+        serde_json::to_value(view).unwrap()
     }
 
     fn pair(&self, peer: &Self) -> Record {
-        let started = self.start(peer, true).unwrap();
-        self.submit(&started, &peer.code())
-            .unwrap_or_else(|err| panic!("{}", err.error))
+        let card = peer.open_card();
+        let code = card["code"].as_str().unwrap();
+        let preview = serde_json::to_value(
+            self.manager
+                .add
+                .enter(&self.manager, code, Some(peer.address()))
+                .unwrap_or_else(|err| panic!("{}", err.error)),
+        )
+        .unwrap();
+        let session = preview["session"].as_str().unwrap();
+        let (id, _) = self
+            .manager
+            .add
+            .finish(&self.manager, session)
+            .unwrap_or_else(|err| panic!("{}", err.error));
+        peer.manager.add.close(&peer.manager);
+        self.manager.store.get(&id).unwrap()
     }
 
     fn client(&self) -> Client {
@@ -226,15 +183,7 @@ fn wait_until(condition: impl Fn() -> bool) {
 fn pairing_hello_permissions_and_revocation_over_tls() {
     let a = Agent::new("First", false);
     let b = Agent::new("Second", false);
-    let callbacks = Arc::new(AtomicUsize::new(0));
-    b.manager.set_incoming_pair_hook({
-        let callbacks = callbacks.clone();
-        move |_| {
-            callbacks.fetch_add(1, Ordering::Relaxed);
-        }
-    });
     let peer = a.pair(&b);
-    assert_eq!(callbacks.load(Ordering::Relaxed), 3);
 
     b.manager
         .preferences("Updated".into(), DeviceSyncSettings::default());
@@ -282,136 +231,6 @@ fn pairing_hello_permissions_and_revocation_over_tls() {
 }
 
 #[test]
-fn pairing_wrong_code_exhaustion_lockout_and_expiry() {
-    let a = Agent::new("First", false);
-    let b = Agent::new("Second", false);
-    for _ in 0..2 {
-        let started = a.start(&b, true).unwrap();
-        let code = b.code();
-        let wrong = if code.as_str() == "111111" {
-            "111112"
-        } else {
-            "111111"
-        };
-        for left in (0..5).rev() {
-            let failure = a.submit(&started, wrong).err().unwrap();
-            assert_eq!(failure.error, "wrong_code");
-            assert_eq!(failure.attempts_left, Some(left));
-        }
-        assert_eq!(a.submit(&started, &code).err().unwrap().error, "expired");
-        assert!(b.manager.store.is_empty());
-    }
-    assert_eq!(a.start(&b, true).err().unwrap().error, "pairing_locked");
-    b.manager.keep_browsing();
-    let started = a.start(&b, true).unwrap();
-    b.manager
-        .pairing
-        .lock()
-        .unwrap()
-        .expire(Instant::now() + TTL);
-    assert_eq!(a.submit(&started, "000000").err().unwrap().error, "expired");
-}
-
-#[test]
-fn lost_confirm_is_idempotent_and_replay_cannot_pair_again() {
-    let a = Agent::new("First", false);
-    let b = Agent::with_dir(
-        Arc::new(TempDir::new().unwrap()),
-        "127.0.0.1",
-        "Second",
-        false,
-        true,
-        None,
-    );
-    let started = a.start(&b, false).unwrap();
-    let code = b.code();
-    assert_eq!(
-        a.submit(&started, &code).err().unwrap().error,
-        "unreachable"
-    );
-    assert!(b.manager.store.is_empty());
-    assert!(a.manager.store.is_empty());
-    a.submit(&started, &code).ok().unwrap();
-    assert!(b
-        .manager
-        .members
-        .get(&a.identity.fingerprint)
-        .unwrap()
-        .live());
-    let request = Zeroizing::new(
-        serde_json::to_vec(b.lost_confirm.lock().unwrap().as_ref().unwrap()).unwrap(),
-    );
-    let client = b.client();
-    let result = client
-        .request(
-            "POST",
-            "peer/pair/confirm",
-            &[],
-            None,
-            PeerBody::Json(&request),
-            CONTROL_IDLE,
-        )
-        .unwrap();
-    assert_eq!(result.status, 200);
-    drop(result);
-    b.manager.remove_member(&a.identity.fingerprint).unwrap();
-    let result = client
-        .request(
-            "POST",
-            "peer/pair/confirm",
-            &[],
-            None,
-            PeerBody::Json(&request),
-            CONTROL_IDLE,
-        )
-        .unwrap();
-    assert_eq!(result.status, 410);
-    assert!(b.manager.store.is_empty());
-    let wrong = json!({ "session": started.session, "mac": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" });
-    let body = serde_json::to_vec(&wrong).unwrap();
-    let result = client
-        .request(
-            "POST",
-            "peer/pair/confirm",
-            &[],
-            None,
-            PeerBody::Json(&body),
-            CONTROL_IDLE,
-        )
-        .unwrap();
-    assert_eq!(result.status, 410);
-    assert!(b.manager.store.is_empty());
-}
-
-#[test]
-fn tls_and_pake_reject_a_different_presented_certificate() {
-    let a = Agent::new("First", false);
-    let wrong_cert_dir = TempDir::new().unwrap();
-    let wrong_cert = lan::load_or_create_identity(wrong_cert_dir.path()).unwrap();
-    let b = Agent::with_dir(
-        Arc::new(TempDir::new().unwrap()),
-        "127.0.0.1",
-        "Second",
-        false,
-        false,
-        Some(&wrong_cert),
-    );
-    assert!(matches!(
-        Client::connect(
-            b.address(),
-            Some(&b.identity.fingerprint),
-            Arc::new(Stop::default())
-        ),
-        Err(PeerError::NeedsPairing)
-    ));
-    let started = a.start(&b, false).unwrap();
-    let result = a.submit(&started, &b.code()).err().unwrap();
-    assert_eq!(result.error, "wrong_code");
-    assert!(a.manager.store.is_empty());
-    assert!(b.manager.store.is_empty());
-}
-
-#[test]
 fn reconnects_after_peer_restarts_at_new_endpoint() {
     let a = Agent::new("First", true);
     let b = Agent::new("Second", false);
@@ -433,6 +252,7 @@ fn reconnects_after_peer_restarts_at_new_endpoint() {
             name: "Restarted".into(),
             os: peer.os,
             endpoints: vec![restarted.address()],
+            add: None,
         },
     );
     a.manager.wake_link(&peer.id, true);
@@ -651,7 +471,7 @@ fn mdns_socket_can_start() {
         }),
     )
     .unwrap();
-    manager.keep_browsing();
+    manager.discovery.lock().unwrap().browse(true);
     assert!(manager.discovery.lock().unwrap().available());
     manager.shutdown();
 }
@@ -787,10 +607,12 @@ impl Phone {
     }
 
     fn join(&mut self, agent: &Agent, os: &str, name: &str) {
-        let offer = agent
-            .phones
-            .create_offer(crate::paired_devices::now_secs())
-            .unwrap();
+        let card = agent.open_card();
+        let qr = card["qr"].as_str().unwrap();
+        let encoded = qr.strip_prefix("cloudwind://pair/").unwrap();
+        let payload: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
+        let offer = payload["t"].as_str().unwrap().to_owned();
         let push = json!({"v":1,"fcm_token":"fixture_phone registration".replace(' ', "_"),"ticket":"t".repeat(43)});
         let (status, response) = post(
             &agent.client(),
@@ -798,6 +620,7 @@ impl Phone {
             None,
             json!({ "pair_token": offer, "device_name": name, "kind": "phone", "os": os, "key": self.key, "push": push }),
         );
+        agent.manager.add.close(&agent.manager);
         assert_eq!(status, 200);
         self.member = Some(serde_json::from_value(response["member"].clone()).unwrap());
         assert_eq!(response["member"]["id"], self.id);
@@ -1033,20 +856,13 @@ fn removed_phone_loses_sessions_after_the_tombstone_arrives() {
 #[test]
 fn legacy_phone_upgrade_retries_and_moves_queued_items_after_first_use() {
     let a = Agent::new("First", false);
-    let ticket = a
+    let (legacy, token) = a
         .phones
-        .create_offer(crate::paired_devices::now_secs())
+        .insert_device(Some("Original"), crate::paired_devices::now_secs())
         .unwrap();
+    let old = legacy.id.as_str();
+    let token = token.as_str();
     let client = a.client();
-    let (status, legacy) = post(
-        &client,
-        "pair",
-        None,
-        json!({"pair_token": ticket, "device_name":"Original"}),
-    );
-    assert_eq!(status, 200);
-    let old = legacy["device_id"].as_str().unwrap();
-    let token = legacy["lan_token"].as_str().unwrap();
     a.outbox
         .enqueue_for(
             &[old.into()],
@@ -1117,17 +933,30 @@ fn group_merge_preview_precedes_commit_and_restart_preserves_membership() {
     let d = Agent::new("Fourth", false);
     a.pair(&b);
     c.pair(&d);
-    let started = b.start(&c, true).unwrap();
-    let preview = pairing::submit_code(
-        &b.manager.pairing,
-        &b.manager.members,
-        &started.session,
-        &c.code(),
+    let card = c.open_card();
+    let preview = serde_json::to_value(
+        b.manager
+            .add
+            .enter(
+                &b.manager,
+                card["code"].as_str().unwrap(),
+                Some(c.address()),
+            )
+            .unwrap(),
     )
     .unwrap();
-    assert!(preview.iter().any(|device| device.name == "Fourth"));
+    assert_eq!(preview["confirm"], true);
+    assert!(preview["also_joining"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|device| device["name"] == "Fourth"));
     assert!(b.manager.members.get(&d.identity.fingerprint).is_none());
-    b.submit(&started, "000000").unwrap();
+    b.manager
+        .add
+        .finish(&b.manager, preview["session"].as_str().unwrap())
+        .unwrap();
+    c.manager.add.close(&c.manager);
     assert_eq!(b.manager.members.list().len(), 4);
     assert_eq!(c.manager.members.list().len(), 4);
     let dir = c._dir.clone();

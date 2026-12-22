@@ -68,7 +68,7 @@ struct ShelfHome: View {
                             }
                         }
                     } footer: {
-                        Text("Scan the pairing code on one of your computers.")
+                        Text("Open Add a device in Slipstream on your computer, then scan the QR code.")
                     }
                     if model.cloudState.email == nil {
                         CloudBackupSection(model: model, onboarding: true)

@@ -12,6 +12,7 @@ import dev.cloudwind.core.GroupIdentity
 import dev.cloudwind.core.GroupHubKey
 import dev.cloudwind.core.MemberList
 import dev.cloudwind.core.LanClient
+import dev.cloudwind.core.LanPairConflict
 import dev.cloudwind.core.LanPairReply
 import dev.cloudwind.core.Stamps
 import dev.cloudwind.core.LanRevoked
@@ -84,12 +85,16 @@ internal object YourDevices {
         if (record.id != own) throw IOException("Invalid device enrollment")
         synchronized(lock) {
             val before = current(ctx)?.takeIf { it.own == own }
+            val anchor = pin.lowercase()
+            if (before != null && before.pairingConflicts(reply.members, reply.accounts, anchor)) {
+                throw LanPairConflict()
+            }
             val group = before?.group() ?: DeviceGroup()
             val offered = reply.members.filterNot { it.id == own } + record
-            if (!group.join(pin.lowercase(), own, offered, HubClock.now())) throw IOException("Invalid device list")
+            if (!group.join(anchor, own, offered, HubClock.now())) throw IOException("Invalid device list")
             val joined = (before ?: DeviceList(own, emptyList())).with(group)
-                .mergeMetadata(pin.lowercase(), reply.accounts, reply.hub, HubClock.now())
-            save(ctx, joined.copy(waiting = joined.waiting - pin.lowercase()))
+                .mergeMetadata(anchor, reply.accounts, reply.hub, HubClock.now())
+            save(ctx, joined.copy(waiting = joined.waiting - anchor))
         }
         finishJoining(ctx)
         return true

@@ -347,6 +347,12 @@ fn main() -> anyhow::Result<()> {
     }
 
     window.run()?;
+    let add_mode = window.global::<ComputersState>().get_add_mode();
+    if add_mode == "show" {
+        let _ = api.post_empty("/api/peers/add/close");
+    } else if add_mode == "enter" {
+        let _ = api.post_empty("/api/peers/add/cancel");
+    }
     Ok(())
 }
 

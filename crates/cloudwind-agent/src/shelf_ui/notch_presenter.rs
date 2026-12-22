@@ -25,7 +25,7 @@ use cloudwind_shelf_ui::{
 use super::{capture_notice, CaptureTargets};
 use crate::{
     runtime::{BackgroundWorkGuard, Runtime},
-    shelf_runtime::{CaptureFeedback, IncomingPairNotice},
+    shelf_runtime::CaptureFeedback,
 };
 
 /// Host hooks: place the notch window at the top centre, open a collection on click, and whether
@@ -134,33 +134,6 @@ pub(super) fn device_joined(name: String, toast: impl FnOnce(String)) {
     });
 }
 
-/// Show or end an incoming pairing code (UI thread), also with the shelf switched off. With the
-/// shelf open it is a `toast` first, and the notch once the shelf closes.
-pub(super) fn incoming_pair(notice: Option<IncomingPairNotice>, toast: impl FnOnce(String)) {
-    with_presenter(|presenter| {
-        let pair = super::pair_for_notch(notice.as_ref());
-        let now = Instant::now();
-        if let Some(shown) = pair.as_ref().filter(|_| (presenter.hooks.shelf_open)()) {
-            toast(super::pair_toast(shown));
-            presenter.scheduler.borrow_mut().hold_pair(pair, now);
-            return;
-        }
-        let action = presenter.scheduler.borrow_mut().set_pair(pair, now, false);
-        presenter.apply(action);
-    });
-}
-
-/// The shelf closed: show a pairing code that is still waiting.
-pub(super) fn resume_pair() {
-    with_presenter(|presenter| {
-        if (presenter.hooks.shelf_open)() || presenter.stack_pinned.get() {
-            return;
-        }
-        let action = presenter.scheduler.borrow_mut().resume_pair(Instant::now(), false);
-        presenter.apply(action);
-    });
-}
-
 /// Paste Stack collect mode's legacy status-notch panel (retained for compatibility while the
 /// desktop hosts use the live compact `ShelfWindow` in `ShelfMode::Stack`).
 #[allow(dead_code)]
@@ -218,11 +191,10 @@ impl Presenter {
         self.runtime.with_shelf_settings(|s| s.enabled)
     }
 
-    /// Notices belong to the shelf; a pairing code shows even with the shelf off.
+    /// Notices belong to the shelf; a device-joined notice shows even with the shelf off.
     fn notch_enabled(&self) -> bool {
         let scheduler = self.scheduler.borrow();
         self.enabled()
-            || scheduler.pair_pending(Instant::now())
             || scheduler
                 .active_presentation()
                 .is_some_and(|shown| shown.notice == StatusNotice::DeviceJoined)

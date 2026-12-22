@@ -36,8 +36,8 @@ use windows_sys::Win32::{
     },
     UI::Input::KeyboardAndMouse::{GetFocus, SetActiveWindow, SetFocus},
     UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, GetForegroundWindow, GetWindowRect, PostMessageW, RegisterClassExW,
-        HWND_MESSAGE, WM_APP, WM_CHAR, WM_MOUSEWHEEL, WNDCLASSEXW,
+        CreateWindowExW, DefWindowProcW, GetForegroundWindow, GetWindowRect, PostMessageW,
+        RegisterClassExW, HWND_MESSAGE, WM_APP, WM_CHAR, WM_MOUSEWHEEL, WNDCLASSEXW,
     },
 };
 
@@ -180,7 +180,12 @@ pub(super) fn event(name: &'static str, arg: i64) {
     });
 }
 
-unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     if !(BASE..=LAST).contains(&msg) {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
@@ -225,17 +230,31 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         PAGE_SCROLL => with_window(|window| {
             let ui = window.ui();
             let extent = ui.get_card_viewport_extent();
-            let end = (ui.get_total_card_count() as f32 * ui.get_card_stride()
-                - ui.get_card_gap() + 2.0 * ui.get_list_pad() - extent).max(0.0);
+            let end = (ui.get_total_card_count() as f32 * ui.get_card_stride() - ui.get_card_gap()
+                + 2.0 * ui.get_list_pad()
+                - extent)
+                .max(0.0);
             let direction = if wparam == 0 { -1.0 } else { 1.0 };
             let target = (ui.get_card_scroll_target() + direction * extent).clamp(0.0, end);
             ui.set_card_scroll_target(target);
             (target * 10.0).round() as isize
-        }).unwrap_or(-1),
-        SCROLL_OFFSET => with_window(|window| (window.ui().get_card_scroll_x() * 10.0).round() as isize).unwrap_or(-1),
-        CARD_COUNT => with_window(|window| window.ui().get_total_card_count() as isize).unwrap_or(-1),
-        CARD_STRIDE => with_window(|window| (window.ui().get_card_stride() * 10.0).round() as isize).unwrap_or(-1),
-        VIEWPORT_EXTENT => with_window(|window| (window.ui().get_card_viewport_extent() * 10.0).round() as isize).unwrap_or(-1),
+        })
+        .unwrap_or(-1),
+        SCROLL_OFFSET => {
+            with_window(|window| (window.ui().get_card_scroll_x() * 10.0).round() as isize)
+                .unwrap_or(-1)
+        }
+        CARD_COUNT => {
+            with_window(|window| window.ui().get_total_card_count() as isize).unwrap_or(-1)
+        }
+        CARD_STRIDE => {
+            with_window(|window| (window.ui().get_card_stride() * 10.0).round() as isize)
+                .unwrap_or(-1)
+        }
+        VIEWPORT_EXTENT => {
+            with_window(|window| (window.ui().get_card_viewport_extent() * 10.0).round() as isize)
+                .unwrap_or(-1)
+        }
         FOCUS_SEARCH => {
             event("focus_search", 0);
             with_window(|window| window.ui().invoke_focus_search());
@@ -272,16 +291,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             with_window(|window| window.controller.toggle_preview_video());
             1
         }
-        VIDEO_STATE => with_window(|window| match window.controller.preview_video_state().as_str() {
-            "idle" => 1,
-            "loading" => 2,
-            "paused" => 3,
-            "playing" => 4,
-            "ended" => 5,
-            "unsupported" => 6,
-            _ => 0,
-        })
-        .unwrap_or(0),
+        VIDEO_STATE => {
+            with_window(
+                |window| match window.controller.preview_video_state().as_str() {
+                    "idle" => 1,
+                    "loading" => 2,
+                    "paused" => 3,
+                    "playing" => 4,
+                    "ended" => 5,
+                    "unsupported" => 6,
+                    _ => 0,
+                },
+            )
+            .unwrap_or(0)
+        }
         PREVIEW_CLOSE => {
             event("preview_close", 0);
             with_window(|window| window.controller.close_preview());
@@ -310,8 +333,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         DROP_WINDOW => {
             event("drop_window", 0);
             let dropped = with_host(|host| {
-                let hidden = host.window.borrow().as_ref().is_some_and(|w| !w.visibility.is_mapped());
-                let window = if hidden { host.window.borrow_mut().take() } else { None };
+                let hidden = host
+                    .window
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|w| !w.visibility.is_mapped());
+                let window = if hidden {
+                    host.window.borrow_mut().take()
+                } else {
+                    None
+                };
                 let dropped = window.is_some();
                 drop(window);
                 if dropped {
@@ -338,7 +369,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         SIM_CLIPBOARD_SOURCE => sim_clipboard_source(wparam) as LRESULT,
         PAIR_TEST_DEVICE => pair_test_device() as LRESULT,
         CARD_COUNTERS => with_window(|window| {
-            window.controller.perf_card_counters().get(wparam).copied().unwrap_or(0) as isize
+            window
+                .controller
+                .perf_card_counters()
+                .get(wparam)
+                .copied()
+                .unwrap_or(0) as isize
         })
         .unwrap_or(-1),
         QUIT => {
@@ -451,14 +487,24 @@ fn write_trace(tag: usize) -> usize {
         let us = |t: Instant| t.saturating_duration_since(probe.epoch).as_micros();
         let mut out = String::new();
         let mut events = std::mem::take(&mut probe.events);
-        events.extend(perf::take_marks().into_iter().map(|(at, name)| (at, name, 0)));
+        events.extend(
+            perf::take_marks()
+                .into_iter()
+                .map(|(at, name)| (at, name, 0)),
+        );
         events.sort_by_key(|event| event.0);
         for (at, name, arg) in &events {
             let _ = writeln!(out, "E {} {name} {arg}", us(*at));
         }
         let frames = perf::take_frames();
         for frame in &frames {
-            let _ = writeln!(out, "F {} {} {}", frame.hwnd, us(frame.start), us(frame.end));
+            let _ = writeln!(
+                out,
+                "F {} {} {}",
+                frame.hwnd,
+                us(frame.start),
+                us(frame.end)
+            );
         }
         let _ = std::fs::write(probe.dir.join(format!("trace-{tag}.txt")), out);
         events.len() + frames.len()
@@ -705,10 +751,11 @@ fn sim_clipboard_source(mode: usize) -> usize {
 fn pair_test_device() -> usize {
     PROBE.with_borrow(|probe| {
         let Some(probe) = probe else { return 0 };
-        let Some(pd) = probe.runtime.paired_devices() else { return 0 };
+        let Some(pd) = probe.runtime.paired_devices() else {
+            return 0;
+        };
         let now = crate::paired_devices::now_secs();
-        let Ok(offer) = pd.create_offer(now) else { return 0 };
-        let Ok(Some((_dev, token))) = pd.redeem_offer(&offer, Some("Perf Phone"), now) else {
+        let Ok((_dev, token)) = pd.insert_device(Some("Perf Phone"), now) else {
             return 0;
         };
         let _ = std::fs::write(
@@ -721,7 +768,11 @@ fn pair_test_device() -> usize {
 
 /// Query resident `(private_ws_bytes, total_ws_bytes)` for a committed virtual memory range
 /// without touching any pages in that range.
-fn query_range_ws(base: usize, size: usize, ws_buf: &mut Vec<PSAPI_WORKING_SET_EX_INFORMATION>) -> (usize, usize) {
+fn query_range_ws(
+    base: usize,
+    size: usize,
+    ws_buf: &mut Vec<PSAPI_WORKING_SET_EX_INFORMATION>,
+) -> (usize, usize) {
     const PAGE: usize = 4096;
     const CHUNK: usize = 4096;
     const VALID_BIT: usize = 0x1;
@@ -778,7 +829,11 @@ fn write_memdump(tag: usize) -> usize {
     loop {
         let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         if unsafe {
-            VirtualQuery(at as *const _, &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>())
+            VirtualQuery(
+                at as *const _,
+                &mut mbi,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
         } == 0
         {
             break;
@@ -865,11 +920,18 @@ fn write_memdump(tag: usize) -> usize {
             kib(s.overhead),
             kib(s.free_bytes),
         );
-        let labels = ["<=64", "<=256", "<=1K", "<=4K", "<=16K", "<=64K", "<=256K", "<=1M", ">1M"];
+        let labels = [
+            "<=64", "<=256", "<=1K", "<=4K", "<=16K", "<=64K", "<=256K", "<=1M", ">1M",
+        ];
         let mut line = String::from("  sizes");
         for (b, label) in labels.iter().enumerate() {
             if s.hist_count[b] > 0 {
-                let _ = write!(line, " {label}:{}/{:.1}K", s.hist_count[b], kib(s.hist_bytes[b]));
+                let _ = write!(
+                    line,
+                    " {label}:{}/{:.1}K",
+                    s.hist_count[b],
+                    kib(s.hist_bytes[b])
+                );
             }
         }
         let _ = writeln!(out, "{line}");
@@ -898,12 +960,14 @@ fn write_memdump(tag: usize) -> usize {
                 let mut module = String::new();
                 if !thread.is_null() {
                     let mut description = ptr::null_mut();
-                    if GetThreadDescription(thread, &mut description) >= 0 && !description.is_null() {
+                    if GetThreadDescription(thread, &mut description) >= 0 && !description.is_null()
+                    {
                         let mut len = 0;
                         while *description.add(len) != 0 {
                             len += 1;
                         }
-                        name = String::from_utf16_lossy(std::slice::from_raw_parts(description, len));
+                        name =
+                            String::from_utf16_lossy(std::slice::from_raw_parts(description, len));
                         windows_sys::Win32::Foundation::LocalFree(description.cast());
                     }
                     let mut info = ThreadBasicInformation::default();
@@ -933,7 +997,14 @@ fn write_memdump(tag: usize) -> usize {
                     if let Some(query) = query {
                         let mut start = 0usize;
                         // ThreadQuerySetWin32StartAddress: the module that started the thread.
-                        if query(thread as isize, 9, (&raw mut start).cast(), 8, ptr::null_mut()) >= 0 {
+                        if query(
+                            thread as isize,
+                            9,
+                            (&raw mut start).cast(),
+                            8,
+                            ptr::null_mut(),
+                        ) >= 0
+                        {
                             module = module_of(start);
                         }
                     }
@@ -1070,7 +1141,11 @@ fn write_memdump(tag: usize) -> usize {
         );
     }
     let _ = writeln!(out, "# modules ({})", modules.len());
-    modules.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.3.cmp(&a.3)).then_with(|| b.1.cmp(&a.1)));
+    modules.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| b.3.cmp(&a.3))
+            .then_with(|| b.1.cmp(&a.1))
+    });
     for (base, size, rw, pws, ws) in &modules {
         let _ = writeln!(
             out,
@@ -1083,8 +1158,17 @@ fn write_memdump(tag: usize) -> usize {
         );
     }
     #[cfg(feature = "exp-alloc-trace")]
-    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::alloc_trace::report(&mut out))) {
-        let _ = writeln!(out, "alloc_trace panicked: {:?}", panic.downcast_ref::<String>().map(String::as_str).or(panic.downcast_ref::<&str>().copied()));
+    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::alloc_trace::report(&mut out)
+    })) {
+        let _ = writeln!(
+            out,
+            "alloc_trace panicked: {:?}",
+            panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or(panic.downcast_ref::<&str>().copied())
+        );
     }
     let lines = out.lines().count();
     PROBE.with_borrow(|probe| {
@@ -1114,6 +1198,9 @@ fn module_of(address: usize) -> String {
         }
         let len = GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32) as usize;
         let path = String::from_utf16_lossy(&name[..len]);
-        path.rsplit(['\\', '/']).next().unwrap_or_default().to_owned()
+        path.rsplit(['\\', '/'])
+            .next()
+            .unwrap_or_default()
+            .to_owned()
     }
 }

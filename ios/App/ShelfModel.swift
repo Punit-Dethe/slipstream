@@ -360,7 +360,7 @@ final class ShelfModel: ObservableObject {
     }
 
     func pair(_ code: String) async {
-        guard (pairing == nil || usesGroup), !pairingInProgress else { return }
+        guard pairing == nil || usesGroup, !pairingInProgress else { return }
         guard var offer = Pairing.parse(code) else {
             message = "Scan the pairing QR code shown on the PC."
             return
@@ -372,7 +372,14 @@ final class ShelfModel: ObservableObject {
         if !alreadyInGroup { connectionState = .connecting }
         defer { pairingInProgress = false }
         do {
-            let (_, paired) = try await discovery.connect(offer, name: phoneName, manual: true)
+            let paired: Pairing
+            let offNetwork: Bool
+            if offer.meeting != nil {
+                (paired, offNetwork) = try await PhoneInvitation.enroll(offer, name: phoneName)
+            } else {
+                (_, paired) = try await discovery.connect(offer, name: phoneName, manual: true)
+                offNetwork = false
+            }
             if alreadyInGroup, paired.group != true {
                 message = "Update Slipstream on \(paired.pcName ?? "that computer") first."
                 return
@@ -381,10 +388,8 @@ final class ShelfModel: ObservableObject {
             if alreadyInGroup, let disk {
                 pairing = paired
                 devices = try GroupStore(disk: disk).load()
-                if cloud.signedIn || usesGroup {
-                    try cloud.attach(openLocalLibrary())
-                    cloud.membershipChanged()
-                }
+                try cloud.attach(openLocalLibrary())
+                cloud.membershipChanged()
                 reconcileGroupLinks()
                 nudgeGroup()
             } else {
@@ -395,6 +400,11 @@ final class ShelfModel: ObservableObject {
                 }
                 startNetworkMonitor()
                 restart()
+            }
+            if offNetwork, !devices.cloudWith(paired.fingerprint, own: paired.deviceID ?? "") {
+                message = "Added. They sync when both are on the same Wi-Fi. To sync from anywhere, sign in with Google on both."
+            } else if let name = paired.pcName {
+                message = "\(name) joined your devices"
             }
         } catch {
             connectionState = alreadyInGroup ? priorState : .needsPairing

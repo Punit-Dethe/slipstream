@@ -5,10 +5,8 @@ import { DesktopTheme } from "../desktop_theme.slint";
 import { LinkIcon } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { DevicesState, PairingQrCard } from "devices.slint";
 import {
-    AddComputerCard,
-    AddDeviceChooserCard,
+    EnterDeviceCodeCard,
     ComputersState,
-    IncomingPairCard,
     YourDevicesSection,
 } from "computers.slint";
 import { SettingsState } from "settings.slint";
@@ -189,13 +187,20 @@ export component SendPage inherits Rectangle {
                     vertical-alignment: center;
                 }
 
-                PillButton {
-                    y: (parent.height - self.height) / 2;
-                    label: ComputersState.add-mode != "" ? "Close" : "Add a device";
-                    variant: ComputersState.add-mode != "" ? "default" : "primary";
-                    btn-height: 29px;
-                    hpad: 13px;
-                    clicked => { ComputersState.toggle-add(); }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if ComputersState.add-mode != "enter": PillButton {
+                        label: "Enter a code";
+                        btn-height: 29px;
+                        clicked => { ComputersState.open-code(); }
+                    }
+                    if ComputersState.add-mode == "": PillButton {
+                        label: "Add a device";
+                        variant: "primary";
+                        btn-height: 29px;
+                        hpad: 13px;
+                        clicked => { ComputersState.toggle-add(); }
+                    }
                 }
             }
 
@@ -209,14 +214,13 @@ export component SendPage inherits Rectangle {
                 is-error: true;
             }
 
-            if ComputersState.available && ComputersState.incoming-code != "": IncomingPairCard { }
-
-            if ComputersState.add-mode == "choose": AddDeviceChooserCard { }
-
-            if ComputersState.add-mode == "computer": AddComputerCard { }
-
-            if ComputersState.add-mode == "phone": PairingQrCard {
+            if ComputersState.add-mode == "show": PairingQrCard {
                 done => { ComputersState.close-add(); }
+            }
+
+            if ComputersState.add-mode == "enter": EnterDeviceCodeCard {
+                offer-google: SettingsState.cloud-account == "signed_out" || SettingsState.cloud-account == "sign_in_again";
+                sign-in => { SettingsState.cloud-action("sign_in"); }
             }
 
             // 1. Your devices (this device, computers, and phones in one card)

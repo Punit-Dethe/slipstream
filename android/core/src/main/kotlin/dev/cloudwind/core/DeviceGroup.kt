@@ -451,6 +451,22 @@ class DeviceGroup(
         .filter { (id, field) -> field.v != null && validAccount(id, field) && records.any { it.id == id && it.live } }
         .minByOrNull { it.value.t }?.value?.v
 
+    /** True if the incoming group uses a different Google account from this group. */
+    fun pairingConflicts(
+        incomingMembers: List<DeviceMember>,
+        incomingAccounts: Map<String, Field<String?>>,
+        anchorId: String,
+    ): Boolean {
+        val own = groupAccount ?: return false
+        val incoming = incomingAccounts.toSortedMap().entries
+            .filter { (id, field) ->
+                field.v != null && validAccount(id, field) &&
+                    (id == anchorId || incomingMembers.any { it.id == id && it.live })
+            }
+            .minByOrNull { it.value.t }?.value?.v ?: return false
+        return incoming != own
+    }
+
     fun setAside(id: String): Boolean = groupAccount?.let { group ->
         listOf(own, id).any { accounts[it]?.v?.let { account -> account != group } == true }
     } ?: false

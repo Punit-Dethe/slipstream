@@ -346,7 +346,7 @@ fun PairingScreen(
         Spacer(Modifier.height(28.dp))
 
         Text(
-            text = "Connect your computer",
+            text = "Join your devices",
             fontSize = 28.sp,
             lineHeight = 33.sp,
             fontWeight = FontWeight.Bold,
@@ -358,7 +358,7 @@ fun PairingScreen(
         Spacer(Modifier.height(8.dp))
 
         Text(
-            text = "Open Slipstream on your computer and scan the QR code.",
+            text = "Open Add a device in Slipstream on your computer, then scan the QR code.",
             fontSize = 14.5.sp,
             lineHeight = 20.sp,
             color = col.ink2,
@@ -680,7 +680,7 @@ fun ClipboardFirstHost(
         toastText = msg
         toastUndo = onUndo
         scope.launch {
-            delay(if (onUndo != null) 4200 else 2300)
+            delay(if (onUndo != null) 4200 else if (msg.length > 50) 5000 else 2300)
             if (toastText == msg) {
                 toastText = null
                 toastUndo = null

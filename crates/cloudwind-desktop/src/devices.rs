@@ -7,13 +7,12 @@ use std::{
 
 use qrcode::{Color, QrCode};
 use serde::Deserialize;
-use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel, Weak};
+use slint::{
+    ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel, Weak,
+};
 
 use crate::{
-    api::Api,
-    computers::FallbackPhone,
-    send::fmt_ago,
-    DevicesState, MainWindow, PairedPhoneView,
+    api::Api, computers::FallbackPhone, send::fmt_ago, DevicesState, MainWindow, PairedPhoneView,
 };
 
 #[derive(Deserialize, Default)]
@@ -75,11 +74,6 @@ struct SavedIdentity {
     device_name: String,
 }
 
-#[derive(Deserialize)]
-struct PairPayload {
-    code: String,
-}
-
 pub fn attach(window: &MainWindow, api: Api) {
     let weak = window.as_weak();
     let state = window.global::<DevicesState>();
@@ -108,15 +102,18 @@ pub fn attach(window: &MainWindow, api: Api) {
             let weak = weak.clone();
             let trimmed = name.trim().to_string();
             thread::spawn(move || {
-                let res: anyhow::Result<SavedIdentity> =
-                    api.post("/api/settings", &serde_json::json!({ "device_name": trimmed }));
+                let res: anyhow::Result<SavedIdentity> = api.post(
+                    "/api/settings",
+                    &serde_json::json!({ "device_name": trimmed }),
+                );
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(w) = weak.upgrade() else { return };
                     let state = w.global::<DevicesState>();
                     state.set_pc_name_saving(false);
                     match res {
                         Ok(saved) => {
-                            state.set_pc_name_revision(state.get_pc_name_revision().wrapping_add(1));
+                            state
+                                .set_pc_name_revision(state.get_pc_name_revision().wrapping_add(1));
                             state.set_pc_name(saved.device_name.as_str().into());
                             state.set_pc_name_dirty(false);
                             w.global::<crate::ComputersState>()
@@ -127,31 +124,6 @@ pub fn attach(window: &MainWindow, api: Api) {
                     }
                 });
             });
-        });
-    }
-
-    // Toggle Pair QR panel & fetch /api/pair
-    {
-        let weak = weak.clone();
-        let api = api.clone();
-        state.on_toggle_pair_panel(move || {
-            let Some(w) = weak.upgrade() else { return };
-            let s = w.global::<DevicesState>();
-            let next = !s.get_pair_panel_open();
-            s.set_pair_panel_open(next);
-            if !next {
-                return;
-            }
-            fetch_pair_qr(weak.clone(), api.clone());
-        });
-    }
-
-    // Regenerate Pair QR (mints a fresh single-use pairing offer)
-    {
-        let weak = weak.clone();
-        let api = api.clone();
-        state.on_regenerate_pair_qr(move || {
-            fetch_pair_qr(weak.clone(), api.clone());
         });
     }
 
@@ -181,8 +153,7 @@ pub fn attach(window: &MainWindow, api: Api) {
             let weak2 = weak.clone();
             thread::spawn(move || {
                 let path = format!("/api/devices/phones/{id_str}/unpair");
-                let res: anyhow::Result<DevicesPayload> =
-                    api2.post(&path, &serde_json::json!({}));
+                let res: anyhow::Result<DevicesPayload> = api2.post(&path, &serde_json::json!({}));
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(w) = weak2.upgrade() else { return };
                     let s = w.global::<DevicesState>();
@@ -221,12 +192,6 @@ pub fn refresh(window: &MainWindow) {
     window.global::<DevicesState>().invoke_refresh();
 }
 
-pub fn open_pair_qr(window: &MainWindow) {
-    let s = window.global::<DevicesState>();
-    s.set_pair_panel_open(true);
-    s.invoke_regenerate_pair_qr();
-}
-
 fn fetch_devices(weak: Weak<MainWindow>, api: Api) {
     let Some(w) = weak.upgrade() else { return };
     let revision = w.global::<DevicesState>().get_pc_name_revision();
@@ -248,7 +213,9 @@ fn fetch_devices(weak: Weak<MainWindow>, api: Api) {
                     }
                     apply_devices(&w, data);
                 }
-                Err(err) => state.set_load_error(format!("Could not reach Slipstream: {err}").into()),
+                Err(err) => {
+                    state.set_load_error(format!("Could not reach Slipstream: {err}").into())
+                }
             }
         });
     });
@@ -268,7 +235,11 @@ fn apply_devices(w: &MainWindow, data: DevicesPayload) {
             "No suitable LAN address. Connect this device to Wi-Fi or Ethernet.".into()
         }
     } else {
-        format!("{} : {}", data.this_pc.lan_ips.join(", "), data.this_pc.lan_port)
+        format!(
+            "{} : {}",
+            data.this_pc.lan_ips.join(", "),
+            data.this_pc.lan_port
+        )
     };
     s.set_pc_lan_info(lan_info.into());
     let fp = data.this_pc.cert_fingerprint;
@@ -279,13 +250,11 @@ fn apply_devices(w: &MainWindow, data: DevicesPayload) {
     };
     s.set_pc_fingerprint_short(fp_short.into());
 
-    s.set_phone_name(
-        if data.phone.name.is_empty() {
-            "Your phone".into()
-        } else {
-            data.phone.name.into()
-        },
-    );
+    s.set_phone_name(if data.phone.name.is_empty() {
+        "Your phone".into()
+    } else {
+        data.phone.name.into()
+    });
     s.set_phone_paired(data.phone.paired);
     s.set_phone_known(data.phone.known);
     s.set_phone_online(data.phone.online);
@@ -376,41 +345,12 @@ fn copy_text(text: &str) -> bool {
     cloudwind_platform::set_clipboard_mixed(Some(text), &[]).is_ok()
 }
 
-
-fn fetch_pair_qr(weak: Weak<MainWindow>, api: Api) {
-    if let Some(w) = weak.upgrade() {
-        w.global::<DevicesState>().set_pair_error(SharedString::new());
-    }
-    thread::spawn(move || {
-        let res: anyhow::Result<PairPayload> = api.get("/api/pair");
-        let _ = slint::invoke_from_event_loop(move || {
-            let Some(w) = weak.upgrade() else { return };
-            let s = w.global::<DevicesState>();
-            match res {
-                Ok(pair) => {
-                    if let Some(img) = render_qr_image(&pair.code, 6) {
-                        s.set_pair_qr(img);
-                        s.set_pair_code(pair.code.into());
-                        s.set_pair_available(true);
-                        s.set_pair_error(SharedString::new());
-                    } else {
-                        s.set_pair_available(false);
-                        s.set_pair_error("Could not render pairing QR code.".into());
-                    }
-                }
-                Err(_) => {
-                    s.set_pair_available(false);
-                    s.set_pair_error(
-                        "Could not generate a pairing code. Make sure Slipstream is running, then try again."
-                            .into(),
-                    );
-                }
-            }
-        });
-    });
-}
-
-fn may_refresh_name(dirty: bool, saving: bool, current_revision: i32, fetched_revision: i32) -> bool {
+fn may_refresh_name(
+    dirty: bool,
+    saving: bool,
+    current_revision: i32,
+    fetched_revision: i32,
+) -> bool {
     !dirty && !saving && current_revision == fetched_revision
 }
 

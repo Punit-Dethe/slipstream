@@ -43,26 +43,29 @@ A payload is standard base64 of one type byte and the rest:
 | 1 | `nonce (12) ‖ AES-256-GCM ‖ tag`, key from the code exchange |
 | 2 | The same, key `HMAC-SHA256(t, "slipstream-add/1 seal")`, for a device that scanned |
 
-Additional data for 1 and 2: `slipstream-add/1\n<sender address>\n<recipient address>`. Ignore what does not open and every unknown `k`.
+Additional data for 1 and 2: `slipstream-add/1\n<sender address>\n<recipient address or *>`. Ignore what does not open and every unknown `k`.
 
 **Typed code**, N = new computer, S = the one showing the code:
 
-1. N → all: `{"k":"hi","msg":"<SPAKE2>"}`. S → N: `{"k":"hi","msg"}`. SPAKE2 as in DEVICE_SYNC.md with the code as password and identities `slipstream-add/1|n|<N address>`, `slipstream-add/1|s|<S address>`.
-2. N → S: `{"k":"ok","mac"}`, S → N: `{"k":"ok","mac"}`, or `{"k":"no"}`, which counts as a wrong try. MACs and derived keys as in DEVICE_SYNC.md, labels `confirm-n`, `confirm-s`, `seal`, `session`, with the two addresses in place of the ids.
-   N goes on only after checking the MAC of S.
-3. S → N, sealed: `{"k":"who","id","name","os","also":[{"id","name","os"}],"accounts"}`. N shows the question if it has devices of its own, or refuses for another Google account.
+1. N → all: `{"k":"find"}`. S → N: `{"k":"ready"}`.
+2. N → S: `{"k":"hi","msg":"<SPAKE2>"}`. S → N: `{"k":"hi","msg"}`. SPAKE2 as in DEVICE_SYNC.md with the code as password and identities `slipstream-add/1|n|<N address>`, `slipstream-add/1|s|<S address>`.
+3. N → S: `{"k":"ok","mac"}`. S → N: sealed (type 1) `{"k":"who","mac","member","members","accounts"}`, or clear (type 0) `{"k":"no"}`, which counts as a wrong try. MACs and derived keys as in DEVICE_SYNC.md, labels `confirm-n`, `confirm-s`, `seal`, `session`, with `<N address><S address>` in place of `session` and the two addresses in place of the ids.
+   N goes on only after opening the reply and checking the MAC of S, then shows the question if it has devices of its own, or refuses for another Google account.
 4. N → S, sealed: `{"k":"join",…}` with `sig`, `member`, `members`, `hub`, `accounts` as in `/peer/pair/join`; `session` is the first 16 bytes of the derived `session` key in hex. S checks the same things as today, then answers sealed
    `{"k":"joined","members","hub","accounts"}` or `{"k":"refused","error"}`.
+   If the card closes before step 4 finishes, S sends clear `{"k":"closed"}` on the hub (best effort) and answers `410 {"error":"offer_closed"}` on the local network.
 
-**Scanned QR:** the phone first calls `POST /lan/v1/pair` at the addresses in the code, as today. Without an answer after 1.5 s it also goes to the meeting point and sends `{"k":"pair","body":<the same request body>}` to all, type 2;
+**Scanned QR:** the phone first calls `POST /lan/v1/pair` at the addresses in the code, as today. Without an answer after 1.5 s (or sooner if all local addresses fail) it also goes to the meeting point and sends `{"k":"pair","body":<the same request body>}` to all, type 2;
 the answer is `{"k":"paired","status":200,"body":<the same reply>}`. The first answer counts.
 
-- Every step can be repeated: the same request gets the same answer while the card is open, on either route, so a lost answer never uses up the code or adds a device twice.
+- Every step can be repeated: the same request gets the same answer while the card is open, on either route, so a lost answer never uses up the code or adds a device twice. After a device joins, S keeps its reply for 15 s for retries (refusing all other joiners) before replacing the code, QR offer and meeting point.
 - A message is at most 180,000 bytes before sealing. S keeps at most four exchanges at a time.
 
 **Without internet, or without a hub:** N tries the hub first. When it cannot connect or nobody answers within 3 s, it looks on the local network for the computer whose mDNS record has `add=<first 16 hex of SHA-256 of the room secret>`,
-present only while the card is open, and sends the same payloads as `POST /lan/v1/add` `{"from","b"}` → `{"from","b"}`. The certificate is not pinned there: the exchange proves the other side. Only if that finds nothing either does the
+present only while the card is open, and sends the same payloads as `POST /lan/v1/add` `{"from","to"?,"b"}` → `{"from","to"?,"b"}`. The certificate is not pinned there: the exchange proves the other side. Only if that finds nothing either does the
 error offer "Enter its address".
+
+Shared examples: [`fixtures/add_device.json`](fixtures/add_device.json).
 
 ## Goes away
 
