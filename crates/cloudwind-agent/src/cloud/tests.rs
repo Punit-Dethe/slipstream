@@ -2888,3 +2888,238 @@ fn large_initial_file_upload_reports_live_progress_and_survives_interruption() {
         "each of the 12 blobs must be uploaded once across interruption"
     );
 }
+
+#[test]
+fn mid_transfer_network_change_switches_between_lan_and_drive() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+    #[derive(Clone)]
+    struct SwitchingLan {
+        shelf: Arc<SqliteStore>,
+        data: Arc<Vec<u8>>,
+        available: Arc<AtomicBool>,
+        epoch: Arc<AtomicU64>,
+        attempts: Arc<AtomicUsize>,
+        completed: Arc<AtomicBool>,
+    }
+
+    impl LanFiles for SwitchingLan {
+        fn fetch(
+            &self,
+            item: &cloudwind_shelf_core::sqlite::LibraryPending,
+            _allowed: &dyn Fn() -> bool,
+        ) -> io::Result<bool> {
+            self.attempts.fetch_add(1, Ordering::AcqRel);
+            if !self.available.load(Ordering::Acquire) {
+                return Ok(false);
+            }
+            let mut cursor = Cursor::new(self.data.as_slice());
+            let ok = self
+                .shelf
+                .library_complete(item, &mut cursor)
+                .map_err(io::Error::other)?;
+            if ok {
+                self.completed.store(true, Ordering::Release);
+            }
+            Ok(ok)
+        }
+
+        fn epoch(&self) -> u64 {
+            self.epoch.load(Ordering::Acquire)
+        }
+    }
+
+    #[derive(Clone)]
+    struct TrackingStore {
+        inner: Fake,
+        bytes_read: Arc<AtomicUsize>,
+        offsets: Arc<std::sync::Mutex<Vec<u64>>>,
+        trigger_after: usize,
+        triggered: Arc<AtomicBool>,
+        on_trigger: Arc<dyn Fn() + Send + Sync>,
+    }
+
+    impl ObjectStore for TrackingStore {
+        fn put(&self, key: &str, upload: Upload<'_>) -> io::Result<Object> {
+            self.inner.put(key, upload)
+        }
+        fn put_new(&self, key: &str, upload: Upload<'_>) -> io::Result<Object> {
+            self.inner.put_new(key, upload)
+        }
+        fn get(&self, key: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
+            let body = self.inner.get(key, offset)?;
+            if !key.starts_with(BLOB) {
+                return Ok(body);
+            }
+            self.offsets.lock().unwrap().push(offset);
+            struct CountingReader {
+                body: Box<dyn Read + Send>,
+                bytes_read: Arc<AtomicUsize>,
+                trigger_after: usize,
+                triggered: Arc<AtomicBool>,
+                on_trigger: Arc<dyn Fn() + Send + Sync>,
+            }
+            impl Read for CountingReader {
+                fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                    if self.bytes_read.load(Ordering::Acquire) >= self.trigger_after
+                        && !self.triggered.swap(true, Ordering::AcqRel)
+                    {
+                        (self.on_trigger)();
+                        return Ok(0);
+                    }
+                    let n = self.body.read(buf)?;
+                    if n > 0 {
+                        self.bytes_read.fetch_add(n, Ordering::AcqRel);
+                    }
+                    Ok(n)
+                }
+            }
+            Ok(Box::new(CountingReader {
+                body,
+                bytes_read: self.bytes_read.clone(),
+                trigger_after: self.trigger_after,
+                triggered: self.triggered.clone(),
+                on_trigger: self.on_trigger.clone(),
+            }))
+        }
+        fn list(&self, prefix: &str) -> io::Result<Listing<'_, Object>> {
+            self.inner.list(prefix)
+        }
+        fn changed(&self, token: Option<&str>) -> io::Result<Changes<'_>> {
+            self.inner.changed(token)
+        }
+        fn delete(&self, key: &str) -> io::Result<()> {
+            self.inner.delete(key)
+        }
+        fn usage(&self) -> io::Result<Usage> {
+            self.inner.usage()
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let work = cat(&a, "Work");
+    let data = Arc::new(vec![0x7c; 256 * 1024]);
+    let item = pdf(&a, &work, &data);
+    let mut ca = computer(a.clone(), &cloud, 1);
+    flush(&mut ca);
+
+    // Part 1: Drive -> LAN switch when a LAN peer joins mid-Drive-download.
+    let b = shelf(&dir.path().join("b"), 2);
+    let b_lan = Arc::new(SwitchingLan {
+        shelf: b.clone(),
+        data: data.clone(),
+        available: Arc::new(AtomicBool::new(false)),
+        epoch: Arc::new(AtomicU64::new(1)),
+        attempts: Arc::new(AtomicUsize::new(0)),
+        completed: Arc::new(AtomicBool::new(false)),
+    });
+    let b_drive_bytes = Arc::new(AtomicUsize::new(0));
+    let on_trigger = {
+        let lan = b_lan.clone();
+        Arc::new(move || {
+            lan.available.store(true, Ordering::Release);
+            lan.epoch.fetch_add(1, Ordering::AcqRel);
+        })
+    };
+    let b_store = TrackingStore {
+        inner: cloud.clone(),
+        bytes_read: b_drive_bytes.clone(),
+        offsets: Arc::new(std::sync::Mutex::new(Vec::new())),
+        trigger_after: 64 * 1024,
+        triggered: Arc::new(AtomicBool::new(false)),
+        on_trigger,
+    };
+    let clock = cloud.clone();
+    let mut cb = Engine::new(
+        b.clone(),
+        b_store,
+        Box::new(move || clock.now()) as Box<dyn Fn() -> i64>,
+        "pc-2".into(),
+        Limits {
+            reserve_bytes: 0,
+            automatic_download_bytes: 0,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    cb.set_lan_files(Some(b_lan.clone()));
+    cb.tick(Tick {
+        flush: true,
+        ..Tick::default()
+    })
+    .unwrap();
+    cb.file_handle().wait_idle();
+
+    let ticket = cb.fetch_now([item.id.0.clone()]);
+    cb.file_handle().wait_idle();
+    assert!(ticket.all_here());
+    assert!(
+        b_lan.completed.load(Ordering::Acquire),
+        "Drive download must switch to LAN once a LAN peer connects mid-transfer"
+    );
+    assert_eq!(
+        b_drive_bytes.load(Ordering::Acquire),
+        64 * 1024,
+        "Drive download must stop right after the first 64 KiB chunk once LAN connects"
+    );
+
+    // Part 2: LAN peer appears mid-Drive-download without the file -> Drive resumes from .part offset without re-reading.
+    let c = shelf(&dir.path().join("c"), 3);
+    let c_lan = Arc::new(SwitchingLan {
+        shelf: c.clone(),
+        data: data.clone(),
+        available: Arc::new(AtomicBool::new(false)),
+        epoch: Arc::new(AtomicU64::new(1)),
+        attempts: Arc::new(AtomicUsize::new(0)),
+        completed: Arc::new(AtomicBool::new(false)),
+    });
+    let c_drive_bytes = Arc::new(AtomicUsize::new(0));
+    let c_offsets = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let on_trigger_c = {
+        let lan = c_lan.clone();
+        Arc::new(move || {
+            // Peer joined without the file (available stays false), bumping epoch.
+            lan.epoch.fetch_add(1, Ordering::AcqRel);
+        })
+    };
+    let c_store = TrackingStore {
+        inner: cloud.clone(),
+        bytes_read: c_drive_bytes.clone(),
+        offsets: c_offsets.clone(),
+        trigger_after: 64 * 1024,
+        triggered: Arc::new(AtomicBool::new(false)),
+        on_trigger: on_trigger_c,
+    };
+    let clock = cloud.clone();
+    let mut cc = Engine::new(
+        c.clone(),
+        c_store,
+        Box::new(move || clock.now()) as Box<dyn Fn() -> i64>,
+        "pc-3".into(),
+        Limits {
+            reserve_bytes: 0,
+            automatic_download_bytes: 0,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    cc.set_lan_files(Some(c_lan.clone()));
+    cc.tick(Tick {
+        flush: true,
+        ..Tick::default()
+    })
+    .unwrap();
+    cc.file_handle().wait_idle();
+    let ticket_c = cc.fetch_now([item.id.0.clone()]);
+    cc.file_handle().wait_idle();
+    assert!(ticket_c.all_here());
+    assert!(c_lan.attempts.load(Ordering::Acquire) >= 2);
+    assert_eq!(*c_offsets.lock().unwrap(), vec![0, 64 * 1024]);
+    assert_eq!(
+        c_drive_bytes.load(Ordering::Acquire),
+        data.len(),
+        "resumed Drive download must continue from partial offset without re-reading earlier bytes"
+    );
+}

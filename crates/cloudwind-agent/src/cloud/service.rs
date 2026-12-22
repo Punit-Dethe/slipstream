@@ -246,6 +246,18 @@ impl LanFiles for Lan {
         };
         self.library.fetch_from_lan(peers, item, allowed)
     }
+
+    fn epoch(&self) -> u64 {
+        self.runtime
+            .upgrade()
+            .and_then(|runtime| {
+                runtime
+                    .peers
+                    .get()
+                    .map(|peers| peers.collection_links_epoch())
+            })
+            .unwrap_or(0)
+    }
 }
 
 struct Job {

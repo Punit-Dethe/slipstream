@@ -24,6 +24,10 @@ const THUMB_BYTES: u64 = 30 * 1024;
 pub trait LanFiles: Send + Sync {
     /// Returns true after installing the verified file. Check `allowed` between chunks.
     fn fetch(&self, item: &LibraryPending, allowed: &dyn Fn() -> bool) -> io::Result<bool>;
+    /// Moves whenever a collection-capable LAN peer becomes connected.
+    fn epoch(&self) -> u64 {
+        0
+    }
 }
 
 /// Files of shared items that may not be on this computer, whatever route brings them. The shelf
@@ -972,74 +976,95 @@ impl<S: ObjectStore> FileHandle<S> {
         mut progress: impl FnMut(u64),
     ) -> anyhow::Result<bool> {
         let shelf = &self.inner.shelf;
-        if shelf.cloud_file_here(item)? {
-            return Ok(true);
-        }
-        let lan = self.inner.lan.lock().unwrap().clone();
-        if lan.is_some_and(|lan| lan.fetch(item, &allowed).unwrap_or(false)) {
-            return Ok(true);
-        }
-        if !allowed() {
-            return Err(pause().into());
-        }
-        let Some(cache) = &self.inner.cache else {
-            return Ok(false);
-        };
-        let part = cache.path().join(format!(
-            "{:x}.part",
-            Sha256::digest(format!("{foreground}:{}:{}", item.uid, item.sha256).as_bytes())
-        ));
-        let mut offset = part.metadata().map_or(0, |meta| meta.len());
-        if offset > item.size {
-            fs::remove_file(&part)?;
-            offset = 0;
-        }
-        let key = format!("{BLOB}{}", item.sha256);
-        let mut body: Box<dyn Read + Send> = if offset == item.size && part.is_file() {
-            Box::new(io::empty())
-        } else {
-            match self.inner.store.get(&key, offset) {
-                Ok(body) => body,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    shelf.cloud_mark_blob(&key, -1)?;
-                    return Ok(false);
+        let part = self.inner.cache.as_ref().map(|cache| {
+            cache.path().join(format!(
+                "{:x}.part",
+                Sha256::digest(format!("{foreground}:{}:{}", item.uid, item.sha256).as_bytes())
+            ))
+        });
+        loop {
+            if shelf.cloud_file_here(item)? {
+                if let Some(part) = &part {
+                    let _ = fs::remove_file(part);
                 }
-                Err(err) => return Err(err.into()),
+                return Ok(true);
             }
-        };
-        progress(offset);
-        let mut reader = DownloadReader {
-            body: &mut body,
-            error: None,
-        };
-        let result = receive_blob_part(
-            &part,
-            offset,
-            item.size,
-            &item.sha256,
-            &mut reader,
-            allowed,
-            progress,
-        )
-        .map_err(|err| match (reader.error, err) {
-            (Some(err), _) | (None, PeerError::Offline(err)) => err,
-            _ => io::Error::other("cloud download interrupted"),
-        })?;
-        match result {
-            BlobPart::Complete(mut file) => {
-                let complete = shelf.library_complete(item, &mut file)?;
-                drop(file);
+            let lan = self.inner.lan.lock().unwrap().clone();
+            let lan_epoch = lan.as_ref().map_or(0, |lan| lan.epoch());
+            if lan
+                .as_ref()
+                .is_some_and(|lan| lan.fetch(item, &allowed).unwrap_or(false))
+            {
+                if let Some(part) = &part {
+                    let _ = fs::remove_file(part);
+                }
+                return Ok(true);
+            }
+            if !allowed() {
+                return Err(pause().into());
+            }
+            let Some(part) = &part else {
+                return Ok(false);
+            };
+            let mut offset = part.metadata().map_or(0, |meta| meta.len());
+            if offset > item.size {
                 fs::remove_file(part)?;
-                shelf.cloud_mark_blob(&key, 1)?;
-                shelf.cloud_clear_file_error(&item.sha256, false)?;
-                Ok(complete || shelf.cloud_file_here(item)?)
+                offset = 0;
             }
-            BlobPart::Corrupt => {
-                shelf.cloud_mark_blob(&key, -1)?;
-                Err(invalid().into())
+            let key = format!("{BLOB}{}", item.sha256);
+            let mut body: Box<dyn Read + Send> = if offset == item.size && part.is_file() {
+                Box::new(io::empty())
+            } else {
+                match self.inner.store.get(&key, offset) {
+                    Ok(body) => body,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                        shelf.cloud_mark_blob(&key, -1)?;
+                        return Ok(false);
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            };
+            progress(offset);
+            let mut reader = DownloadReader {
+                body: &mut body,
+                error: None,
+            };
+            let drive_allowed =
+                || allowed() && lan.as_ref().is_none_or(|lan| lan.epoch() == lan_epoch);
+            let result = receive_blob_part(
+                part,
+                offset,
+                item.size,
+                &item.sha256,
+                &mut reader,
+                drive_allowed,
+                &mut progress,
+            )
+            .map_err(|err| match (reader.error, err) {
+                (Some(err), _) | (None, PeerError::Offline(err)) => err,
+                _ => io::Error::other("cloud download interrupted"),
+            })?;
+            match result {
+                BlobPart::Complete(mut file) => {
+                    let complete = shelf.library_complete(item, &mut file)?;
+                    drop(file);
+                    fs::remove_file(part)?;
+                    shelf.cloud_mark_blob(&key, 1)?;
+                    shelf.cloud_clear_file_error(&item.sha256, false)?;
+                    return Ok(complete || shelf.cloud_file_here(item)?);
+                }
+                BlobPart::Corrupt => {
+                    shelf.cloud_mark_blob(&key, -1)?;
+                    return Err(invalid().into());
+                }
+                BlobPart::Paused => {
+                    if allowed() && lan.as_ref().is_some_and(|lan| lan.epoch() != lan_epoch) {
+                        continue;
+                    }
+                    return Err(pause().into());
+                }
+                _ => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
             }
-            BlobPart::Paused => Err(pause().into()),
-            _ => Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
         }
     }
 }

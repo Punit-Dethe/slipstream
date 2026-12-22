@@ -4,7 +4,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Condvar, Mutex, OnceLock, Weak,
     },
     thread::{self, JoinHandle},
@@ -58,6 +58,8 @@ pub(crate) struct PeerManager {
     cloud_leaving: AtomicBool,
     #[cfg(feature = "shelf")]
     cloud_hooks: OnceLock<(ChangeHook, ChangeHook)>,
+    #[cfg(feature = "shelf")]
+    collection_links_epoch: AtomicU64,
     addresses: Box<dyn Fn() -> Vec<Ipv4Addr> + Send + Sync>,
 }
 
@@ -304,6 +306,8 @@ impl PeerManager {
             cloud_leaving: AtomicBool::new(false),
             #[cfg(feature = "shelf")]
             cloud_hooks: OnceLock::new(),
+            #[cfg(feature = "shelf")]
+            collection_links_epoch: AtomicU64::new(0),
             addresses,
         });
         manager.refresh_network(false);
@@ -380,6 +384,11 @@ impl PeerManager {
         let mut peer = record.peer(settings.enabled);
         peer.sync_collections &= settings.collections;
         Some(peer)
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn collection_links_epoch(&self) -> u64 {
+        self.collection_links_epoch.load(Ordering::Relaxed)
     }
 
     pub(crate) fn collection_connections(&self) -> Vec<Arc<dyn PeerConn>> {
@@ -1152,6 +1161,10 @@ impl PeerManager {
                 entry.connection = Arc::downgrade(&conn);
             }
             self.publish_state(&record.id, control, AttemptState::Connected);
+            #[cfg(feature = "shelf")]
+            if remote.collections {
+                self.collection_links_epoch.fetch_add(1, Ordering::Relaxed);
+            }
             *failures = 0;
             let _qs_guard = self.quick_send.get().map(|qs| {
                 let peer_conn: Arc<dyn PeerConn> = conn.clone();
