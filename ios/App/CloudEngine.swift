@@ -171,20 +171,49 @@ actor CloudEngine {
 
     /// Deletes all Slipstream backup files from Google Drive (sign-out "delete backup" choice, ACCOUNT_AND_ALL.md section 4).
     func deleteAllFromDrive() async throws {
-        let objects = try await drive.list().sorted { ($0.key == "@folder" ? 1 : 0) < ($1.key == "@folder" ? 1 : 0) }
+        var fileIDs = Set<String>()
+        var folderIDs = Set<String>()
+        func collect(_ object: DriveObject) {
+            if object.key == "@folder" || object.mimeType == "application/vnd.google-apps.folder" {
+                folderIDs.insert(object.id)
+            } else {
+                fileIDs.insert(object.id)
+            }
+        }
+        for object in try await drive.list() { collect(object) }
+        // Also include locally known Drive IDs in case Drive's files.list index lags behind recent uploads.
+        for object in journal.objects.values { collect(object) }
+        for write in journal.active.values { if let id = write.id { fileIDs.insert(id) } }
+        for write in journal.pending.values { if let id = write.id { fileIDs.insert(id) } }
+        for prev in journal.obsolete.values { if let id = prev.id { fileIDs.insert(id) } }
+        if let deviceIDs = await devices?.knownObjectIDs() { fileIDs.formUnion(deviceIDs) }
+        if let hubID = await hubKeys?.knownObjectID() { fileIDs.insert(hubID) }
+        if let entries = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            struct ReservedUpload: Decodable { let id: String }
+            for entry in entries where entry.lastPathComponent.hasPrefix("upload-") {
+                if let data = try? Data(contentsOf: entry),
+                   let reserved = try? JSONDecoder().decode(ReservedUpload.self, from: data),
+                   !reserved.id.isEmpty {
+                    fileIDs.insert(reserved.id)
+                }
+            }
+        }
+        fileIDs.subtract(folderIDs)
         try await withThrowingTaskGroup(of: Void.self) { group in
             var running = 0
-            for object in objects {
+            for id in fileIDs {
                 if running >= 4 {
                     try await group.next()
                     running -= 1
                 }
-                let id = object.id
                 let drive = self.drive
                 group.addTask { try await drive.delete(id) }
                 running += 1
             }
             try await group.waitForAll()
+        }
+        for id in folderIDs {
+            try await drive.delete(id)
         }
         try? await hubKeys?.clear()
         journal = Journal()

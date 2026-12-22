@@ -180,6 +180,7 @@ class CloudHub private constructor(
         private val discoveries = Channel<Unit>(Channel.CONFLATED)
         private val keys = LinkedHashSet<String>()
         private val lookLock = Any()
+        @Volatile private var awaitingKey = false
 
         fun close() { runCatching { socket.close() } }
 
@@ -228,6 +229,7 @@ class CloudHub private constructor(
                             delay(wait)
                             if (cloudActive() && unknownDevices()) look(emptyList())
                         }
+                        awaitingKey = false
                     }
                 }
                 launch(Dispatchers.IO) {
@@ -272,6 +274,7 @@ class CloudHub private constructor(
         }
 
         private fun unknownDevices(): Boolean {
+            if (awaitingKey) return true
             val list = group?.invoke() ?: return false
             val known = list.records.mapTo(HashSet()) { key.address(it.id) }
             return online.any { it !in known }
@@ -301,9 +304,19 @@ class CloudHub private constructor(
                     val note = HubWire.note(plain) ?: return
                     when (note.k) {
                         "members" -> {
-                            val sender = group?.invoke()?.devices?.firstOrNull { it.live && key.address(it.id) == from } ?: return
+                            val before = group?.invoke() ?: return
+                            val sender = before.devices.firstOrNull { it.live && key.address(it.id) == from } ?: return
                             mergeDevices?.invoke(sender.id, MemberList(note.members, note.accounts))
-                            if (note.backup && group?.invoke()?.cloudWith(sender.id) == true) {
+                            val after = group.invoke()
+                            val removedOther = after != null && before.devices.any {
+                                it.live && it.id != own && after.records.none { r -> r.id == it.id && r.live }
+                            }
+                            if (removedOther && cloudActive()) {
+                                awaitingKey = true
+                                look(emptyList())
+                                discoveries.trySend(Unit)
+                            }
+                            if (note.backup && after?.cloudWith(sender.id) == true) {
                                 if (eligible.put(from, sender.id) == null) publications.trySend(Unit)
                             } else eligible.remove(from)
                         }

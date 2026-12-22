@@ -339,3 +339,42 @@ fn paired_only_hub_keeps_member_frames_and_waits_for_them_before_room_switch() {
     ));
     assert!(ready_to_switch(true, true, true, false, false, false, true));
 }
+
+#[test]
+fn awaiting_key_clears_on_room_rotation_and_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = Arc::new(SqliteStore::open_in_memory(dir.path()).unwrap());
+    let hub = Hub::start(
+        Url::parse("ws://127.0.0.1:9/v1/connect").unwrap(),
+        shelf,
+        true,
+        || {},
+        |_| {},
+    )
+    .unwrap();
+    let socket = hub.socket();
+    let first = Arc::new(Room::new(&[1; 32], "device-a"));
+    let second = Arc::new(Room::new(&[2; 32], "device-a"));
+
+    socket.set_room(first.clone());
+    {
+        let mut state = socket.state.lock().unwrap();
+        state.awaiting_key = true;
+    }
+    // Setting the same room again does not clear the pending rotation flag.
+    socket.set_room(first);
+    assert!(socket.state.lock().unwrap().awaiting_key);
+
+    // Moving to the rotated room clears it.
+    socket.set_room(second);
+    assert!(!socket.state.lock().unwrap().awaiting_key);
+
+    // Clearing the room or turning cloud off also clears it.
+    socket.state.lock().unwrap().awaiting_key = true;
+    socket.set_cloud(false, true);
+    assert!(!socket.state.lock().unwrap().awaiting_key);
+
+    socket.state.lock().unwrap().awaiting_key = true;
+    socket.clear_room();
+    assert!(!socket.state.lock().unwrap().awaiting_key);
+}

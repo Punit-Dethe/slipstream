@@ -279,6 +279,15 @@ actor CloudDevices {
         try JSONEncoder().encode(journal).write(to: journalURL, options: .atomic)
     }
 
+    func knownObjectIDs() -> [String] {
+        var ids: [String] = []
+        if let id = journal.current?.object?.id { ids.append(id) }
+        if let id = journal.pending?.object?.id { ids.append(id) }
+        ids.append(contentsOf: journal.obsolete.map(\.id))
+        ids.append(contentsOf: journal.inbox.values.map(\.object.id))
+        return ids
+    }
+
     func signIn(name: String, now: Int64) throws -> DeviceList {
         var since = now
         let list = try group.change { since = try $0.cloudSignIn(identity: identity, name: name, now: now, explicit: true) }

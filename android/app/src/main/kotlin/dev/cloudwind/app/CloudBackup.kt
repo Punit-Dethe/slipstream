@@ -410,16 +410,25 @@ internal class CloudBackup(
     /** Signs out. With [deleteBackup], removes all Slipstream files from Google Drive first (docs/ACCOUNT_AND_ALL.md §4). */
     suspend fun signOut(deleteBackup: Boolean = false) = changing.withLock {
         withContext(Dispatchers.IO) {
-            val last = session()
+            val last = session() ?: if (deleteBackup) {
+                session ?: secure.loadCloud()?.let { (id, email) -> Session(DriveAccount(id, email), Access(email)) }
+            } else {
+                session
+            }
             _state.update { it.copy(busy = true) }
-            if (deleteBackup && last != null) {
-                last.ended = true
+            if (deleteBackup) {
+                val target = last ?: run {
+                    val error = IOException("Couldn't delete backup from Google Drive")
+                    _state.update { it.copy(busy = false, status = message(error)) }
+                    throw error
+                }
+                target.ended = true
                 cancelWork(ctx)
                 try {
-                    last.engine.deleteAllFromDrive()
+                    target.engine.deleteAllFromDrive()
                 } catch (e: IOException) {
-                    last.ended = false
-                    ask()
+                    target.ended = false
+                    if (target === session) ask() else target.drive.close()
                     _state.update { it.copy(busy = false, status = message(e)) }
                     throw e
                 }
@@ -468,6 +477,13 @@ internal class CloudBackup(
 
     fun ask() {
         schedule.ask()
+        nudges.trySend(Unit)
+    }
+
+    /** Marks a local edit synchronously so an immediate onStop() still schedules background upload. */
+    fun noteLocalEdit() {
+        schedule.edited()
+        groupHub?.edited()
         nudges.trySend(Unit)
     }
 

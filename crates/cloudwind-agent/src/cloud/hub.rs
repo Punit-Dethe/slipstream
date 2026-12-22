@@ -225,6 +225,7 @@ impl Socket {
             .is_none_or(|old| old.address != room.address)
         {
             state.room = Some(room);
+            state.awaiting_key = false;
             self.wake();
         }
     }
@@ -232,6 +233,7 @@ impl Socket {
     pub fn clear_room(&self) {
         let mut state = self.state.lock().unwrap();
         if state.room.take().is_some() {
+            state.awaiting_key = false;
             self.wake();
         }
     }
@@ -242,6 +244,9 @@ impl Socket {
         if previous != cloud {
             let mut state = self.state.lock().unwrap();
             state.connect_look = cloud && state.connected;
+            if !cloud {
+                state.awaiting_key = false;
+            }
             state.incoming.clear();
             state.publications.clear();
             state.publish_at = None;

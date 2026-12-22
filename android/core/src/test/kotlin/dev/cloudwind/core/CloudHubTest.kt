@@ -202,6 +202,62 @@ class CloudHubTest {
         }
     }
 
+    @Test fun removalOfAnotherMemberOverHubTriggersImmediateDriveLookForRotatedKey() = runBlocking {
+        val groups = groupJson.parseToJsonElement(File(System.getProperty("wireFixtures"), "device_group.json").readText()).jsonObject
+        val example = groups.getValue("group_exchange").jsonObject.getValue("exchange")
+        val exchange = groupJson.decodeFromString(MemberList.serializer(), example.toString())
+        val computer = exchange.members.single { it.isComputer }
+        val mobile = exchange.members.single { !it.isComputer }
+        val local = assertNotNull(exchange.hub)
+        val key = HubKey(assertNotNull(local.bytes()))
+        val server = FakeHub(key)
+        val phone = CloudPhone(2, drive, root)
+        val thirdId = "c".repeat(64)
+        val third = mobile.copy(
+            id = thirdId,
+            name = Field("Removed phone", mobile.name.t),
+            added = mobile.added,
+            removed = null,
+        )
+        var current = DeviceList(mobile.id, listOf(computer, mobile, third), hub = local)
+        val hub = CloudHub.group(
+            "https://hub.example", mobile.id, phone.device.db, phone.library, server, { phone.engine },
+            { current },
+            { _, _ ->
+                current = current.copy(
+                    records = current.records.map {
+                        if (it.id == thirdId) it.copy(removed = MemberProof(computer.id, "ffffffffffff-0001-${computer.id.take(16)}", "sig"))
+                        else it
+                    },
+                )
+            },
+            {},
+        )!!
+        val network = MutableStateFlow(0L)
+        val looks = LinkedBlockingQueue<List<String>>()
+        val job = launch { hub.follow(network, { looks.add(it) }, {}) }
+        try {
+            hub.update(local)
+            until { hub.presence.value.connected }
+            // Drain initial connect look.
+            assertNotNull(looks.poll(2, TimeUnit.SECONDS))
+            val from = key.address(computer.id)
+            val to = key.address(mobile.id)
+            // Bring computer online and drain any look triggered by "on".
+            val pcSocket = server.socket(URI("wss://hub.example/v1/connect"), key.secret, from)
+            pcSocket.open()
+            until { hub.presence.value.online(computer.id) }
+            looks.clear()
+            // Computer sends a members message removing thirdId; phone must look at Drive right away.
+            val msg = HubWire.Note("members", members = emptyList(), backup = true).encode()
+            server.deliver(to, from, null, key.seal(from, null, msg))
+            assertNotNull(looks.poll(2, TimeUnit.SECONDS), "Removal over hub must trigger immediate Drive look for rotated key")
+            pcSocket.close()
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
     @Test fun reconnectBumpsBackoffAndAReplacementWaitsForTheNetwork() = runBlocking {
         val phone = CloudPhone(1, drive, root)
         val server = FakeHub()

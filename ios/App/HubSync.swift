@@ -14,6 +14,7 @@ final class HubSync {
     var own: String?
     private var memberUpdate: Task<Void, Never>?
     private var fullMembers = false
+    private var awaitingKey = false
     private var eligible: [String: String] = [:]
 
     private var looking: Task<Void, Never>?
@@ -30,7 +31,7 @@ final class HubSync {
         client.connectedChanged = { [weak self] connected in
             guard let self else { return }
             connectionChanged?(connected)
-            if connected { if cloudEnabled?() ?? true { look([]) }; membershipChanged(full: true) }
+            if connected { awaitingKey = false; if cloudEnabled?() ?? true { look([]) }; membershipChanged(full: true) }
             else { clear(); eligible.removeAll() }
         }
         client.received = { [weak self] message, from, directed in
@@ -152,7 +153,14 @@ final class HubSync {
         }
     }
 
+    func awaitKey() {
+        guard cloudEnabled?() ?? true, client.connected else { return }
+        awaitingKey = true
+        look([])
+    }
+
     private func awaitingDevices() -> Bool {
+        if awaitingKey { return true }
         guard let list = devices?(), let key = client.key else { return false }
         let known = Set(list.wire.map { key.address($0.id) })
         return !client.online.isSubset(of: known)
@@ -173,6 +181,7 @@ final class HubSync {
                 waiting = missing
                 if waiting.isEmpty && !awaitingDevices() { break }
             }
+            awaitingKey = false
             waiting.removeAll()
             looking = nil
         }
@@ -182,6 +191,7 @@ final class HubSync {
         memberUpdate?.cancel()
         memberUpdate = nil
         fullMembers = false
+        awaitingKey = false
         looking?.cancel()
         looking = nil
         waiting.removeAll()
