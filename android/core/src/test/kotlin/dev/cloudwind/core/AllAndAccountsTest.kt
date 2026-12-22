@@ -474,6 +474,53 @@ class AllAndAccountsTest {
         assertTrue(a.texts().isEmpty())
     }
 
+    @Test fun aliasJoinWithDeletedRecordSplitsPrivateCopyOnce() {
+        val phone = CloudPhone(1, cloud, root)
+        val dev = "bbbbbbbbbbbbbbbb"
+        val base = phone.device.time
+        val t1 = "%012x-0000-$dev".format(base + 1_000L)
+        val t3 = "%012x-0000-$dev".format(base + 100_000L)
+        val work = "1".repeat(32)
+        val liveUid = "3".repeat(32)
+        val deadUid = "2".repeat(32) // deadUid < liveUid so joinItem picks deadUid as canonical
+        val workCol = LibraryCollection(uid = work, name = Field("Work", t1), order = Field(0L, t1), deleted = Field(false, t1))
+        val liveItem = LibraryItem(
+            uid = liveUid,
+            content = Field(LibraryContent("text", text = "keep privately"), t1),
+            favorite = Field(false, t1),
+            deleted = Field(false, t1),
+            memberships = mapOf(work to Field(true, t1)),
+            origin = "PC",
+            created = 1_000L,
+            metaStamp = t1,
+        )
+        val deadItem = LibraryItem(uid = deadUid, deleted = Field(true, t3), memberships = mapOf(work to Field(true, t1)))
+        phone.library.apply("pc", LibraryPage(cursor = "1", collections = listOf(workCol), items = listOf(liveItem)))
+        val personal = phone.library.createCollection("Personal", private = true)
+        phone.device.time = base + 2_000L
+        phone.library.addToCollection(liveUid, personal)
+        phone.library.apply("pc", LibraryPage(cursor = "2", items = listOf(deadItem)))
+
+        // Incoming alias join unites liveUid (in private Personal) with already-deleted deadUid, delivered twice.
+        val join = LibraryItem(uid = deadUid, deleted = Field(true, t3), aliases = listOf(liveUid))
+        phone.library.apply("pc", LibraryPage(cursor = "3", items = listOf(join)))
+        phone.library.apply("pc", LibraryPage(cursor = "4", items = listOf(join)))
+
+        assertNull(phone.library.item(liveUid))
+        assertNull(phone.library.item(deadUid))
+        val shown = phone.device.library.viewSince(0).items.filter { it.text == "keep privately" }
+        assertEquals(1, shown.size)
+        val copy = shown.single()
+        assertNotEquals(liveUid, copy.id)
+        assertNotEquals(deadUid, copy.id)
+        assertFalse(copy.inAll)
+        assertEquals(listOf(personal), copy.effectiveCategories)
+        // Nothing about the split copy or its new uid leaves on LAN or Drive.
+        assertFalse(phone.library.snapshot().items.any { it.uid == copy.id })
+        phone.sync()
+        assertFalse(driveRecords().mapNotNull { it.item }.any { it.uid == copy.id })
+    }
+
     @Test fun allOnlyItemsSyncOverLanButStayOffDriveAndHubByDefault() {
         val a = CloudPhone(1, cloud, root)
         val b = CloudPhone(2, cloud, root)

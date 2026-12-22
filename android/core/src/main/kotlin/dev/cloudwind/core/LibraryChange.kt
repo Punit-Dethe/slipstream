@@ -509,18 +509,20 @@ internal class LibraryChange(
             incoming.keys.retainAll { isMember(it) || it == "deleted" || it == "withdrawn" }
             keys = emptySet()
         }
+        val privatePlaces = LinkedHashSet<String>()
+        for (id in localIds) {
+            val fields = db.fields(ITEM, id)
+            if (!deleted(fields) && !withdrawn(fields) && content(fields) != null) {
+                privatePlaces += db.liveCollections(fields).filter(db::private)
+                if (db.private(SharedLibrary.ALL_UID) && db.inAllLive(id, fields)) privatePlaces += SharedLibrary.ALL_UID
+            }
+        }
         val (uid, joined) = joinItem(entry.uid, entry.aliases, keys, content(if (newerContent(incoming, known)) incoming else known))
         val current = db.fields(ITEM, uid)
-        val privatePlaces = if (!deleted(current) && !withdrawn(current) && content(current) != null) {
-            buildList {
-                addAll(db.liveCollections(current).filter(db::private))
-                if (db.private(SharedLibrary.ALL_UID) && db.inAllLive(uid, current)) add(SharedLibrary.ALL_UID)
-            }
-        } else emptyList()
         if (mergeInto(ITEM, uid, current, incoming) || joined) {
             // The delete does not reach what stays on this phone: split the private copy onto its own uid.
             if (privatePlaces.isNotEmpty() && deleted(current) && !withdrawn(current)) {
-                splitPrivateCopy(uid, current, privatePlaces)
+                splitPrivateCopy(uid, current, privatePlaces.toList())
             }
             if (withdrawn(current)) {
                 current.keys.removeAll(PAYLOAD)

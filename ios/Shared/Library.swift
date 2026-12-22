@@ -675,8 +675,19 @@ struct LibraryState {
         let priorAtUID = items[uid]
         var result = LibraryItem(uid: uid)
         var removedAny = false
-        for id in matches {
+        var privatePlaces: [String] = []
+        let checkPrivate = !local && !remapping && !privateCollections.isEmpty
+        for id in matches.sorted() {
             if let old = items.removeValue(forKey: id) {
+                if checkPrivate, !old.suppressed, old.content != nil {
+                    for place in categories(of: old) where isPrivate(place) && !privatePlaces.contains(place) {
+                        privatePlaces.append(place)
+                    }
+                    if isPrivate(Self.allUID), inAll(old, hidden: hidden.contains(id)),
+                       !privatePlaces.contains(Self.allUID) {
+                        privatePlaces.append(Self.allUID)
+                    }
+                }
                 itemIndex.remove(id, aliases: old.aliases, keys: old.keys)
                 result.merge(old)
                 if id != uid {
@@ -684,14 +695,6 @@ struct LibraryState {
                     delta.itemsChanged.remove(id)
                     removedAny = true
                 }
-            }
-        }
-        var privatePlaces: [String] = []
-        if !local, !privateCollections.isEmpty, !result.suppressed, result.content != nil {
-            privatePlaces = categories(of: result).filter(isPrivate)
-            let isHidden = hidden.contains(uid) || matches.contains(where: hidden.contains)
-            if isPrivate(Self.allUID), inAll(result, hidden: isHidden) {
-                privatePlaces.append(Self.allUID)
             }
         }
         result.merge(incoming)

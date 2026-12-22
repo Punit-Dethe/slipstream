@@ -503,6 +503,63 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertTrue(try store.shelf().items[localSecret]?.effectiveCategories.isEmpty == true)
     }
 
+    func testAliasJoinWithDeletedRecordAndCollectionRemappingSplitPrivateCopyOnce() throws {
+        let store = try makeStore()
+        let remote = String(repeating: "b", count: 16)
+        let t1 = LibraryClock.at(1_000, 0, remote)
+        let t3 = LibraryClock.at(LibraryClock.wallTime() + 60_000, 0, remote)
+        let work1 = String(repeating: "1", count: 32)
+        let work2 = String(repeating: "0", count: 32)
+        let deadUID = String(repeating: "2", count: 32)
+        let liveUID = String(repeating: "3", count: 32)
+
+        _ = try store.apply(LibraryPage(cursor: "1", full: false, more: false,
+            collections: [
+                LibraryCollection(uid: work1, name: Field(v: "Work", t: t1), deleted: Field(v: false, t: t1))
+            ],
+            items: [
+                Slipstream.LibraryItem(uid: liveUID,
+                    content: Field(v: LibraryContent(kind: "text", text: "keep privately"), t: t1),
+                    deleted: Field(v: false, t: t1),
+                    membership: [work1: Field(v: true, t: t1)],
+                    origin: "PC", meta_t: t1, created: 1_000)
+            ]), from: "pc", since: nil)
+        let personal = try category(store, "Personal", ["shared": false])
+        _ = try edit(store, "shelf/items/\(liveUID)/update", ["add_category": personal])
+        _ = try store.apply(LibraryPage(cursor: "2", full: false, more: false, collections: [],
+            items: [
+                Slipstream.LibraryItem(uid: deadUID, deleted: Field(v: true, t: t3),
+                    membership: [work1: Field(v: true, t: t1)])
+            ]), from: "pc", since: "1")
+
+        // 1. Alias join uniting liveUID (held in private Personal) with already-deleted deadUID splits once.
+        let join = Slipstream.LibraryItem(uid: deadUID, deleted: Field(v: true, t: t3), aliases: [liveUID])
+        _ = try store.apply(LibraryPage(cursor: "3", full: false, more: false, collections: [], items: [join]),
+                            from: "pc", since: "2")
+        _ = try store.apply(LibraryPage(cursor: "4", full: false, more: false, collections: [], items: [join]),
+                            from: "pc", since: "3")
+
+        // 2. Remapping work1 onto work2 afterwards must not split the copy a second time.
+        _ = try store.apply(LibraryPage(cursor: "5", full: false, more: false,
+            collections: [
+                LibraryCollection(uid: work2, name: Field(v: "Work", t: t1), deleted: Field(v: false, t: t1),
+                                  aliases: [work1])
+            ], items: []), from: "pc", since: "4")
+
+        let matches = try store.shelf().items.values.filter { $0.text == "keep privately" }
+        XCTAssertEqual(matches.count, 1)
+        let copy = try XCTUnwrap(matches.first)
+        XCTAssertNotEqual(copy.id, liveUID)
+        XCTAssertNotEqual(copy.id, deadUID)
+        XCTAssertEqual(copy.inAll, false)
+        XCTAssertEqual(copy.effectiveCategories, [personal])
+        let (_, lanItems) = try lan(store)
+        XCTAssertFalse(lanItems.contains { $0.uid == copy.id })
+        var cloudItems: [Slipstream.LibraryItem] = []
+        try store.visitCloudRows(collections: false, collection: { _ in }, item: { cloudItems.append($0) })
+        XCTAssertFalse(cloudItems.contains { $0.uid == copy.id })
+    }
+
     func testDeleteEverywhereStampsADeleteThatReachesYourOtherDevices() throws {
         let (store, other) = try twoStores()
         let work = try category(store, "Work")
