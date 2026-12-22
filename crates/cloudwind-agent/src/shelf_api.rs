@@ -718,6 +718,12 @@ impl ShelfApi for AgentShelfApi {
         self.bridge.store().set_category_cloud(id, cloud)
     }
 
+    fn turn_off_category_backup(&self, id: &CategoryId, remove_from_drive: bool) -> Result<()> {
+        self.bridge
+            .store()
+            .set_category_backup(id, false, remove_from_drive)
+    }
+
     fn category_shared(&self, id: &CategoryId) -> Option<bool> {
         self.bridge.store().category_shared(id)
     }

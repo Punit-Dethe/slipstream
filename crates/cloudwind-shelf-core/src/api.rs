@@ -777,6 +777,14 @@ pub trait ShelfApi: Send + Sync {
     fn set_category_cloud(&self, _id: &CategoryId, _cloud: bool) -> Result<()> {
         Err(crate::ShelfError::Unsupported("collection backup".into()))
     }
+    /// Turn backup off, answering "Keep what's in Drive" (`remove_from_drive` false) or "Remove it
+    /// from Drive" (true).
+    fn turn_off_category_backup(&self, id: &CategoryId, remove_from_drive: bool) -> Result<()> {
+        if remove_from_drive {
+            return Err(crate::ShelfError::Unsupported("removing from Drive".into()));
+        }
+        self.set_category_cloud(id, false)
+    }
     /// Whether a category syncs with the user's devices. `None` if unknown or unsupported.
     fn category_shared(&self, _id: &CategoryId) -> Option<bool> {
         None

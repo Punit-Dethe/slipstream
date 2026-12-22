@@ -1052,6 +1052,11 @@ impl ShelfApi for FakeShelfApi {
         self.store.set_category_cloud(id, cloud)
     }
 
+    fn turn_off_category_backup(&self, id: &CategoryId, _remove_from_drive: bool) -> Result<()> {
+        // The fake has no Drive state; either answer turns backup off.
+        self.store.set_category_cloud(id, false)
+    }
+
     fn category_shared(&self, id: &CategoryId) -> Option<bool> {
         self.store.category_shared(id)
     }

@@ -993,6 +993,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
     ) -> anyhow::Result<(BTreeMap<String, CloudRecord>, bool)> {
         let mut kept = BTreeMap::new();
         let mut reclaimed = false;
+        let removed = self.shelf.cloud_removed_collections()?;
         let sources = writes
             .iter()
             .filter(|write| write.bucket == bucket && write.phase == 1)
@@ -1002,11 +1003,19 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                     .filter(|write| write.bucket == bucket && write.phase == 3),
             );
         for write in sources {
-            let outcome = self.read_written_state(write, |record| {
+            let outcome = self.read_written_state(write, |mut record| {
                 if kept.contains_key(record.uid()) {
                     return Ok(());
                 }
                 let kind = kind(&record);
+                if let CloudRecord::Item(item) = &mut record {
+                    // "Remove it from Drive": a kept row loses its memberships there.
+                    item.memberships.retain(|uid, _| !removed.contains(uid));
+                    item.keys.retain(|key| {
+                        key.split_once('/')
+                            .is_none_or(|(uid, _)| !removed.contains(uid))
+                    });
+                }
                 if self.shelf.cloud_preserves(kind, record.uid())? {
                     kept.insert(record.uid().to_owned(), record);
                 } else if let Some(local) = self.shelf.cloud_record(kind, record.uid())? {

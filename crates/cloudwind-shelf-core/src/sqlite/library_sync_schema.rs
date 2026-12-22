@@ -562,10 +562,22 @@ pub(super) fn finish_reshare(conn: &Connection) -> Result<bool> {
     Ok(!due.is_empty())
 }
 
-pub(super) fn set_category_cloud(tx: &Transaction<'_>, uid: &str, cloud: bool) -> Result<()> {
+/// `remove_from_drive` stamps `drive_removed` with the same stamp as `cloud` = false, which
+/// takes the collection and the rows only it kept out of Drive on every device.
+pub(super) fn set_category_cloud(
+    tx: &Transaction<'_>,
+    uid: &str,
+    cloud: bool,
+    remove_from_drive: bool,
+) -> Result<()> {
     let target: String = tx.query_row("SELECT quote(?1)", [uid], |r| r.get(0)).db()?;
+    let removed = if remove_from_drive && !cloud {
+        field(CATEGORY, &target, "'drive_removed'", "'true'", "1")
+    } else {
+        String::new()
+    };
     tx.execute_batch(&format!(
-        "{} {} {}",
+        "{} {} {} {removed}",
         tick(CATEGORY, &target),
         touch(CATEGORY, &target),
         field(
