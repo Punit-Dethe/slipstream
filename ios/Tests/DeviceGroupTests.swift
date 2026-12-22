@@ -1300,6 +1300,272 @@ final class DeviceGroupTests: XCTestCase {
         XCTAssertEqual(list.records[computer.id]?.live, true)
     }
 
+    // MARK: - Wi-Fi / Google starting orders & device-group migration (Cases 2, 7, 9, 10, 12, 13)
+
+    func testInstallGroupPreservesExistingCloudGroupWhenPairingComputerByCode() throws {
+        let compA = try TestCert.makeP256()
+        let compB = try TestCert.makeP256()
+        let phone = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let now = LibraryClock.wallTime()
+        let storageID = UUID()
+
+        let basePairing = Pairing(fingerprint: compA.id, port: 47615, offer: nil, addresses: ["192.168.1.10"],
+                                  storageID: storageID, group: true, authorizationID: UUID())
+        let disk = try Disk(pairing: basePairing)
+        addTeardownBlock { try? FileManager.default.removeItem(at: disk.root) }
+
+        let recA = try makeComputerMember(compA, os: "windows", name: "PC A", addrs: ["192.168.1.10"], port: 47615,
+                                          signer: compA, addStamp: LibraryClock.at(now, 0, compA.id),
+                                          profileStamp: LibraryClock.at(now, 1, compA.id))
+        let phoneByA = try makePhoneMember(phone, os: "ios", name: "My iPhone",
+                                           signer: compA, addStamp: LibraryClock.at(now, 2, compA.id),
+                                           profileStamp: LibraryClock.at(now, 3, compA.id))
+        try GroupStore(disk: disk).change {
+            try $0.acceptPairing([recA, phoneByA], selfRecord: phoneByA, serverID: compA.id, phoneID: phone.id, now: now)
+        }
+
+        // Case 9: scanning PC A's QR code while already in the same group via Drive keeps each device once.
+        let offerA = Pairing(fingerprint: compA.id, port: 47615, offer: "tok-a", addresses: ["192.168.1.10"],
+                             storageID: storageID)
+        let enrollA = Enrollment(device_id: nil, lan_token: nil, pc_name: "PC A", addrs: ["192.168.1.10"],
+                                 member: phoneByA, members: [recA, phoneByA])
+        let pairedA = try XCTUnwrap(try enrollA.installGroup(offerA, identity: phone))
+        XCTAssertEqual(pairedA.group, true)
+        XCTAssertEqual(pairedA.deviceID, phone.id)
+        XCTAssertNil(pairedA.offer)
+        let afterA = try GroupStore(disk: disk).load()
+        XCTAssertEqual(Set(afterA.records.values.filter(\.live).map(\.id)), [compA.id, phone.id])
+
+        // Case 12: scanning an unsigned-in computer (PC B) preserves PC A and adds PC B into the same group.
+        let recB = try makeComputerMember(compB, os: "macos", name: "PC B", addrs: ["192.168.1.11"], port: 47615,
+                                          signer: compB, addStamp: LibraryClock.at(now + 1000, 0, compB.id),
+                                          profileStamp: LibraryClock.at(now + 1000, 1, compB.id))
+        let phoneByB = try makePhoneMember(phone, os: "ios", name: "My iPhone",
+                                           signer: compB, addStamp: LibraryClock.at(now + 1000, 2, compB.id),
+                                           profileStamp: LibraryClock.at(now + 1000, 3, compB.id))
+        let offerB = Pairing(fingerprint: compB.id, port: 47615, offer: "tok-b", addresses: ["192.168.1.11"],
+                             storageID: storageID)
+        let enrollB = Enrollment(device_id: nil, lan_token: nil, pc_name: "PC B", addrs: ["192.168.1.11"],
+                                 member: phoneByB, members: [recB, phoneByB])
+        let pairedB = try XCTUnwrap(try enrollB.installGroup(offerB, identity: phone))
+        XCTAssertEqual(pairedB.group, true)
+        XCTAssertEqual(pairedB.storageID, storageID)
+        let afterB = try GroupStore(disk: disk).load()
+        XCTAssertEqual(Set(afterB.records.values.filter(\.live).map(\.id)), [compA.id, compB.id, phone.id])
+    }
+
+    func testAwaitingOriginalStaysUntilEveryPairedComputerSignsIn() async throws {
+        // Bug I2 (Cases 2 & 12): iPhone must keep awaiting original files on disk even after uploading
+        // to Drive while any live paired computer has not signed in to Google Drive.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
+        let compSigned = try TestCert.makeP256()
+        let compUnsigned = try TestCert.makeP256()
+        let phone = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let now = LibraryClock.wallTime()
+
+        let recSigned = try makeComputerMember(compSigned, os: "windows", name: "Signed PC",
+                                               addrs: ["192.168.1.10"], port: 47615,
+                                               signer: compSigned, addStamp: LibraryClock.at(now - 5_000, 0, compSigned.id),
+                                               profileStamp: LibraryClock.at(now - 5_000, 1, compSigned.id))
+        let recUnsigned = try makeComputerMember(compUnsigned, os: "macos", name: "Unsigned Mac",
+                                                 addrs: ["192.168.1.11"], port: 47615,
+                                                 signer: compSigned, addStamp: LibraryClock.at(now - 4_000, 0, compSigned.id),
+                                                 profileStamp: LibraryClock.at(now - 4_000, 1, compSigned.id))
+        let recPhone = try makePhoneMember(phone, os: "ios", name: "My iPhone",
+                                           signer: compSigned, addStamp: LibraryClock.at(now - 3_000, 0, compSigned.id),
+                                           profileStamp: LibraryClock.at(now - 3_000, 1, compSigned.id))
+
+        let disk = try Disk(root: root.appendingPathComponent("phone"))
+        try GroupStore(disk: disk).change {
+            try $0.acceptPairing([recSigned, recUnsigned, recPhone], selfRecord: recPhone,
+                                 serverID: compSigned.id, phoneID: phone.id, now: now)
+        }
+        let store = LibraryStore(disk: disk, writer: phone.id)
+        try store.migrate()
+        let s1 = try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Files"}"#.utf8)))
+        let colID = try XCTUnwrap(s1.ordered.first?.id)
+        let source = root.appendingPathComponent("note.bin")
+        try Data(repeating: 7, count: 4096).write(to: source)
+        let hash = try fileDigest(source).sha
+        _ = try store.add([.file(source, name: "note.bin", mime: "application/octet-stream")], category: colID)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.awaiting(hash).path))
+
+        let driveDir = root.appendingPathComponent("drive")
+        try FileManager.default.createDirectory(at: driveDir, withIntermediateDirectories: true)
+        let fake = try FakeDrive(root: driveDir)
+        try seedComputerIntro(fake, computer: compSigned, members: [recSigned, recUnsigned, recPhone], since: now - 2_000, at: now - 2_000)
+
+        let engine = try CloudEngine(store: store, drive: fake.store(), account: "account", identity: phone)
+        _ = try await engine.sync()
+        let firstBackup = try await engine.backupFiles(wifi: true)
+        XCTAssertTrue(firstBackup.blobs.contains(hash))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.awaiting(hash).path),
+                      "Original file hold must remain while compUnsigned has not signed in to Drive")
+
+        // Once compUnsigned signs in to Google Drive, the hold is confirmed and released.
+        let unsignedSelf = try makeComputerMember(compUnsigned, os: "macos", name: "Unsigned Mac",
+                                                  addrs: ["192.168.1.11"], port: 47615,
+                                                  signer: compUnsigned, addStamp: LibraryClock.at(now, 0, compUnsigned.id),
+                                                  profileStamp: LibraryClock.at(now, 1, compUnsigned.id))
+        try seedComputerIntro(fake, computer: compUnsigned, members: [recSigned, unsignedSelf, recPhone],
+                              since: now, at: now, changed: true)
+        _ = try await engine.sync()
+        _ = try await engine.backupFiles(wifi: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.awaiting(hash).path),
+                       "Original file hold should be released once every computer is signed in")
+    }
+
+    func testDeviceIdentityPreservedAndRemovedDeviceDoesNotReturnFromOfflinePeerSignIn() throws {
+        // Case 7: Wi-Fi paired group removes desk while paired-only. An offline phone signs in first with
+        // stale live desk, then founder laptop signs in with signed removal: desk stays removed and can
+        // only return by its own sign-in after the removal.
+        let laptop = try TestCert.makeP256()
+        let desk = try TestCert.makeP256()
+        let phone1 = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let phone2 = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let now = LibraryClock.wallTime()
+
+        let recLaptop = try makeComputerMember(laptop, os: "windows", name: "Laptop",
+                                               addrs: ["192.168.1.10"], port: 47615,
+                                               signer: laptop, addStamp: LibraryClock.at(now - 5_000, 0, laptop.id),
+                                               profileStamp: LibraryClock.at(now - 5_000, 1, laptop.id))
+        let recDesk = try makeComputerMember(desk, os: "linux", name: "Desk",
+                                             addrs: ["192.168.1.11"], port: 47615,
+                                             signer: laptop, addStamp: LibraryClock.at(now - 4_000, 0, laptop.id),
+                                             profileStamp: LibraryClock.at(now - 4_000, 1, laptop.id))
+        let recP1 = try makePhoneMember(phone1, os: "ios", name: "Phone 1",
+                                        signer: laptop, addStamp: LibraryClock.at(now - 3_000, 0, laptop.id),
+                                        profileStamp: LibraryClock.at(now - 3_000, 1, laptop.id))
+        let recP2 = try makePhoneMember(phone2, os: "ios", name: "Phone 2",
+                                        signer: laptop, addStamp: LibraryClock.at(now - 3_000, 2, laptop.id),
+                                        profileStamp: LibraryClock.at(now - 3_000, 3, laptop.id))
+
+        let removeStamp = LibraryClock.at(now - 2_000, 0, laptop.id)
+        var removedDesk = recDesk
+        removedDesk.removed = DeviceMember.Attestation(
+            by: laptop.id, t: removeStamp,
+            sig: try laptop.sign(DeviceMember.removalInput(id: desk.id, stamp: removeStamp))
+        )
+
+        // Phone 1 knows the removal; offline Phone 2 still has stale live desk.
+        var list1 = DeviceList()
+        try list1.acceptPairing([recLaptop, removedDesk, recP1, recP2], selfRecord: recP1,
+                                serverID: laptop.id, phoneID: phone1.id, now: now)
+        var list2 = DeviceList()
+        try list2.acceptPairing([recLaptop, recDesk, recP1, recP2], selfRecord: recP2,
+                                serverID: laptop.id, phoneID: phone2.id, now: now)
+
+        let p2Since = try list2.cloudSignIn(identity: phone2, name: "Phone 2", now: now - 1_000, explicit: true)
+        let p2Body = try XCTUnwrap(CloudIntroduction.encode(list2.wire, identity: phone2, since: p2Since, at: now - 1_000))
+        let p2Intro = try XCTUnwrap(CloudIntroduction(key: CloudIntroduction.prefix + phone2.id + "/" + CloudWire.id() + ".json",
+                                                      body: p2Body, now: now))
+        let laptopIntro = try makeComputerIntro(computer: laptop, members: [recLaptop, removedDesk, recP1, recP2],
+                                                since: now - 500, at: now - 500)
+
+        // Even when Phone 2's stale introduction arrives before Laptop's, desk stays removed on both phones.
+        list1.resolveCloud([p2Intro, laptopIntro], own: phone1.id, now: now)
+        list2.resolveCloud([p2Intro, laptopIntro], own: phone2.id, now: now)
+        XCTAssertEqual(list1.records[desk.id]?.live, false)
+        XCTAssertEqual(list2.records[desk.id]?.live, false)
+        XCTAssertEqual(Set(list1.wire.filter(\.live).map(\.id)), [laptop.id, phone1.id, phone2.id])
+        XCTAssertEqual(Set(list2.wire.filter(\.live).map(\.id)), [laptop.id, phone1.id, phone2.id])
+
+        // Desk can come back by its own sign-in after the removal.
+        let rejoinSince = now + 1_000
+        var deskBack = try makeComputerMember(desk, os: "linux", name: "Desk",
+                                              addrs: ["192.168.1.11"], port: 47615,
+                                              signer: desk, addStamp: LibraryClock.at(rejoinSince, 0, desk.id),
+                                              profileStamp: LibraryClock.at(rejoinSince, 1, desk.id))
+        deskBack.removed = removedDesk.removed
+        let deskIntro = try makeComputerIntro(computer: desk, members: [deskBack], since: rejoinSince, at: rejoinSince)
+        list1.resolveCloud([p2Intro, laptopIntro, deskIntro], own: phone1.id, now: rejoinSince)
+        list2.resolveCloud([p2Intro, laptopIntro, deskIntro], own: phone2.id, now: rejoinSince)
+        XCTAssertEqual(list1.records[desk.id]?.live, true)
+        XCTAssertEqual(list2.records[desk.id]?.live, true)
+        XCTAssertEqual(list1.wire.filter(\.live).count, 4)
+    }
+
+    func testLongAbsentPairedOnlyDeviceMeetsGroupMovedToGoogle() throws {
+        // Case 10: paired phone goes offline for 60 days while laptop and desk move to Google,
+        // rename laptop, and add a tablet. Phone returns over LAN and then signs in cleanly.
+        let laptop = try TestCert.makeP256()
+        let desk = try TestCert.makeP256()
+        let phone = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let tablet = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let start = LibraryClock.wallTime() - 60 * 86_400_000
+
+        let recLaptop = try makeComputerMember(laptop, os: "windows", name: "Laptop",
+                                               addrs: ["192.168.1.10"], port: 47615,
+                                               signer: laptop, addStamp: LibraryClock.at(start, 0, laptop.id),
+                                               profileStamp: LibraryClock.at(start, 1, laptop.id))
+        let recDesk = try makeComputerMember(desk, os: "macos", name: "Desk",
+                                             addrs: ["192.168.1.11"], port: 47615,
+                                             signer: laptop, addStamp: LibraryClock.at(start, 2, laptop.id),
+                                             profileStamp: LibraryClock.at(start, 3, laptop.id))
+        let recPhone = try makePhoneMember(phone, os: "ios", name: "My iPhone",
+                                           signer: laptop, addStamp: LibraryClock.at(start, 4, laptop.id),
+                                           profileStamp: LibraryClock.at(start, 5, laptop.id))
+
+        var phoneList = DeviceList()
+        try phoneList.acceptPairing([recLaptop, recDesk, recPhone], selfRecord: recPhone,
+                                    serverID: laptop.id, phoneID: phone.id, now: start)
+
+        // 60 days later, laptop renamed itself and admitted tablet on Google.
+        let later = LibraryClock.wallTime()
+        var renamedLaptop = recLaptop
+        let renameStamp = LibraryClock.at(later, 0, laptop.id)
+        renamedLaptop.name = Field(v: "Laptop Pro", t: renameStamp)
+        renamedLaptop.profile = DeviceMember.Attestation(by: laptop.id, t: renameStamp,
+                                                         sig: try laptop.sign(renamedLaptop.profileInput(stamp: renameStamp)))
+        let recTablet = try makePhoneMember(tablet, os: "android", name: "Tablet",
+                                            signer: laptop, addStamp: LibraryClock.at(later, 1, laptop.id),
+                                            profileStamp: LibraryClock.at(later, 2, laptop.id))
+        let groupAfter = [renamedLaptop, recDesk, recPhone, recTablet]
+
+        // Phone meets laptop over LAN first, then signs in to Google.
+        phoneList.merge(groupAfter, sender: laptop.id, now: later)
+        XCTAssertEqual(phoneList.records[laptop.id]?.name.v, "Laptop Pro")
+        XCTAssertEqual(Set(phoneList.wire.filter(\.live).map(\.id)), [laptop.id, desk.id, phone.id, tablet.id])
+
+        _ = try phoneList.cloudSignIn(identity: phone, name: "My iPhone", now: later + 1_000, explicit: true)
+        let laptopIntro = try makeComputerIntro(computer: laptop, members: groupAfter, since: later, at: later)
+        phoneList.resolveCloud([laptopIntro], own: phone.id, now: later + 1_000)
+        XCTAssertEqual(Set(phoneList.wire.filter(\.live).map(\.id)), [laptop.id, desk.id, phone.id, tablet.id])
+        XCTAssertEqual(phoneList.wire.filter(\.live).count, 4)
+    }
+
+    private func makeComputerIntro(computer: TestCert.ComputerIdentity, members: [DeviceMember],
+                                   since: Int64, at: Int64) throws -> CloudIntroduction {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let array = try encoder.encode(members)
+        let hash = hex(SHA256.hash(data: array))
+        let sig = try computer.sign("slipstream-device/1\n\(computer.id)\n\(since)\n\(at)\n\(hash)")
+        var body = Data("{\"v\":1,\"id\":\"\(computer.id)\",\"since\":\(since),\"at\":\(at),\"members\":".utf8)
+        body.append(array)
+        body.append(Data(",\"sig\":\"\(sig)\"}".utf8))
+        let key = CloudIntroduction.prefix + computer.id + "/" + CloudWire.id() + ".json"
+        return try XCTUnwrap(CloudIntroduction(key: key, body: body, now: at))
+    }
+
+    private func seedComputerIntro(_ fake: FakeDrive, computer: TestCert.ComputerIdentity,
+                                   members: [DeviceMember], since: Int64, at: Int64,
+                                   changed: Bool = false) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let array = try encoder.encode(members)
+        let hash = hex(SHA256.hash(data: array))
+        let sig = try computer.sign("slipstream-device/1\n\(computer.id)\n\(since)\n\(at)\n\(hash)")
+        var body = Data("{\"v\":1,\"id\":\"\(computer.id)\",\"since\":\(since),\"at\":\(at),\"members\":".utf8)
+        body.append(array)
+        body.append(Data(",\"sig\":\"\(sig)\"}".utf8))
+        let key = CloudIntroduction.prefix + computer.id + "/" + CloudWire.id() + ".json"
+        try fake.seed(key, body, changed: changed)
+    }
+
     // MARK: - Helpers
 
     private func makeDisk() throws -> Disk {

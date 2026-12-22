@@ -1158,6 +1158,803 @@ final class CloudTests: XCTestCase {
         try await drive.download(object, to: target, maximum: 1024)
         XCTAssertEqual(try Data(contentsOf: target), bytes)
     }
+
+    // MARK: - Wi-Fi / Google starting orders & migration (Cases 1–15 + randomized)
+
+    private func lanTransfer(from source: LibraryStore, to target: LibraryStore, peerID: String) throws {
+        let (cols, items) = try lanOutgoing(source, after: 0)
+        guard !cols.isEmpty || !items.isEmpty else { return }
+        let page = LibraryPage(cursor: UUID().uuidString, full: false, more: false, collections: cols, items: items)
+        _ = try target.apply(page, from: peerID, since: try target.progress(peerID).pull)
+    }
+
+    private func lanMesh(_ stores: [(String, LibraryStore)]) throws {
+        for _ in 0..<2 {
+            for (fromID, fromStore) in stores {
+                for (toID, toStore) in stores where fromID != toID {
+                    try lanTransfer(from: fromStore, to: toStore, peerID: fromID)
+                }
+            }
+        }
+    }
+
+    private func cacheFile(_ data: Data, hash: String, in store: LibraryStore) throws {
+        let target = store.blob(hash)
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: target)
+    }
+
+    private func makeDrive(in root: URL) throws -> FakeDrive {
+        let dir = root.appendingPathComponent("drive")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return try FakeDrive(root: dir)
+    }
+
+    private func backedUpSummary(_ store: LibraryStore) throws -> ([String], [String]) {
+        let shelf = try store.shelf()
+        let cols = shelf.ordered.filter { $0.isShared && $0.isCloudBackedUp }.map(\.name).sorted()
+        let backedIDs = Set(shelf.ordered.filter { $0.isShared && $0.isCloudBackedUp }.map(\.id))
+        let texts = shelf.items.values.filter { clip in
+            clip.effectiveCategories.contains { backedIDs.contains($0) }
+                || (shelf.isAllCloudBackedUp && shelf.isAllShared && clip.inAll == true)
+        }.compactMap(\.text).sorted()
+        return (cols, texts)
+    }
+
+    func testFirstSignInJoinsMatchingLocalOnlyItemsWithoutMergingDistinctCloudItems() async throws {
+        // Bug I3 + Case 4: Joining an existing Google account that already has Work + matching item + file,
+        // plus same-name collection with differing cloud switch (§2), while keeping two already-distinct
+        // cloud items apart on a fresh device.
+        let root = try directory()
+        let fake = try makeDrive(in: root)
+        let outside = LibraryStore(disk: try Disk(root: root.appendingPathComponent("outside")),
+                                   writer: String(repeating: "1", count: 64))
+        try outside.migrate()
+        let sOutWork = try outside.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Work"}"#.utf8)))
+        let outWork = try XCTUnwrap(sOutWork.ordered.first?.id)
+        let sOutRefs = try outside.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Refs"}"#.utf8)))
+        let outRefs = try XCTUnwrap(sOutRefs.ordered.first { $0.name == "Refs" }?.id)
+        let sOutOnly = try outside.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"OutsideOnly"}"#.utf8)))
+        let outOnly = try XCTUnwrap(sOutOnly.ordered.first { $0.name == "OutsideOnly" }?.id)
+        _ = try outside.add([.text("shared note"), .text("outside only note")], category: outWork)
+        _ = try outside.add([.text("from outside")], category: outOnly)
+        _ = try outside.add([.text("outside ref")], category: outRefs)
+        let pdfURL = root.appendingPathComponent("guide.pdf")
+        let pdfBytes = Data((0..<2048).map { UInt8($0 & 0xff) })
+        try pdfBytes.write(to: pdfURL)
+        let pdfHash = try fileDigest(pdfURL).sha
+        _ = try outside.add([.file(pdfURL, name: "guide.pdf", mime: "application/pdf")], category: outWork)
+
+        let outsideEngine = try CloudEngine(store: outside, drive: fake.store(), account: "account")
+        _ = try await outsideEngine.sync()
+        _ = try await outsideEngine.backupFiles(wifi: true)
+
+        // Local iPhone used without Google has Work + same item + same file + Refs with cloud=false.
+        let local = LibraryStore(disk: try Disk(root: root.appendingPathComponent("local")),
+                                 writer: String(repeating: "2", count: 64))
+        try local.migrate()
+        let sLocWork = try local.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"work"}"#.utf8)))
+        let locWork = try XCTUnwrap(sLocWork.ordered.first?.id)
+        let sLocRefs = try local.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Refs","cloud":false}"#.utf8)))
+        let locRefs = try XCTUnwrap(sLocRefs.ordered.first { $0.name == "Refs" }?.id)
+        _ = try local.add([.text("shared note"), .text("local only note")], category: locWork)
+        _ = try local.add([.text("local ref")], category: locRefs)
+        let localPDF = root.appendingPathComponent("local-guide.pdf")
+        try pdfBytes.write(to: localPDF)
+        _ = try local.add([.file(localPDF, name: "guide.pdf", mime: "application/pdf")], category: locWork)
+
+        let localEngine = try CloudEngine(store: local, drive: fake.store(), account: "account")
+        _ = try await localEngine.sync()
+        _ = try await localEngine.backupFiles(wifi: true)
+        _ = try await outsideEngine.sync()
+        _ = try await localEngine.sync()
+
+        let localShelf = try local.shelf()
+        XCTAssertEqual(localShelf.ordered.filter { $0.name.lowercased() == "work" }.count, 1)
+        XCTAssertEqual(localShelf.ordered.filter { $0.name == "Refs" }.count, 1)
+        XCTAssertEqual(localShelf.ordered.first { $0.name == "Refs" }?.isCloudBackedUp, false)
+        XCTAssertEqual(try outside.shelf().ordered.first { $0.name == "Refs" }?.isCloudBackedUp, false)
+        XCTAssertEqual(localShelf.items.values.filter { $0.text == "shared note" }.count, 1)
+        XCTAssertEqual(localShelf.items.values.filter { $0.blobHash == pdfHash }.count, 1)
+        XCTAssertTrue(localShelf.items.values.contains { $0.text == "from outside" })
+        XCTAssertTrue(localShelf.items.values.contains { $0.text == "local only note" })
+        XCTAssertEqual(fake.blobKeys().filter { $0 == CloudWire.blob + pdfHash }.count, 1)
+
+        // Two items already distinct in Drive stay apart when read by a fresh phone.
+        let tLater = Date().addingTimeInterval(20)
+        let extra = try outside.add([.text("temporary")], category: outWork, now: tLater)
+        let extraID = try XCTUnwrap(extra.items.values.first { $0.text == "temporary" }?.id)
+        _ = try await outsideEngine.sync()
+        let stamp = LibraryClock.at(LibraryClock.adjustedTime(tLater) + 5_000, 0, outside.writer)
+        _ = try outside.apply(LibraryPage(cursor: "edit", full: false, more: false, collections: [], items: [
+            Slipstream.LibraryItem(uid: extraID, content: Field(v: LibraryContent(kind: "text", text: "shared note"), t: stamp))
+        ]), from: "self-edit", since: nil)
+        _ = try await outsideEngine.sync()
+
+        let fresh = LibraryStore(disk: try Disk(root: root.appendingPathComponent("fresh")),
+                                 writer: String(repeating: "3", count: 64))
+        try fresh.migrate()
+        let freshEngine = try CloudEngine(store: fresh, drive: fake.store(), account: "account")
+        _ = try await freshEngine.sync()
+        XCTAssertEqual(try fresh.shelf().items.values.filter { $0.text == "shared note" }.count, 2)
+    }
+
+    func testWifiPairedLibraryMigrationToGoogleConvergesInAllOrders() async throws {
+        // Case 1: 3 paired devices with rich library (collections, multi-place, stars, edits, files,
+        // private, protected, Grain, All backup on/off, pre-sign-in backup-off switch) migrating to
+        // Google in multiple orders (simultaneous, hours apart, reversed while one edits offline).
+        for allCloudOn in [false, true] {
+            for orderIndex in 0..<3 {
+                let root = try directory()
+                let fake = try makeDrive(in: root)
+                let storeA = LibraryStore(disk: try Disk(root: root.appendingPathComponent("a")),
+                                          writer: String(repeating: "a", count: 64))
+                let storeB = LibraryStore(disk: try Disk(root: root.appendingPathComponent("b")),
+                                          writer: String(repeating: "b", count: 64))
+                let storeC = LibraryStore(disk: try Disk(root: root.appendingPathComponent("c")),
+                                          writer: String(repeating: "c", count: 64))
+                try storeA.migrate(); try storeB.migrate(); try storeC.migrate()
+
+                let baseTime = Date().addingTimeInterval(-10 * 3600)
+                if allCloudOn {
+                    _ = try storeA.edit(Mutation(path: "shelf/categories/all/update",
+                                                 body: Data(#"{"cloud":true}"#.utf8)), now: baseTime)
+                }
+                let sWork = try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Work"}"#.utf8)), now: baseTime)
+                let work = try XCTUnwrap(sWork.ordered.first { $0.name == "Work" }?.id)
+                let sIdeas = try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Ideas"}"#.utf8)), now: baseTime)
+                let ideas = try XCTUnwrap(sIdeas.ordered.first { $0.name == "Ideas" }?.id)
+                let sGrain = try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Grain"}"#.utf8)), now: baseTime)
+                let grain = try XCTUnwrap(sGrain.ordered.first { $0.name == "Grain" }?.id)
+                let sOff = try storeA.edit(Mutation(path: "shelf/categories",
+                                                    body: Data(#"{"name":"LocalOnly","cloud":false}"#.utf8)), now: baseTime)
+                let offCol = try XCTUnwrap(sOff.ordered.first { $0.name == "LocalOnly" }?.id)
+                let sPriv = try storeA.edit(Mutation(path: "shelf/categories",
+                                                     body: Data(#"{"name":"PrivateA","shared":false}"#.utf8)), now: baseTime)
+                let privA = try XCTUnwrap(sPriv.ordered.first { $0.name == "PrivateA" }?.id)
+
+                let addedMulti = try storeA.add([.text("multi-place note")], category: work, now: baseTime)
+                let multiID = try XCTUnwrap(addedMulti.items.values.first { $0.text == "multi-place note" }?.id)
+                _ = try storeA.edit(Mutation(path: "shelf/items/\(multiID)/update",
+                                             body: try JSONSerialization.data(withJSONObject: ["add_category": ideas, "favorite": true, "title": "Pinned"])),
+                                    now: baseTime.addingTimeInterval(1))
+                let addedGrain = try storeA.add([.text("grain note")], category: grain, now: baseTime)
+                let grainID = try XCTUnwrap(addedGrain.items.values.first { $0.text == "grain note" }?.id)
+                XCTAssertEqual(addedGrain.items[grainID]?.inAll, false)
+
+                let addedOff = try storeA.add([.text("backup off only")], category: offCol, now: baseTime)
+                let offItemID = try XCTUnwrap(addedOff.items.values.first { $0.text == "backup off only" }?.id)
+                _ = try storeA.edit(Mutation(path: "shelf/items/\(offItemID)/delete",
+                                             body: Data(#"{"place":"all"}"#.utf8)), now: baseTime.addingTimeInterval(2))
+                _ = try storeA.add([.text("top secret private")], category: privA, now: baseTime)
+
+                let addedProt = try storeA.add([.text("password-1234")], category: work, now: baseTime)
+                let protID = try XCTUnwrap(addedProt.items.values.first { $0.text == "password-1234" }?.id)
+                let addedDel = try storeA.add([.text("deleted before signin")], category: work, now: baseTime)
+                let delID = try XCTUnwrap(addedDel.items.values.first { $0.text == "deleted before signin" }?.id)
+
+                let pdfBytes = Data((0..<4096).map { UInt8(($0 * 13) & 0xff) })
+                let pdfFile = root.appendingPathComponent("spec.pdf")
+                try pdfBytes.write(to: pdfFile)
+                let pdfHash = try fileDigest(pdfFile).sha
+                _ = try storeA.add([.file(pdfFile, name: "spec.pdf", mime: "application/pdf")], category: work, now: baseTime)
+
+                // Sync over Wi-Fi only before anyone signs in.
+                try lanMesh([("a", storeA), ("b", storeB), ("c", storeC)])
+                try cacheFile(pdfBytes, hash: pdfHash, in: storeB)
+                try cacheFile(pdfBytes, hash: pdfHash, in: storeC)
+
+                // Edits, delete, and protected withdrawal over Wi-Fi before sign-in.
+                let tEdit = baseTime.addingTimeInterval(10)
+                _ = try storeB.edit(Mutation(path: "shelf/items/\(delID)/delete", body: nil), now: tEdit)
+                let withdrawStamp = LibraryClock.at(LibraryClock.adjustedTime(tEdit) + 1_000, 0, storeB.writer)
+                _ = try storeB.apply(LibraryPage(cursor: "prot", full: false, more: false, collections: [], items: [
+                    Slipstream.LibraryItem(uid: protID, withdrawn: Field(v: true, t: withdrawStamp))
+                ]), from: "pc", since: nil)
+                let sPrivB = try storeB.edit(Mutation(path: "shelf/categories",
+                                                      body: Data(#"{"name":"PrivateB","shared":false}"#.utf8)), now: tEdit)
+                let privB = try XCTUnwrap(sPrivB.ordered.first { $0.name == "PrivateB" }?.id)
+                _ = try storeB.add([.text("secret on b")], category: privB, now: tEdit)
+                try lanMesh([("a", storeA), ("b", storeB), ("c", storeC)])
+
+                let engineA = try CloudEngine(store: storeA, drive: fake.store(), account: "account")
+                let engineB = try CloudEngine(store: storeB, drive: fake.store(), account: "account")
+                let engineC = try CloudEngine(store: storeC, drive: fake.store(), account: "account")
+                let tSignIn = baseTime.addingTimeInterval(60)
+
+                switch orderIndex {
+                case 0:
+                    _ = try await engineA.sync(now: tSignIn); _ = try await engineA.backupFiles(wifi: true)
+                    _ = try await engineB.sync(now: tSignIn); _ = try await engineB.backupFiles(wifi: true)
+                    _ = try await engineC.sync(now: tSignIn); _ = try await engineC.backupFiles(wifi: true)
+                case 1:
+                    _ = try await engineA.sync(now: tSignIn); _ = try await engineA.backupFiles(wifi: true)
+                    _ = try await engineB.sync(now: tSignIn.addingTimeInterval(3 * 3600))
+                    _ = try await engineB.backupFiles(wifi: true)
+                    _ = try await engineC.sync(now: tSignIn.addingTimeInterval(6 * 3600))
+                    _ = try await engineC.backupFiles(wifi: true)
+                default:
+                    _ = try await engineB.sync(now: tSignIn); _ = try await engineB.backupFiles(wifi: true)
+                    _ = try storeC.add([.text("made offline on c")], category: ideas, now: tSignIn.addingTimeInterval(15))
+                    _ = try storeC.edit(Mutation(path: "shelf/items/\(multiID)/update",
+                                                 body: Data(#"{"favorite":false}"#.utf8)), now: tSignIn.addingTimeInterval(20))
+                    _ = try await engineA.sync(now: tSignIn.addingTimeInterval(30)); _ = try await engineA.backupFiles(wifi: true)
+                    _ = try await engineC.sync(now: tSignIn.addingTimeInterval(60)); _ = try await engineC.backupFiles(wifi: true)
+                }
+
+                var settleTime = tSignIn.addingTimeInterval(7 * 3600)
+                for _ in 0..<3 {
+                    settleTime = settleTime.addingTimeInterval(400)
+                    for engine in [engineA, engineB, engineC] {
+                        _ = try await engine.sync(now: settleTime)
+                        _ = try await engine.backupFiles(wifi: true)
+                    }
+                }
+                try lanMesh([("a", storeA), ("b", storeB), ("c", storeC)])
+
+                let sumA = try backedUpSummary(storeA)
+                let sumB = try backedUpSummary(storeB)
+                let sumC = try backedUpSummary(storeC)
+                XCTAssertEqual(sumA.0, sumB.0)
+                XCTAssertEqual(sumA.0, sumC.0)
+                XCTAssertEqual(sumA.1, sumB.1)
+                XCTAssertEqual(sumA.1, sumC.1)
+
+                let allDrive = try fake.allStateRecords()
+                let encodedDrive = try allDrive.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }.joined(separator: "\n")
+                XCTAssertFalse(encodedDrive.contains("PrivateA"))
+                XCTAssertFalse(encodedDrive.contains("PrivateB"))
+                XCTAssertFalse(encodedDrive.contains("top secret private"))
+                XCTAssertFalse(encodedDrive.contains("secret on b"))
+                XCTAssertFalse(encodedDrive.contains("password-1234"))
+                XCTAssertFalse(encodedDrive.contains("backup off only"))
+                XCTAssertEqual(fake.blobKeys().filter { $0 == CloudWire.blob + pdfHash }.count, 1)
+                XCTAssertNil(try storeA.shelf().items[delID])
+                XCTAssertNil(try storeC.shelf().items[delID])
+                XCTAssertNotNil(try storeC.shelf().items[offItemID])
+            }
+        }
+    }
+
+    func testSingleSignedInDeviceRelaysUnsignedPairedGroupBothWays() async throws {
+        // Case 2: Only A signs in; unsigned paired B's changes & file reach Drive through A,
+        // and remote signed-in D's changes reach B through A.
+        let root = try directory()
+        let fake = try makeDrive(in: root)
+        let storeA = LibraryStore(disk: try Disk(root: root.appendingPathComponent("a")),
+                                  writer: String(repeating: "a", count: 64))
+        let storeB = LibraryStore(disk: try Disk(root: root.appendingPathComponent("b")),
+                                  writer: String(repeating: "b", count: 64))
+        let storeD = LibraryStore(disk: try Disk(root: root.appendingPathComponent("d")),
+                                  writer: String(repeating: "d", count: 64))
+        try storeA.migrate(); try storeB.migrate(); try storeD.migrate()
+
+        let t0 = Date().addingTimeInterval(-3600)
+        let sCol = try storeB.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"FromUnsignedB"}"#.utf8)), now: t0)
+        let colID = try XCTUnwrap(sCol.ordered.first?.id)
+        _ = try storeB.add([.text("note from unsigned B")], category: colID, now: t0)
+        let photoBytes = Data((0..<3500).map { UInt8(($0 * 5) & 0xff) })
+        let photoURL = root.appendingPathComponent("photo.bin")
+        try photoBytes.write(to: photoURL)
+        let photoHash = try fileDigest(photoURL).sha
+        _ = try storeB.add([.file(photoURL, name: "photo.bin", mime: "application/octet-stream")], category: colID, now: t0)
+
+        try lanMesh([("a", storeA), ("b", storeB)])
+        try cacheFile(photoBytes, hash: photoHash, in: storeA)
+
+        let engineA = try CloudEngine(store: storeA, drive: fake.store(), account: "account")
+        let engineD = try CloudEngine(store: storeD, drive: fake.store(), account: "account")
+        _ = try await engineA.sync(now: t0)
+        _ = try await engineA.sync(now: t0.addingTimeInterval(310))
+        let backupA = try await engineA.backupFiles(wifi: true)
+        XCTAssertTrue(backupA.blobs.contains(photoHash))
+
+        // Remote D reads B's note and file, then adds its own reply.
+        _ = try await engineD.sync(now: t0.addingTimeInterval(320))
+        XCTAssertTrue(try storeD.shelf().items.values.contains { $0.text == "note from unsigned B" })
+        let dCol = try XCTUnwrap(try storeD.shelf().ordered.first { $0.name == "FromUnsignedB" }?.id)
+        _ = try storeD.add([.text("reply from remote D")], category: dCol, now: t0.addingTimeInterval(330))
+        _ = try await engineD.sync(now: t0.addingTimeInterval(340))
+
+        // A pulls from Drive and syncs over LAN back to unsigned B.
+        _ = try await engineA.sync(now: t0.addingTimeInterval(350))
+        try lanMesh([("a", storeA), ("b", storeB)])
+        let bTexts = try storeB.shelf().items.values.compactMap(\.text).sorted()
+        XCTAssertEqual(bTexts, ["note from unsigned B", "reply from remote D"])
+    }
+
+    func testPreSignInDeletesPlaceRemovalsAndCollectionDeletesStayDeleted() async throws {
+        // Case 3: Deletes, single-place removals, and collection deletes before first sign-in,
+        // including by a device that stayed offline until after the others signed in.
+        let root = try directory()
+        let fake = try makeDrive(in: root)
+        let storeA = LibraryStore(disk: try Disk(root: root.appendingPathComponent("a")),
+                                  writer: String(repeating: "a", count: 64))
+        let storeB = LibraryStore(disk: try Disk(root: root.appendingPathComponent("b")),
+                                  writer: String(repeating: "b", count: 64))
+        let away = LibraryStore(disk: try Disk(root: root.appendingPathComponent("away")),
+                                writer: String(repeating: "c", count: 64))
+        try storeA.migrate(); try storeB.migrate(); try away.migrate()
+
+        let t0 = Date().addingTimeInterval(-3600)
+        let work = try XCTUnwrap(try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Work"}"#.utf8)), now: t0).ordered.first?.id)
+        let archive = try XCTUnwrap(try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Archive"}"#.utf8)), now: t0).ordered.first { $0.name == "Archive" }?.id)
+        let temp = try XCTUnwrap(try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Temporary"}"#.utf8)), now: t0).ordered.first { $0.name == "Temporary" }?.id)
+
+        let goneID = try XCTUnwrap(try storeA.add([.text("delete everywhere")], category: work, now: t0).items.values.first { $0.text == "delete everywhere" }?.id)
+        let multiID = try XCTUnwrap(try storeA.add([.text("kept in archive")], category: work, now: t0).items.values.first { $0.text == "kept in archive" }?.id)
+        _ = try storeA.edit(Mutation(path: "shelf/items/\(multiID)/update",
+                                     body: try JSONSerialization.data(withJSONObject: ["add_category": archive])), now: t0.addingTimeInterval(1))
+        let awayDelID = try XCTUnwrap(try storeA.add([.text("deleted by away")], category: work, now: t0).items.values.first { $0.text == "deleted by away" }?.id)
+        try lanMesh([("a", storeA), ("b", storeB), ("away", away)])
+
+        _ = try storeA.edit(Mutation(path: "shelf/items/\(goneID)/delete", body: nil), now: t0.addingTimeInterval(5))
+        _ = try storeA.edit(Mutation(path: "shelf/items/\(multiID)/delete",
+                                     body: try JSONSerialization.data(withJSONObject: ["place": work])), now: t0.addingTimeInterval(6))
+        try lanMesh([("a", storeA), ("b", storeB)])
+
+        // Away deletes an item and deletes Temporary while offline.
+        _ = try away.edit(Mutation(path: "shelf/items/\(awayDelID)/delete", body: nil), now: t0.addingTimeInterval(10))
+        _ = try away.edit(Mutation(path: "shelf/categories/\(temp)/delete", body: nil), now: t0.addingTimeInterval(11))
+
+        let engineA = try CloudEngine(store: storeA, drive: fake.store(), account: "account")
+        let engineB = try CloudEngine(store: storeB, drive: fake.store(), account: "account")
+        let engineAway = try CloudEngine(store: away, drive: fake.store(), account: "account")
+        _ = try await engineA.sync(now: t0.addingTimeInterval(20))
+        _ = try await engineB.sync(now: t0.addingTimeInterval(21))
+        _ = try await engineAway.sync(now: t0.addingTimeInterval(30))
+        _ = try await engineA.sync(now: t0.addingTimeInterval(31))
+        _ = try await engineB.sync(now: t0.addingTimeInterval(32))
+
+        XCTAssertNil(try storeA.shelf().items[goneID])
+        XCTAssertNil(try storeA.shelf().items[awayDelID])
+        XCTAssertNil(try storeB.shelf().items[awayDelID])
+        XCTAssertNil(try storeA.shelf().categories[temp])
+        XCTAssertEqual(try storeA.shelf().items[multiID]?.effectiveCategories, [archive])
+        XCTAssertEqual(try backedUpSummary(storeA).1, try backedUpSummary(away).1)
+    }
+
+    func testOldFutureStampsAndWrongClockBeforeSignInStillMergeAndAllowEdits() async throws {
+        // Case 5: Wi-Fi items with stamps months older or 48h in the future (wrong clock before sign-in),
+        // clock corrected before sign-in -> edits after sign-in still win.
+        let root = try directory()
+        let fake = try makeDrive(in: root)
+        let storeA = LibraryStore(disk: try Disk(root: root.appendingPathComponent("a")),
+                                  writer: String(repeating: "a", count: 64))
+        let storeB = LibraryStore(disk: try Disk(root: root.appendingPathComponent("b")),
+                                  writer: String(repeating: "b", count: 64))
+        try storeA.migrate(); try storeB.migrate()
+
+        let realNow = Date()
+        let ancient = realNow.addingTimeInterval(-90 * 86_400)
+        let futureClock = realNow.addingTimeInterval(48 * 3600)
+
+        let colA = try XCTUnwrap(try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"History"}"#.utf8)), now: ancient).ordered.first?.id)
+        _ = try storeA.add([.text("ancient wifi note")], category: colA, now: ancient)
+
+        let colB = try XCTUnwrap(try storeB.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"FastClock"}"#.utf8)), now: futureClock).ordered.first?.id)
+        let fastID = try XCTUnwrap(try storeB.add([.text("fast clock note")], category: colB, now: futureClock).items.values.first?.id)
+        try lanMesh([("a", storeA), ("b", storeB)])
+
+        // Correct B's clock back to realNow, then sign in both devices.
+        try storeB.applyClockOffset(0, now: realNow)
+        let engineA = try CloudEngine(store: storeA, drive: fake.store(), account: "account")
+        let engineB = try CloudEngine(store: storeB, drive: fake.store(), account: "account")
+        _ = try await engineA.sync(now: realNow)
+        _ = try await engineB.sync(now: realNow)
+        _ = try await engineA.sync(now: realNow)
+
+        // Edit the future-stamped item after sign-in -> must win because edit advances past item's newest stamp.
+        _ = try storeA.edit(Mutation(path: "shelf/items/\(fastID)/update",
+                                     body: Data(#"{"title":"Edited after clock fix"}"#.utf8)), now: realNow.addingTimeInterval(5))
+        _ = try await engineA.sync(now: realNow.addingTimeInterval(10))
+        _ = try await engineB.sync(now: realNow.addingTimeInterval(11))
+        XCTAssertEqual(try storeB.shelf().items[fastID]?.custom_title, "Edited after clock fix")
+        XCTAssertTrue(try storeB.shelf().items.values.contains { $0.text == "ancient wifi note" })
+    }
+
+    func testLargeLibraryQuotaInterruptionsAndSmallFirstUploadOrder() async throws {
+        // Case 6: Large library across shards + multiple file sizes + tight Drive quota + mid-upload
+        // network loss + reopen resuming cleanly.
+        let root = try directory()
+        let fake = try makeDrive(in: root)
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")),
+                                 writer: String(repeating: "a", count: 64))
+        try store.migrate()
+
+        let col = try XCTUnwrap(try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Bulk"}"#.utf8))).ordered.first?.id)
+        let notes = (0..<600).map { Incoming.text("bulk item #\($0)") }
+        _ = try store.add(notes, category: col)
+
+        let tinyURL = root.appendingPathComponent("tiny.bin")
+        try Data(repeating: 1, count: 2_000).write(to: tinyURL)
+        let tinyHash = try fileDigest(tinyURL).sha
+        let bigURL = root.appendingPathComponent("big.bin")
+        try Data(repeating: 2, count: Int(DriveStore.smallUpload) + 16_384).write(to: bigURL)
+        let bigHash = try fileDigest(bigURL).sha
+        _ = try store.add([
+            .file(bigURL, name: "big.bin", mime: "application/octet-stream"),
+            .file(tinyURL, name: "tiny.bin", mime: "application/octet-stream")
+        ], category: col)
+
+        // Tight quota: room for tiny but not big.
+        fake.quota = CloudEngine.diskReserve + 100_000
+        let engine = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        _ = try await engine.sync()
+        let tight = try await engine.backupFiles(wifi: true)
+        XCTAssertTrue(tight.blobs.contains(tinyHash))
+        XCTAssertFalse(tight.blobs.contains(bigHash))
+        XCTAssertEqual(tight.overLimit, 1)
+
+        // Free space, lose network mid-resumable upload of big, reopen engine, and finish cleanly.
+        fake.quota = 15_000_000_000
+        fake.cutUpload = true
+        let cutResult = try await engine.backupFiles(wifi: true)
+        XCTAssertFalse(cutResult.blobs.contains(bigHash), "Network drop mid-upload must leave big blob incomplete")
+        XCTAssertGreaterThanOrEqual(cutResult.waiting, 1)
+        let reopened = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        _ = try await reopened.sync()
+        let finished = try await reopened.backupFiles(wifi: true)
+        XCTAssertTrue(finished.blobs.contains(bigHash))
+        XCTAssertEqual(finished.overLimit, 0)
+        XCTAssertEqual(fake.probes, 1, "Reopened engine must probe and resume the saved upload session")
+
+        let fresh = LibraryStore(disk: try Disk(root: root.appendingPathComponent("fresh")),
+                                 writer: String(repeating: "b", count: 64))
+        try fresh.migrate()
+        let freshEngine = try CloudEngine(store: fresh, drive: fake.store(), account: "account")
+        _ = try await freshEngine.sync()
+        XCTAssertEqual(try fresh.shelf().items.count, 602)
+    }
+
+    func testSignOutKeepBackupAndRemoteWipeWifiEditsThenSignInAgain() async throws {
+        // Cases 8 & 13: Sign out keeping backup (and another device wiping Drive), continue over Wi-Fi
+        // only with edits/deletes/new items, then sign in again: no duplicates, no old state winning.
+        for remoteWipe in [false, true] {
+            let root = try directory()
+            let fake = try makeDrive(in: root)
+            let storeA = LibraryStore(disk: try Disk(root: root.appendingPathComponent("a")),
+                                      writer: String(repeating: "a", count: 64))
+            let storeB = LibraryStore(disk: try Disk(root: root.appendingPathComponent("b")),
+                                      writer: String(repeating: "b", count: 64))
+            try storeA.migrate(); try storeB.migrate()
+
+            let t0 = Date().addingTimeInterval(-3600)
+            let col = try XCTUnwrap(try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Notes"}"#.utf8)), now: t0).ordered.first?.id)
+            let keptID = try XCTUnwrap(try storeA.add([.text("v1")], category: col, now: t0).items.values.first { $0.text == "v1" }?.id)
+            let doomedID = try XCTUnwrap(try storeA.add([.text("will delete")], category: col, now: t0).items.values.first { $0.text == "will delete" }?.id)
+
+            var engineA = try CloudEngine(store: storeA, drive: fake.store(), account: "account")
+            var engineB = try CloudEngine(store: storeB, drive: fake.store(), account: "account")
+            _ = try await engineA.sync(now: t0)
+            _ = try await engineB.sync(now: t0)
+
+            // Sign out; optionally another device deletes the entire Drive backup.
+            if remoteWipe { fake.clearAllEntries() }
+
+            // Continue over Wi-Fi only while signed out.
+            let tWifi = t0.addingTimeInterval(60)
+            _ = try storeA.edit(Mutation(path: "shelf/items/\(keptID)/update", body: Data(#"{"title":"v2 wifi"}"#.utf8)), now: tWifi)
+            _ = try storeA.edit(Mutation(path: "shelf/items/\(doomedID)/delete", body: nil), now: tWifi.addingTimeInterval(1))
+            _ = try storeA.add([.text("added on wifi")], category: col, now: tWifi.addingTimeInterval(2))
+            try lanMesh([("a", storeA), ("b", storeB)])
+
+            // Sign in again on both devices.
+            engineA = try CloudEngine(store: storeA, drive: fake.store(), account: "account")
+            engineB = try CloudEngine(store: storeB, drive: fake.store(), account: "account")
+            let tBack = tWifi.addingTimeInterval(60)
+            _ = try await engineA.sync(now: tBack)
+            _ = try await engineB.sync(now: tBack)
+            _ = try await engineA.sync(now: tBack.addingTimeInterval(400))
+            _ = try await engineB.sync(now: tBack.addingTimeInterval(400))
+
+            XCTAssertEqual(try storeA.shelf().items[keptID]?.custom_title, "v2 wifi")
+            XCTAssertEqual(try storeB.shelf().items[keptID]?.custom_title, "v2 wifi")
+            XCTAssertNil(try storeA.shelf().items[doomedID])
+            XCTAssertNil(try storeB.shelf().items[doomedID])
+            XCTAssertEqual(try backedUpSummary(storeA).1, ["added on wifi", "v1"])
+            XCTAssertEqual(try backedUpSummary(storeB).1, ["added on wifi", "v1"])
+        }
+    }
+
+    func testLongAbsentPairedDeviceMeetsGroupMovedToGoogle() async throws {
+        // Case 10: Paired device C stays offline for 60 days while A and B move to Google.
+        let root = try directory()
+        let fake = try makeDrive(in: root)
+        let storeA = LibraryStore(disk: try Disk(root: root.appendingPathComponent("a")),
+                                  writer: String(repeating: "a", count: 64))
+        let storeB = LibraryStore(disk: try Disk(root: root.appendingPathComponent("b")),
+                                  writer: String(repeating: "b", count: 64))
+        let storeC = LibraryStore(disk: try Disk(root: root.appendingPathComponent("c")),
+                                  writer: String(repeating: "c", count: 64))
+        try storeA.migrate(); try storeB.migrate(); try storeC.migrate()
+
+        let t0 = Date().addingTimeInterval(-60 * 86_400)
+        let col = try XCTUnwrap(try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Shared"}"#.utf8)), now: t0).ordered.first?.id)
+        let keptID = try XCTUnwrap(try storeA.add([.text("initial")], category: col, now: t0).items.values.first { $0.text == "initial" }?.id)
+        let delID = try XCTUnwrap(try storeA.add([.text("deleted while away")], category: col, now: t0).items.values.first { $0.text == "deleted while away" }?.id)
+        try lanMesh([("a", storeA), ("b", storeB), ("c", storeC)])
+
+        // C makes a local addition at day 30; A and B move to Google at day 60.
+        _ = try storeC.add([.text("c offline gem")], category: col, now: t0.addingTimeInterval(30 * 86_400))
+        let t60 = t0.addingTimeInterval(60 * 86_400)
+        _ = try storeA.edit(Mutation(path: "shelf/items/\(keptID)/update", body: Data(#"{"title":"updated on google"}"#.utf8)), now: t60)
+        _ = try storeA.edit(Mutation(path: "shelf/items/\(delID)/delete", body: nil), now: t60.addingTimeInterval(1))
+        let newCol = try XCTUnwrap(try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"NewOnGoogle"}"#.utf8)), now: t60).ordered.first { $0.name == "NewOnGoogle" }?.id)
+        _ = try storeA.add([.text("from cloud era")], category: newCol, now: t60)
+
+        let engineA = try CloudEngine(store: storeA, drive: fake.store(), account: "account")
+        let engineB = try CloudEngine(store: storeB, drive: fake.store(), account: "account")
+        _ = try await engineA.sync(now: t60)
+        _ = try await engineB.sync(now: t60)
+
+        // C returns over LAN, then A relays to Drive, then C also signs in.
+        try lanMesh([("a", storeA), ("c", storeC)])
+        _ = try await engineA.sync(now: t60.addingTimeInterval(10))
+        _ = try await engineA.sync(now: t60.addingTimeInterval(350))
+        _ = try await engineB.sync(now: t60.addingTimeInterval(360))
+        let engineC = try CloudEngine(store: storeC, drive: fake.store(), account: "account")
+        _ = try await engineC.sync(now: t60.addingTimeInterval(370))
+
+        let expected = ["c offline gem", "from cloud era", "initial"]
+        XCTAssertEqual(try backedUpSummary(storeA).1, expected)
+        XCTAssertEqual(try backedUpSummary(storeB).1, expected)
+        XCTAssertEqual(try backedUpSummary(storeC).1, expected)
+        XCTAssertEqual(try storeC.shelf().items[keptID]?.custom_title, "updated on google")
+        XCTAssertNil(try storeC.shelf().items[delID])
+    }
+
+    func testMidTransferNetworkChangeResumesDownloadAndDeduplicatesEdit() async throws {
+        // Case 14: A file transfer interrupted mid-download resumes from exact offset via Drive Range
+        // without re-downloading from 0, and an edit arriving over both Drive and LAN stays a single item.
+        let root = try directory()
+        let fake = try makeDrive(in: root)
+        let storeA = LibraryStore(disk: try Disk(root: root.appendingPathComponent("a")),
+                                  writer: String(repeating: "a", count: 64))
+        let storeB = LibraryStore(disk: try Disk(root: root.appendingPathComponent("b")),
+                                  writer: String(repeating: "b", count: 64))
+        try storeA.migrate(); try storeB.migrate()
+
+        let col = try XCTUnwrap(try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Transfers"}"#.utf8))).ordered.first?.id)
+        let bytes = Data((0..<(Int(DriveStore.downloadRange) + 65_536)).map { UInt8(($0 * 31) & 0xff) })
+        let fileURL = root.appendingPathComponent("big-transfer.bin")
+        try bytes.write(to: fileURL)
+        let digest = try fileDigest(fileURL)
+        let noteID = try XCTUnwrap(try storeA.add([.text("edit during switch")], category: col).items.values.first { $0.text == "edit during switch" }?.id)
+        _ = try storeA.add([.file(fileURL, name: "big-transfer.bin", mime: "application/octet-stream")], category: col)
+
+        let engineA = try CloudEngine(store: storeA, drive: fake.store(), account: "account")
+        let engineB = try CloudEngine(store: storeB, drive: fake.store(), account: "account")
+        _ = try await engineA.sync()
+        _ = try await engineA.backupFiles(wifi: true)
+        _ = try await engineB.sync()
+
+        // Interrupt Drive download after first range chunk (simulating network change), then resume.
+        fake.cutDownloadAt = DriveStore.downloadRange
+        let target = storeB.blob(digest.sha)
+        do {
+            _ = try await engineB.fetch(.blob, hash: digest.sha, size: digest.size, target: target)
+            XCTFail("Expected download interruption at range boundary")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost)
+        }
+        // Reopen engine so retry backoff does not delay the test and resume from saved partial file.
+        let resumedB = try CloudEngine(store: storeB, drive: fake.store(), account: "account")
+        _ = try await resumedB.sync()
+        let finished = try await resumedB.fetch(.blob, hash: digest.sha, size: digest.size, target: target)
+        XCTAssertEqual(try Data(contentsOf: finished), bytes)
+        XCTAssertTrue(fake.ranges.contains { $0.hasPrefix("bytes=\(DriveStore.downloadRange)-") })
+
+        // Same edit arriving over LAN after already arriving via Drive stays one item.
+        try lanTransfer(from: storeA, to: storeB, peerID: "a")
+        XCTAssertEqual(try storeB.shelf().items.values.filter { $0.id == noteID }.count, 1)
+        XCTAssertEqual(try storeB.shelf().items.values.filter { $0.text == "edit during switch" }.count, 1)
+    }
+
+    func testMixedTopologyTwoOnLanOneRemoteAllSignedInAndOneUnsigned() async throws {
+        // Case 15: A & B on same LAN, C remote (Drive only); tested with all 3 signed in and B unsigned.
+        for bSignedIn in [true, false] {
+            let root = try directory()
+            let fake = try makeDrive(in: root)
+            let storeA = LibraryStore(disk: try Disk(root: root.appendingPathComponent("a")),
+                                      writer: String(repeating: "a", count: 64))
+            let storeB = LibraryStore(disk: try Disk(root: root.appendingPathComponent("b")),
+                                      writer: String(repeating: "b", count: 64))
+            let storeC = LibraryStore(disk: try Disk(root: root.appendingPathComponent("c")),
+                                      writer: String(repeating: "c", count: 64))
+            try storeA.migrate(); try storeB.migrate(); try storeC.migrate()
+
+            let t0 = Date().addingTimeInterval(-3600)
+            let col = try XCTUnwrap(try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Mixed"}"#.utf8)), now: t0).ordered.first?.id)
+            _ = try storeA.add([.text("from A")], category: col, now: t0)
+            try lanMesh([("a", storeA), ("b", storeB)])
+
+            let engineA = try CloudEngine(store: storeA, drive: fake.store(), account: "account")
+            let engineB = bSignedIn ? try CloudEngine(store: storeB, drive: fake.store(), account: "account") : nil
+            let engineC = try CloudEngine(store: storeC, drive: fake.store(), account: "account")
+            _ = try await engineA.sync(now: t0)
+            if let engineB { _ = try await engineB.sync(now: t0) }
+            _ = try await engineC.sync(now: t0)
+
+            _ = try storeB.add([.text("from B")], category: col, now: t0.addingTimeInterval(5))
+            let bFileBytes = Data(repeating: 11, count: 2048)
+            let bFileURL = root.appendingPathComponent("b.bin")
+            try bFileBytes.write(to: bFileURL)
+            let bHash = try fileDigest(bFileURL).sha
+            _ = try storeB.add([.file(bFileURL, name: "b.bin", mime: "application/octet-stream")], category: col, now: t0.addingTimeInterval(6))
+            _ = try storeC.add([.text("from C")], category: col, now: t0.addingTimeInterval(7))
+
+            try lanMesh([("a", storeA), ("b", storeB)])
+            try cacheFile(bFileBytes, hash: bHash, in: storeA)
+            if let engineB {
+                _ = try await engineB.sync(now: t0.addingTimeInterval(10))
+                _ = try await engineB.backupFiles(wifi: true)
+            }
+            _ = try await engineC.sync(now: t0.addingTimeInterval(10))
+            _ = try await engineA.sync(now: t0.addingTimeInterval(15))
+            if !bSignedIn {
+                _ = try await engineA.sync(now: t0.addingTimeInterval(350))
+            }
+            _ = try await engineA.backupFiles(wifi: true)
+            _ = try await engineC.sync(now: t0.addingTimeInterval(360))
+            _ = try await engineA.sync(now: t0.addingTimeInterval(365))
+            if let engineB { _ = try await engineB.sync(now: t0.addingTimeInterval(370)) }
+            try lanMesh([("a", storeA), ("b", storeB)])
+
+            let expected = ["from A", "from B", "from C"]
+            XCTAssertEqual(try backedUpSummary(storeA).1, expected)
+            XCTAssertEqual(try backedUpSummary(storeB).1, expected)
+            XCTAssertEqual(try backedUpSummary(storeC).1, expected)
+            XCTAssertEqual(fake.blobKeys().filter { $0 == CloudWire.blob + bHash }.count, 1)
+        }
+    }
+
+    func testRandomizedMultiOrderLifecycleConverges() async throws {
+        // Randomized multi-order run mixing Wi-Fi-first, Google-first, mixed starting orders,
+        // sign in, sign out, network switches, offline edits/deletes/moves/stars/files.
+        struct PRNG {
+            var state: UInt64
+            mutating func next() -> UInt64 {
+                state = state &+ 0x9e3779b97f4a7c15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
+                z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+                return z ^ (z >> 31)
+            }
+            mutating func int(_ upper: Int) -> Int { Int(next() % UInt64(upper)) }
+        }
+
+        for seed in 1...6 {
+            var rng = PRNG(state: UInt64(seed) &* 91_771)
+            let root = try directory()
+            let fake = try makeDrive(in: root)
+            let writers = ["1", "2", "3"].map { String(repeating: $0, count: 64) }
+            let stores = try (0..<3).map { i -> LibraryStore in
+                let s = LibraryStore(disk: try Disk(root: root.appendingPathComponent("p\(i)")), writer: writers[i])
+                try s.migrate()
+                return s
+            }
+            var signedIn: [Bool] = switch seed % 3 {
+            case 0: [false, false, false]
+            case 1: [true, true, true]
+            default: [true, false, false]
+            }
+            var net = (0..<3).map { _ in seed % 3 == 0 ? 0 : rng.int(3) }
+            var engines: [CloudEngine?] = try (0..<3).map { i in
+                signedIn[i] ? try CloudEngine(store: stores[i], drive: fake.store(), account: "account") : nil
+            }
+
+            var clock = Date().addingTimeInterval(-6 * 3600)
+            let privName = "PrivSeed\(seed)"
+            let privSecret = "private-secret-\(seed)"
+            let sPriv = try stores[0].edit(Mutation(path: "shelf/categories",
+                                                    body: try JSONSerialization.data(withJSONObject: ["name": privName, "shared": false])), now: clock)
+            let privID = try XCTUnwrap(sPriv.ordered.first { $0.name == privName }?.id)
+            _ = try stores[0].add([.text(privSecret)], category: privID, now: clock)
+
+            for step in 0..<50 {
+                clock = clock.addingTimeInterval(Double(1 + rng.int(20)))
+                let i = rng.int(3)
+                let store = stores[i]
+                let shelf = try store.shelf()
+                let sharedCols = shelf.ordered.filter(\.isShared)
+                let sharedColIDs = Set(sharedCols.map(\.id))
+                let sharedItems = shelf.items.values.filter { clip in
+                    clip.effectiveCategories.contains { sharedColIDs.contains($0) }
+                }.sorted { $0.id < $1.id }
+
+                switch rng.int(12) {
+                case 0:
+                    _ = try store.edit(Mutation(path: "shelf/categories",
+                                                body: try JSONSerialization.data(withJSONObject: ["name": "Col \(rng.int(4))"])), now: clock)
+                case 1, 2:
+                    if let col = sharedCols.isEmpty ? nil : sharedCols[rng.int(sharedCols.count)] {
+                        _ = try store.add([.text("val \(rng.int(8))")], category: col.id, now: clock)
+                    }
+                case 3:
+                    if let item = sharedItems.isEmpty ? nil : sharedItems[rng.int(sharedItems.count)] {
+                        _ = try store.edit(Mutation(path: "shelf/items/\(item.id)/update",
+                                                    body: try JSONSerialization.data(withJSONObject: ["title": "t-\(step)"])), now: clock)
+                    }
+                case 4:
+                    if let item = sharedItems.isEmpty ? nil : sharedItems[rng.int(sharedItems.count)] {
+                        _ = try store.edit(Mutation(path: "shelf/items/\(item.id)/update",
+                                                    body: try JSONSerialization.data(withJSONObject: ["favorite": !item.favorite])), now: clock)
+                    }
+                case 5:
+                    if let item = sharedItems.isEmpty ? nil : sharedItems[rng.int(sharedItems.count)],
+                       let col = sharedCols.isEmpty ? nil : sharedCols[rng.int(sharedCols.count)] {
+                        _ = try store.edit(Mutation(path: "shelf/items/\(item.id)/update",
+                                                    body: try JSONSerialization.data(withJSONObject: ["category": col.id])), now: clock)
+                    }
+                case 6:
+                    if let item = sharedItems.isEmpty ? nil : sharedItems[rng.int(sharedItems.count)] {
+                        _ = try store.edit(Mutation(path: "shelf/items/\(item.id)/delete", body: nil), now: clock)
+                    }
+                case 7:
+                    if sharedCols.count > 1 {
+                        let col = sharedCols[rng.int(sharedCols.count)]
+                        _ = try store.edit(Mutation(path: "shelf/categories/\(col.id)/delete", body: nil), now: clock)
+                    }
+                case 8:
+                    signedIn[i].toggle()
+                    engines[i] = signedIn[i] ? try CloudEngine(store: store, drive: fake.store(), account: "account") : nil
+                case 9:
+                    net[i] = rng.int(3)
+                case 10:
+                    let peers = (0..<3).filter { $0 != i && net[$0] == net[i] && net[i] != 2 }
+                    if !peers.isEmpty {
+                        let j = peers[rng.int(peers.count)]
+                        try lanTransfer(from: stores[i], to: stores[j], peerID: "p\(i)")
+                        try lanTransfer(from: stores[j], to: stores[i], peerID: "p\(j)")
+                    }
+                default:
+                    if let col = sharedCols.isEmpty ? nil : sharedCols[rng.int(sharedCols.count)] {
+                        let fileURL = root.appendingPathComponent("f-\(step).bin")
+                        try Data(repeating: UInt8(step & 0xff), count: 1024 + rng.int(512)).write(to: fileURL)
+                        _ = try store.add([.file(fileURL, name: "f-\(step).bin", mime: "application/octet-stream")],
+                                          category: col.id, now: clock)
+                    }
+                }
+                if let engine = engines[i], net[i] != 2, rng.int(2) == 0 {
+                    _ = try await engine.sync(now: clock)
+                    _ = try await engine.backupFiles(wifi: true)
+                }
+            }
+
+            // Settle: bring all 3 devices online on the same network and signed in.
+            for i in 0..<3 {
+                engines[i] = try CloudEngine(store: stores[i], drive: fake.store(), account: "account")
+            }
+            try lanMesh([("p0", stores[0]), ("p1", stores[1]), ("p2", stores[2])])
+            for _ in 0..<3 {
+                clock = clock.addingTimeInterval(400)
+                for i in 0..<3 {
+                    if let engine = engines[i] {
+                        _ = try await engine.sync(now: clock)
+                        _ = try await engine.backupFiles(wifi: true)
+                    }
+                }
+                try lanMesh([("p0", stores[0]), ("p1", stores[1]), ("p2", stores[2])])
+            }
+
+            let s0 = try backedUpSummary(stores[0])
+            let s1 = try backedUpSummary(stores[1])
+            let s2 = try backedUpSummary(stores[2])
+            XCTAssertEqual(s0.0, s1.0)
+            XCTAssertEqual(s0.0, s2.0)
+            XCTAssertEqual(s0.1, s1.1)
+            XCTAssertEqual(s0.1, s2.1)
+
+            let dump = try fake.allStateRecords().map {
+                String(decoding: try JSONEncoder().encode($0), as: UTF8.self)
+            }.joined(separator: "\n")
+            XCTAssertFalse(dump.contains(privName))
+            XCTAssertFalse(dump.contains(privSecret))
+            let blobs = fake.blobKeys()
+            XCTAssertEqual(blobs.count, Set(blobs).count)
+        }
+    }
 }
 
 final class FakeDrive {
@@ -1261,6 +2058,33 @@ final class FakeDrive {
             try CloudWire.read(entry.path, key: parsed) { result.append($0) }
         }
         return result
+    }
+
+    func allStateRecords() throws -> [CloudRecord] {
+        var result: [CloudRecord] = []
+        for entry in entries.values {
+            guard let key = (entry.metadata["appProperties"] as? [String: String])?["k"],
+                  let parsed = CloudStateKey(key) else { continue }
+            try CloudWire.read(entry.path, key: parsed) { result.append($0) }
+        }
+        return result
+    }
+
+    func blobKeys() -> [String] {
+        entries.values.compactMap { entry in
+            let key = (entry.metadata["appProperties"] as? [String: String])?["k"] ?? ""
+            return key.hasPrefix(CloudWire.blob) ? key : nil
+        }
+    }
+
+    func clearAllEntries() {
+        let ids = Array(entries.keys)
+        for id in ids {
+            let key = (entries[id]?.metadata["appProperties"] as? [String: String])?["k"] ?? ""
+            if key == "@folder" || key == "@readme" { continue }
+            entries[id] = nil
+            events.append(["fileId": id, "removed": true])
+        }
     }
 
     private func body(_ request: URLRequest) throws -> Data {
