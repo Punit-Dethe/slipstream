@@ -1765,10 +1765,12 @@ final class CloudTests: XCTestCase {
         let engine = try CloudEngine(store: store, drive: fake.store(), account: "account")
         _ = try await engine.sync()
         _ = try await engine.backupFiles(wifi: true)
-        XCTAssertFalse(try await fake.store().list().isEmpty)
+        let backedUp = try await fake.store().list()
+        XCTAssertFalse(backedUp.isEmpty)
 
         try await engine.deleteAllFromDrive()
-        XCTAssertTrue(try await fake.store().list().isEmpty)
+        let left = try await fake.store().list()
+        XCTAssertTrue(left.isEmpty)
         XCTAssertEqual(try store.shelf().items.count, 2)
         XCTAssertEqual(try store.shelf().categories.count, 1)
 
