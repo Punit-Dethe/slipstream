@@ -1172,7 +1172,7 @@ fn drive_snapshot(store: &SqliteStore) -> Vec<CloudRecord> {
         let mut after = String::new();
         while let Some(row) = store.cloud_next_record(kind, &after).unwrap() {
             after = row.uid;
-            if let Some(record) = row.record {
+            if let Some(record) = store.cloud_record(kind, &after).unwrap() {
                 snapshot.push(record);
             }
         }
