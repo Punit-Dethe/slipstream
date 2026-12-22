@@ -216,6 +216,29 @@ class AllAndAccountsTest {
         assertEquals(true to emptyList<String>(), b.library.item(note)!!.let { it.inAll to it.effectiveCategories })
     }
 
+    @Test fun anItemShownInAllHereIsInAllEverywhereOnceItGetsANewCollection() {
+        val a = TestDevice(1)
+        val b = TestDevice(2)
+        val work = a.library.createCollection("Work", private = true)
+        val ideas = a.library.createCollection("Ideas")
+        val item = a.library.addText(work, "text", "note", "Phone")
+        // Nobody was told whether it is in All.
+        a.time += 1000
+        a.library.setShared(work, true)
+        transfer(a, b)
+        assertEquals(false to listOf(work), b.item("note").let { it.inAll to it.effectiveCategories })
+
+        // It leaves the only collection B knows of, is in All there, and then gets another one.
+        b.time += 2000
+        b.library.removeFromCollection(item, work)
+        assertEquals(true to emptyList<String>(), b.item("note").let { it.inAll to it.effectiveCategories })
+        b.time += 1000
+        b.library.addToCollection(item, ideas)
+        transfer(b, a)
+        assertEquals(true to listOf(ideas), b.item("note").let { it.inAll to it.effectiveCategories })
+        assertEquals(true to listOf(ideas), a.item("note").let { it.inAll to it.effectiveCategories })
+    }
+
     @Test fun removingFromTheLastPlaceStampsDeletedAndDeleteEverywhereRemovesAllPlaces() {
         val a = CloudPhone(1, cloud, root)
         val b = CloudPhone(2, cloud, root)

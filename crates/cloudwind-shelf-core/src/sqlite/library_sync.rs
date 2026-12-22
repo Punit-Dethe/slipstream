@@ -563,8 +563,9 @@ pub(super) fn last_place(conn: &Connection, id: &ItemId, category: &str) -> Resu
     )
 }
 
-/// If an item returned to All only by the derived deleted-collection rule (`all = false` on the
-/// wire, visible in All here), record `all = true` before adding a collection so it stays in All.
+/// If an item is in All here without the others being told (a deleted collection returned it, or it
+/// left the last collection this device knew of), record `all = true` before adding a collection
+/// so it stays in All everywhere.
 pub(super) fn materialize_all(
     tx: &rusqlite::Transaction<'_>,
     id: &str,
@@ -585,9 +586,12 @@ pub(super) fn materialize_all(
         return Ok(());
     };
     let f = fields(tx, ITEM, &uid)?;
-    let Some(all) = f.get("all").filter(|a| a.v == "false") else {
+    let all = f.get("all");
+    if all.is_some_and(|all| all.v == "true")
+        || all.is_none() && (!f.contains_key("content") || private(tx, "all")?)
+    {
         return Ok(());
-    };
+    }
     if f.contains_key("local:private") || deleted(&f) || withdrawn(&f) {
         return Ok(());
     }
@@ -600,8 +604,14 @@ pub(super) fn materialize_all(
         .optional()
         .db()?
         .unwrap_or(false);
-    if !target_shared && !returned_to_all_by_deleted_collection(tx, &f, None, all)? {
-        return Ok(());
+    if !target_shared {
+        let returned = match all {
+            Some(all) => returned_to_all_by_deleted_collection(tx, &f, None, all)?,
+            None => false,
+        };
+        if !returned {
+            return Ok(());
+        }
     }
     super::library_sync_schema::stamp_all_true(tx, &uid)
 }

@@ -2529,3 +2529,43 @@ fn leaving_a_collection_made_private_here_never_deletes_another_devices_item() {
     assert_eq!(in_place(&a, "from the other computer"), Some((true, 1)));
     assert_eq!(in_place(&b, "from the other computer"), Some((true, 0)));
 }
+
+#[test]
+fn an_item_shown_in_all_here_is_in_all_everywhere_once_it_gets_a_new_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let (work, ideas) = (cat(&a, "Work"), cat(&a, "Ideas"));
+    a.set_category_shared(&work, false).unwrap();
+    a.insert_for_capture(
+        NewItem::from_text(Lane::Clipboard, "note", Origin::pc(None), 1)
+            .in_category(Some(work.clone())),
+        true,
+        false,
+    )
+    .unwrap();
+    // Nobody was told whether it is in All.
+    a.set_category_shared(&work, true).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert_eq!(in_place(&b, "note"), Some((false, 1)));
+
+    // It leaves the only collection B knows of, is in All there, and then gets another one.
+    let named = |name: &str| {
+        b.categories()
+            .into_iter()
+            .find(|c| c.name == name)
+            .unwrap()
+            .id
+    };
+    let received = b
+        .list(&crate::Query::Category(named("Work")), 100, 0)
+        .pop()
+        .unwrap();
+    b.remove_category(&received.id, &named("Work")).unwrap();
+    assert_eq!(in_place(&b, "note"), Some((true, 0)));
+    b.add_category(&received.id, &named("Ideas")).unwrap();
+    transfer(&b, &a, "b", 500);
+    assert_eq!(in_place(&b, "note"), Some((true, 1)));
+    assert_eq!(in_place(&a, "note"), Some((true, 1)));
+    let here = a.list(&crate::Query::Category(ideas), 100, 0);
+    assert_eq!(here.len(), 1);
+}
