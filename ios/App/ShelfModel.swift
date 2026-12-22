@@ -1338,6 +1338,8 @@ final class ShelfModel: ObservableObject {
     func restoreCopy(from url: URL) async {
         guard canRestoreCopy else { return }
         do {
+            _ = try await Task.detached(priority: .userInitiated) { try CopyArchive.manifest(url) }.value
+            guard canRestoreCopy else { return }
             let library = try openLocalLibrary()
             try await Task.detached(priority: .userInitiated) { try CopyArchive.restore(url, into: library) }.value
             displayedRevision = nil

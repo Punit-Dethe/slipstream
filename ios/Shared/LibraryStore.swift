@@ -685,15 +685,18 @@ struct LibraryStore {
     /// and says whether it held a good one. Restored files wait to be offered to your devices.
     func restore(_ contents: CopyContents, file: (_ hash: String, _ target: URL) throws -> Bool) throws {
         let files = FileManager.default
-        for name in ["blobs", "unsent", "cache"] {
-            try? files.removeItem(at: disk.root.appendingPathComponent(name))
-        }
+        let stagingRoot = disk.root.appendingPathComponent(".restore-\(UUID().uuidString)", isDirectory: true)
+        try files.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: stagingRoot) }
+        var hasFiles = false
         for hash in Set(contents.items.compactMap { $0.content?.v.hash }).sorted() {
-            let target = awaiting(hash)
-            try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let staging = target.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+            let target = stagingRoot.appendingPathComponent(hash)
+            let staging = stagingRoot.appendingPathComponent(".tmp-\(UUID().uuidString)")
             defer { try? files.removeItem(at: staging) }
-            if try file(hash, staging) { try files.moveItem(at: staging, to: target) }
+            if try file(hash, staging) {
+                try files.moveItem(at: staging, to: target)
+                hasFiles = true
+            }
         }
         try update { state, meta, db in
             let now = LibraryClock.wallTime()
@@ -721,6 +724,13 @@ struct LibraryStore {
             meta.legacyItems = [:]
             try db.exec("DELETE FROM records WHERE kind=4")
             return ((), delta)
+        }
+        for name in ["blobs", "unsent", "cache"] {
+            try? files.removeItem(at: disk.root.appendingPathComponent(name))
+        }
+        try files.createDirectory(at: disk.root.appendingPathComponent("cache"), withIntermediateDirectories: true)
+        if hasFiles {
+            try files.moveItem(at: stagingRoot, to: disk.root.appendingPathComponent("unsent"))
         }
     }
 

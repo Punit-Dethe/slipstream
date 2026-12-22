@@ -471,6 +471,46 @@ final class AllAndAccountTests: XCTestCase {
         }
     }
 
+    func testFailedCopyRestoreKeepsExistingLibraryAndFilesIntact() throws {
+        let root = try directory()
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")), writer: writer)
+        try store.migrate()
+        let work = try category(store, "Work")
+        let unsentSource = root.appendingPathComponent("unsent.bin")
+        let unsentBytes = Data([1, 2, 3, 4])
+        try unsentBytes.write(to: unsentSource)
+        let unsentHash = try fileDigest(unsentSource).sha
+        let confirmedSource = root.appendingPathComponent("confirmed.bin")
+        let confirmedBytes = Data([5, 6, 7, 8])
+        try confirmedBytes.write(to: confirmedSource)
+        let confirmedHash = try fileDigest(confirmedSource).sha
+        _ = try store.add([
+            .file(unsentSource, name: "unsent.bin", mime: "application/octet-stream"),
+            .file(confirmedSource, name: "confirmed.bin", mime: "application/octet-stream")
+        ], category: work)
+        try store.confirm(confirmedHash)
+
+        let stamp = LibraryClock.at(100, 0, writer)
+        let replacementHash = String(repeating: "9", count: 64)
+        let replacement = LibraryStore.CopyContents(
+            collections: [LibraryCollection(uid: String(repeating: "4", count: 32), name: Field(v: "Other", t: stamp))],
+            items: [Slipstream.LibraryItem(
+                uid: String(repeating: "5", count: 32),
+                content: Field(v: LibraryContent(kind: "file", name: "big.bin", mime: "application/octet-stream",
+                                                 size: 1024, sha256: replacementHash), t: stamp),
+                membership: [String(repeating: "4", count: 32): Field(v: true, t: stamp)]
+            )],
+            privateCollections: []
+        )
+
+        XCTAssertThrowsError(try store.restore(replacement) { _, _ in
+            throw LANError(status: 0, code: "storage")
+        })
+        XCTAssertEqual(try store.shelf().categories[work]?.name, "Work")
+        XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(store.localFile(unsentHash))), unsentBytes)
+        XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(store.localFile(confirmedHash))), confirmedBytes)
+    }
+
     func testZipReaderReadsWhatTheWriterWrote() throws {
         let root = try directory()
         let source = root.appendingPathComponent("source.bin")
