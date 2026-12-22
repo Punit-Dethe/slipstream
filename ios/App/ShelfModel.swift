@@ -546,7 +546,7 @@ final class ShelfModel: ObservableObject {
                 let computers = computersForSending.compactMap { groupLAN[$0.id] }
                 let task = Task {
                     do { return try await GroupSync.download(clip, hash: hash, store: library, computers: computers) }
-                    catch let error as LANError where error.code == "removed" { throw error }
+                    catch let error as LANError where error.code == "removed" || error.code == "storage" { throw error }
                     catch {
                         try Task.checkCancellation()
                         if !cloud.signedIn { throw error }
@@ -579,6 +579,8 @@ final class ShelfModel: ObservableObject {
                 return target
             } catch let error as LANError where error.code == "removed" {
                 forgetGroup(error.localizedDescription)
+                throw error
+            } catch let error as LANError where error.code == "storage" {
                 throw error
             } catch { try Task.checkCancellation() }
         }
