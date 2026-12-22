@@ -571,11 +571,8 @@ fn tar_entry(out: &mut impl Write, name: &str, size: u64, data: &mut impl Read) 
     header[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
     out.write_all(&header)?;
     let copied = io::copy(&mut data.take(size), out)?;
-    if copied != size {
-        return Err(ShelfError::from(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "a file changed while the copy was written",
-        )));
+    if copied != size || io::copy(&mut data.take(1), &mut io::sink())? != 0 {
+        return Err(file_changed());
     }
     out.write_all(&[0; 512][..padding(size)])?;
     Ok(())
@@ -583,8 +580,17 @@ fn tar_entry(out: &mut impl Write, name: &str, size: u64, data: &mut impl Read) 
 
 fn tar_file(out: &mut impl Write, name: &str, path: &Path) -> Result<()> {
     let mut file = File::open(path)?;
-    let size = file.metadata()?.len();
-    tar_entry(out, name, size, &mut file)
+    let before = file.metadata()?;
+    tar_entry(out, name, before.len(), &mut file)?;
+    let after = file.metadata()?;
+    if after.len() != before.len() || after.modified().ok() != before.modified().ok() {
+        return Err(file_changed());
+    }
+    Ok(())
+}
+
+fn file_changed() -> ShelfError {
+    invalid_copy("a file changed while the copy was written")
 }
 
 fn padding(size: u64) -> usize {

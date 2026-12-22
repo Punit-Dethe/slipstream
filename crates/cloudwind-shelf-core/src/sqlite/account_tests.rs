@@ -511,3 +511,58 @@ fn restoring_a_missing_attachment_never_opens_the_original_path() {
     let uid = item_uid(&b, &item);
     assert!(b.cloud_pending_item(&uid).unwrap().is_some());
 }
+
+#[test]
+fn copy_detects_an_attachment_that_grows_after_its_size_was_read() {
+    let mut archive = Vec::new();
+    let mut data = b"grew since metadata was read".as_slice();
+    let error = tar_entry(&mut archive, "files/0", 4, &mut data).unwrap_err();
+    assert!(error.to_string().contains("file changed"));
+}
+
+#[test]
+fn copy_streams_a_large_attachment_and_restores_its_bytes() {
+    use std::io::{Seek, SeekFrom};
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = open(dir.path(), 1);
+    let b = open(dir.path(), 2);
+    let saved = cat(&a, "Saved");
+    let original = dir.path().join("large.bin");
+    let mut out = File::create(&original).unwrap();
+    let size = 24 * 1024 * 1024 + 1;
+    out.write_all(b"first").unwrap();
+    out.seek(SeekFrom::Start(size - 4)).unwrap();
+    out.write_all(b"last").unwrap();
+    drop(out);
+    let clip = a
+        .insert(
+            NewItem::from_file(
+                Lane::Clipboard,
+                &original,
+                size,
+                "application/octet-stream",
+                None,
+                Origin::pc(None),
+                crate::now_secs(),
+            )
+            .in_category(Some(saved)),
+        )
+        .unwrap();
+
+    let copy = dir.path().join("large.tar");
+    assert_eq!(a.write_copy(&copy, "Desk").unwrap().files, 1);
+    assert_eq!(b.restore_copy(&copy, &[]).unwrap().files, 1);
+    let Payload::File { path, .. } = b.get(&clip.id).unwrap().payload else {
+        panic!("file item");
+    };
+    let mut restored = File::open(&path).unwrap();
+    assert_eq!(restored.metadata().unwrap().len(), size);
+    let mut first = [0; 5];
+    restored.read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"first");
+    restored.seek(SeekFrom::End(-4)).unwrap();
+    let mut last = [0; 4];
+    restored.read_exact(&mut last).unwrap();
+    assert_eq!(&last, b"last");
+}
