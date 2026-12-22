@@ -463,7 +463,8 @@ fn crash_after_upload_before_local_commit_recovers_the_write() {
     let writer = a.cloud_identity().unwrap().0;
     cloud.next_put_fault(Fault::CrashAfter);
     assert!(catch_unwind(AssertUnwindSafe(|| flush(&mut ca))).is_err());
-    assert_eq!(cloud.uploads(), 1);
+    // Two files go up side by side. The other one may be done before the crash.
+    assert!((1..=2).contains(&cloud.uploads()));
     drop(ca);
     let mut ca = computer(a.clone(), &cloud, 1);
     flush(&mut ca);
