@@ -2282,3 +2282,85 @@ fn protecting_an_item_withdraws_it_even_from_a_private_collection_or_private_all
     transfer(&a, &b, "a", 500);
     assert_eq!(in_place(&b, "secret value"), None);
 }
+
+#[test]
+fn remotely_deleted_item_in_private_places_handles_all_removal_and_collection_delete_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let work = cat(&a, "Work");
+    let first = text(&a, &work, "first");
+    let second = text(&a, &work, "second");
+    let third = text(&a, &work, "third");
+    transfer(&a, &b, "a", 500);
+
+    let personal = cat(&b, "Personal");
+    b.set_category_shared(&personal, false).unwrap();
+    b.set_category_shared(&CategoryId("all".into()), false)
+        .unwrap();
+    let find_b = |t: &str| {
+        b.list(&crate::Query::All, 100, 0)
+            .into_iter()
+            .find(|i| i.payload.as_text() == Some(t))
+            .unwrap()
+    };
+    let b1 = find_b("first");
+    let b2 = find_b("second");
+    let b3 = find_b("third");
+    for item in [&b1, &b2, &b3] {
+        b.add_category(&item.id, &personal).unwrap();
+    }
+    // Keep b2 and b3 only in Personal (not in private All); keep b1 in both Personal and private All.
+    b.set_hidden_from_history(&b2.id, true).unwrap();
+    b.set_hidden_from_history(&b3.id, true).unwrap();
+
+    // A deletes all three everywhere.
+    for item in [&first, &second, &third] {
+        a.delete(&item.id).unwrap();
+    }
+    transfer(&a, &b, "a", 500);
+
+    // 1. Tombstone pruning must NOT wipe library_objects while held privately (removed_at is NULL).
+    let b1_uid = uid_of(&b, "items", &b1.id.0);
+    let b2_uid = uid_of(&b, "items", &b2.id.0);
+    let removed_at: Option<i64> = b
+        .lock()
+        .query_row(
+            "SELECT removed_at FROM library_objects WHERE kind = 1 AND uid = ?1",
+            [&b1_uid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(removed_at, None, "held private item must not have removed_at");
+
+    // 2. Removing b1 from private All while still in Personal must NOT revive Work on A or B.
+    b.set_hidden_from_history(&b1.id, true).unwrap();
+    transfer(&b, &a, "b", 500);
+    assert_eq!(in_place(&a, "first"), None);
+    assert_eq!(in_place(&b, "first"), Some((false, 1)));
+
+    // 3. Removing b2 from its last private collection must NOT stamp a newer deleted time.
+    let del_stamp_before: String = b
+        .lock()
+        .query_row(
+            "SELECT stamp FROM library_fields WHERE kind = 1 AND uid = ?1 AND field = 'deleted'",
+            [&b2_uid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    b.remove_category(&b2.id, &personal).unwrap();
+    assert_eq!(in_place(&b, "second"), None);
+    let del_stamp_after: String = b
+        .lock()
+        .query_row(
+            "SELECT stamp FROM library_fields WHERE kind = 1 AND uid = ?1 AND field = 'deleted'",
+            [&b2_uid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(del_stamp_after, del_stamp_before);
+
+    // 4. Deleting the private collection must NOT resurrect b3 into All locally.
+    b.delete_category(&personal).unwrap();
+    assert_eq!(in_place(&b, "third"), None);
+    assert_eq!(in_place(&b, "first"), None);
+}

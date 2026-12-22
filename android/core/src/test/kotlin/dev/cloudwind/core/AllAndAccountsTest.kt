@@ -332,6 +332,27 @@ class AllAndAccountsTest {
         assertEquals(listOf("second"), phone.texts())
     }
 
+    @Test fun deletingPrivateCollectionDoesNotResurrectRemotelyDeletedItemIntoAll() {
+        val a = TestDevice(1)
+        val phone = TestDevice(2)
+        val work = a.library.createCollection("Work")
+        val clip = a.library.addText(work, "text", "gone elsewhere", "PC")
+        transfer(a, phone)
+        val personal = phone.library.createCollection("Personal", private = true)
+        phone.time += 1000
+        phone.library.addToCollection(clip, personal)
+
+        a.time += 5000
+        a.library.deleteItem(clip)
+        transfer(a, phone)
+        assertEquals(false to listOf(personal), phone.library.item(clip)?.let { it.inAll to it.effectiveCategories })
+
+        // Deleting Personal must not put the remotely-deleted item back into All.
+        phone.time += 9000
+        phone.library.deleteCollection(personal)
+        assertNull(phone.library.item(clip))
+    }
+
     @Test fun aDeleteOnAnotherDeviceLeavesTheItemInAPrivateAllHere() {
         val a = TestDevice(1)
         val phone = TestDevice(2)

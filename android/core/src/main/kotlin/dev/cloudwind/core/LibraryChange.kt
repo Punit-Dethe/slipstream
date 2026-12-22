@@ -217,7 +217,14 @@ internal class LibraryChange(
         val uid = db.shown(CATEGORY, id)
         val current = db.fields(CATEGORY, uid)
         if (current.isNotEmpty()) {
+            val held = if (db.private(uid)) {
+                db.query("SELECT uid FROM library_fields WHERE kind = 1 AND field = ? AND value = 'true'", uid) { it.string(0) }
+            } else emptyList()
             edit(CATEGORY, uid, current, mapOf("deleted" to "true"), at, always = true)
+            for (item in held) {
+                val fields = db.fields(ITEM, item)
+                if (deleted(fields)) mark(ITEM, item, db.deletedHere(fields))
+            }
             switched(uid)
         }
     }
@@ -756,7 +763,10 @@ internal class LibraryChange(
         // Items this was the last place of are in All again, see inAll.
         if (deleted != null && (!db.private(SharedLibrary.ALL_UID) || db.private(uid))) db.run(
             """UPDATE items SET in_all = 1 WHERE id IN ($only) AND NOT EXISTS (SELECT 1 FROM library_local_hidden h WHERE h.uid = items.id)
-               AND NOT EXISTS (SELECT 1 FROM library_fields f WHERE f.kind = 1 AND f.uid = items.id AND f.field = 'all' AND f.stamp >= ?)""",
+               AND NOT EXISTS (SELECT 1 FROM library_fields f WHERE f.kind = 1 AND f.uid = items.id AND f.field = 'all' AND f.stamp >= ?)
+               AND NOT EXISTS (SELECT 1 FROM library_fields d WHERE d.kind = 1 AND d.uid = items.id AND d.field = 'deleted' AND d.value = 'true'
+                   AND NOT EXISTS (SELECT 1 FROM library_fields o WHERE o.kind = 1 AND o.uid = items.id
+                       AND o.field NOT IN ('deleted', 'withdrawn', 'origin', 'app', 'created') AND o.stamp > d.stamp))""",
             uid, deleted,
         )
         db.run("INSERT OR REPLACE INTO view_removed(kind, id, view_rev) SELECT 1, item_id, ? FROM ($only)", changedView(), uid)

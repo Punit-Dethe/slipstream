@@ -703,6 +703,13 @@ pub(super) fn mark_category_deleted(tx: &Transaction<'_>, id: &str) -> Result<()
              JOIN library_fields f ON f.kind = 1 AND f.uid = i.sync_uid AND f.field = 'all'
              WHERE ic.category_id = ?1 AND f.value = 'false' AND NOT EXISTS (
                  SELECT 1 FROM item_categories o WHERE o.item_id = i.id AND o.category_id != ?1)
+             AND NOT EXISTS (
+                 SELECT 1 FROM library_fields d WHERE d.kind = 1 AND d.uid = i.sync_uid
+                   AND d.field = 'deleted' AND d.value = 'true'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM library_fields newer WHERE newer.kind = 1 AND newer.uid = i.sync_uid
+                         AND newer.field NOT IN ('deleted', 'withdrawn', 'origin', 'app', 'created')
+                         AND newer.stamp > d.stamp))
              ON CONFLICT(kind, uid, field) DO UPDATE SET value = excluded.value",
             rusqlite::params![id, ALL_KEPT],
         )

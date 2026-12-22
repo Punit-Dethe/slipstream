@@ -63,7 +63,9 @@ internal fun SqlDb.holds(fields: Fields, place: String): Boolean {
 
 /** Deleted, and in no private place here either. */
 internal fun SqlDb.deletedHere(fields: Fields) =
-    deleted(fields) && (withdrawn(fields) || fields.keys.none { isMember(it) && holds(fields, it) })
+    deleted(fields) && (withdrawn(fields) || fields.keys.none {
+        isMember(it) && (it == SharedLibrary.ALL_UID || shows(CATEGORY, it)) && holds(fields, it)
+    })
 
 internal fun deletedCollection(fields: Fields): Boolean {
     val deletion = fields["deleted"]?.takeIf { it.v == "true" } ?: return false
