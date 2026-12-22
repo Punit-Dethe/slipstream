@@ -1145,6 +1145,8 @@ final class FakeDrive {
     private var events: [[String: Any]] = []
     private var sessions: [String: String] = [:]
     private let sessionLock = NSLock()
+    private var storedAccounts: [DriveStore.Account] = []
+    var savedAccounts: [DriveStore.Account] { sessionLock.withLock { storedAccounts } }
 
     init(root: URL) throws {
         self.root = root
@@ -1162,7 +1164,9 @@ final class FakeDrive {
             remove: { [self] id in sessionLock.withLock { sessions[id] = nil } }
         )
         return DriveStore(client: "test-client", account: signedIn ? .init(id: "account", email: "test@example.invalid", refresh: "test-refresh") : nil,
-                          configuration: config, uploadSessions: storage, saveCredentials: { _ in }, retryScale: retryScale)
+                          configuration: config, uploadSessions: storage,
+                          saveCredentials: { [self] account in sessionLock.withLock { storedAccounts.append(account) } },
+                          retryScale: retryScale)
     }
 
     private func id() -> String { next += 1; return "test-\(next)" }

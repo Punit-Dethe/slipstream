@@ -105,7 +105,7 @@ actor DriveStore {
         try CloudKeychain.read(credential).map { try JSONDecoder().decode(Account.self, from: $0) }
     }
 
-    func completeSignIn(_ authorization: GoogleAuthorization, code: String) async throws -> Account {
+    func completeSignIn(_ authorization: GoogleAuthorization, code: String, persist: Bool = true) async throws -> Account {
         let signedInGeneration = generation
         let tokens = try await exchange([
             "grant_type": "authorization_code", "code": code, "code_verifier": authorization.verifier,
@@ -121,11 +121,16 @@ actor DriveStore {
         else { throw CloudError.invalid }
         try Task.checkCancellation()
         let signedIn = Account(id: user.permissionId, email: user.emailAddress, refresh: refreshToken)
-        try saveCredentials(signedIn)
+        if persist { try saveCredentials(signedIn) }
         account = signedIn
         access = (tokens.access_token, Date().addingTimeInterval(tokens.expires_in))
         cachedFolder = nil
         return signedIn
+    }
+
+    func persistAccount() throws {
+        guard let account else { throw CloudError.signInAgain }
+        try saveCredentials(account)
     }
 
     func invalidate() {

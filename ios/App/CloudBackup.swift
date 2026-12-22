@@ -191,12 +191,11 @@ final class CloudBackup {
             defer { committing = false }
             state.signingIn = true
             let newDrive = DriveStore(client: client, account: nil)
-            let signedIn = try await newDrive.completeSignIn(authorization, code: code)
+            let signedIn = try await newDrive.completeSignIn(authorization, code: code, persist: false)
             let switching = AccountMemory.isSwitch(last: SharedConfig.lastCloudAccount, to: signedIn.id)
             if switching {
-                // The warning comes first, and cancelling it changes nothing: the earlier credential goes back.
+                // The warning comes first; cancelling or terminating before confirmation leaves Keychain untouched.
                 guard let accountSwitch, await accountSwitch.confirm(signedIn.email) else {
-                    restoreCredential()
                     await newDrive.invalidate()
                     state.status = state.needsSignIn ? "Sign in again" : ""
                     return
@@ -207,7 +206,7 @@ final class CloudBackup {
             await priorWork?.value
             await priorFiles?.value
             if switching {
-                // Leave the old group in its Drive while access remains, then start from nothing.
+                // Leave the old group in its Drive while access remains, then clear its credential before wiping.
                 if let engine, !state.needsSignIn, let key = try? await engine.leaveDevices(), let hub {
                     hub.publish([key])
                     await hub.flushPublications()
@@ -217,17 +216,23 @@ final class CloudBackup {
                 hub = nil
                 root = nil
                 engine = nil
+                if let drive { await drive.invalidate() }
+                drive = nil
+                account = nil
+                try? CloudKeychain.remove(DriveStore.credential)
+                state = ViewState(signingIn: true)
                 await accountSwitch?.wipe()
             } else if account?.id != signedIn.id {
                 try? await engine?.clearHubKey()
             }
+            try await newDrive.persistAccount()
             if let drive { await drive.invalidate() }
             engine = nil
             drive = newDrive
             account = signedIn
             state = ViewState(email: signedIn.email, signingIn: true)
-            try attach(library())
             SharedConfig.lastCloudAccount = AccountMemory.digest(signedIn.id)
+            try attach(library())
             if let list = try await engine?.signIn(name: SharedConfig.deviceName) { devicesChanged?(list) }
             fastPollingUntil = Date().addingTimeInterval(180)
             updatePolling()
@@ -236,14 +241,6 @@ final class CloudBackup {
             // An earlier failure says nothing any more; what the user has to allow in Google stays.
             if state.status != CloudError.permission.localizedDescription { state.status = state.needsSignIn ? "Sign in again" : "" }
         } catch { state.status = error.localizedDescription }
-    }
-
-    private func restoreCredential() {
-        if let account, let data = try? JSONEncoder().encode(account) {
-            try? CloudKeychain.save(data, as: DriveStore.credential)
-        } else {
-            try? CloudKeychain.remove(DriveStore.credential)
-        }
     }
 
     /// The library revision whose changes are all in Drive, when the last pass left nothing waiting.

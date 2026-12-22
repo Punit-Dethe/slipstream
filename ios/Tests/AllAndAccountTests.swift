@@ -282,6 +282,17 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(AccountMemory.digest("account-1").count, 64)
     }
 
+    func testDeferredSignInDoesNotSaveCredentialUntilPersisted() async throws {
+        let fake = try FakeDrive(root: try directory())
+        let auth = GoogleAuthorization(client: "test-client", verifier: "verifier", state: "state")
+        let drive = fake.store(signedIn: false)
+        let signedIn = try await drive.completeSignIn(auth, code: "123", persist: false)
+        XCTAssertEqual(signedIn.email, "test@example.invalid")
+        XCTAssertTrue(fake.savedAccounts.isEmpty)
+        try await drive.persistAccount()
+        XCTAssertEqual(fake.savedAccounts.map(\.id), [signedIn.id])
+    }
+
     func testUnsyncedChangesCountWhatNoOtherDeviceHas() throws {
         let store = try makeStore()
         let work = try category(store, "Work")

@@ -1295,7 +1295,9 @@ final class ShelfModel: ObservableObject {
             } catch {}
         }
         let running = Array(links.values) + [loop].compactMap { $0 }
+        let downloads = Array(downloadTasks.values)
         stopGroupLinks()
+        downloadTasks.removeAll()
         loop?.cancel()
         loop = nil
         wakeWait?()
@@ -1303,6 +1305,7 @@ final class ShelfModel: ObservableObject {
         lan?.session.invalidateAndCancel()
         lan = nil
         for task in running { await task.value }
+        for task in downloads { _ = try? await task.value }
         try? PairingStore.clear()
         let oldRoot = disk?.root
         disk = nil
