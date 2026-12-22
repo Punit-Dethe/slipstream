@@ -573,4 +573,128 @@ class CloudBackupTest {
         assertTrue(drive.keys.isEmpty())
         assertEquals(listOf("stay local"), library.viewSince(0).items.mapNotNull { it.text })
     }
+
+    @Test fun failedRestoreFromNonBackupFilePreservesExistingLocalFilesAndThumbnails() = runBlocking {
+        cloud.signIn()
+        val col = library.createCollection("Docs")
+        val sha = add(ByteArray(2048) { 5 }, col)
+        val originalPath = library.original(sha)!!.path
+        val thumb = ShelfCache.thumbFile(ctx, "existing-item").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val cached = File(ShelfCache.fileDir(ctx), "${"a".repeat(64)}-cached.bin").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+        cloud.signOut()
+
+        // Selecting a random non-ZIP file must fail without deleting any local originals, cached files, or thumbnails.
+        val err = kotlin.runCatching {
+            ShelfCache.restoreBackupCopy(ctx, "not a backup copy".byteInputStream())
+        }.exceptionOrNull()
+        assertNotNull(err)
+        assertTrue("Local original must not be deleted on failed restore", File(originalPath).isFile)
+        assertTrue("Thumbnail must not be deleted on failed restore", thumb.isFile)
+        assertTrue("Cached file must not be deleted on failed restore", cached.isFile)
+        assertNotNull(library.original(sha))
+    }
+
+    @Test fun failedSaveCopyDuringAccountSwitchKeepsExistingAccountSyncing() = runBlocking {
+        drive.accountId = "acct-a"
+        drive.accountEmail = "alice@example.invalid"
+        cloud.signIn()
+        val ideas = library.createCollection("Ideas")
+        library.addText(ideas, "text", "alice note", "Phone")
+        assertNull(finish())
+
+        drive.accountId = "acct-b"
+        drive.accountEmail = "bob@example.invalid"
+        cloud.signIn(switchAccount = true)
+        assertNotNull(state.pendingSwitch)
+
+        // Saving the copy fails (e.g. disk full) -> must abort without wiping and leave Alice's session working!
+        val err = kotlin.runCatching {
+            cloud.confirmAccountSwitch(saveCopy = true) { throw IOException("Disk full") }
+        }.exceptionOrNull()
+        assertNotNull(err)
+        cloud.cancelAccountSwitch()
+
+        // Alice's session must still be alive and able to sync new changes (not permanently stuck with ended=true).
+        drive.accountId = "acct-a"
+        drive.accountEmail = "alice@example.invalid"
+        library.addText(ideas, "text", "after failed switch", "Phone")
+        assertNull(finish())
+        assertEquals("Up to date", state.status)
+    }
+
+    @Test fun mdnsBrowserStopsDiscoveryEvenIfClosedBeforeOnDiscoveryStartedAndNetworkSwitchesStayStable() = runBlocking {
+        // Closing MdnsBrowser before onDiscoveryStarted arrives must still cleanly stop without crashing.
+        val browser = MdnsBrowser(ctx, "a".repeat(64), onEndpoint = {})
+        browser.close()
+        val listenerField = MdnsBrowser::class.java.getDeclaredField("discoveryListener").apply { isAccessible = true }
+        val listener = listenerField.get(browser) as android.net.nsd.NsdManager.DiscoveryListener
+        listener.onDiscoveryStarted("_slipstream._tcp.")
+
+        // Rapid Wi-Fi -> mobile -> Wi-Fi transitions while CloudBackup.follow() is active must not crash.
+        signIn()
+        val connectivity = shadowOf(ctx.getSystemService(ConnectivityManager::class.java))
+        val screen = launch(Dispatchers.Default) { cloud.follow() }
+        try {
+            withTimeout(15_000) { cloud.state.first { it.status == "Up to date" } }
+            val net1 = ShadowNetwork.newInstance(101)
+            val net2 = ShadowNetwork.newInstance(102)
+            connectivity.networkCallbacks.toList().forEach {
+                it.onAvailable(net1)
+                it.onLost(net1)
+                it.onAvailable(net2)
+                it.onLost(net2)
+            }
+            // Cancel follow() while callbacks are still in flight.
+        } finally {
+            screen.cancelAndJoin()
+        }
+        assertTrue(cloud.signedIn)
+    }
+
+    @Test fun loadingLongTextOnDemandPersistsItsPreviewInTheLibrary() {
+        signIn()
+        val col = library.createCollection("Notes")
+        val longText = "paragraph-0123456789\n".repeat(4_000)
+        val uid = library.addText(col, "text", longText, "Phone")
+        val sha = library.item(uid)!!.sha256!!
+        // Simulate a long text whose preview is missing locally (e.g. arrived over LAN past the per-sync cap).
+        ShelfDb(ctx).run("DELETE FROM library_previews WHERE sha256 = ?", sha)
+        ShelfDb(ctx).run("UPDATE items SET text = NULL WHERE id = ?", uid)
+        assertNull(library.item(uid)!!.text)
+
+        val loaded = ShelfCache.fetchFullText(ctx, uid, longText.toByteArray().size.toLong(), sha)
+        assertEquals(longText, loaded)
+        assertNotNull("Loading full text on demand must populate the missing preview", library.item(uid)!!.text)
+    }
+
+    @Test fun shareSheetAddToCategorySchedulesBackgroundCloudBackup() {
+        signIn()
+        val col = library.createCollection("Links")
+        val outcome = SendPipeline.addUrisToCategory(
+            ctx = ctx,
+            uris = emptyList(),
+            resolveCategory = { col to "Links" },
+            sharedText = "https://example.invalid/shared",
+        )
+        assertTrue(outcome is CategoryAddOutcome.Added)
+        val work = WorkManager.getInstance(ctx).getWorkInfosForUniqueWork("slipstream-cloud").get().single()
+        assertTrue(work.state == WorkInfo.State.ENQUEUED || work.state == WorkInfo.State.RUNNING)
+    }
+
+    @Test fun clearingLibraryResetsIncrementalViewCursorInMainViewModel() {
+        signIn()
+        val col = library.createCollection("OldAccount")
+        library.addText(col, "text", "secret item", "Phone")
+        val vm = MainViewModel(ctx as Application)
+        vm.refreshShelf(force = true)
+        assertEquals(1, vm.state.value.shelfCategories.size)
+        assertEquals(1, vm.state.value.shelfItems.size)
+
+        // Simulate account-switch wipe + immediate activation of new account while UI reacts to shelfVersion.
+        ShelfDb(ctx).clearAll()
+        YourDevices.begin(ctx)
+        vm.refreshShelf(force = true)
+        assertTrue("Old categories must not linger after wipe", vm.state.value.shelfCategories.isEmpty())
+        assertTrue("Old items must not linger after wipe", vm.state.value.shelfItems.isEmpty())
+    }
 }

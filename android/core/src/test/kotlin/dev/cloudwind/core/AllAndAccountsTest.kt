@@ -318,6 +318,34 @@ class AllAndAccountsTest {
         // Sync phone -> PC: PC keeps all its older items untouched!
         phoneLib.changesFor(pc.id)?.let { pc.library.apply(phone.id, wire(it.page), remember = false) }
         assertEquals(listOf("old clip", "old work", "recent clip"), pc.allTexts())
+
+        // Removing oldInWork from its last collection on the 7-day phone must NOT stamp deleted
+        // and delete it from the PC's All history (where it is still in All).
+        phone.time += 1000
+        phoneLib.removeFromCollection(oldInWork, work)
+        assertNull(phoneLib.item(oldInWork), "Hidden locally on 7-day phone")
+        phoneLib.changesFor(pc.id)?.let { pc.library.apply(phone.id, wire(it.page), remember = false) }
+        val pcItem = pc.library.item(oldInWork)
+        assertNotNull(pcItem, "PC must keep item in All")
+        assertTrue(pcItem.inAll)
+        assertTrue(pcItem.effectiveCategories.isEmpty())
+    }
+
+    @Test fun wideningRetentionUnhidesLocallyHiddenItemsInAll() {
+        val dayMs = 86_400_000L
+        val phone = TestDevice(1, time = 1_900_000_000_000L)
+        var retention = 7 * dayMs
+        val phoneLib = SharedLibrary(phone.db, phone.files, { phone.time }, retentionMs = { retention })
+        val work = phoneLib.createCollection("Work")
+        val item = phoneLib.addText(work, "text", "keep me", "Phone")
+        phone.time += 10 * dayMs
+        phoneLib.pruneHistory()
+        assertFalse(phoneLib.item(item)!!.inAll)
+
+        // Switching retention to Forever (0) brings the still-present item back into All locally.
+        retention = 0L
+        phoneLib.pruneHistory()
+        assertTrue(phoneLib.item(item)!!.inAll)
     }
 
     // ==================== Section 2: First sign-in combines with stricter `cloud` ====================
@@ -453,6 +481,63 @@ class AllAndAccountsTest {
         assertContentEquals(pdfBytes, dest.files.contents.getValue(restoredOriginal.path))
     }
 
+    @Test fun archivePreservesLongTextFileAndRefusesNonAndroidOrInvalidFiles() {
+        val source = TestDevice(1)
+        val work = source.library.createCollection("Work")
+        val longText = "line-0123456789\n".repeat(5_000) // ~80 KiB (> 64 KiB inline limit)
+        assertTrue(longText.toByteArray().size > LibraryPage.INLINE_BYTES)
+        val longUid = source.library.addText(work, "text", longText, "Phone")
+        val longOriginal = source.library.originals().single { it.uid == longUid }
+        val tempLongFile = File(root, "long.txt").apply { writeBytes(source.files.contents.getValue(longOriginal.path)) }
+
+        val zipBytes = ByteArrayOutputStream().use { out ->
+            val summary = LibraryArchive.export(source.db, mapOf(longOriginal.sha256 to tempLongFile), out, source.time)
+            assertEquals(1, summary.files)
+            out.toByteArray()
+        }
+
+        val dest = TestDevice(2)
+        LibraryArchive.restore(dest.db, dest.files, dest.id, ByteArrayInputStream(zipBytes), File(root, "tmp2"), dest.time)
+        val restoredItem = dest.library.item(longUid)!!
+        assertTrue(restoredItem.has_file, "Long text must stay file-backed, not truncated to 4000-char preview")
+        assertEquals(longOriginal.sha256, restoredItem.sha256)
+        assertEquals(longText.toByteArray().size.toLong(), restoredItem.size)
+        val restoredFile = dest.library.original(longOriginal.sha256)
+        assertNotNull(restoredFile)
+        assertEquals(longText, dest.files.contents.getValue(restoredFile.path).decodeToString())
+
+        // Non-ZIP file is refused without wiping existing data.
+        val err1 = kotlin.runCatching {
+            LibraryArchive.restore(dest.db, dest.files, dest.id, ByteArrayInputStream("not a zip".toByteArray()), File(root, "tmp3"), dest.time)
+        }.exceptionOrNull()
+        assertNotNull(err1)
+        assertNotNull(dest.library.item(longUid))
+
+        // Backup copy from another platform (iPhone/desktop app tag or format) is refused with a clear message.
+        fun makeZipWithManifest(json: String): ByteArray = ByteArrayOutputStream().use { out ->
+            java.util.zip.ZipOutputStream(out).use { z ->
+                z.putNextEntry(java.util.zip.ZipEntry(LibraryArchive.MANIFEST_ENTRY))
+                z.write(json.toByteArray())
+                z.closeEntry()
+            }
+            out.toByteArray()
+        }
+        val iosManifest = makeZipWithManifest("""{"v":1,"exported_at":1000,"app":"slipstream-ios","collections":[],"items":[]}""")
+        val err2 = kotlin.runCatching {
+            LibraryArchive.restore(dest.db, dest.files, dest.id, ByteArrayInputStream(iosManifest), File(root, "tmp4"), dest.time)
+        }.exceptionOrNull()
+        assertNotNull(err2)
+        assertTrue(err2.message!!.contains("another kind of device", ignoreCase = true), err2.message)
+
+        val iphoneCopyFormat = makeZipWithManifest("""{"format":"slipstream-copy","v":1,"created":1000,"device":"iPhone","collections":[],"items":[],"private":[],"files":[]}""")
+        val err3 = kotlin.runCatching {
+            LibraryArchive.restore(dest.db, dest.files, dest.id, ByteArrayInputStream(iphoneCopyFormat), File(root, "tmp5"), dest.time)
+        }.exceptionOrNull()
+        assertNotNull(err3)
+        assertTrue(err3.message!!.contains("another kind of device", ignoreCase = true), err3.message)
+        assertNotNull(dest.library.item(longUid), "Failed restore must not touch existing data")
+    }
+
     // ==================== Section 4: Turning backup off (Keep vs Remove from Drive) ====================
 
     @Test fun turningBackupOffWithRemoveDeletesCollectionAndOnlyItemsFromDriveButKeepsEverythingOnDevices() {
@@ -586,5 +671,65 @@ class AllAndAccountsTest {
             keys = listOf("all/text:${"a".repeat(64)}"),
         )
         assertFalse(LibraryRules.valid(bad), "all/... keys are rejected by computers")
+    }
+
+    @Test fun turningAllSyncOffUpdatesWaitingCountWithoutOtherEditsAndShardWriteDoesNotResetAllBatchDue() {
+        val a = CloudPhone(1, cloud, root)
+        a.library.setAllCloud(true)
+        a.sync()
+        val c1 = a.library.addText(SharedLibrary.ALL_UID, "text", "deferred all clip", "PC")
+        val statusBefore = a.sync()
+        assertEquals(1, statusBefore.waiting)
+
+        // Turning All sync off sets cloud_local.rev = -1 without bumping library.revision;
+        // even when no Drive shards need re-merging, sync must refresh cloud_local so waiting drops to 0.
+        a.library.setAllShared(false)
+        a.device.db.run("DELETE FROM cloud_dirty")
+        val statusAfterOff = a.sync()
+        assertEquals(0, statusAfterOff.waiting)
+
+        // Turn All sync back on and verify writing an unrelated collection item in the same shard
+        // does not falsely reset all_batch_due for a deferred All-only item.
+        a.library.setAllShared(true)
+        a.sync() // schedules c1 for 5 min from now
+        a.device.time += CloudEngine.ALL_BATCH_MS
+        a.sync() // flushes c1
+        a.device.time += 10_000
+        val work = a.library.createCollection("Work")
+        val allClip = a.library.addText(SharedLibrary.ALL_UID, "text", "waiting 5 min", "PC")
+        val targetBucket = CloudWire.bucket(allClip)
+        a.sync()
+        val expectedDue = a.device.time + CloudEngine.ALL_BATCH_MS
+        assertEquals(expectedDue, a.device.db.first("SELECT all_batch_due FROM cloud_state") { it.text(0)?.toLong() })
+
+        // Find a collection item that lands in the same shard as allClip.
+        var sameShardItem: String
+        var n = 0
+        while (true) {
+            val uid = a.library.addText(work, "text", "work-$n", "Phone")
+            if (CloudWire.bucket(uid) == targetBucket) {
+                sameShardItem = uid
+                break
+            }
+            n++
+        }
+        a.device.time += 60_000
+        a.sync()
+        assertTrue(driveRecords().any { it.item?.uid == sameShardItem })
+        assertTrue(driveRecords().none { it.item?.uid == allClip })
+        assertEquals(
+            expectedDue,
+            a.device.db.first("SELECT all_batch_due FROM cloud_state") { it.text(0)?.toLong() },
+            "Writing a collection item in the same shard must not clear all_batch_due",
+        )
+    }
+
+    @Test fun videoFileItemsMarkHasThumbForPreviewLoading() {
+        val a = TestDevice(1)
+        val work = a.library.createCollection("Work")
+        val vid = a.library.addFile(work, false, "demo.mp4", "video/mp4", "/tmp/demo.mp4", StagedFile("a".repeat(64), 1024), "Phone")
+        val pdf = a.library.addFile(work, false, "doc.pdf", "application/pdf", "/tmp/doc.pdf", StagedFile("b".repeat(64), 1024), "Phone")
+        assertTrue(a.library.item(vid)!!.has_thumb)
+        assertFalse(a.library.item(pdf)!!.has_thumb)
     }
 }

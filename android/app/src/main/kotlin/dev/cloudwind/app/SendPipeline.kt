@@ -293,7 +293,10 @@ internal object SendPipeline {
             enqueueText = { categoryId, kind, normalizedText ->
                 db.enqueueAddTextItem(categoryId, kind, normalizedText)
             },
-            onEnqueued = { OutboxScheduler.checkSoon(appCtx) },
+            onEnqueued = {
+                OutboxScheduler.checkSoon(appCtx)
+                if (CloudBackup.signedIn(appCtx)?.state?.value?.signInAgain == false) CloudBackup.finishLater(appCtx)
+            },
         )
     }
 }

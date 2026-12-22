@@ -299,12 +299,12 @@ internal class LibraryChange(
      * When the file is left in no place any more, it is deleted (stamped) per docs/ACCOUNT_AND_ALL.md §0.
      */
     fun removeFromCollection(id: String, collection: String, at: Long?) {
-        val uid = db.shown(ITEM, id)
         val target = if (collection == SharedLibrary.ALL_UID) SharedLibrary.ALL_UID else db.shown(CATEGORY, collection)
         editItem(id, at) { current ->
             if (target !in current || current[target]?.v != "true") return@editItem emptyMap()
             val after = current + (target to Field("false", ""))
-            if (db.liveMemberships(after, uid).isEmpty()) {
+            // Local retention only hides All on this phone; an item still in All globally must not stamp deleted.
+            if (db.liveMemberships(after).isEmpty()) {
                 mapOf(target to "false", "deleted" to "true")
             } else {
                 mapOf(target to "false")
@@ -343,8 +343,18 @@ internal class LibraryChange(
      * only, never out of collections, and never as a stamped delete for other devices.
      */
     fun pruneRetention() {
+        val cutoff = if (retentionMs > 0L) now() - retentionMs else Long.MIN_VALUE
+        // If retention was widened (or set to Forever), unhide still-present items now within the window.
+        val hidden = db.query("SELECT uid FROM library_local_hidden") { it.string(0) }
+        for (uid in hidden) {
+            val current = db.fields(ITEM, uid)
+            val created = current["created"]?.v?.toLongOrNull() ?: 0L
+            if (retentionMs <= 0L || created == 0L || created >= cutoff) {
+                db.run("DELETE FROM library_local_hidden WHERE uid = ?", uid)
+                if (current.isNotEmpty()) showItem(uid, current)
+            }
+        }
         if (retentionMs <= 0L) return
-        val cutoff = now() - retentionMs
         val old = db.query("SELECT id FROM items WHERE in_all = 1 AND created > 0 AND created < ?", cutoff) { it.string(0) }
         for (uid in old) {
             val current = db.fields(ITEM, uid)

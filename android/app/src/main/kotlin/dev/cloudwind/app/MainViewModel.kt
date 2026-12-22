@@ -138,8 +138,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var fromPcStamp = -1L
     @Volatile private var observedOutboxVersion = -1L
     @Volatile private var observedShelfVersion = -1L
-    /** How far the lists on screen follow the shared library; 0 reads everything. */
+    /** How far the lists on screen follow the shared library; 0 reads everything. Guarded by [shelfRefresh]. */
     private var shownRevision = 0L
+    private var observedShelfReset = DataChangeBus.shelfResetVersion.value
     private val shelfRefresh = Any()
     private val cloud by lazy { CloudBackup.of(app) }
 
@@ -224,8 +225,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val saved = cloud.confirmAccountSwitch(saveCopy)
-                shownRevision = 0
-                withContext(Dispatchers.IO) { refreshShelf(force = true) }
+                withContext(Dispatchers.IO) { refreshShelf(force = true, full = true) }
                 onDone(if (saved != null) "Saved $saved to Downloads and switched account" else "Switched Google account")
             } catch (e: IOException) {
                 onDone(e.message ?: "Couldn't switch account")
@@ -246,8 +246,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val summary = app.contentResolver.openInputStream(uri)?.use { input ->
                         ShelfCache.restoreBackupCopy(app, input)
                     } ?: throw IOException("Couldn't open the selected file")
-                    shownRevision = 0
-                    refreshShelf(force = true)
+                    refreshShelf(force = true, full = true)
                     "Restored ${summary.items} clips and ${summary.collections} collections"
                 } catch (e: Exception) {
                     e.message ?: "Couldn't restore from that file"
@@ -327,8 +326,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * Skips SQLite reads and thumbnail filesystem stats when [DataChangeBus.shelfVersion] hasn't moved
      * unless [force] is true.
      */
-    fun refreshShelf(force: Boolean = false) = synchronized(shelfRefresh) {
+    fun refreshShelf(force: Boolean = false, full: Boolean = false) = synchronized(shelfRefresh) {
         val curVersion = DataChangeBus.shelfVersion.value
+        val curReset = DataChangeBus.shelfResetVersion.value
+        val resetOccurred = full || curReset != observedShelfReset
+        if (resetOccurred) {
+            shownRevision = 0
+            observedShelfReset = curReset
+        }
         val curPcOnNetwork = settings.pcOnNetwork
         val curPcName = settings.pcName.orEmpty()
         val curMultiCategory = settings.pcMultiCategory
@@ -336,6 +341,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val curHost = settings.lastLanHost
         val prev = _state.value
         if (!force &&
+            !resetOccurred &&
             observedShelfVersion == curVersion &&
             prev.pcOnNetwork == curPcOnNetwork &&
             prev.pcName == curPcName &&

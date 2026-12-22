@@ -807,7 +807,7 @@ class ShelfDb private constructor(private val appCtx: Context) :
     fun clearAll() {
         transaction { ShelfSchema.clear(this) }
         File(appCtx.filesDir, "shelf_queue").deleteRecursively()
-        DataChangeBus.notifyShelfChanged()
+        DataChangeBus.notifyShelfReset()
     }
 
     companion object {

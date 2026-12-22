@@ -321,7 +321,7 @@ internal fun SqlDb.itemRow(uid: String, content: LibraryContent, collections: Li
         favorite = fields["favorite"]?.v == "true",
         source = fields["app"]?.let { unquote(it.v) } ?: fields["origin"]?.let { unquote(it.v) }?.takeIf { it != "pc" },
         created = created, updated = maxOf(created, Stamps.clock(updated)?.millis ?: 0),
-        has_file = file || content.text == null, has_thumb = content.kind == ShelfSync.KIND_IMAGE,
+        has_file = file || content.text == null, has_thumb = content.kind == ShelfSync.KIND_IMAGE || content.mime?.startsWith("video/") == true,
         has_rich = content.formats.isNotEmpty(), rich_html = content.formats["html"]?.let(::compactHtml), sha256 = content.sha256,
         inAll = inAll,
     )

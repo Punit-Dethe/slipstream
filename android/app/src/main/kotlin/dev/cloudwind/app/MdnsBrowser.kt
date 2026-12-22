@@ -77,7 +77,11 @@ internal class MdnsBrowser(
 
         override fun onDiscoveryStarted(serviceType: String?) {
             if (closed.get()) {
-                stopDiscoverySafe()
+                // close() already cleared discoveryActive and may have raced ahead of start, so stop directly.
+                try {
+                    nsdManager?.stopServiceDiscovery(this)
+                } catch (_: Exception) {
+                }
             }
         }
 
@@ -262,6 +266,10 @@ internal class MdnsBrowser(
         }
         try {
             mgr.registerServiceInfoCallback(serviceInfo, CALLBACKS, cb)
+            if (closed.get()) {
+                synchronized(lock) { infoCallbacks.remove(name, cb) }
+                try { mgr.unregisterServiceInfoCallback(cb) } catch (_: Exception) {}
+            }
         } catch (_: Exception) {
             synchronized(lock) { infoCallbacks.remove(name) }
         }

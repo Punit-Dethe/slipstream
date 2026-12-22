@@ -46,14 +46,18 @@ object ShelfLists {
 
 object DataChangeBus {
     private val shelfSeq = AtomicLong(0L)
+    private val shelfResetSeq = AtomicLong(0L)
     private val outboxSeq = AtomicLong(0L)
 
     private val _shelfVersion = MutableStateFlow(0L)
+    private val _shelfResetVersion = MutableStateFlow(0L)
     private val _outboxVersion = MutableStateFlow(0L)
     private val _localEdits = MutableStateFlow(0L)
     private val _devicesVersion = MutableStateFlow(0L)
 
     val shelfVersion: StateFlow<Long> = _shelfVersion.asStateFlow()
+    /** Moves when the whole library was cleared or restored, so incremental view cursors must reset. */
+    val shelfResetVersion: StateFlow<Long> = _shelfResetVersion.asStateFlow()
     val outboxVersion: StateFlow<Long> = _outboxVersion.asStateFlow()
 
     /** Moves when this phone has something to tell the user's other devices. */
@@ -66,6 +70,11 @@ object DataChangeBus {
 
     fun notifyShelfChanged() {
         _shelfVersion.value = shelfSeq.incrementAndGet()
+    }
+
+    fun notifyShelfReset() {
+        _shelfResetVersion.value = shelfResetSeq.incrementAndGet()
+        notifyShelfChanged()
     }
 
     fun notifyOutboxChanged() {

@@ -102,7 +102,7 @@ class CloudEngine(
         val arrived = merge(stop)
         val revision = library.revision
         val quiet = !arrived && settledAt == revision && !db.exists("SELECT 1 FROM cloud_writes WHERE phase = 0") &&
-            !db.exists("SELECT 1 FROM cloud_local WHERE due <= ?", now())
+            !db.exists("SELECT 1 FROM cloud_local WHERE due <= ? OR rev = -1", now())
         if (!quiet) {
             readLibrary(stop)
             val complete = publish(stop)
@@ -573,8 +573,11 @@ class CloudEngine(
         library.applyCloud(collections, items, distinct)
         for (item in items) hubSent += db.canonical(ITEM, item.uid)
         if (library.revision == revision) return null
-        readLibrary(DriveStore.NEVER)
-        return db.first("SELECT min(due) FROM cloud_local") { it.text(0)?.toLong() }?.let { it - now() }
+        return synchronized(passes) {
+            if (db.first("SELECT account FROM cloud_state") { it.string(0) }.isNullOrEmpty()) return@synchronized null
+            readLibrary(DriveStore.NEVER)
+            db.first("SELECT min(due) FROM cloud_local") { it.text(0)?.toLong() }?.let { it - now() }
+        }
     }
 
     fun hasObject(key: String): Boolean = db.exists("SELECT 1 FROM cloud_objects WHERE key = ?", key)
@@ -674,7 +677,10 @@ class CloudEngine(
             if (prepared == null) {
                 complete = false
             } else {
-                if (db.exists("SELECT 1 FROM cloud_local l WHERE l.bucket = ? AND l.all_only = 1 AND l.digest IS NOT NULL AND ${uncovered("l")}", bucket)) {
+                val kind = if (bucket == CloudWire.COLLECTIONS) CATEGORY else ITEM
+                if (prepared.second.any { (uid, _) ->
+                        db.exists("SELECT 1 FROM cloud_local l WHERE l.kind = ? AND l.uid = ? AND l.all_only = 1 AND ${uncovered("l")}", kind, uid)
+                    }) {
                     wroteAllOnly = true
                 }
                 jobs += Job(bucket, prepared.first, payload(prepared.first.key), prepared.second)

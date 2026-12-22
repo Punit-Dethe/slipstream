@@ -168,4 +168,14 @@ class SlipstreamWakeServiceTest {
             assertEquals(false, SlipstreamPush.isAvailable)
         }
     }
+
+    @Test fun foregroundNotificationIdsDoNotCollide() {
+        val ids = listOf(
+            Notifications.RECEIVE_FG_ID,
+            Notifications.SEND_FG_ID,
+            Notifications.CLOUD_FG_ID,
+            InstantReceiveService.NOTIFICATION_ID,
+        )
+        assertEquals(ids.size, ids.toSet().size)
+    }
 }
