@@ -659,7 +659,9 @@ pub(super) fn set_category_cloud(
 }
 
 pub(super) fn seed_private_all_item(conn: &Connection, item_id: &str, uid: &str) -> Result<()> {
-    let target: String = conn.query_row("SELECT quote(?1)", [uid], |r| r.get(0)).db()?;
+    let target: String = conn
+        .query_row("SELECT quote(?1)", [uid], |r| r.get(0))
+        .db()?;
     let id: String = conn
         .query_row("SELECT quote(?1)", [item_id], |r| r.get(0))
         .db()?;

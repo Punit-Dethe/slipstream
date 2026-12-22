@@ -2337,13 +2337,21 @@ fn remote_delete_splits_private_copies_for_all_actions_and_duplicate_routes() {
         b_ids.insert(name, item.id.clone());
     }
     // Put most items in Personal (out of All), `delete_col` in Personal2, and `private_all` in private All.
-    for name in ["edit_star", "move_out", "add_shared", "reshare_col", "remove_last"] {
+    for name in [
+        "edit_star",
+        "move_out",
+        "add_shared",
+        "reshare_col",
+        "remove_last",
+    ] {
         b.add_category(&b_ids[name], &personal).unwrap();
         b.set_hidden_from_history(&b_ids[name], true).unwrap();
     }
     b.add_category(&b_ids["delete_col"], &personal2).unwrap();
-    b.set_hidden_from_history(&b_ids["delete_col"], true).unwrap();
-    b.set_category_shared(&CategoryId("all".into()), false).unwrap();
+    b.set_hidden_from_history(&b_ids["delete_col"], true)
+        .unwrap();
+    b.set_category_shared(&CategoryId("all".into()), false)
+        .unwrap();
 
     // Device A deletes all of them everywhere.
     for item in a_items.values() {
@@ -2369,11 +2377,18 @@ fn remote_delete_splits_private_copies_for_all_actions_and_duplicate_routes() {
                 |r| r.get(0),
             )
             .unwrap();
-        assert!(removed_at.is_some(), "old uid for {name} is an ordinary deleted tombstone");
+        assert!(
+            removed_at.is_some(),
+            "old uid for {name} is an ordinary deleted tombstone"
+        );
     }
     assert_eq!(in_place(&b, "private_all"), Some((true, 0)));
     assert_eq!(in_place(&b, "edit_star"), Some((false, 1)));
-    assert_eq!(b.list(&crate::Query::Category(personal.clone()), 100, 0).len(), 5);
+    assert_eq!(
+        b.list(&crate::Query::Category(personal.clone()), 100, 0)
+            .len(),
+        5
+    );
 
     // 1. Edit text, title and star while private: stays private, old item on A stays deleted.
     b.update_item(
@@ -2400,8 +2415,14 @@ fn remote_delete_splits_private_copies_for_all_actions_and_duplicate_routes() {
     assert_eq!(find_a("delete_col"), None);
 
     // 4. Move to shared Ideas: arrives on A ONLY in Ideas (not Work or All), with the new uid.
-    let b_ideas = b.categories().into_iter().find(|c| c.name == "Ideas").unwrap().id;
-    b.set_category(&b_ids["move_out"], Some(b_ideas.clone())).unwrap();
+    let b_ideas = b
+        .categories()
+        .into_iter()
+        .find(|c| c.name == "Ideas")
+        .unwrap()
+        .id;
+    b.set_category(&b_ids["move_out"], Some(b_ideas.clone()))
+        .unwrap();
     transfer(&b, &a, "b", 500);
     let a_moved = find_a("move_out").expect("moved copy arrives on A");
     assert_eq!(a_moved.all_categories(), vec![ideas.clone()]);
@@ -2421,11 +2442,19 @@ fn remote_delete_splits_private_copies_for_all_actions_and_duplicate_routes() {
     b.set_category_shared(&personal, true).unwrap();
     transfer(&a, &b, "a", 500);
     transfer(&b, &a, "b", 500);
-    let a_personal = a.categories().into_iter().find(|c| c.name == "Personal").unwrap().id;
+    let a_personal = a
+        .categories()
+        .into_iter()
+        .find(|c| c.name == "Personal")
+        .unwrap()
+        .id;
     let a_reshared = find_a("reshare_col").expect("reshared copy arrives on A");
     assert_eq!(a_reshared.all_categories(), vec![a_personal.clone()]);
     assert!(a_reshared.hidden_from_history);
-    assert_ne!(uid_of(&a, "items", &a_reshared.id.0), old_uids["reshare_col"]);
+    assert_ne!(
+        uid_of(&a, "items", &a_reshared.id.0),
+        old_uids["reshare_col"]
+    );
     let a_edited = find_a("edit_star edited").expect("edited copy arrives with Personal");
     assert_eq!(a_edited.custom_title.as_deref(), Some("Private title"));
     assert!(a_edited.favorite);
@@ -2434,7 +2463,8 @@ fn remote_delete_splits_private_copies_for_all_actions_and_duplicate_routes() {
     assert_eq!(find_a("edit_star"), None);
 
     // 7. Share All again: private_all arrives on A ONLY in All (not Work), while removed/private items stay off A.
-    b.set_category_shared(&CategoryId("all".into()), true).unwrap();
+    b.set_category_shared(&CategoryId("all".into()), true)
+        .unwrap();
     transfer(&b, &a, "b", 500);
     let a_all = find_a("private_all").expect("private_all arrives when All is shared");
     assert!(a_all.all_categories().is_empty());
@@ -2442,7 +2472,9 @@ fn remote_delete_splits_private_copies_for_all_actions_and_duplicate_routes() {
     assert_ne!(uid_of(&a, "items", &a_all.id.0), old_uids["private_all"]);
     assert_eq!(find_a("remove_last"), None);
     assert_eq!(find_a("delete_col"), None);
-    assert!(a.list(&crate::Query::Category(work.clone()), 100, 0).is_empty());
+    assert!(a
+        .list(&crate::Query::Category(work.clone()), 100, 0)
+        .is_empty());
 
     // 8. A pending file whose bytes have not arrived yet is dropped on remote delete (not split),
     // and a local delete everywhere still removes private places too.
@@ -2465,7 +2497,9 @@ fn remote_delete_splits_private_copies_for_all_actions_and_duplicate_routes() {
     b.add_category(&local_note.id, &private_files).unwrap();
     b.delete(&local_note.id).unwrap();
     assert!(b.get(&local_note.id).is_none());
-    assert!(b.list(&crate::Query::Category(private_files), 100, 0).is_empty());
+    assert!(b
+        .list(&crate::Query::Category(private_files), 100, 0)
+        .is_empty());
 }
 
 #[test]
@@ -2478,9 +2512,17 @@ fn leaving_a_collection_made_private_here_never_deletes_another_devices_item() {
 
     // Drive does not say that A has it in All too, and being only in a private collection here
     // does not prove otherwise.
-    let here = b.categories().into_iter().find(|c| c.name == "Work").unwrap().id;
+    let here = b
+        .categories()
+        .into_iter()
+        .find(|c| c.name == "Work")
+        .unwrap()
+        .id;
     b.set_category_shared(&here, false).unwrap();
-    let received = b.list(&crate::Query::Category(here.clone()), 100, 0).pop().unwrap();
+    let received = b
+        .list(&crate::Query::Category(here.clone()), 100, 0)
+        .pop()
+        .unwrap();
     b.remove_category(&received.id, &here).unwrap();
     over_drive(&b, &a);
     transfer(&b, &a, "b", 500);
