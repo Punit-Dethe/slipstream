@@ -565,7 +565,8 @@ struct CategorySyncSheet: View {
                         Toggle("Back up to Google Drive", isOn: Binding(
                             get: { backedUp },
                             set: { on in
-                                if on { model.setCategoryCloud(categoryID, true) } else { turningBackupOff = true }
+                                if on || !model.anyDeviceSignedIn { model.setCategoryCloud(categoryID, on) }
+                                else { turningBackupOff = true }
                             }
                         ))
                         .disabled(!shared)

@@ -104,4 +104,12 @@ class PendingDeletionTest {
         assertTrue(dev.cloudwind.app.ui.canUntickPlaceInPicker(inAllAndWork, SharedLibrary.ALL_UID, sharedCollections = true))
         assertTrue(dev.cloudwind.app.ui.canUntickPlaceInPicker(inAllAndWork, "work", sharedCollections = true))
     }
+
+    @Test
+    fun backupOffPromptsOnlyWhenAnyDeviceInGroupIsSignedIn() {
+        assertFalse(UiState().anyDeviceSignedIn)
+        assertTrue(UiState(cloud = CloudState(email = "user@example.invalid")).anyDeviceSignedIn)
+        assertTrue(UiState(groupHasAccount = true).anyDeviceSignedIn)
+        assertFalse(UiState(cloud = CloudState(email = null), groupHasAccount = false).anyDeviceSignedIn)
+    }
 }

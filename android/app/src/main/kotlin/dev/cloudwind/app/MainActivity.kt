@@ -995,7 +995,7 @@ fun ClipboardFirstHost(
                     if (currentEdit == null) {
                         vm.createCategory(name, hex, switches)
                         showToast("Created $name")
-                    } else if (ui.sharedCollections && currentEdit.cloud && !switches.cloud && ui.cloud.email != null) {
+                    } else if (ui.sharedCollections && currentEdit.cloud && !switches.cloud && ui.anyDeviceSignedIn) {
                         pendingBackupOff = PendingBackupOff.Collection(currentEdit.id, name, hex, switches)
                     } else {
                         vm.updateCategory(currentEdit.id, name, hex, switches.takeIf { ui.sharedCollections })
@@ -1020,7 +1020,7 @@ fun ClipboardFirstHost(
                 onDismiss = { editingAll = false },
                 onSave = { next ->
                     editingAll = false
-                    if (ui.allSwitches.cloud && !next.cloud && ui.cloud.email != null) {
+                    if (ui.allSwitches.cloud && !next.cloud && ui.anyDeviceSignedIn) {
                         pendingBackupOff = PendingBackupOff.All(next)
                     } else {
                         vm.updateAllSwitches(next.shared, next.cloud)

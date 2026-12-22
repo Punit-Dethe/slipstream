@@ -91,7 +91,11 @@ data class UiState(
     val onlyInCloud: Set<String> = emptySet(),
     /** Pending delete waiting for the 4.2 s Undo window before committing to DB / sync / disk cleanup. */
     val pendingUndo: PendingUndo? = null,
+    /** True when any live device in the group has a Google account. */
+    val groupHasAccount: Boolean = false,
 ) {
+    /** True when this phone or any other device in the group is signed in to Google. */
+    val anyDeviceSignedIn: Boolean get() = cloud.email != null || groupHasAccount
     /** High-level PC connection state: connecting, connected, offline, or needs pairing. */
     val connectionState: ConnectionState
         get() = connectionStateOverride ?: when {
@@ -252,7 +256,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val rows = list?.devices.orEmpty()
                     .map { DeviceRow(it.id, it.name.v, it.id == list?.own, it.id in lan, it.isComputer, hub?.contains(it.id), list?.setAside(it.id) == true) }
                     .sortedWith(compareByDescending<DeviceRow> { it.thisPhone }.thenByDescending { it.computer }.thenBy { it.name.lowercase() })
-                _state.update { it.copy(devices = rows, paired = it.paired || rows.isNotEmpty()) }
+                _state.update { it.copy(devices = rows, paired = it.paired || rows.isNotEmpty(), groupHasAccount = list?.groupAccount != null) }
             }
         }
         viewModelScope.launch(Dispatchers.IO) {

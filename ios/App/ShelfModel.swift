@@ -39,6 +39,8 @@ final class ShelfModel: ObservableObject {
     func deviceOnline(_ id: String) -> Bool { deviceStates[id] == .connected || cloud.hubOnline(id) }
     var usesGroup: Bool { pairing?.group == true }
     var hasLocalLibrary: Bool { library != nil }
+    /// True when this iPhone or any other device in the group is signed in to Google.
+    var anyDeviceSignedIn: Bool { cloud.signedIn || cloudState.email != nil || devices.groupAccount != nil }
     var computersForSending: [DeviceMember] {
         let last = SharedConfig.lastComputer
         return devices.computers.filter { groupLAN[$0.id] != nil }.sorted {
