@@ -340,3 +340,42 @@ fn restore_refuses_other_files_and_copies_from_newer_versions() {
     assert!(err.contains("newer Slipstream"), "{err}");
     assert_eq!(all(&a).len(), 1);
 }
+
+#[test]
+fn truncated_copy_does_not_replace_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = open(dir.path(), 1);
+    let b = open(dir.path(), 2);
+    let saved = cat(&a, "Saved");
+    file(
+        &a,
+        &saved,
+        "attachment.bin",
+        b"missing from the damaged archive",
+    );
+    text(&b, None, "keep me");
+    let copy = dir.path().join("copy.tar");
+    a.write_copy(&copy, "Desk").unwrap();
+
+    let bytes = fs::read(&copy).unwrap();
+    let mut tar = TarReader(io::Cursor::new(&bytes));
+    let manifest_size = tar.expect(MANIFEST).unwrap();
+    tar.skip(manifest_size).unwrap();
+    let library_size = tar.expect(LIBRARY).unwrap();
+    tar.skip(library_size).unwrap();
+    let after_library = tar.0.position() as usize;
+
+    let damage = dir.path().join("damaged.tar");
+    // Both an unexpected EOF and a complete tar missing a promised entry are damaged copies.
+    let mut missing_file = bytes[..after_library].to_vec();
+    missing_file.extend([0; 1024]);
+    for damaged in [
+        &bytes[..after_library],
+        &missing_file,
+        &bytes[..bytes.len() - 512],
+    ] {
+        fs::write(&damage, damaged).unwrap();
+        assert!(b.restore_copy(&damage, &[]).is_err());
+        assert_eq!(all(&b)[0].payload.as_text(), Some("keep me"));
+    }
+}

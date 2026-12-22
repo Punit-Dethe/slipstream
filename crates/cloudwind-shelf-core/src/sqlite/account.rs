@@ -268,7 +268,7 @@ impl SqliteStore {
             }
         }
         let old = self.stored_entries(Some(work.path()))?;
-        let by_entry: HashMap<&str, &CopyFile> = manifest
+        let mut by_entry: HashMap<&str, &CopyFile> = manifest
             .files
             .iter()
             .map(|file| (file.entry.as_str(), file))
@@ -279,7 +279,7 @@ impl SqliteStore {
         let mut sealed = Vec::new();
         let mut files = 0;
         while let Some((name, size)) = tar.next()? {
-            let Some(file) = by_entry.get(name.as_str()) else {
+            let Some(file) = by_entry.remove(name.as_str()) else {
                 tar.skip(size)?;
                 continue;
             };
@@ -301,6 +301,9 @@ impl SqliteStore {
                 continue;
             }
             files += 1;
+        }
+        if !by_entry.is_empty() {
+            return Err(invalid_copy("This copy is incomplete."));
         }
         let summary = {
             let mut conn = self.lock();
@@ -559,14 +562,12 @@ impl<R: Read> TarReader<R> {
     /// The next entry's name and size, or `None` at the end of the archive.
     fn next(&mut self) -> Result<Option<(String, u64)>> {
         let mut header = [0u8; 512];
-        if let Err(err) = self.0.read_exact(&mut header) {
-            return if err.kind() == io::ErrorKind::UnexpectedEof {
-                Ok(None)
-            } else {
-                Err(err.into())
-            };
-        }
+        self.0.read_exact(&mut header)?;
         if header.iter().all(|&b| b == 0) {
+            self.0.read_exact(&mut header)?;
+            if header.iter().any(|&b| b != 0) {
+                return Err(invalid_copy("This copy is damaged."));
+            }
             return Ok(None);
         }
         let stored: u32 = parse_octal(&header[148..156]).unwrap_or(u64::MAX) as u32;
