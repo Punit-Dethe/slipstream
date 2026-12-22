@@ -191,7 +191,8 @@ actor CloudEngine {
         let coverage = try LibraryDatabase(directory.appendingPathComponent("coverage.sqlite"))
         hubCollections.formUnion(collections.flatMap { [$0.uid] + ($0.aliases ?? []) })
         let identities = hubCollections.union(try coverage.ids(Self.collectionKind, after: -1))
-        try store.applyCloud(collections: collections, items: items, identities: identities)
+        let cloudItems = try knownCloudItems(in: coverage)
+        try store.applyCloud(collections: collections, items: items, identities: identities, cloudItems: cloudItems)
         guard try store.revision() != revision else { return false }
         let due = Date().addingTimeInterval(300)
         for record in collections.map(CloudRecord.collection) + items.map(CloudRecord.item) {
@@ -528,11 +529,23 @@ actor CloudEngine {
         }
     }
 
+    private func knownCloudItems(in db: LibraryDatabase) throws -> Set<String> {
+        var result = Set(try db.ids(Self.itemKind, after: -1))
+        for (bucket, write) in journal.active where bucket != CloudStateKey.collections {
+            result.formUnion(write.uids)
+        }
+        for (bucket, write) in journal.pending where bucket != CloudStateKey.collections {
+            result.formUnion(write.uids)
+        }
+        return result
+    }
+
     private func importCoverage(_ db: LibraryDatabase, rebuildCollections: Bool, itemBuckets: Set<Int>,
                                 collectionAliases: [String: [String]]) throws {
         let collectionIDs = rebuildCollections ? try db.ids(Self.collectionKind, after: -1) : []
         var identities = Set(collectionIDs)
         for aliases in collectionAliases.values { identities.formUnion(aliases) }
+        let cloudItems = itemBuckets.isEmpty ? Set<String>() : try knownCloudItems(in: db)
         let decoder = JSONDecoder()
         var collections: [LibraryCollection] = []
         var items: [LibraryItem] = []
@@ -540,7 +553,7 @@ actor CloudEngine {
         func flush() throws {
             guard !collections.isEmpty || !items.isEmpty else { return }
             try Task.checkCancellation()
-            try store.applyCloud(collections: collections, items: items, identities: identities)
+            try store.applyCloud(collections: collections, items: items, identities: identities, cloudItems: cloudItems)
             collections.removeAll()
             items.removeAll()
             bytes = 0

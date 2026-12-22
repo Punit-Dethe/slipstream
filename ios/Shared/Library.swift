@@ -513,6 +513,7 @@ struct LibraryState {
     @discardableResult
     mutating func applyTracking(_ page: LibraryPage, now: Int64 = LibraryClock.wallTime(),
                                 observeClock: Bool = true, cloudCollections: Set<String>? = nil,
+                                cloudItems: Set<String>? = nil,
                                 local: Bool = false, hidden: Set<String> = []) -> LibraryDelta {
         var delta = LibraryDelta()
         var remappedCollections: Set<String> = []
@@ -623,6 +624,15 @@ struct LibraryState {
                 mergeItem(row, remapping: true, matchContent: cloudCollections == nil, now: now, hidden: hidden, delta: &delta)
             }
         }
+        var effectiveCloudItems: Set<String>?
+        if cloudCollections != nil {
+            var set = cloudItems ?? []
+            for row in page.items {
+                set.insert(row.uid)
+                if let aliases = row.aliases { set.formUnion(aliases) }
+            }
+            effectiveCloudItems = set
+        }
         for row in page.items {
             let incoming = local || privateCollections.isEmpty ? row : row.filteringMemberships { !isPrivate($0) }
             if !local, !privateCollections.isEmpty, incoming.membership?.values.contains(where: \.v) != true {
@@ -633,12 +643,14 @@ struct LibraryState {
                 if !hasShared && (hasPrivate || filteredAll) { continue }
             }
             if observeClock { for stamp in incoming.stamps { clock.observe(stamp, now: now) } }
-            mergeItem(incoming, matchContent: cloudCollections == nil, local: local, now: now, hidden: hidden, delta: &delta)
+            mergeItem(incoming, matchContent: cloudCollections == nil, cloudItems: effectiveCloudItems,
+                      local: local, now: now, hidden: hidden, delta: &delta)
         }
         return delta
     }
 
     private mutating func mergeItem(_ row: LibraryItem, remapping: Bool = false, matchContent: Bool = true,
+                                    cloudItems: Set<String>? = nil,
                                     local: Bool = false, now: Int64 = LibraryClock.wallTime(),
                                     hidden: Set<String> = [], delta: inout LibraryDelta) {
         let known = items[itemIndex.resolve(row.uid)]
@@ -665,10 +677,19 @@ struct LibraryState {
         // Keys also remember earlier content. Only what both items hold now counts, or saving a text again
         // would replace the item that was made from it and edited.
         var matches = itemIndex.candidates(row.uid, aliases: row.aliases, keys: nil)
-        if matchContent, !incoming.suppressed, newest(known?.withdrawn, incoming.withdrawn)?.v != true,
+        let canMatchContent = matchContent || (cloudItems != nil && !matches.contains { items[$0] != nil })
+        if canMatchContent, !incoming.suppressed, newest(known?.withdrawn, incoming.withdrawn)?.v != true,
            let identity = newest(known?.content, incoming.content)?.v.identity {
             for key in incoming.keys ?? [] where key.hasSuffix("/\(identity)") {
-                matches.formUnion(itemIndex.holders(key).filter { items[$0]?.content?.v.identity == identity })
+                matches.formUnion(itemIndex.holders(key).filter { candidateID in
+                    guard let candidate = items[candidateID], !candidate.suppressed,
+                          candidate.content?.v.identity == identity else { return false }
+                    if let cloudItems {
+                        return !cloudItems.contains(candidateID)
+                            && (candidate.aliases ?? []).allSatisfy { !cloudItems.contains($0) }
+                    }
+                    return true
+                })
             }
         }
         let uid = matches.min() ?? row.uid

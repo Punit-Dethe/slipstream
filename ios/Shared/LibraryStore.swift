@@ -429,10 +429,12 @@ struct LibraryStore {
         }
     }
 
-    func applyCloud(collections: [LibraryCollection], items: [LibraryItem], identities: Set<String>) throws {
+    func applyCloud(collections: [LibraryCollection], items: [LibraryItem], identities: Set<String>,
+                    cloudItems: Set<String> = []) throws {
         let page = LibraryPage(cursor: "", full: false, more: false, collections: collections, items: items)
         let _: Void = try update { state, meta, _ in
-            ((), state.applyTracking(page, cloudCollections: identities, hidden: Self.hidden(state, meta: meta)))
+            ((), state.applyTracking(page, cloudCollections: identities, cloudItems: cloudItems,
+                                     hidden: Self.hidden(state, meta: meta)))
         }
     }
 
