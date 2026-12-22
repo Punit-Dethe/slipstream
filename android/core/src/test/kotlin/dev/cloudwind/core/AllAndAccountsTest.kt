@@ -212,6 +212,76 @@ class AllAndAccountsTest {
 
     // ==================== Section 1 & Section 6: All sync, switches, 5-min batching, hub policy ====================
 
+    @Test fun aDeleteOnAnotherDeviceLeavesTheItemInAPrivateCollectionHere() {
+        val a = TestDevice(1)
+        val phone = TestDevice(2)
+        val clip = a.library.addText(SharedLibrary.ALL_UID, "text", "clip", "PC")
+        val second = a.library.addText(SharedLibrary.ALL_UID, "text", "second", "PC")
+        transfer(a, phone)
+        val personal = phone.library.createCollection("Personal", private = true)
+        phone.time += 1000
+        phone.library.addToCollection(clip, personal)
+        phone.library.addToCollection(second, personal)
+        val expected = false to listOf(personal)
+        fun TestDevice.place(id: String) = library.item(id)?.let { it.inAll to it.effectiveCategories }
+
+        // All is the only place the other device knows of, so leaving it is a delete there.
+        a.time += 5000
+        a.library.removeFromAll(clip)
+        a.library.removeFromAll(second)
+        assertNull(a.library.item(clip))
+        transfer(a, phone)
+        assertEquals(expected, phone.place(clip))
+        phone.restart()
+        phone.library.apply(a.id, wire(a.library.snapshot()), remember = false)
+        phone.library.pruneHistory()
+        assertEquals(expected, phone.place(clip))
+        assertNull(phone.db.first("SELECT removed_at FROM library_objects WHERE uid = ?", clip) { it.text(0) })
+        transfer(phone, a)
+        assertTrue(a.texts().isEmpty())
+
+        // Leaving that collection ends it, and Undo brings it back only here.
+        phone.time += 9000
+        phone.library.removeFromCollection(clip, personal)
+        assertNull(phone.library.item(clip))
+        phone.library.restoreItem(clip, listOf(personal))
+        assertEquals(expected, phone.place(clip))
+        transfer(phone, a)
+        assertTrue(a.texts().isEmpty())
+
+        // Deleted here as well. Another delete elsewhere, or another collection made private, does not bring it back.
+        phone.library.deleteItem(clip)
+        assertNull(phone.library.item(clip))
+        a.time += 20_000
+        a.library.restoreItem(clip, listOf(SharedLibrary.ALL_UID))
+        a.library.deleteItem(clip)
+        transfer(a, phone)
+        assertNull(phone.library.item(clip))
+
+        // Sharing the collection sends what is in it.
+        phone.time += 20_000
+        phone.library.setShared(personal, true)
+        transfer(phone, a)
+        assertEquals(listOf("second"), a.texts())
+        assertEquals(listOf("second"), phone.texts())
+    }
+
+    @Test fun aDeleteOnAnotherDeviceLeavesTheItemInAPrivateAllHere() {
+        val a = TestDevice(1)
+        val phone = TestDevice(2)
+        val work = a.library.createCollection("Work")
+        val clip = a.library.addText(work, "text", "clip", "PC")
+        transfer(a, phone)
+        phone.library.setAllShared(false)
+        a.time += 5000
+        a.library.deleteItem(clip)
+        transfer(a, phone)
+        assertEquals(true to emptyList<String>(), phone.library.item(clip)?.let { it.inAll to it.effectiveCategories })
+        phone.time += 9000
+        phone.library.removeFromAll(clip)
+        assertNull(phone.library.item(clip))
+    }
+
     @Test fun allOnlyItemsSyncOverLanButStayOffDriveAndHubByDefault() {
         val a = CloudPhone(1, cloud, root)
         val b = CloudPhone(2, cloud, root)

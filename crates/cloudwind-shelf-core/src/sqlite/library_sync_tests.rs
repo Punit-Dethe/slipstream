@@ -2031,3 +2031,138 @@ fn cloud_withheld_collections_includes_all_while_its_backup_is_default_off() {
     store.set_category_cloud(&all, false).unwrap();
     assert!(store.cloud_withheld_collections().unwrap().contains("all"));
 }
+
+#[test]
+fn a_backup_switch_for_all_does_not_break_a_device_that_keeps_all_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let all = CategoryId("all".into());
+    b.set_category_shared(&all, false).unwrap();
+    a.set_category_backup(&all, true, false).unwrap();
+    let work = cat(&a, "Work");
+    text(&a, &work, "note");
+    transfer(&a, &b, "a", 500);
+    assert_eq!(b.categories().len(), 1);
+    assert_eq!(in_place(&b, "note"), Some((false, 1)));
+}
+
+#[test]
+fn a_backup_switch_reaches_a_private_collection_under_the_id_the_others_joined_it_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut stores = [make(dir.path(), 1), make(dir.path(), 2)];
+    for s in &stores {
+        cat(s, "Work");
+    }
+    let uid = |s: &SqliteStore| uid_of(s, "categories", &s.categories()[0].id.0);
+    if uid(&stores[0]) > uid(&stores[1]) {
+        stores.reverse();
+    }
+    // `a` has the smaller id, so the joined collection takes that one.
+    let [a, b] = stores;
+    let c = make(dir.path(), 3);
+    transfer(&b, &c, "b", 500);
+    let b_work = b.categories()[0].id.clone();
+    b.set_category_shared(&b_work, false).unwrap();
+    transfer(&a, &c, "a", 500);
+    let c_work = c.categories()[0].id.clone();
+    assert_eq!(c.categories().len(), 1);
+    c.set_category_backup(&c_work, false, true).unwrap();
+    transfer(&c, &b, "c", 500);
+    assert_eq!(b.category_cloud(&b_work), Some(false));
+    assert!(b.cloud_removed_collections().unwrap().contains(&uid(&b)));
+}
+
+#[test]
+fn items_of_a_deleted_private_collection_stay_in_all_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let note = a
+        .insert_with_status(
+            NewItem::from_text(Lane::Clipboard, "note", Origin::pc(None), crate::now_secs()),
+            false,
+        )
+        .unwrap()
+        .0;
+    transfer(&a, &b, "a", 500);
+    let personal = cat(&a, "Personal");
+    a.set_category_shared(&personal, false).unwrap();
+    a.add_category(&note.id, &personal).unwrap();
+    a.set_hidden_from_history(&note.id, true).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert_eq!(in_place(&b, "note"), None);
+    a.delete_category(&personal).unwrap();
+    assert_eq!(in_place(&a, "note"), Some((true, 0)));
+    a.apply_library_page("again", &b.library_changes(None, 500).unwrap())
+        .unwrap();
+    assert_eq!(in_place(&a, "note"), Some((true, 0)));
+}
+
+#[test]
+fn no_item_is_left_without_a_place_when_its_collection_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let rows = |s: &SqliteStore| {
+        s.lock()
+            .query_row(
+                "SELECT count(*) FROM items WHERE hidden_from_history = 1 AND category IS NULL",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    let work = cat(&a, "Work");
+    a.insert_with_status(
+        NewItem::from_text(
+            Lane::Clipboard,
+            "old",
+            Origin::pc(None),
+            crate::now_secs() - 8 * 86400,
+        )
+        .in_category(Some(work.clone())),
+        false,
+    )
+    .unwrap();
+    transfer(&a, &b, "a", 500);
+    b.try_sweep(
+        crate::now_secs(),
+        &crate::RetentionPolicy {
+            clipboard_max_age_secs: 7 * 86400,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(in_place(&b, "old"), Some((false, 1)));
+    a.delete_category(&work).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert_eq!(rows(&b), 0, "cleaned out of All here");
+    // A device that keeps All private and never saw the collection.
+    let c = make(dir.path(), 3);
+    c.set_category_shared(&CategoryId("all".into()), false)
+        .unwrap();
+    transfer(&a, &c, "a", 500);
+    assert_eq!(rows(&c), 0, "All is private here");
+    let left: i64 = c
+        .lock()
+        .query_row("SELECT count(*) FROM items", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn an_item_deleted_everywhere_does_not_enter_all_from_a_private_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let work = cat(&a, "Work");
+    let note = text(&a, &work, "note");
+    // Drive does not say that it is in All.
+    over_drive(&a, &b);
+    let personal = cat(&b, "Personal");
+    b.set_category_shared(&personal, false).unwrap();
+    let received = b.list(&crate::Query::All, 100, 0).pop().unwrap();
+    b.add_category(&received.id, &personal).unwrap();
+    a.delete(&note.id).unwrap();
+    over_drive(&a, &b);
+    assert_eq!(in_place(&b, "note"), Some((false, 1)));
+    b.remove_category(&received.id, &personal).unwrap();
+    assert_eq!(in_place(&b, "note"), None);
+}

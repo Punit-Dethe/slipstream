@@ -518,6 +518,10 @@ pub(super) fn last_place(conn: &Connection, id: &ItemId, category: &str) -> Resu
         Some(uid) => fields(conn, ITEM, uid)?,
         None => Fields::new(),
     };
+    if deleted(&f) {
+        // Another device deleted it, and only a private collection still kept it here.
+        return Ok(LastPlace::Delete);
+    }
     if let Some(all) = f.get("all") {
         // Hidden while in All: old history was cleared here only.
         return Ok(if all.v == "true" {
@@ -1310,7 +1314,6 @@ fn project_item(
         }
         return Ok(false);
     }
-    let mut known_membership = false;
     let mut waiting_category = false;
     let mut collection_gone = false;
     for (field, v) in fields {
@@ -1319,14 +1322,12 @@ fn project_item(
             if let Some(id) = local_id(conn, CATEGORY, &category)? {
                 if !private(conn, &category)? {
                     cats.insert(id);
-                    known_membership = true;
                 }
             } else {
                 let tombstone = conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM library_objects WHERE kind = 0 AND uid = ?1 AND removed_at IS NOT NULL)",
                     [&category], |r| r.get::<_, bool>(0),
                 ).db()?;
-                known_membership |= tombstone;
                 waiting_category |= !tombstone;
                 collection_gone |= tombstone
                     && all_membership.is_none_or(|all| {
@@ -1338,8 +1339,11 @@ fn project_item(
     }
     if !all_private {
         // Deleting a collection never deletes its items: one it was the last place of is in All
-        // again, on every device by the same rule.
-        in_all |= cats.is_empty() && collection_gone;
+        // again, on every device by the same rule. Only this device knows of a private one.
+        let kept_here = fields
+            .get(super::library_sync_schema::ALL_KEPT)
+            .is_some_and(|kept| all_membership.is_some_and(|all| all.t <= kept.v));
+        in_all |= cats.is_empty() && (collection_gone || kept_here);
     }
     if !all_private && all_membership.is_some() {
         let local_cutoff = super::schema::get_meta(conn, "library_all_max_age")
@@ -1355,12 +1359,8 @@ fn project_item(
                 .zip(created)
                 .is_some_and(|(cutoff, created)| created.v <= cutoff);
     }
-    if !in_all
-        && cats.is_empty()
-        && all_membership.is_some()
-        && !waiting_category
-        && (all_membership.is_some_and(|member| member.v == "false") || !known_membership)
-    {
+    let in_no_place = !in_all && cats.is_empty();
+    if in_no_place && all_membership.is_some() && !waiting_category {
         if let Some(item) = old {
             conn.execute("DELETE FROM items WHERE id = ?1", [&item.id.0])
                 .db()?;
@@ -1376,11 +1376,7 @@ fn project_item(
         }
         return Ok(false);
     }
-    if !in_all
-        && !known_membership
-        && cats.is_empty()
-        && !old.as_ref().is_some_and(|item| item.payload.is_pending())
-    {
+    if in_no_place && !old.as_ref().is_some_and(|item| item.payload.is_pending()) {
         if let Some(item) = old {
             if remove_memberships(conn, &item.id.0, &cats)? {
                 events.push(ShelfEvent::Changed(item.id));
@@ -2568,13 +2564,24 @@ impl SqliteStore {
         for c in &page.collections {
             let mut incoming = category_fields(c)?;
             advance_clock(&tx, &incoming, now)?;
-            let known = canonical(&tx, CATEGORY, &c.uid)?;
-            if private(&tx, &known)? {
+            // The others may have joined a collection that is private here to another one.
+            let mut here = None;
+            for uid in std::iter::once(&c.uid).chain(&c.aliases) {
+                let uid = canonical(&tx, CATEGORY, uid)?;
+                if private(&tx, &uid)? {
+                    here = Some(uid);
+                    break;
+                }
+            }
+            if let Some(known) = here {
                 // It stays as it is on this device. Only the backup switch counts, so that
                 // "Remove it from Drive" also reaches what this device wrote there earlier.
                 incoming.retain(|field, _| matches!(field.as_str(), "cloud" | "drive_removed"));
+                if incoming.is_empty() {
+                    continue;
+                }
+                object(&tx, CATEGORY, &known)?;
                 if merge_fields(&tx, CATEGORY, &known, &incoming)? {
-                    object(&tx, CATEGORY, &known)?;
                     mark_revision(&tx, CATEGORY, &known, false)?;
                 }
                 continue;
