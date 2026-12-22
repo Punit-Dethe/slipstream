@@ -181,35 +181,38 @@ fun SettingsScreen(
             InsetCard {
                 if (ui.devices.isEmpty()) PairedPcRow(ui, onOpenHomePc) else DeviceRows(ui.devices, onOpenDevice)
                 Hairline(indent = 58.dp)
-                if (alone) ActionRow("Scan a Computer's Code", col.blue, !ui.busy, cloud.scan) else
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 54.dp)
-                        .clickable(enabled = !ui.busy, onClick = onSyncNow)
-                        .padding(start = 58.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Sync Now",
-                        fontSize = 16.sp,
-                        color = if (!ui.busy) col.blue else col.blue.copy(alpha = 0.42f),
-                        modifier = Modifier.weight(1f),
-                    )
-                    val syncInfo = when {
-                        ui.shelfUnsupported -> "Update computer"
-                        ui.shelfPendingCount > 0 -> "${ui.shelfPendingCount} queued"
-                        ui.shelfLastSyncedAtMs > 0L -> relativeTimeAgo(ui.shelfLastSyncedAtMs, nowMs)
-                        else -> ""
-                    }
-                    if (syncInfo.isNotEmpty()) {
-                        Text(syncInfo, fontSize = 15.5.sp, color = col.ink2)
-                    }
-                }
-                if (ui.devices.isNotEmpty() && !alone) {
-                    Hairline(indent = 58.dp)
+                if (alone) {
                     ActionRow("Scan a Computer's Code", col.blue, !ui.busy, cloud.scan)
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .clickable(enabled = !ui.busy, onClick = onSyncNow)
+                            .padding(start = 58.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Sync Now",
+                            fontSize = 16.sp,
+                            color = if (!ui.busy) col.blue else col.blue.copy(alpha = 0.42f),
+                            modifier = Modifier.weight(1f),
+                        )
+                        val syncInfo = when {
+                            ui.shelfUnsupported -> "Update computer"
+                            ui.shelfPendingCount > 0 -> "${ui.shelfPendingCount} queued"
+                            ui.shelfLastSyncedAtMs > 0L -> relativeTimeAgo(ui.shelfLastSyncedAtMs, nowMs)
+                            else -> ""
+                        }
+                        if (syncInfo.isNotEmpty()) {
+                            Text(syncInfo, fontSize = 15.5.sp, color = col.ink2)
+                        }
+                    }
+                    if (ui.devices.isNotEmpty()) {
+                        Hairline(indent = 58.dp)
+                        ActionRow("Scan a Computer's Code", col.blue, !ui.busy, cloud.scan)
+                    }
                 }
             }
         }
