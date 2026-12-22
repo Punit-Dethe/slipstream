@@ -201,6 +201,8 @@ final class DeviceGroupTests: XCTestCase {
         list.hub = example.exchange.hub
         XCTAssertTrue(list.groupAccount == account)
         XCTAssertTrue(list.accountDigest == example.accounts_digest)
+        list.accounts?[String(repeating: "0", count: 64)] = example.exchange.accounts?.values.first
+        XCTAssertTrue(list.accountDigest == example.accounts_digest)
         XCTAssertEqual(list.hub?.bytes?.count, 32)
         XCTAssertNil(example.old_exchange.accounts)
         XCTAssertNil(example.old_exchange.hub)

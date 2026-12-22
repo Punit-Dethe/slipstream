@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn account_of_a_removed_device_does_not_change_the_summary() {
+    let (_dir, members) = computer("Desk");
+    members.set_account(Some("a".repeat(64))).unwrap();
+    let before = members.accounts_digest();
+    let gone = MemberAccount {
+        v: Some("b".repeat(64)),
+        t: Stamp("01a2922f879a-0002-0410946b9a231111".into()),
+    };
+    members
+        .data
+        .lock()
+        .unwrap()
+        .accounts
+        .insert("0410946b9a231111".repeat(4), gone);
+    assert_eq!(members.accounts_digest(), before);
+    assert_eq!(members.accounts().len(), 1);
+}
+
+#[test]
 fn shared_group_exchange_handles_account_stamps_and_older_messages() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../docs/fixtures/device_group.json"

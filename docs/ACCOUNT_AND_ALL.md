@@ -107,7 +107,7 @@ A paired group has one account, or none. Otherwise a device paired with both wou
 
 - Each device tells its group which account it is signed in to, as `accounts: {"<member id>": {"v": "<64 hex>"|null, "t": "<stamp>"}}` next to `members` in `/mesh/members`, `/peer/pair/join` and `/pair`, and in the
   hub's `members` message. `v` is the lowercase hex SHA-256 of `slipstream-account/1\n<Drive permission id>`, never the address or name. Null after signing out. The newest stamp per member wins and is passed on.
-  A difference is a reason to call `/mesh/members`: the reply of `/mesh/session` carries `"accounts": "<SHA-256 of the lines <id> <t>\n sorted by id>"`.
+  A difference is a reason to call `/mesh/members`: the reply of `/mesh/session` carries `"accounts": "<SHA-256 of the lines <id> <t>\n sorted by id, live members only>"`.
 - **The group's account** is the `v` with the oldest stamp among live members that are signed in. Refreshing or repeating sign-in to the current account keeps the stamp. Signing in after an explicit sign-out gets a new stamp.
 - **Signing in to another account than the group's is a switch** (section 3), also on a device that was never signed in before. The warning then says that the user's other devices use a different Google account.
 - **Pairing two devices or groups with different accounts is refused** before anything is merged: "These devices use different Google accounts. Sign in with the same one on both." A signed-out device can pair if its existing group has no conflicting account.

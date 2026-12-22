@@ -530,8 +530,9 @@ struct DeviceList: Codable, Equatable {
         return hex(SHA256.hash(data: Data(lines.utf8)))
     }
 
+    /// Removed devices do not count: a device that joined later never hears of their entries.
     var accountDigest: String {
-        let entries = accounts ?? [:]
+        let entries = (accounts ?? [:]).filter { id, _ in records[id]?.live == true }
         let lines = entries.keys.sorted().compactMap { id in entries[id].map { "\(id) \($0.t)\n" } }.joined()
         return hex(SHA256.hash(data: Data(lines.utf8)))
     }

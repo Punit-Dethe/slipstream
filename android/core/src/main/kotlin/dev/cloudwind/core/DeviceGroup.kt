@@ -443,7 +443,9 @@ class DeviceGroup(
     val reachable: List<DeviceMember> get() = if (ownRecord?.admitted == true) computers.filter { it.id !in waiting && !setAside(it.id) } else emptyList()
     val digest: String by lazy { DeviceGroup(records).digest() }
 
+    /** Removed devices do not count: a device that joined later never hears of their entries. */
     val accountsDigest: String get() = sha256Hex(accounts.toSortedMap().entries
+        .filter { (id, _) -> records.any { it.id == id && it.live } }
         .joinToString("") { (id, field) -> "$id ${field.t}\n" }.toByteArray())
     val groupAccount: String? get() = accounts.toSortedMap().entries
         .filter { (id, field) -> field.v != null && validAccount(id, field) && records.any { it.id == id && it.live } }

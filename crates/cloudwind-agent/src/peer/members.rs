@@ -494,6 +494,16 @@ impl Data {
         })
     }
 
+    /// Removed devices do not count: a device that joined later never hears of their entries, so
+    /// the summaries would differ for good.
+    fn live_accounts(&self) -> Accounts {
+        self.accounts
+            .iter()
+            .filter(|(id, _)| self.records.get(*id).is_some_and(Member::live))
+            .map(|(id, account)| (id.clone(), account.clone()))
+            .collect()
+    }
+
     fn set_aside(&self, id: &str) -> bool {
         self.accounts
             .get(id)
@@ -929,11 +939,11 @@ impl Members {
     }
 
     pub(crate) fn accounts(&self) -> Accounts {
-        self.data.lock().unwrap().accounts.clone()
+        self.data.lock().unwrap().live_accounts()
     }
 
     pub(crate) fn accounts_digest(&self) -> String {
-        accounts_digest(&self.data.lock().unwrap().accounts)
+        accounts_digest(&self.accounts())
     }
 
     #[cfg(feature = "shelf")]

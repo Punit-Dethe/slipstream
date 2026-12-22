@@ -97,6 +97,8 @@ class DeviceGroupTest {
         val list = DeviceList(exchange.members.first().id, exchange.members, accounts = exchange.accounts, hub = exchange.hub)
         assertTrue(list.groupAccount == account)
         assertTrue(list.accountsDigest == example.getValue("accounts_digest").jsonPrimitive.content)
+        val removed = "0".repeat(64)
+        assertTrue(list.copy(accounts = list.accounts + (removed to list.accounts.values.first())).accountsDigest == list.accountsDigest)
         assertTrue(list.hub?.bytes()?.size == 32)
         assertTrue(older.accounts.isEmpty() && older.hub == null)
         assertTrue(!list.toString().contains(account) && !exchange.toString().contains(list.hub!!.key))
