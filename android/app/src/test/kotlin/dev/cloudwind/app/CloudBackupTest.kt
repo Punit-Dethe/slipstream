@@ -666,4 +666,18 @@ class CloudBackupTest {
         assertEquals(longText, loaded)
         assertNotNull("Loading full text on demand must populate the missing preview", library.item(uid)!!.text)
     }
+
+    @Test fun shareSheetAddToCategorySchedulesBackgroundCloudBackup() {
+        signIn()
+        val col = library.createCollection("Links")
+        val outcome = SendPipeline.addUrisToCategory(
+            ctx = ctx,
+            uris = emptyList(),
+            resolveCategory = { col to "Links" },
+            sharedText = "https://example.invalid/shared",
+        )
+        assertTrue(outcome is CategoryAddOutcome.Added)
+        val work = WorkManager.getInstance(ctx).getWorkInfosForUniqueWork("slipstream-cloud").get().single()
+        assertTrue(work.state == WorkInfo.State.ENQUEUED || work.state == WorkInfo.State.RUNNING)
+    }
 }
