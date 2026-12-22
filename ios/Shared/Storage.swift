@@ -165,6 +165,81 @@ struct Shelf: Codable {
         let inAll = isInAll(clip, excluded: excluded) ? [LibraryState.allUID] : []
         return inAll + ordered.filter { clip.isInCategory($0.id) }.map(\.id)
     }
+
+    /// Projects a pending delete during the 4.2 s Undo window without mutating the library or disk.
+    func applying(_ pending: PendingDeletion?) -> Shelf {
+        guard let pending else { return self }
+        var copy = self
+        switch pending.target {
+        case .items(let ids, let place):
+            let targets = Set(ids)
+            if let place {
+                let excluded = Set(copy.categories.values.filter(\.isExcludedFromAll).map(\.id))
+                for id in targets {
+                    guard var clip = copy.items[id] else { continue }
+                    if place == LibraryState.allUID {
+                        clip.inAll = false
+                    } else {
+                        let remaining = clip.effectiveCategories.filter { $0 != place }
+                        clip.categories = remaining
+                        clip.category = remaining.first
+                    }
+                    if !copy.isInAll(clip, excluded: excluded) && clip.effectiveCategories.isEmpty {
+                        copy.items.removeValue(forKey: id)
+                    } else {
+                        copy.items[id] = clip
+                    }
+                }
+            } else {
+                for id in targets { copy.items.removeValue(forKey: id) }
+            }
+        case .category(let id, _):
+            copy.categories.removeValue(forKey: id)
+            let excluded = Set(copy.categories.values.filter(\.isExcludedFromAll).map(\.id))
+            for (itemID, var clip) in copy.items {
+                guard clip.isInCategory(id) else { continue }
+                let remaining = clip.effectiveCategories.filter { $0 != id }
+                clip.categories = remaining
+                clip.category = remaining.first
+                if remaining.isEmpty && !copy.isInAll(clip, excluded: excluded) {
+                    clip.inAll = true
+                }
+                copy.items[itemID] = clip
+            }
+        }
+        return copy
+    }
+}
+
+/// A delete waiting for the 4.2 s Undo window before committing to the library, sync, Drive, or disk cleanup.
+struct PendingDeletion: Equatable {
+    enum Target: Equatable {
+        case items(ids: [String], place: String?)
+        case category(id: String, name: String)
+    }
+
+    let id: UUID
+    let target: Target
+    let message: String
+
+    init(id: UUID = UUID(), target: Target, message: String) {
+        self.id = id
+        self.target = target
+        self.message = message
+    }
+
+    static func toastMessage(clips: [Clip], place: String?, placeName: String?, in shelf: Shelf) -> String {
+        if clips.count <= 1 {
+            guard let clip = clips.first, let place, shelf.places(of: clip).count > 1 else {
+                return "Clip deleted"
+            }
+            return "Removed from \(placeName ?? "collection")"
+        }
+        if let place, clips.contains(where: { shelf.places(of: $0).count > 1 }) {
+            return "Removed \(clips.count) clips from \(placeName ?? "collection")"
+        }
+        return "\(clips.count) clips deleted"
+    }
 }
 
 struct Received: Codable, Identifiable {

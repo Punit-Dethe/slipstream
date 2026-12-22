@@ -147,6 +147,11 @@ class MainActivity : ComponentActivity() {
         SlipstreamPush.onNotificationsMayHaveChanged(this)
     }
 
+    override fun onStop() {
+        vm.commitPendingDelete()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
@@ -834,10 +839,6 @@ fun ClipboardFirstHost(
                 }
                 else -> null
             }
-            val currentPlaces = buildList {
-                if (selectedClip.inAll) add(SharedLibrary.ALL_UID)
-                addAll(selectedClip.effectiveCategories)
-            }
             ClipDetailSheet(
                 item = selectedClip,
                 categories = ui.shelfCategories,
@@ -873,43 +874,19 @@ fun ClipboardFirstHost(
                 currentPlace = activePlace,
                 onDeleteFromPlace = if (ui.sharedCollections && activePlace != null) {
                     {
-                        if (selectedClip.favorite) {
-                            showToast("Unstar to delete")
-                        } else {
-                            val placeName = if (activePlace == SharedLibrary.ALL_UID) "All"
-                            else ui.shelfCategories.firstOrNull { it.id == activePlace }?.name ?: "collection"
-                            val wasLast = selectedClip.placesCount <= 1
+                        if (vm.scheduleDeleteItems(listOf(selectedClip), activePlace)) {
                             selectedClipId = null
-                            vm.removeItemFromPlace(selectedClip, activePlace)
-                            showToast(
-                                if (wasLast) "Clip deleted" else "Removed from $placeName",
-                                onUndo = { vm.restoreItem(selectedClip.id, listOf(activePlace)) },
-                            )
                         }
                     }
                 } else null,
                 onDeleteEverywhere = {
-                    if (selectedClip.favorite) {
-                        showToast("Unstar to delete")
-                    } else {
+                    if (vm.scheduleDeleteItems(listOf(selectedClip), null)) {
                         selectedClipId = null
-                        vm.deleteItem(selectedClip)
-                        showToast(
-                            "Clip deleted",
-                            onUndo = if (ui.sharedCollections) { { vm.restoreItem(selectedClip.id, currentPlaces) } } else null,
-                        )
                     }
                 },
                 onDelete = {
-                    if (selectedClip.favorite) {
-                        showToast("Unstar to delete")
-                    } else {
+                    if (vm.scheduleDeleteItems(listOf(selectedClip), null)) {
                         selectedClipId = null
-                        vm.deleteItem(selectedClip)
-                        showToast(
-                            "Clip deleted",
-                            onUndo = if (ui.sharedCollections) { { vm.restoreItem(selectedClip.id, currentPlaces) } } else null,
-                        )
                     }
                 },
                 onCopy = { resolvedText ->
@@ -1029,9 +1006,8 @@ fun ClipboardFirstHost(
                 },
                 onDelete = currentEdit?.let { cat ->
                     {
-                        vm.deleteCategory(cat.id)
+                        vm.scheduleDeleteCategory(cat)
                         editingCategory = null
-                        showToast("Deleted ${cat.name}")
                     }
                 },
             )
@@ -1183,8 +1159,11 @@ fun ClipboardFirstHost(
         }
 
         // ---- Floating Top Toast ----
+        val activeUndo = ui.pendingUndo
+        val shownToastText = activeUndo?.message ?: toastText
+        val shownUndoAction: (() -> Unit)? = if (activeUndo != null) { { vm.undoPendingDelete() } } else toastUndo
         AnimatedVisibility(
-            visible = toastText != null,
+            visible = shownToastText != null,
             enter = fadeIn(tween(180)) + slideInVertically(spring(dampingRatio = 0.72f, stiffness = 460f)) { -it },
             exit = fadeOut(tween(160)) + slideOutVertically(spring(stiffness = 500f)) { -it },
             modifier = Modifier
@@ -1211,15 +1190,14 @@ fun ClipboardFirstHost(
                     CheckSmallIcon(Color.White, Modifier.size(11.dp))
                 }
                 Text(
-                    text = toastText.orEmpty(),
+                    text = shownToastText.orEmpty(),
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = col.toastInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val undoAction = toastUndo
-                if (undoAction != null) {
+                if (shownUndoAction != null) {
                     Text(
                         text = "Undo",
                         fontSize = 13.5.sp,
@@ -1228,9 +1206,11 @@ fun ClipboardFirstHost(
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable {
-                                toastText = null
-                                toastUndo = null
-                                undoAction()
+                                if (activeUndo == null) {
+                                    toastText = null
+                                    toastUndo = null
+                                }
+                                shownUndoAction()
                             }
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )

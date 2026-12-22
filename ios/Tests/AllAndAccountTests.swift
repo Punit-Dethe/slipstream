@@ -467,6 +467,48 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(try lan(store).1.first { $0.uid == secret }?.deleted?.v, true)
     }
 
+    func testPendingDeletionProjectionAndUndoToastWordsMatchAndroid() {
+        var shelf = Shelf()
+        shelf.categories["work"] = Category(id: "work", name: "Work", color: "#1A2B45", order: 0, updated: 1)
+        shelf.categories["ideas"] = Category(id: "ideas", name: "Ideas", color: "#1B3328", order: 1, updated: 1)
+        let inBoth = Clip(id: "a", kind: "text", category: "work", text: "a", size: 1, created: 1, updated: 1,
+                          favorite: false, has_file: false, has_thumb: false, categories: ["work"], inAll: true)
+        let onlyWork = Clip(id: "b", kind: "text", category: "work", text: "b", size: 1, created: 2, updated: 2,
+                            favorite: false, has_file: false, has_thumb: false, categories: ["work"], inAll: false)
+        let twoCols = Clip(id: "c", kind: "text", category: "work", text: "c", size: 1, created: 3, updated: 3,
+                           favorite: false, has_file: false, has_thumb: false, categories: ["work", "ideas"], inAll: false)
+        shelf.items = ["a": inBoth, "b": onlyWork, "c": twoCols]
+
+        XCTAssertEqual(PendingDeletion.toastMessage(clips: [inBoth], place: "work", placeName: "Work", in: shelf), "Removed from Work")
+        XCTAssertEqual(PendingDeletion.toastMessage(clips: [onlyWork], place: "work", placeName: "Work", in: shelf), "Clip deleted")
+        XCTAssertEqual(PendingDeletion.toastMessage(clips: [inBoth], place: nil, placeName: nil, in: shelf), "Clip deleted")
+        XCTAssertEqual(PendingDeletion.toastMessage(clips: [inBoth, twoCols], place: "work", placeName: "Work", in: shelf), "Removed 2 clips from Work")
+        XCTAssertEqual(PendingDeletion.toastMessage(clips: [inBoth, twoCols], place: nil, placeName: nil, in: shelf), "2 clips deleted")
+
+        // Removing from non-last place hides only from that place without touching All.
+        let removedWork = shelf.applying(PendingDeletion(target: .items(ids: ["a"], place: "work"), message: "Removed from Work"))
+        XCTAssertEqual(removedWork.items["a"]?.inAll, true)
+        XCTAssertEqual(removedWork.items["a"]?.effectiveCategories ?? [], [])
+
+        // Removing from last place hides item completely.
+        let removedLast = shelf.applying(PendingDeletion(target: .items(ids: ["b"], place: "work"), message: "Clip deleted"))
+        XCTAssertNil(removedLast.items["b"])
+
+        // Deleting everywhere hides all selected items.
+        let removedMulti = shelf.applying(PendingDeletion(target: .items(ids: ["a", "c"], place: nil), message: "2 clips deleted"))
+        XCTAssertNil(removedMulti.items["a"])
+        XCTAssertNil(removedMulti.items["c"])
+        XCTAssertNotNil(removedMulti.items["b"])
+
+        // Deleting a collection hides it and returns last-place items to All.
+        let deletedCol = shelf.applying(PendingDeletion(target: .category(id: "work", name: "Work"), message: "Deleted Work"))
+        XCTAssertNil(deletedCol.categories["work"])
+        XCTAssertEqual(deletedCol.items["b"]?.inAll, true)
+        XCTAssertEqual(deletedCol.items["b"]?.effectiveCategories ?? [], [])
+        XCTAssertEqual(deletedCol.items["c"]?.inAll, false)
+        XCTAssertEqual(deletedCol.items["c"]?.effectiveCategories, ["ideas"])
+    }
+
     func testMirroredItemLeavingPrivateCollectionNeverDeletesOrStripsAll() throws {
         let disk = try Disk(root: try directory())
         var mirror = Shelf()

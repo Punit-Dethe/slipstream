@@ -28,6 +28,9 @@ struct SlipstreamApp: App {
                     model.setActive(phase != .background)
                     if phase == .active { model.onForegroundActive() }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+                    model.commitPendingDelete()
+                }
         }
     }
 }
@@ -312,6 +315,29 @@ struct ShelfHome: View {
         .alert("Slipstream", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") { model.message = nil }
         } message: { Text(model.message ?? "") }
+        .overlay(alignment: .top) {
+            if let pending = model.pendingDeletion {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.green)
+                    Text(pending.message)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                    Button("Undo") { model.undoPendingDelete() }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.blue)
+                }
+                .padding(.horizontal, 15)
+                .padding(.vertical, 9)
+                .background(.ultraThickMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                .padding(.top, 12)
+                .padding(.horizontal, 20)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.28, dampingFraction: 0.8), value: model.pendingDeletion?.id)
     }
 
     private func sendMenu(category: String?) -> some View {
