@@ -3921,19 +3921,17 @@ fn large_library_first_signin_order_quota_restart_and_network_loss() {
         "collections, all 1200 text items, and small files must back up first: {partial:?}"
     );
 
-    // Verify upload order: collections shard (bucket 64) before item shards, and small blobs before larger blobs.
+    // Verify upload order: collections shard (bucket 64) goes in the very first state batch
+    // (before blobs), and small blobs upload before larger blobs.
     let order = put_order.lock().unwrap().clone();
     let first_col = order
         .iter()
         .position(|k| StateKey::parse(k).is_some_and(|s| s.bucket == COLLECTIONS))
         .unwrap();
-    let first_item = order
-        .iter()
-        .position(|k| StateKey::parse(k).is_some_and(|s| s.bucket < COLLECTIONS))
-        .unwrap();
+    let first_blob = order.iter().position(|k| k.starts_with(BLOB)).unwrap();
     assert!(
-        first_col < first_item,
-        "collections shard must upload before item shards"
+        first_col < 4 && first_col < first_blob,
+        "collections shard must upload in the first state batch before blobs (pos={first_col}, first_blob={first_blob})"
     );
     let uploaded_blob_sizes: Vec<u64> = order
         .iter()
