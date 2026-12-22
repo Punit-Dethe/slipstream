@@ -19,7 +19,7 @@ private val random = SecureRandom()
 
 internal fun randomId(): String = hexOf(ByteArray(16).also(random::nextBytes))
 internal fun isMember(field: String) = field == SharedLibrary.ALL_UID || isHex(field, 32)
-internal fun keyCollection(key: String): String? = key.indexOf('/').takeIf { it > 0 }?.let { key.substring(0, it) }?.takeIf(::isMember)
+internal fun keyCollection(key: String): String? = key.indexOf('/').takeIf { it > 0 }?.let { key.substring(0, it) }?.takeIf { isHex(it, 32) }
 internal fun quote(value: String?): String = if (value == null) "null" else JsonPrimitive(value).toString()
 internal fun unquote(value: String): String? =
     (libraryJson.parseToJsonElement(value) as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content

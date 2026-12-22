@@ -528,4 +528,39 @@ class AllAndAccountsTest {
         // Local All still has the clip!
         assertEquals(listOf("all clip"), a.device.allTexts())
     }
+
+    @Test fun allOnlyItemsNeverProduceOrEmitAllMatchKeysAndStayDistinct() {
+        // Real wire JSON shape emitted by Rust computers for two separate All-only copies of the same text.
+        val rustPage = """
+            {"v":1,"cursor":"0123456789abcdef.2","full":true,"more":false,"collections":[],"items":[
+              {"uid":"11111111111111111111111111111111","content":{"v":{"kind":"text","text":"copied twice"},"t":"019000000001-0000-aaaaaaaaaaaaaaaa"},"title":{"v":null,"t":"019000000001-0000-aaaaaaaaaaaaaaaa"},"favorite":{"v":false,"t":"019000000001-0000-aaaaaaaaaaaaaaaa"},"in":{"all":{"v":true,"t":"019000000001-0000-aaaaaaaaaaaaaaaa"}},"deleted":{"v":false,"t":"019000000001-0000-aaaaaaaaaaaaaaaa"},"origin":"Desktop","created":1717986918401,"meta_t":"019000000001-0000-aaaaaaaaaaaaaaaa"},
+              {"uid":"22222222222222222222222222222222","content":{"v":{"kind":"text","text":"copied twice"},"t":"019000000002-0000-bbbbbbbbbbbbbbbb"},"title":{"v":null,"t":"019000000002-0000-bbbbbbbbbbbbbbbb"},"favorite":{"v":false,"t":"019000000002-0000-bbbbbbbbbbbbbbbb"},"in":{"all":{"v":true,"t":"019000000002-0000-bbbbbbbbbbbbbbbb"}},"deleted":{"v":false,"t":"019000000002-0000-bbbbbbbbbbbbbbbb"},"origin":"Laptop","created":1717986918402,"meta_t":"019000000002-0000-bbbbbbbbbbbbbbbb"}
+            ]}
+        """.trimIndent()
+        val phone = TestDevice(1)
+        phone.library.apply("pc", LibraryPage.parse(rustPage))
+
+        // Separate copies in All must stay two distinct items (ACCOUNT_AND_ALL.md §5).
+        val shown = phone.library.viewSince(0).items.filter { it.inAll }
+        assertEquals(2, shown.size, "Separate copies in All must not be joined by content")
+
+        // Starring one or adding another item to All must never emit an `all/...` key (Rust rejects non-32-hex keys).
+        phone.time += 1000
+        phone.library.setFavorite("11111111111111111111111111111111", true)
+        val work = phone.library.createCollection("Work")
+        val added = phone.library.addText(work, "text", "re-added to all", "Phone", includeInAll = false)
+        phone.time += 1000
+        phone.library.addToCollection(added, SharedLibrary.ALL_UID)
+
+        val outgoing = phone.library.snapshot().items
+        for (item in outgoing) {
+            assertTrue(item.keys.none { it.startsWith("${SharedLibrary.ALL_UID}/") }, "Unexpected all/ key in ${item.keys}")
+        }
+        val bad = LibraryItem(
+            uid = "33333333333333333333333333333333",
+            memberships = mapOf(SharedLibrary.ALL_UID to Field(true, "019000000001-0000-aaaaaaaaaaaaaaaa")),
+            keys = listOf("all/text:${"a".repeat(64)}"),
+        )
+        assertFalse(LibraryRules.valid(bad), "all/... keys are rejected by computers")
+    }
 }

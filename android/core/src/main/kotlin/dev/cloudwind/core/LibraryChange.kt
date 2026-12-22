@@ -272,7 +272,7 @@ internal class LibraryChange(
         val wanted = change(current)
         val content = content(current)
         // What changes nothing is not told to the others either, so it must not leave a key here.
-        for ((category, present) in wanted) if (present && current[category]?.v != "true") {
+        for ((category, present) in wanted) if (present && current[category]?.v != "true" && category != SharedLibrary.ALL_UID) {
             useCollection(category)
             content?.let { matchKey(category, it) }?.let { addKey(it, db.shown(ITEM, id)) }
         }
@@ -424,7 +424,8 @@ internal class LibraryChange(
             }
         } else {
             entry.memberships.filterValues { it.v }.keys.mapNotNullTo(LinkedHashSet()) { category ->
-                val target = if (category == SharedLibrary.ALL_UID) SharedLibrary.ALL_UID else db.canonical(CATEGORY, category)
+                if (category == SharedLibrary.ALL_UID) return@mapNotNullTo null
+                val target = db.canonical(CATEGORY, category)
                 entry.content?.let { matchKey(target, it.v) }
             }
         }

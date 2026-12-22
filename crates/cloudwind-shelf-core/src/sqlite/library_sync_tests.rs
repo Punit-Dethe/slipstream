@@ -1506,3 +1506,34 @@ fn a_shortcut_capture_while_paused_stays_local_even_in_a_shared_category() {
     assert!(inserted && later.id != local.id);
     assert_eq!(snap(&a).items[0].uid, later.id.0);
 }
+
+#[test]
+fn cross_platform_all_only_page_vectors_agree_and_reject_all_match_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = make(dir.path(), 1);
+    let page: LibraryPage = serde_json::from_str(
+        r#"{"v":1,"cursor":"phone.2","full":true,"more":false,"collections":[
+            {"uid":"all","cloud":{"v":false,"t":"019000000003-0000-aaaaaaaaaaaaaaaa"},"drive_removed":{"v":true,"t":"019000000003-0000-aaaaaaaaaaaaaaaa"}}
+        ],"items":[
+            {"uid":"11111111111111111111111111111111","content":{"v":{"kind":"text","text":"copied twice"},"t":"019000000001-0000-aaaaaaaaaaaaaaaa"},"title":{"v":null,"t":"019000000001-0000-aaaaaaaaaaaaaaaa"},"favorite":{"v":false,"t":"019000000001-0000-aaaaaaaaaaaaaaaa"},"in":{"all":{"v":true,"t":"019000000001-0000-aaaaaaaaaaaaaaaa"}},"deleted":{"v":false,"t":"019000000001-0000-aaaaaaaaaaaaaaaa"},"origin":"Desktop","created":1717986918401,"meta_t":"019000000001-0000-aaaaaaaaaaaaaaaa"},
+            {"uid":"22222222222222222222222222222222","content":{"v":{"kind":"text","text":"copied twice"},"t":"019000000002-0000-bbbbbbbbbbbbbbbb"},"title":{"v":null,"t":"019000000002-0000-bbbbbbbbbbbbbbbb"},"favorite":{"v":false,"t":"019000000002-0000-bbbbbbbbbbbbbbbb"},"in":{"all":{"v":true,"t":"019000000002-0000-bbbbbbbbbbbbbbbb"}},"deleted":{"v":false,"t":"019000000002-0000-bbbbbbbbbbbbbbbb"},"origin":"Laptop","created":1717986918402,"meta_t":"019000000002-0000-bbbbbbbbbbbbbbbb"}
+        ]}"#,
+    )
+    .unwrap();
+    store.apply_library_push("phone", &page).unwrap();
+    assert_eq!(store.list(&crate::Query::All, 100, 0).len(), 2);
+    assert!(store.cloud_removed_collections().unwrap().contains("all"));
+    let exported = snap(&store);
+    assert!(exported
+        .items
+        .iter()
+        .all(|item| item.keys.iter().all(|k| !k.starts_with("all/"))));
+
+    let bad: LibraryPage = serde_json::from_str(
+        r#"{"v":1,"cursor":"phone.3","full":false,"more":false,"collections":[],"items":[
+            {"uid":"33333333333333333333333333333333","in":{"all":{"v":true,"t":"019000000001-0000-aaaaaaaaaaaaaaaa"}},"keys":["all/text:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}
+        ]}"#,
+    )
+    .unwrap();
+    assert!(store.apply_library_push("phone", &bad).is_err());
+}

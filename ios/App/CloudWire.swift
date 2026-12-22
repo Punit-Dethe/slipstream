@@ -142,7 +142,7 @@ enum CloudRecord: Codable {
                   (row.title?.v?.utf8.count ?? 0) <= 4096,
                   (row.keys ?? []).allSatisfy({ key in
                       key.utf8.count <= 128 && key.split(separator: "/", maxSplits: 1).first.map {
-                          place(String($0))
+                          collectionID(String($0))
                       } == true && key.contains("/")
                   }),
                   (row.membership ?? [:]).keys.allSatisfy(place), (row.created ?? 0) >= 0
