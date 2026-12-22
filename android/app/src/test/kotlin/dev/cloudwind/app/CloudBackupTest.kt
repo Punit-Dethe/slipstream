@@ -519,7 +519,6 @@ class CloudBackupTest {
         drive.accountId = "acct-a"
         drive.accountEmail = "alice@example.invalid"
         Settings(ctx).deviceName = "My Pixel"
-        Settings(ctx).allRetentionDays = 7
         cloud.signIn()
         val ideas = library.createCollection("Ideas")
         val priv = library.createCollection("Secret", private = true)
@@ -552,7 +551,6 @@ class CloudBackupTest {
         assertTrue(library.viewSince(0).items.isEmpty())
         assertNull(library.original(fileSha))
         assertEquals("My Pixel", Settings(ctx).deviceName)
-        assertEquals(7, Settings(ctx).allRetentionDays)
 
         // Sign out and restore from the saved copy -> Alice's shared, private, and file data all come back!
         cloud.signOut()

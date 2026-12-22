@@ -110,17 +110,13 @@ internal fun SqlDb.itemKeys(uid: String): List<String> =
 internal fun SqlDb.shows(kind: Int, uid: String) =
     exists(if (kind == CATEGORY) "SELECT 1 FROM categories WHERE id = ?" else "SELECT 1 FROM items WHERE id = ?", uid)
 
-internal fun SqlDb.localHiddenFromAll(uid: String) = exists("SELECT 1 FROM library_local_hidden WHERE uid = ?", uid)
-
 internal fun SqlDb.excludedFromAll(uid: String): Boolean =
     first("SELECT exclude_from_all, name FROM categories WHERE id = ?", uid) {
         it.long(0) == 1L || it.string(1).trim().equals("Grain", ignoreCase = true)
     } == true
 
-internal fun SqlDb.inAllLive(uid: String, fields: Fields): Boolean = inAll(fields) && !localHiddenFromAll(uid)
-
 /**
- * In All on your devices, whatever this phone's own clean-up hides here (docs/ACCOUNT_AND_ALL.md §0). Leaving the last collection,
+ * In All on your devices (docs/ACCOUNT_AND_ALL.md §0). Leaving the last collection,
  * also because the collection was deleted, puts an item in All unless it was taken out of All later.
  */
 internal fun SqlDb.inAll(fields: Fields): Boolean {
@@ -164,10 +160,9 @@ internal fun SqlDb.liveCollections(fields: Fields): List<String> {
 }
 
 /** All places (user collections and built-in All) that currently hold the item. */
-internal fun SqlDb.liveMemberships(fields: Fields, uid: String? = null): List<String> {
+internal fun SqlDb.liveMemberships(fields: Fields): List<String> {
     val collections = liveCollections(fields)
-    val inAll = inAll(fields) && (uid == null || !localHiddenFromAll(uid))
-    return if (inAll) collections + SharedLibrary.ALL_UID else collections
+    return if (inAll(fields)) collections + SharedLibrary.ALL_UID else collections
 }
 
 internal fun SqlDb.savePreview(sha256: String, text: String) {

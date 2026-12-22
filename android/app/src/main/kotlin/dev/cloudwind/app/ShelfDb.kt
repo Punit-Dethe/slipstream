@@ -45,7 +45,6 @@ class ShelfDb private constructor(private val appCtx: Context) :
             if (shown) DataChangeBus.notifyShelfChanged()
             if (local) DataChangeBus.notifyLocalEdit()
         },
-        retentionMs = { Settings(appCtx).allRetentionDays.let { if (it <= 0) 0L else it * 86_400_000L } },
     )
 
     override fun onConfigure(db: SQLiteDatabase) = db.setMaxSqlCacheSize(SQLiteDatabase.MAX_SQL_CACHE_SIZE)
@@ -466,10 +465,6 @@ class ShelfDb private constructor(private val appCtx: Context) :
         if (!library.active) return
         library.setAllShared(shared)
         library.setAllCloud(cloud, removeFromDrive = removeFromDrive)
-    }
-
-    fun pruneAllHistory() {
-        if (library.active) library.pruneHistory()
     }
 
     fun enqueueUpdateCategory(categoryId: String, name: String? = null, color: String? = null) = edit(

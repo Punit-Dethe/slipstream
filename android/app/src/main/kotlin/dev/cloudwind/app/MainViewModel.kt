@@ -86,8 +86,6 @@ data class UiState(
     val sharedCollections: Boolean = false,
     /** Switches for the built-in All collection: Sync with your devices (default on), Back up to Drive (default off). */
     val allSwitches: CollectionSwitches = CollectionSwitches(shared = true, cloud = false),
-    /** Local retention window in days for All history (0 = keep forever). */
-    val allRetentionDays: Int = Settings.DEFAULT_RETENTION_DAYS,
     val cloud: CloudState = CloudState(),
     /** Checksums of files that would come from the cloud. */
     val onlyInCloud: Set<String> = emptySet(),
@@ -398,7 +396,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 shelfItems = items,
                 sharedCollections = shelfDb.library.active,
                 allSwitches = allSwitches,
-                allRetentionDays = settings.allRetentionDays,
                 shelfPendingCount = pending,
                 onlyInCloud = onlyInCloud,
                 quarantinedOps = quarantined,
@@ -934,14 +931,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setAllRetentionDays(days: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
-            settings.allRetentionDays = days
-            shelfDb.pruneAllHistory()
-            refreshShelf(force = true)
-        }
-    }
-
     fun deleteCategory(categoryId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             shelfDb.enqueueDeleteCategory(categoryId)
@@ -1085,7 +1074,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() {
         viewModelScope.launch(Dispatchers.IO) {
-            shelfDb.pruneAllHistory()
             refreshFromPc()
             refreshShelf()
             val app = getApplication<Application>()

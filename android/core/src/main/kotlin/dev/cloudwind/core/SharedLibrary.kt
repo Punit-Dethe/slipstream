@@ -47,8 +47,6 @@ class SharedLibrary(
     private val now: () -> Long = System::currentTimeMillis,
     /** Called after a transaction that changed the lists, or that made something to tell the others. */
     private val onChange: (shown: Boolean, local: Boolean) -> Unit = { _, _ -> },
-    /** Local retention window in milliseconds for All history (0 = keep forever). */
-    private val retentionMs: () -> Long = { 0L },
 ) {
     /** False while the phone still follows one computer with the older protocol, or none. */
     val active: Boolean get() = db.exists("SELECT 1 FROM library_state WHERE active = 1")
@@ -61,7 +59,7 @@ class SharedLibrary(
                 LibraryState(it.long(0), it.long(1), ClockState(it.long(2), it.long(3).toInt()), it.string(4), it.string(5), it.text(6))
             }!!
             val before = state.rev
-            val change = LibraryChange(db, files, now, state, cloud, retentionMs())
+            val change = LibraryChange(db, files, now, state, cloud)
             val result = change.block()
             change.finish()
             db.run(
@@ -124,12 +122,6 @@ class SharedLibrary(
     fun moveItem(id: String, collection: String, at: Long? = null) = write { moveItem(id, collection, at) }
     fun deleteItem(id: String, at: Long? = null) = write { deleteItem(id, at) }
     fun restoreItem(id: String, places: Collection<String>, at: Long? = null) = write { restoreItem(id, places, at) }
-
-    /** Clears old All history locally according to [retentionMs] without stamping deletes for other devices. */
-    fun pruneHistory() {
-        if (retentionMs() <= 0L && !db.exists("SELECT 1 FROM library_local_hidden LIMIT 1")) return
-        write(local = false) { pruneRetention() }
-    }
 
     // ==================== Exchange with one computer ====================
 

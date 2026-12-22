@@ -346,7 +346,6 @@ class AllAndAccountsTest {
         assertEquals(expected, phone.placeByText("clip"))
         phone.restart()
         phone.library.apply(a.id, wire(a.library.snapshot()), remember = false)
-        phone.library.pruneHistory()
         assertEquals(expected, phone.placeByText("clip"))
         assertNotNull(phone.db.first("SELECT removed_at FROM library_objects WHERE uid = ?", clip) { it.text(0) })
         assertNull(phone.db.first("SELECT removed_at FROM library_objects WHERE uid = ?", clipCopy) { it.text(0) })
@@ -679,71 +678,34 @@ class AllAndAccountsTest {
         assertEquals(listOf("copy 1", "copy 2", "copy 3"), b.device.allTexts())
     }
 
-    @Test fun retentionClearsOldAllItemsLocallyWithoutDeletingElsewhereAndIgnoresOldIncoming() {
+    @Test fun phoneStoresAndKeepsOldIncomingAllOnlyItemsLikeIphone() {
         val dayMs = 86_400_000L
-        val sevenDays = 7 * dayMs
         val phone = TestDevice(1, time = 1_900_000_000_000L)
         val pc = TestDevice(2, time = phone.time)
-        // Re-open phone's library with 7-day retention.
-        val phoneLib = SharedLibrary(phone.db, phone.files, { phone.time }, retentionMs = { sevenDays })
 
         val work = pc.library.createCollection("Work")
-        // Create 10-day-old items on PC (one All-only, one in Work + All) and a 1-day-old All-only item.
-        pc.time = phone.time - 10 * dayMs
+        // Create 60-day-old and 2-year-old All-only items, plus an old item in Work + All, and a recent All-only item.
+        pc.time = phone.time - 730 * dayMs
+        val ancientAllOnly = pc.library.addText(SharedLibrary.ALL_UID, "text", "ancient clip", "PC")
+        pc.time = phone.time - 60 * dayMs
         val oldAllOnly = pc.library.addText(SharedLibrary.ALL_UID, "text", "old clip", "PC")
         val oldInWork = pc.library.addText(work, "text", "old work", "PC")
         pc.time = phone.time - dayMs
         val recentAllOnly = pc.library.addText(SharedLibrary.ALL_UID, "text", "recent clip", "PC")
 
-        // Transfer PC -> 7-day phone: oldAllOnly is NOT stored; oldInWork and recentAllOnly ARE stored.
-        phoneLib.apply(pc.id, wire(pc.library.snapshot().copy(cursor = "pc.1", full = true)))
-        assertNull(phoneLib.item(oldAllOnly))
-        assertNotNull(phoneLib.item(oldInWork))
-        assertNotNull(phoneLib.item(recentAllOnly))
+        // Transfer PC -> phone: Android stores every incoming All-only item regardless of age, just like iPhone.
+        phone.library.apply(pc.id, wire(pc.library.snapshot().copy(cursor = "pc.1", full = true)))
+        assertEquals(listOf("ancient clip", "old clip", "old work", "recent clip"), phone.allTexts())
+        assertTrue(phone.library.item(ancientAllOnly)!!.inAll)
+        assertTrue(phone.library.item(oldAllOnly)!!.inAll)
+        assertTrue(phone.library.item(oldInWork)!!.inAll)
+        assertTrue(phone.library.item(recentAllOnly)!!.inAll)
 
-        // Advance phone clock 8 days so recentAllOnly and oldInWork are both older than 7 days.
-        phone.time += 8 * dayMs
-        val revBeforePrune = phoneLib.revision
-        phoneLib.pruneHistory()
-
-        // No rev bump and no stamped deletes sent to PC!
-        assertEquals(revBeforePrune, phoneLib.revision)
-        assertNull(phoneLib.item(recentAllOnly), "All-only item removed locally")
-        val keptWork = phoneLib.item(oldInWork)!!
-        assertFalse(keptWork.inAll, "Hidden from All locally")
-        assertEquals(listOf(work), keptWork.effectiveCategories, "Kept in Work")
-
-        // Sync phone -> PC: PC keeps all its older items untouched!
-        phoneLib.changesFor(pc.id)?.let { pc.library.apply(phone.id, wire(it.page), remember = false) }
-        assertEquals(listOf("old clip", "old work", "recent clip"), pc.allTexts())
-
-        // Removing oldInWork from its last collection on the 7-day phone must NOT stamp deleted
-        // and delete it from the PC's All history (where it is still in All).
-        phone.time += 1000
-        phoneLib.removeFromCollection(oldInWork, work)
-        assertNull(phoneLib.item(oldInWork), "Hidden locally on 7-day phone")
-        phoneLib.changesFor(pc.id)?.let { pc.library.apply(phone.id, wire(it.page), remember = false) }
-        val pcItem = pc.library.item(oldInWork)
-        assertNotNull(pcItem, "PC must keep item in All")
-        assertTrue(pcItem.inAll)
-        assertTrue(pcItem.effectiveCategories.isEmpty())
-    }
-
-    @Test fun wideningRetentionUnhidesLocallyHiddenItemsInAll() {
-        val dayMs = 86_400_000L
-        val phone = TestDevice(1, time = 1_900_000_000_000L)
-        var retention = 7 * dayMs
-        val phoneLib = SharedLibrary(phone.db, phone.files, { phone.time }, retentionMs = { retention })
-        val work = phoneLib.createCollection("Work")
-        val item = phoneLib.addText(work, "text", "keep me", "Phone")
-        phone.time += 10 * dayMs
-        phoneLib.pruneHistory()
-        assertFalse(phoneLib.item(item)!!.inAll)
-
-        // Switching retention to Forever (0) brings the still-present item back into All locally.
-        retention = 0L
-        phoneLib.pruneHistory()
-        assertTrue(phoneLib.item(item)!!.inAll)
+        // Advancing time and restarting keeps all items in All without cleaning them up.
+        phone.time += 120 * dayMs
+        phone.restart()
+        assertEquals(listOf("ancient clip", "old clip", "old work", "recent clip"), phone.allTexts())
+        assertEquals(listOf(work), phone.library.item(oldInWork)!!.effectiveCategories)
     }
 
     // ==================== Section 2: First sign-in combines with stricter `cloud` ====================

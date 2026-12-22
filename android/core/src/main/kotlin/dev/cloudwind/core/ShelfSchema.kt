@@ -6,7 +6,7 @@ package dev.cloudwind.core
  * display tables are a projection once this phone belongs to the user's devices. Version 7 adds what
  * the phone knows about the user's cloud, so that none of it has to stay in memory. Version 9 adds the
  * collection switches: which collections stay on this phone, and which cloud rows stay as they were.
- * Version 10 adds the built-in All collection, Drive removal tracking, All batching, and local history hiding.
+ * Version 10 adds the built-in All collection, Drive removal tracking, and All batching.
  */
 object ShelfSchema {
     const val VERSION = 10
@@ -126,8 +126,6 @@ object ShelfSchema {
     private val ALL_AND_ACCOUNTS = listOf(
         // Whether the item is shown in the built-in All folder on this device.
         "ALTER TABLE items ADD COLUMN in_all INTEGER NOT NULL DEFAULT 0",
-        // Items hidden from All locally by retention without stamping a removal for other devices.
-        "CREATE TABLE library_local_hidden (uid TEXT PRIMARY KEY) WITHOUT ROWID",
         // 1: item's only cloud-backed membership is `all`, so Drive writes batch at most once per 5 min.
         "ALTER TABLE cloud_local ADD COLUMN all_only INTEGER NOT NULL DEFAULT 0",
         // Last Drive write that included an All-only item, and the scheduled time for the next All batch.
@@ -231,7 +229,7 @@ object ShelfSchema {
     private val CONTENTS = listOf(
         "sync_meta", "categories", "items", "item_categories", "items_fts", "pending_ops", "recent_categories", "view_removed",
         "library_objects", "library_fields", "library_aliases", "library_keys", "library_peers", "library_files",
-        "library_previews", "library_mirror_names", "library_mirror_edits", "library_private", "library_local_hidden",
+        "library_previews", "library_mirror_names", "library_mirror_edits", "library_private",
     )
 
     internal const val SEARCH_TEXT = """coalesce(custom_title || ' ', '') || coalesce(text || ' ', '') ||

@@ -85,13 +85,11 @@ fun SettingsScreen(
     onOpenHomePc: () -> Unit,
     onOpenNotifications: () -> Unit,
     onSetInstantReceive: (Boolean) -> Unit = {},
-    onSetRetentionDays: (Int) -> Unit = {},
     onOpenDevice: (DeviceRow) -> Unit = {},
     cloud: CloudActions = CloudActions(),
 ) {
     val col = CwTheme.colors
     var editingName by remember { mutableStateOf(false) }
-    var editingRetention by remember { mutableStateOf(false) }
     val nowMs = if (ui.nowSecs > 0L) ui.nowSecs * 1000L else System.currentTimeMillis()
 
     Column(
@@ -259,26 +257,6 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 54.dp)
-                        .clickable { editingRetention = true }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Keep All History", fontSize = 16.sp, color = col.ink1, modifier = Modifier.weight(1f))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = retentionLabel(ui.allRetentionDays),
-                            fontSize = 15.5.sp,
-                            color = col.ink2,
-                        )
-                        ChevronIcon(col.ink3, Modifier.size(12.dp))
-                    }
-                }
-                Hairline()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 54.dp)
                         .clickable(onClick = onOpenNotifications)
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -388,55 +366,6 @@ fun SettingsScreen(
             }
         }
     }
-
-    if (editingRetention) {
-        ModalBottomSheet(
-            onDismissRequest = { editingRetention = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = col.sheetBg,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            dragHandle = { SheetDragHandle() },
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Text("Keep All History", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = col.ink1)
-                InsetCard(containerColor = col.sheetSurface) {
-                    RETENTION_OPTIONS.forEachIndexed { idx, days ->
-                        if (idx > 0) Hairline()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .clickable {
-                                    onSetRetentionDays(days)
-                                    editingRetention = false
-                                }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(retentionLabel(days), fontSize = 16.sp, color = col.ink1, modifier = Modifier.weight(1f))
-                            if (ui.allRetentionDays == days) CheckSmallIcon(col.blue, Modifier.size(14.dp))
-                        }
-                    }
-                }
-                SectionFootnote("Only clears old items from All on this phone. Items in collections and on your other devices are never removed.")
-                Spacer(Modifier.height(10.dp))
-            }
-        }
-    }
-}
-
-private val RETENTION_OPTIONS = listOf(7, 30, 90, 0)
-
-internal fun retentionLabel(days: Int): String = when {
-    days <= 0 -> "Forever"
-    days == 1 -> "1 day"
-    else -> "$days days"
 }
 
 @Composable

@@ -819,10 +819,6 @@ fun ClipboardFirstHost(
                     vm.setInstantReceive(enabled)
                     showToast(if (enabled) "Instant Receive on" else "Instant Receive off")
                 },
-                onSetRetentionDays = { days ->
-                    vm.setAllRetentionDays(days)
-                    showToast("History retention updated")
-                },
             )
 
         }
