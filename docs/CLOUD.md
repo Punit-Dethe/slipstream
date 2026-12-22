@@ -245,7 +245,7 @@ Cargo tracks both variables through option_env! and recompiles the agent when ei
 
 ## Joining by signing in (contract v2)
 
-Collections sync as soon as a device is signed in. This part is only about joining the device group of DEVICE_GROUP.md, using Drive as the letterbox instead of a code or QR.
+The group's devices have one account at most ([ACCOUNT_AND_ALL.md](ACCOUNT_AND_ALL.md#3a-one-group-one-google-account)). Collections sync as soon as a device is signed in. This part is only about joining the device group of DEVICE_GROUP.md, using Drive as the letterbox instead of a code or QR.
 There is no new kind of membership: it ends in the same signed records that pairing creates. Version 1 asked on both sides and showed a check number; it was never released.
 
 **What each device leaves in the cloud:** one object, `device/<device id>/<write>.json`, plain JSON up to 256 KiB:

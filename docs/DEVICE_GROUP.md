@@ -83,6 +83,9 @@ Errors: `401 unknown_device`, `removed`, `session_expired` (get a new session), 
 - Computers may use `/peer/*`, `/outbox*`, `/file`, `/quick`. Phones may use everything phones use today plus `/peer/library` and
   `/peer/blob?item=`. The clip feed is for computers only.
 
+- The messages above also carry the hub key ([HUB.md](HUB.md#the-key)) and which Google account each member uses ([ACCOUNT_AND_ALL.md](ACCOUNT_AND_ALL.md#3a-one-group-one-google-account)). Members that do not know these
+  fields ignore them.
+
 ## Who talks to whom
 
 - Computers keep a link to every other reachable computer. Phones only dial: an open app links to **every** reachable computer, the

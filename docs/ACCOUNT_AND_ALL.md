@@ -59,6 +59,7 @@ folder too. An item is **one file** that can be in several places (All and any n
 - **Keeping history (retention) is local.** Each device clears old All items by its own setting, and a clean-up is never a delete for
   other devices (COLLECTION_SYNC.md). An incoming All-only item older than this device's retention is not stored here.
   Only a delete the user makes is sent.
+- **Phones keep everything in All** (owner, 2026-12-22: Android and iPhone behave the same). Neither has a setting to clear old items. Computers keep their History limits.
 - **Phones** get an All tab. Phones do not capture the clipboard. They can copy, star, delete and open items in All, and files download
   when opened, as in categories. The share sheet still offers Quick Send or a category.
 - **Live clipboard** (DEVICE_SYNC.md) is unchanged: writing a new copy to another computer's system clipboard stays its own switch. A new
@@ -76,7 +77,7 @@ A device that has never been signed in to Google, or was last signed in to this 
   the time of joining, so it wins everywhere.
 - All joins the account's All by its own switches.
 - If the device is already in a group of devices (joined by code or QR), those devices come along: they are the user's devices too.
-- Each device applies its own retention, so a 7-day phone never deletes a computer's older items.
+- Each computer applies its own retention, and it never deletes another device's older items.
 
 ## 3. Switching to a different Google account starts fresh
 
@@ -99,6 +100,21 @@ When a device signs in to a Google account other than the one it last used:
   devices. Only what lived on this device alone (private categories, items never synced) is gone, which is what the copy is for.
 - Two devices in one group signed in to different accounts cannot stay in one group. The second sign-in is a switch, with the warning.
 - Cancelling at the warning changes nothing.
+
+## 3a. One group, one Google account
+
+A paired group has one account, or none. Otherwise a device paired with both would carry one account's library into the other.
+
+- Each device tells its group which account it is signed in to, as `accounts: {"<member id>": {"v": "<64 hex>"|null, "t": "<stamp>"}}` next to `members` in `/mesh/members`, `/peer/pair/join` and `/pair`, and in the
+  hub's `members` message. `v` is the lowercase hex SHA-256 of `slipstream-account/1\n<Drive permission id>`, never the address or name. Null after signing out. The newest stamp per member wins and is passed on.
+  A difference is a reason to call `/mesh/members`: the reply of `/mesh/session` carries `"accounts": "<SHA-256 of the lines <id> <t>\n sorted by id>"`.
+- **The group's account** is the `v` with the oldest stamp among live members that are signed in. Signing in again to the same account keeps the stamp.
+- **Signing in to another account than the group's is a switch** (section 3), also on a device that was never signed in before. The warning then says that the user's other devices use a different Google account.
+- **Pairing two devices or groups with different accounts is refused** before anything is merged: "These devices use different Google accounts. Sign in with the same one on both." A signed-out device can always be paired.
+- **Two members that signed in to different accounts while apart:** when they learn of it, everyone sets aside the devices that are not on the group's account: no library, files, Quick Send, clipboard or hub key either way.
+  They stay in the list with "Uses another Google account" and Remove. Nothing is deleted. It ends when the device signs in to the group's account, signs out, or is removed. The device that is set aside says the same and
+  offers to sign in with the other account.
+- A paired device that is not signed in keeps working on the local network. What it adds reaches Drive through a signed-in device, by the backup switches as usual.
 
 ## 4. Turning backup off for one collection
 
@@ -130,8 +146,8 @@ Signing out keeps its existing choice: keep the backup, or delete it from Drive.
 | All sync off on one device, on elsewhere | That device neither sends nor takes All-only items; category items still sync. |
 | Older builds without this feature | They ignore `all` and its switches; they keep syncing categories only. Update every device. |
 
-## 6. Open question (default until the owner decides)
+## 6. The hub and backup-off collections
 
-- **Default:** the hub follows "Back up to Google Drive", for All and for collections, as today. So with backup off, changes travel only
-  over the local network. Keep this in one place in each platform's code, so it can be switched to "the hub follows Sync with your
-  devices" (records only; files still need Drive or the local network) without other changes.
+- **Decided by the owner on 2026-12-22:** the hub follows "Back up to Google Drive", for All and for collections, as today. So with backup off, changes travel only
+  over the local network.
+  Relaying more would cost us money for every user.

@@ -1,4 +1,4 @@
-# The hub: one live place for all your devices (contract v1)
+# The hub: one live place for all your devices (contract v2)
 
 The hub is a small program of ours on Cloudflare that every open device stays connected to. It passes messages between the devices of one group and knows which are online.
 **It stores nothing and cannot read what it passes on.** Google Drive keeps the collections ([CLOUD.md](CLOUD.md)), the local network stays the shortcut for files
@@ -14,14 +14,33 @@ The hub is a small program of ours on Cloudflare that every open device stays co
 **Order is not the hub's business.** Every change has the time at which the user made it, and the latest wins (COLLECTION_SYNC.md). Ordering by arrival would let an edit made offline in
 the morning undo a delete made at noon. The hub does tell the time, so a device with a wrong clock can correct itself.
 
+**It does not depend on Google (owner's decision, 2026-12-22).** The key belongs to the *group of devices*, not to an account. Devices that were only paired by code or QR use the hub too:
+
+| Group | What passes through the hub |
+| --- | --- |
+| Paired only, nobody signed in | Who is online, the clock, the device list: new and removed devices, names, current addresses |
+| Signed in with cloud backup on | The same, plus `records` and `look` |
+
+- Content of a device without cloud backup never passes through the hub, not even sealed: it travels on the local network, like backup-off collections. Relaying it would cost us money for every user.
+- What paired-only devices gain: "Online" is right on any network, a removal or rename applies everywhere at once, and a computer whose address changed, or on a network that blocks
+  discovery, is found again at once because its new address arrives through the hub.
+
 Phases: **1** changes, devices, online, clock. **2** Quick Send as a stream between two online devices. **3** live clipboard between computers on different networks.
 
 ## The key
 
-- One random 32-byte key `K` per account, in Drive: `slipstream/v1/hub/<generation, 8 lowercase hex>-<32 random lowercase hex>.json` with `{"v":1,"key":"<standard base64 of K>"}`, at most 4 KiB.
-- The valid object whose path is greatest as text counts. A device that finds none after a complete look creates generation 1. Two that do so at once end up with the same one. A device that uses the greatest
+- One random 32-byte key `K` per group. Its **name** is `<generation, 8 lowercase hex>-<32 random lowercase hex>`. The greatest name as text counts, wherever it was seen. Every device keeps the current one
+  in protected storage, whether signed in or not.
+- **On the local network** it travels only between accepted members, inside the authenticated session of DEVICE_GROUP.md: `"hub":{"name":"…","key":"<standard base64 of K>"}` in the request and the reply of
+  `/mesh/members`, `/peer/pair/join` and `/pair` (when a phone joins the group). The reply of `/mesh/session` carries `"hub":"<name>"` alone, so a device calls `/mesh/members` also when only the names differ.
+  Absent means "has none" and changes nothing. The key never goes to a removed or not yet accepted device, one that is set aside (ACCOUNT_AND_ALL.md section 3a), a log or a diagnostic.
+- **A computer** in a group with at least one other live device and no key creates generation 1. Two that do so at once end up with the greater one. A phone creates one only through Drive or by removing a device.
+- **In Drive**, for signed-in devices: `slipstream/v1/hub/<generation, 8 lowercase hex>-<32 random lowercase hex>.json` with `{"v":1,"key":"<standard base64 of K>"}`, at most 4 KiB.
+- **Signing in on a paired device keeps the group's key.** The greatest name among Drive and this device counts. If it is this device's, it is written to Drive under its own name; if it is Drive's, this device
+  takes it and passes it to the others at the next contact on the local network. A device that finds none anywhere after a complete look creates generation 1. Two that do so at once end up with the same one. A device that uses the greatest
   deletes the others. Creating never waits for anything else, and a failure only means no hub until the next look.
-- The device on which the user removes another device creates the next generation. The removed one learns of its removal and disconnects. One that keeps its Google access could read the new key as
+- The device on which the user removes another device first sends the signed removal in the old room (`members` below), then creates the next generation and moves. The others move when they get the new key, through Drive
+  or on the local network. The removed one learns of its removal, forgets the key and disconnects. One that keeps its Google access could read the new key as
   well: the removal screen already says to revoke that in the Google account.
 - `K` is as well protected as the collections next to it. It is kept in protected storage locally and never logged.
 
@@ -77,11 +96,18 @@ The sealed text is JSON with `k`. Ignore an unknown `k`.
   The receiver looks at Drive at once, and again after 2, 4 and 8 s while a named key is missing, because Drive's list of changes lags by about 3 s. More messages meanwhile extend the same look.
 - Send nothing while no other device is online.
 
+- `{"k":"members","members":[…]}`: signed member records exactly as in `/mesh/members`, at most 180,000 bytes. Sent by every connected device, signed in or not: its own record and the removals it knows, to all after
+  connecting and to a device that comes online; and the changed records when its list, name or addresses change (combine what happens within a second). A record learned from the hub is not sent on through it.
+  The receiver ignores the message unless the sender's address belongs to a live member, then merges by the rules of DEVICE_GROUP.md: the hub gives no trust of its own. A computer whose address changed is dialled at once.
+- `records` and `look` are sent and used only while this device is signed in with cloud backup on. Anyone else ignores them.
+
 Nothing is confirmed or repeated. **A device that was not connected misses messages, so it looks at Drive after each connect.** That, and the slow regular look, make the hub an accelerator and never the only way.
 
 ## When a device is connected
 
-- **Computers:** while signed in with cloud backup on. **Phones:** while the app is on screen.
+- **Computers:** while the group has another live device, or while signed in with cloud backup on. **Phones:** the same, while the app is on screen. A device on its own that is not signed in makes no connection.
+- Signing in, signing out and switching cloud backup on or off do not end the connection when the group and the key stay the same; they only change what is sent. Leaving the group, being removed and starting fresh with
+  another account forget the key and disconnect.
 - After a failure try again in 1 s, doubling up to 5 minutes, each with ±20 % jitter. A new network, waking up or opening the app tries at once.
 - While connected the regular look at Drive is every 15 minutes, instead of the shorter intervals of CLOUD.md including those after signing in. Losing the connection returns to those.
 - A computer connects again when its clock was set or it slept, so the correction never outlives the mistake. It is cleared on sign-out.
@@ -105,4 +131,6 @@ Shared examples: [`fixtures/hub.json`](fixtures/hub.json).
 - With messages lost, repeated or reordered, connections dropped at any time, and the hub gone for good, the devices still end equal.
 - A device with a clock two hours ahead does not win against a later edit made elsewhere.
 - The hub never sees readable content, ids or names, and a message sealed for one device or sender does not open as another.
-- Two groups never see each other. Signing out, turning cloud backup off or being removed disconnects.
+- Two groups never see each other. Being removed, leaving or switching accounts forgets the key and disconnects.
+- Two paired devices that never signed in see each other online on different networks, and no message between them carries library content.
+- A paired group where one device signs in, then the others one by one, in any order, on one network or several: one key at the end, one entry per device, nothing twice and nothing lost.
