@@ -188,7 +188,7 @@ final class AllAndAccountTests: XCTestCase {
         func send(_ from: LibraryStore, to target: LibraryStore) throws {
             let (cols, rows) = try lan(from)
             _ = try target.apply(LibraryPage(cursor: "1", full: true, more: false, collections: cols, items: rows),
-                                 from: "device", since: nil)
+                                 from: UUID().uuidString, since: nil) // a whole library each time
         }
         let work = try category(other, "Work")
         let clip = try add(other, "clip", to: work), second = try add(other, "second", to: work)
