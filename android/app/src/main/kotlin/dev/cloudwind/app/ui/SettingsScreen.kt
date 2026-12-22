@@ -207,6 +207,10 @@ fun SettingsScreen(
                         Text(syncInfo, fontSize = 15.5.sp, color = col.ink2)
                     }
                 }
+                if (ui.devices.isNotEmpty() && !alone) {
+                    Hairline(indent = 58.dp)
+                    ActionRow("Scan a Computer's Code", col.blue, !ui.busy, cloud.scan)
+                }
             }
         }
 

@@ -319,4 +319,55 @@ class CloudDevicesTest {
         assertEquals(1, phone.list!!.computers.size)
         assertFalse(phone.at.engine.status().unreadable)
     }
+
+    @Test fun pairingByCodeAfterSigningInPreservesCloudGroupAndAddsUnsignedComputer() {
+        // Case 9 & Case 12: Google-first phone + laptop, then QR-pair with laptop (already in group)
+        // and with desk (unsigned-in computer), preserving every device once with its original identity.
+        val phone = Phone(1)
+        val ownIdBefore = phone.signer.id
+        phone.devices.signedIn()
+        val founder = laptop.founder("Laptop")
+        val phoneByLaptop = laptop.admit(phone.signer, time, "My phone")
+        laptop.tell(listOf(founder, phoneByLaptop))
+        phone.sync()
+        assertEquals(setOf(ownIdBefore, laptop.id), phone.list!!.devices.map { it.id }.toSet())
+
+        // Case 9: scanning laptop's QR code when already in the same group via Drive keeps laptop once.
+        time += 1000
+        val rePairReply = listOf(founder, laptop.admit(phone.signer, time, "My phone"))
+        phone.change { list ->
+            val group = list.group()
+            assertTrue(group.join(laptop.id, ownIdBefore, rePairReply, time))
+            list.with(group).copy(waiting = list.waiting - laptop.id)
+        }
+        assertEquals(setOf(ownIdBefore, laptop.id), phone.list!!.devices.map { it.id }.toSet())
+        assertEquals(2, phone.list!!.devices.size)
+
+        // Case 12: scanning an unsigned-in computer (desk) merges desk into the existing cloud group,
+        // publishes desk to Drive so laptop learns of desk, and desk keeps its identity if it signs in later.
+        time += 1000
+        val deskFounder = desk.admit(desk, time, "Desk")
+        val phoneByDesk = desk.admit(phone.signer, time, "My phone")
+        phone.change { list ->
+            val group = list.group()
+            assertTrue(group.join(desk.id, ownIdBefore, listOf(deskFounder, phoneByDesk), time))
+            list.with(group).copy(waiting = list.waiting - desk.id)
+        }
+        assertEquals(setOf(ownIdBefore, laptop.id, desk.id), phone.list!!.devices.map { it.id }.toSet())
+        assertEquals(3, phone.list!!.devices.size)
+        assertTrue(phone.devices.knows(laptop.id))
+        assertFalse(phone.devices.knows(desk.id))
+
+        phone.sync()
+        val published = Introduction.decode(phone.told.single().key, phone.told.single().file.readText(), time)!!
+        assertEquals(setOf(ownIdBefore, laptop.id, desk.id), published.members.filter { it.live }.map { it.id }.toSet())
+
+        // Later, desk signs in to Google itself with the exact same identity.
+        time += 1000
+        desk.tell(listOf(deskFounder, phoneByDesk, founder), since = time, at = time)
+        phone.sync()
+        assertTrue(phone.devices.knows(desk.id))
+        assertEquals(setOf(ownIdBefore, laptop.id, desk.id), phone.list!!.devices.map { it.id }.toSet())
+        assertEquals(3, phone.list!!.devices.size)
+    }
 }
