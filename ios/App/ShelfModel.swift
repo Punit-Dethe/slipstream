@@ -208,15 +208,24 @@ final class ShelfModel: ObservableObject {
             forgetGroup(LANError(status: 401, code: "removed").localizedDescription)
             return
         }
+        let previousRevision = displayedRevision
         if let library, pairing == nil {
             do { try library.migrate() }
             catch { message = error.localizedDescription }
             refreshLocalLibrary()
         }
         cloud.onForeground()
-        guard pairing != nil else { return }
+        if pairing == nil {
+            if let previousRevision, previousRevision != displayedRevision {
+                cloud.localChange(after: previousRevision)
+            }
+            return
+        }
         if usesGroup {
             refreshLocalLibrary()
+            if let previousRevision, previousRevision != displayedRevision {
+                cloud.localChange(after: previousRevision)
+            }
             nudgeGroup()
             return
         }
