@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -864,8 +865,10 @@ fun ClipDetailContent(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(top = 56.dp, end = 20.dp)
+                .width(232.dp)
+                .shadow(12.dp, RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))
-                .background(col.menuBg)
+                .background(if (col.isDark) Color(0xFF23252A) else Color.White)
                 .border(0.5.dp, col.cardBorder, RoundedCornerShape(14.dp))
                 .padding(vertical = 4.dp),
         ) {
