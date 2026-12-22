@@ -512,11 +512,17 @@ struct LibraryState {
                 // It stays as it is on this device. Only the backup switch counts, so that "Remove it from Drive"
                 // also reaches what this device wrote there earlier.
                 let id = ([row.uid] + (row.aliases ?? [])).map(collectionIndex.resolve).first(where: isPrivate)
-                if let id, var known = collections[id] {
-                    let before = known
+                if let id, row.cloud != nil || row.drive_removed != nil,
+                   var known = collections[id] ?? (id == Self.allUID ? LibraryCollection(uid: id) : nil) {
+                    if observeClock {
+                        for stamp in [row.cloud?.t, row.drive_removed?.t].compactMap({ $0 }) {
+                            clock.observe(stamp, now: now)
+                        }
+                    }
+                    let before = collections[id]
                     known.cloud = newest(known.cloud, row.cloud)
                     known.drive_removed = newest(known.drive_removed, row.drive_removed)
-                    if known != before {
+                    if before != known {
                         collections[id] = known
                         delta.collectionsChanged.insert(id)
                     }

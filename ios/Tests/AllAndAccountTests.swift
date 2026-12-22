@@ -739,6 +739,29 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(try store.shelf().items[item]?.effectiveCategories, [work])
     }
 
+    func testBackupSwitchForAllReachesADeviceThatKeepsAllPrivateBeforeAllHasARow() throws {
+        let store = try makeStore()
+        _ = try edit(store, "shelf/categories/all/update", ["shared": false])
+        XCTAssertFalse(try store.shelf().isAllShared)
+
+        let remote = String(repeating: "b", count: 16)
+        let t1 = LibraryClock.at(LibraryClock.wallTime() + 10_000, 0, remote)
+        let t2 = LibraryClock.at(LibraryClock.wallTime() + 20_000, 0, remote)
+        _ = try store.apply(LibraryPage(cursor: "pc.1", full: false, more: false, collections: [
+            LibraryCollection(uid: all, cloud: Field(v: true, t: t1))
+        ], items: []), from: "pc", since: nil)
+        XCTAssertFalse(try store.shelf().isAllShared)
+        XCTAssertTrue(try store.shelf().isAllCloudBackedUp)
+
+        _ = try store.apply(LibraryPage(cursor: "pc.2", full: false, more: false, collections: [
+            LibraryCollection(uid: all, cloud: Field(v: false, t: t2), drive_removed: Field(v: true, t: t2))
+        ], items: []), from: "pc", since: "pc.1")
+        XCTAssertFalse(try store.shelf().isAllShared)
+        XCTAssertFalse(try store.shelf().isAllCloudBackedUp)
+        XCTAssertEqual(try store.driveRemovals(), [all])
+        XCTAssertTrue(try lan(store).0.isEmpty)
+    }
+
     func testRowsKeptFromThePreviousDriveFileLoseRemovedCollections() {
         let time = LibraryClock.at(1, 0, String(repeating: "c", count: 16))
         let removed = String(repeating: "1", count: 32), other = String(repeating: "2", count: 32)
