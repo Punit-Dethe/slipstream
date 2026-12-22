@@ -377,11 +377,11 @@ struct LibraryState {
 
     func isPrivate(_ uid: String) -> Bool { privateCollections.contains(collectionIndex.resolve(uid)) }
 
-    /// A collection is backed up unless someone turned it off. All is backed up only once someone turned it on.
+    /// A collection is backed up once known unless someone turned it off. All is backed up only once someone turned it on.
     func backedUp(_ uid: String) -> Bool {
         let id = collectionIndex.resolve(uid)
         if id == Self.allUID { return collections[id]?.cloud?.v == true }
-        return collections[id]?.cloud?.v != false
+        return collections[id]?.name != nil && collections[id]?.cloud?.v != false
     }
 
     static func excludesFromAll(_ name: String?) -> Bool {
@@ -425,8 +425,20 @@ struct LibraryState {
             let id = collectionIndex.resolve(uid)
             return id == Self.allUID || collections[id]?.visible != false
         }
-        if memberships.isEmpty, item.membership?.isEmpty == false {
+        if memberships.isEmpty, let original = item.membership, !original.isEmpty {
+            let onlyAll = original.keys.allSatisfy { collectionIndex.resolve($0) == Self.allUID }
+            if onlyAll && collections[Self.allUID]?.cloud == nil { return nil }
             return cloud && item.suppressed ? row.withoutPayload : nil
+        }
+        if cloud && item.suppressed && !hasLiveMembership {
+            let hasWithheld = (item.membership ?? [:]).contains { uid, field in
+                field.v && (isPrivate(uid) || !backedUp(uid))
+            }
+            if hasWithheld {
+                var bare = row.withoutPayload
+                bare.membership = nil
+                return bare
+            }
         }
         if cloud, memberships.isEmpty, !item.suppressed { return nil }
         return hasLiveMembership ? row.wire : row.withoutPayload
@@ -474,7 +486,10 @@ struct LibraryState {
         var delta = LibraryDelta()
         var remappedCollections: Set<String> = []
         let priorCollections = page.collections.isEmpty ? [:] : collections
-        for row in page.collections {
+        for rawRow in page.collections {
+            let row = rawRow.uid == Self.allUID
+                ? LibraryCollection(uid: Self.allUID, cloud: rawRow.cloud, drive_removed: rawRow.drive_removed)
+                : rawRow
             let matchesPrivate = isPrivate(row.uid) || (row.aliases ?? []).contains(where: isPrivate)
             if !local && matchesPrivate { continue }
             if observeClock { for stamp in row.stamps { clock.observe(stamp, now: now) } }

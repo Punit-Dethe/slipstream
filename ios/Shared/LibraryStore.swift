@@ -384,11 +384,15 @@ struct LibraryStore {
             guard let state = engine.state else { return { $0 } }
             let aliases = state.collectionIndex.aliases
             let privateSet = state.privateCollections
-            var cloudOff = Set(state.collections.values.filter { $0.cloud?.v == false }.map(\.uid))
-            if !state.backedUp(LibraryState.allUID) { cloudOff.insert(LibraryState.allUID) }
+            var allowed = Set(state.collections.values
+                .filter { $0.name != nil && $0.cloud?.v != false && !privateSet.contains($0.uid) }
+                .map(\.uid))
+            if state.backedUp(LibraryState.allUID) && !privateSet.contains(LibraryState.allUID) {
+                allowed.insert(LibraryState.allUID)
+            }
             return { uid in
                 let canonical = aliases[uid] ?? uid
-                return privateSet.contains(canonical) || cloudOff.contains(canonical) ? nil : canonical
+                return allowed.contains(canonical) ? canonical : nil
             }
         }
     }

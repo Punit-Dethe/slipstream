@@ -235,6 +235,70 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(try store.revision(), before)
         XCTAssertNil(try store.shelf().categories[all])
         XCTAssertTrue(try lan(store).0.isEmpty)
+
+        // Incoming `all` records can only update `cloud` and `drive_removed`, never turn All into a category.
+        let stamp = LibraryClock.at(10, 0, String(repeating: "b", count: 16))
+        let other = String(repeating: "2", count: 32)
+        var state = LibraryState(replica: String(repeating: "c", count: 32))
+        state.apply(LibraryPage(cursor: "1", full: true, more: false, collections: [
+            LibraryCollection(uid: all, name: Field(v: "Everything", t: stamp), color: Field(v: "#111111", t: stamp),
+                              order: Field(v: 1, t: stamp), deleted: Field(v: true, t: stamp),
+                              cloud: Field(v: true, t: stamp), aliases: [other])
+        ], items: []), now: 10)
+        XCTAssertNil(state.collections[all]?.name)
+        XCTAssertNil(state.collections[all]?.color)
+        XCTAssertNil(state.collections[all]?.order)
+        XCTAssertNil(state.collections[all]?.deleted)
+        XCTAssertNil(state.collections[all]?.aliases)
+        XCTAssertEqual(state.collections[all]?.cloud?.v, true)
+        XCTAssertTrue(state.shelf().categories.isEmpty)
+    }
+
+    func testCloudSendRulesMatchComputerForAllDeletesMixedDeletesAndUnknownCollections() throws {
+        let author = String(repeating: "c", count: 16)
+        let t1 = LibraryClock.at(1, 0, author), t2 = LibraryClock.at(2, 0, author), t3 = LibraryClock.at(3, 0, author)
+        let work = String(repeating: "1", count: 32), unknown = String(repeating: "2", count: 32)
+        let allOnly = String(repeating: "3", count: 32), movedDel = String(repeating: "4", count: 32)
+        let pendingCol = String(repeating: "5", count: 32)
+        var state = LibraryState(replica: String(repeating: "b", count: 32))
+        state.apply(LibraryPage(cursor: "1", full: true, more: false, collections: [
+            LibraryCollection(uid: work, name: Field(v: "Work", t: t1))
+        ], items: [
+            Slipstream.LibraryItem(uid: allOnly, content: Field(v: LibraryContent(kind: "text", text: "All only"), t: t1),
+                                   deleted: Field(v: true, t: t2), membership: [all: Field(v: true, t: t1)]),
+            Slipstream.LibraryItem(uid: movedDel, content: Field(v: LibraryContent(kind: "text", text: "Left work"), t: t1),
+                                   deleted: Field(v: true, t: t3),
+                                   membership: [work: Field(v: false, t: t2), all: Field(v: true, t: t1)]),
+            Slipstream.LibraryItem(uid: pendingCol, content: Field(v: LibraryContent(kind: "text", text: "Unknown col"), t: t1),
+                                   membership: [unknown: Field(v: true, t: t1)])
+        ]), now: 10)
+
+        // 1. Deleting an All-only item when All was never backed up sends nothing to Drive or the hub.
+        let allOnlyRow = try XCTUnwrap(state.items[allOnly])
+        XCTAssertNil(state.outgoing(allOnlyRow, route: .drive))
+        XCTAssertNil(state.outgoing(allOnlyRow, route: .hub))
+        XCTAssertEqual(state.outgoing(allOnlyRow, route: .lan)?.deleted?.v, true)
+
+        // 2. Deleting an item that already left its backed-up collection sends a bare delete without memberships.
+        let movedDelRow = try XCTUnwrap(state.items[movedDel])
+        let driveDel = try XCTUnwrap(state.outgoing(movedDelRow, route: .drive))
+        XCTAssertEqual(driveDel.deleted?.v, true)
+        XCTAssertNil(driveDel.membership)
+        XCTAssertNil(driveDel.content)
+        XCTAssertNil(state.outgoing(movedDelRow, route: .hub)?.membership)
+
+        // 3. An item whose collection has not arrived yet is withheld from cloud routes until the collection arrives.
+        let pendingRow = try XCTUnwrap(state.items[pendingCol])
+        XCTAssertNil(state.outgoing(pendingRow, route: .drive))
+        XCTAssertNil(state.outgoing(pendingRow, route: .hub))
+        XCTAssertEqual(state.outgoing(pendingRow, route: .lan)?.content?.v.text, "Unknown col")
+
+        // Once the collection arrives as backup-on, it becomes eligible on Drive and the hub.
+        state.apply(LibraryPage(cursor: "2", full: false, more: false, collections: [
+            LibraryCollection(uid: unknown, name: Field(v: "Arrived", t: t1))
+        ], items: []), now: 10)
+        XCTAssertEqual(state.outgoing(pendingRow, route: .drive)?.content?.v.text, "Unknown col")
+        XCTAssertEqual(state.outgoing(pendingRow, route: .hub)?.content?.v.text, "Unknown col")
     }
 
     // MARK: - Section 2: first sign-in combines
