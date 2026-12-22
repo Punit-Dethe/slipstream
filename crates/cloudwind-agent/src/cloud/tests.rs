@@ -2402,3 +2402,48 @@ fn send_e_a_private_collection_edited_then_shared_again_reads_again_before_it_re
         );
     }
 }
+
+#[test]
+fn remove_it_from_drive_takes_the_collection_out_of_drive_and_the_hub_but_not_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    a.hub_capture(true).unwrap();
+    let wifi = cat(&a, "Wi-Fi");
+    let backup = cat(&a, "Backup");
+    let only = note(&a, &wifi, "only in wifi");
+    let mixed = note(&a, &backup, "mixed");
+    a.add_category(&mixed.id, &wifi).unwrap();
+    let mut ca = computer(a.clone(), &cloud, 1);
+    flush(&mut ca);
+    hub::tests::deliver_records(&a, &b, true);
+    assert!(cloud_text(&cloud).contains("Wi-Fi"));
+    assert!(drive_items(&cloud).contains_key(&only.id.0));
+
+    a.set_category_backup(&wifi, false, true).unwrap();
+    flush(&mut ca);
+    cloud.advance(31 * 24 * 60 * 60);
+    flush(&mut ca);
+    // Drive keeps no name, no item only in it and no membership in it.
+    assert_eq!(one_file_per_shard(&cloud), Ok(()));
+    let text = cloud_text(&cloud);
+    assert!(!text.contains("Wi-Fi"));
+    assert!(!text.contains("only in wifi"));
+    let rows = drive_items(&cloud);
+    assert!(!rows.contains_key(&only.id.0));
+    assert_eq!(rows[&mixed.id.0].memberships.len(), 1);
+
+    // The hub carries the change; the other device keeps the collection and its items.
+    hub::tests::deliver_records(&a, &b, true);
+    let b_wifi = b
+        .sync_categories()
+        .into_iter()
+        .find(|c| c.name == "Wi-Fi")
+        .unwrap();
+    assert!(!b_wifi.cloud);
+    assert!(!b.cloud_removed_collections().unwrap().is_empty());
+    assert!(remote_texts(&b).contains("only in wifi"));
+    // This device keeps everything too.
+    assert!(a.sync_categories().iter().any(|c| c.name == "Wi-Fi"));
+}

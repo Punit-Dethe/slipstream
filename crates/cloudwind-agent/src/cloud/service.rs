@@ -97,12 +97,26 @@ enum Activity {
     Error,
     Deleting,
     DeleteFailed,
+    Switching,
+    Restoring,
+}
+
+/// A sign-in to a different Google account than this device last used, waiting for the user's
+/// answer to the warning (ACCOUNT_AND_ALL.md section 3).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct Switch {
+    /// The devices this device will leave.
+    devices: Vec<String>,
+    /// Changes made here that have not reached another device yet.
+    unsent: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub(crate) struct Snapshot {
     account: Account,
     email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    switch: Option<Switch>,
     enabled: bool,
     collections_enabled: bool,
     activity: Activity,
@@ -134,6 +148,16 @@ pub(crate) enum Action {
         total_bytes: u64,
         reserve_bytes: u64,
     },
+    /// Answer the switch warning: optionally save a copy to `copy`, then leave the old group,
+    /// wipe this device and join the new account.
+    SwitchAccount {
+        copy: Option<String>,
+    },
+    CancelSwitch,
+    /// Replace this device's data with a saved copy. Allowed while no sync with Google runs.
+    RestoreCopy {
+        path: String,
+    },
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -141,6 +165,9 @@ pub(crate) enum Action {
 struct Prefs {
     enabled: bool,
     limits: Limits,
+    /// The account this device last synced with. A sign-in to another one is a switch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
     deleting: Option<String>,
     introduction: Option<(String, u64)>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -152,6 +179,7 @@ impl Default for Prefs {
         Self {
             enabled: true,
             limits: Limits::default(),
+            account: None,
             deleting: None,
             introduction: None,
             pending_introduction: None,
@@ -262,6 +290,8 @@ struct State {
     signing_in: Option<u64>,
     signing_out: bool,
     leaving: bool,
+    /// A switch or a restore is replacing this device's data; nothing syncs meanwhile.
+    replacing: bool,
     closed: bool,
 }
 
@@ -413,9 +443,14 @@ impl<A: Login> Service<A> {
         let collections_enabled = self.collections_enabled();
         let state = self.state.lock().unwrap();
         let (account, email) = self.sign_in_state();
-        Snapshot {
+        let scope = self.auth.as_ref().and_then(|auth| auth.scope().ok());
+        let switching = account == Account::SignedIn
+            && !state.replacing
+            && self.switching_to(&state, scope.as_deref());
+        let mut snapshot = Snapshot {
             account,
             email,
+            switch: None,
             enabled: state.prefs.enabled,
             collections_enabled,
             limits: state.prefs.limits,
@@ -433,6 +468,54 @@ impl<A: Login> Service<A> {
                 state.snapshot.message
             },
             ..state.snapshot.clone()
+        };
+        drop(state);
+        // Read outside the state lock: the device list takes its own lock.
+        snapshot.switch = switching.then(|| self.switch_details());
+        snapshot
+    }
+
+    fn last_account(&self, state: &State) -> Option<String> {
+        state.prefs.account.clone().or_else(|| {
+            // Devices that synced before switches were known.
+            self.shelf
+                .try_meta("cloud_account")
+                .ok()
+                .flatten()
+                .filter(|account| !account.is_empty())
+        })
+    }
+
+    /// Signed in to a different Google account than the one this device last synced with.
+    fn switching_to(&self, state: &State, scope: Option<&str>) -> bool {
+        scope.is_some_and(|scope| {
+            state.prefs.deleting.is_none()
+                && self.last_account(state).is_some_and(|last| last != scope)
+        })
+    }
+
+    fn switch_details(&self) -> Switch {
+        let devices = self
+            .runtime
+            .upgrade()
+            .and_then(|rt| {
+                rt.peers.get().map(|peers| {
+                    let own = peers.members.own().id;
+                    let mut names: Vec<String> = peers
+                        .members
+                        .list()
+                        .into_iter()
+                        .filter(|member| member.live() && member.id != own)
+                        .map(|member| member.name.v)
+                        .collect();
+                    names.sort();
+                    names
+                })
+            })
+            .unwrap_or_default();
+        Switch {
+            devices,
+            unsent: self.shelf.unsent_changes().unwrap_or(0),
         }
     }
 
@@ -448,6 +531,11 @@ impl<A: Login> Service<A> {
             self.opened();
             return Ok(self.snapshot());
         }
+        if let Action::RestoreCopy { path } = action {
+            // Restoring never needs Google.
+            self.restore(path)?;
+            return Ok(self.snapshot());
+        }
         let auth = self
             .auth
             .as_ref()
@@ -456,13 +544,47 @@ impl<A: Login> Service<A> {
         {
             let mut state = self.state.lock().unwrap();
             anyhow::ensure!(!state.closed, "Slipstream is quitting");
+            anyhow::ensure!(
+                !state.replacing,
+                "Slipstream is replacing the data on this computer"
+            );
             let mut prefs = state.prefs.clone();
             anyhow::ensure!(
                 !state.signing_out || matches!(action, Action::SignOut),
                 "Signing out of Google"
             );
             match action {
-                Action::Opened => unreachable!(),
+                Action::Opened | Action::RestoreCopy { .. } => unreachable!(),
+                Action::SwitchAccount { copy } => {
+                    let scope = auth.scope()?;
+                    anyhow::ensure!(
+                        self.switching_to(&state, Some(&scope)),
+                        "This computer already uses this Google account"
+                    );
+                    self.stop_job(&mut state);
+                    state.replacing = true;
+                    state.snapshot.activity = Activity::Switching;
+                    state.snapshot.message = None;
+                    let service = self.clone();
+                    let started = thread::Builder::new()
+                        .name("account-switch".into())
+                        .stack_size(512 * 1024)
+                        .spawn(move || service.switch_account(scope, copy));
+                    if let Err(err) = started {
+                        state.replacing = false;
+                        state.snapshot.activity = Activity::Paused;
+                        return Err(err.into());
+                    }
+                }
+                Action::CancelSwitch => {
+                    anyhow::ensure!(
+                        self.switching_to(&state, auth.scope().ok().as_deref()),
+                        "There is no account switch to cancel"
+                    );
+                    // Only the new sign-in is forgotten; this device's data stays as it was.
+                    auth.sign_out()?;
+                    state.snapshot = Snapshot::default();
+                }
                 Action::SignIn => {
                     let service = Arc::downgrade(self);
                     if prefs.deleting.is_none() && !prefs.enabled {
@@ -587,26 +709,9 @@ impl<A: Login> Service<A> {
         match result {
             Ok(()) if state.prefs.deleting.is_none() => {
                 if let Some(scope) = self.auth.as_ref().and_then(|auth| auth.scope().ok()) {
-                    let rt = self.runtime.upgrade();
-                    let peers = rt.as_ref().and_then(|rt| rt.peers.get());
-                    let saved: anyhow::Result<()> = (|| {
-                        let mut prefs = state.prefs.clone();
-                        if self.hub_url.get().is_some()
-                            && peers.is_some_and(|peers| peers.members.own().live())
-                        {
-                            prefs.pending_introduction = Some((scope, devices::wall_ms()));
-                        } else {
-                            let since = peers.map_or_else(
-                                || Ok(devices::wall_ms()),
-                                |peers| peers.members.cloud_sign_in(peers.members.now_ms()),
-                            )?;
-                            prefs.introduction = Some((scope, since));
-                            prefs.pending_introduction = None;
-                        }
-                        Ok(self.save(&mut state, prefs)?)
-                    })();
-                    if let (Err(_), Some(rt)) = (saved, rt) {
-                        rt.record_error("Could not save device sign-in".into());
+                    // A different account waits for the answer to the switch warning.
+                    if !self.switching_to(&state, Some(&scope)) {
+                        self.introduce(&mut state, scope);
                     }
                 }
                 state.fast_on_start = true;
@@ -618,6 +723,151 @@ impl<A: Login> Service<A> {
         }
         drop(state);
         self.reconcile();
+    }
+
+    /// Record the explicit sign-in that makes this device one of the account's devices.
+    fn introduce(&self, state: &mut State, scope: String) {
+        let rt = self.runtime.upgrade();
+        let peers = rt.as_ref().and_then(|rt| rt.peers.get());
+        let saved: anyhow::Result<()> = (|| {
+            let mut prefs = state.prefs.clone();
+            if self.hub_url.get().is_some() && peers.is_some_and(|peers| peers.members.own().live())
+            {
+                prefs.pending_introduction = Some((scope, devices::wall_ms()));
+            } else {
+                let since = peers.map_or_else(
+                    || Ok(devices::wall_ms()),
+                    |peers| peers.members.cloud_sign_in(peers.members.now_ms()),
+                )?;
+                prefs.introduction = Some((scope, since));
+                prefs.pending_introduction = None;
+            }
+            Ok(self.save(state, prefs)?)
+        })();
+        if let (Err(_), Some(rt)) = (saved, rt) {
+            rt.record_error("Could not save device sign-in".into());
+        }
+    }
+
+    /// The answer "remove and switch" to the warning, on its own thread.
+    fn switch_account(self: &Arc<Self>, scope: String, copy: Option<String>) {
+        let device = self
+            .runtime
+            .upgrade()
+            .map_or_else(String::new, |rt| rt.device_name());
+        let result: Result<(), &'static str> = (|| {
+            if let Some(path) = &copy {
+                self.shelf
+                    .write_copy(Path::new(path), &device)
+                    .map_err(|_| {
+                        "Could not save the copy, so nothing was removed. Try another folder."
+                    })?;
+            }
+            if let Some(peers) = self
+                .runtime
+                .upgrade()
+                .and_then(|rt| rt.peers.get().cloned())
+            {
+                let own = peers.members.own();
+                let others = peers
+                    .members
+                    .list()
+                    .iter()
+                    .any(|member| member.live() && member.id != own.id);
+                if own.live() && others {
+                    // The signed removal goes to the devices on the local network now and
+                    // reaches the rest through them; the old group's records are dropped.
+                    peers.remove_member(&own.id).map_err(|_| {
+                        "Could not leave your other devices, so nothing was removed."
+                    })?;
+                }
+                // The removal is not for the new account's Drive.
+                peers.take_cloud_departure();
+                peers.take_cloud_leave();
+                forget_device_caches(peers.members.state_dir());
+            }
+            self.shelf
+                .clear_for_new_account(&[PREFS])
+                .map_err(|_| "Could not remove everything from this computer. Try again.")?;
+            Ok(())
+        })();
+        let mut state = self.state.lock().unwrap();
+        state.replacing = false;
+        state.snapshot.activity = Activity::Paused;
+        match result {
+            Ok(()) => {
+                let prefs = Prefs {
+                    enabled: true,
+                    limits: state.prefs.limits,
+                    account: Some(scope.clone()),
+                    ..Prefs::default()
+                };
+                if self.save(&mut state, prefs).is_err() {
+                    state.snapshot.message = Some("Could not save the new Google account.");
+                } else {
+                    self.introduce(&mut state, scope);
+                    state.fast_on_start = true;
+                    state.blocked = false;
+                    state.snapshot.message = None;
+                }
+            }
+            Err(message) => state.snapshot.message = Some(message),
+        }
+        drop(state);
+        self.reconcile();
+    }
+
+    fn restore(self: &Arc<Self>, path: String) -> anyhow::Result<()> {
+        let mut state = self.state.lock().unwrap();
+        anyhow::ensure!(!state.closed, "Slipstream is quitting");
+        anyhow::ensure!(
+            !state.replacing,
+            "Slipstream is replacing the data on this computer"
+        );
+        let scope = self.auth.as_ref().and_then(|auth| auth.scope().ok());
+        anyhow::ensure!(
+            !self.switching_to(&state, scope.as_deref()),
+            "Finish or cancel switching Google accounts first"
+        );
+        anyhow::ensure!(
+            state.job.is_none() && !state.signing_out,
+            "Sign out of Google or turn cloud backup off to restore a copy"
+        );
+        state.replacing = true;
+        state.snapshot.activity = Activity::Restoring;
+        state.snapshot.message = None;
+        drop(state);
+        let service = self.clone();
+        let started = thread::Builder::new()
+            .name("restore-copy".into())
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let result = service.shelf.restore_copy(Path::new(&path), &[PREFS]);
+                let mut state = service.state.lock().unwrap();
+                state.replacing = false;
+                state.snapshot.activity = Activity::Paused;
+                state.snapshot.message = Some(match result {
+                    Ok(_) => "Restored this computer from the copy.",
+                    Err(cloudwind_shelf_core::ShelfError::InvalidInput(reason))
+                        if reason.contains("newer") =>
+                    {
+                        "This copy was made by a newer Slipstream. Update Slipstream first."
+                    }
+                    Err(cloudwind_shelf_core::ShelfError::InvalidInput(_)) => {
+                        "This file is not a Slipstream copy, or it is damaged."
+                    }
+                    Err(_) => "Could not restore the copy. Nothing was changed.",
+                });
+                drop(state);
+                service.reconcile();
+            });
+        if let Err(err) = started {
+            let mut state = self.state.lock().unwrap();
+            state.replacing = false;
+            state.snapshot.activity = Activity::Paused;
+            return Err(err.into());
+        }
+        Ok(())
     }
 
     pub(crate) fn opened(&self) {
@@ -696,7 +946,15 @@ impl<A: Login> Service<A> {
         };
         let collections = rt.with_shelf_settings(|s| s.device_sync.collections);
         let mut state = self.state.lock().unwrap();
-        if state.closed || state.signing_in.is_some() || rt.is_shutdown() {
+        if state.closed || state.signing_in.is_some() || rt.is_shutdown() || state.replacing {
+            return;
+        }
+        if self.switching_to(&state, auth.scope().ok().as_deref()) {
+            // Nothing syncs with the new account, or leaves for the old one, until the user
+            // answers the warning.
+            if state.job.is_some() {
+                self.stop_job(&mut state);
+            }
             return;
         }
         if let Some(peers) = rt.peers.get().filter(|peers| peers.take_cloud_departure()) {
@@ -745,6 +1003,13 @@ impl<A: Login> Service<A> {
             state.signing_out = false;
             return;
         };
+        if sync && !state.signing_out && state.prefs.account.as_deref() != Some(scope.as_str()) {
+            let mut prefs = state.prefs.clone();
+            prefs.account = Some(scope.clone());
+            if self.save(&mut state, prefs).is_err() {
+                rt.record_error("Could not save the Google account of this computer".into());
+            }
+        }
         if let Err(error) = self.start(&mut state, auth, scope, deleting, collections) {
             if state.signing_out {
                 self.finish_sign_out(&mut state, auth, false);
@@ -1336,6 +1601,22 @@ fn io_kind(error: &anyhow::Error) -> Option<io::ErrorKind> {
     error
         .chain()
         .find_map(|err| err.downcast_ref::<io::Error>().map(io::Error::kind))
+}
+
+/// Drop the saved device introductions read from every account's Drive.
+fn forget_device_caches(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("cloud-devices-")
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 fn unix_time() -> i64 {
