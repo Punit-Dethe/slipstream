@@ -293,7 +293,13 @@ internal class LibraryChange(
     fun addToCollection(id: String, collection: String, at: Long?) {
         val target = if (collection == SharedLibrary.ALL_UID) SharedLibrary.ALL_UID else db.shown(CATEGORY, collection)
         if (target == SharedLibrary.ALL_UID) db.run("DELETE FROM library_local_hidden WHERE uid = ?", db.shown(ITEM, id))
-        changeMemberships(id, at) { mapOf(target to true) }
+        changeMemberships(id, at) { current ->
+            if (target != SharedLibrary.ALL_UID && !deleted(current) && current[SharedLibrary.ALL_UID]?.v == "false" && db.inAll(current)) {
+                mapOf(target to true, SharedLibrary.ALL_UID to true)
+            } else {
+                mapOf(target to true)
+            }
+        }
     }
 
     /**
@@ -335,8 +341,11 @@ internal class LibraryChange(
 
     /** The item is in [collection] and in no other user collection afterwards (its All membership stays). */
     fun moveItem(id: String, collection: String, at: Long?) = changeMemberships(id, at) { current ->
+        val keepAll = if (!deleted(current) && current[SharedLibrary.ALL_UID]?.v == "false" && db.inAll(current)) {
+            mapOf(SharedLibrary.ALL_UID to true)
+        } else emptyMap()
         current.filter { it.key != SharedLibrary.ALL_UID && isMember(it.key) && it.value.v == "true" }.mapValues { false } +
-            (db.shown(CATEGORY, collection) to true)
+            (db.shown(CATEGORY, collection) to true) + keepAll
     }
 
     /** Delete everywhere: stamped delete that syncs across all places and devices. */

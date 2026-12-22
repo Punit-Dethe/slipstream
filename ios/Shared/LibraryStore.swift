@@ -1104,7 +1104,8 @@ struct LibraryStore {
                 var after = current
                 after.membership = (current.membership ?? [:]).merging(memberships) { $1 }
                 // Being in All stays as it was unless that is what changed, also for items from before it was stamped.
-                if memberships[all] == nil, current.membership?[all] == nil, state.inAll(after, hidden: hidden) != wasInAll {
+                if memberships[all] == nil, (current.membership?[all] == nil || (wasInAll && !current.suppressed)),
+                   state.inAll(after, hidden: hidden) != wasInAll {
                     if !wasInAll, state.categories(of: after).isEmpty,
                        state.categories(of: current).allSatisfy({ state.isPrivate($0) }) {
                         if row.deleted == nil {

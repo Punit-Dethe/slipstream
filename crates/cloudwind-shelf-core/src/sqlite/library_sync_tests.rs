@@ -2191,3 +2191,29 @@ fn creating_an_item_in_a_private_collection_keeps_it_out_of_all_and_private() {
     a.remove_category(&created.id, &personal).unwrap();
     assert_eq!(in_place(&a, "private note"), None);
 }
+
+#[test]
+fn adding_a_collection_after_the_previous_one_was_deleted_keeps_the_item_in_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let work = cat(&a, "Work");
+    let ideas = cat(&a, "Ideas");
+    let note = text(&a, &work, "returned to all");
+    a.set_hidden_from_history(&note.id, true).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert_eq!(in_place(&a, "returned to all"), Some((false, 1)));
+    assert_eq!(in_place(&b, "returned to all"), Some((false, 1)));
+
+    // Deleting Work puts the item back in All on every device.
+    a.delete_category(&work).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert_eq!(in_place(&a, "returned to all"), Some((true, 0)));
+    assert_eq!(in_place(&b, "returned to all"), Some((true, 0)));
+
+    // Adding it to Ideas must keep it in All on both devices.
+    a.add_category(&note.id, &ideas).unwrap();
+    transfer(&a, &b, "a", 500);
+    transfer(&b, &a, "b", 500);
+    assert_eq!(in_place(&a, "returned to all"), Some((true, 1)));
+    assert_eq!(in_place(&b, "returned to all"), Some((true, 1)));
+}

@@ -2645,6 +2645,7 @@ impl ItemStore for SqliteStore {
                     )
                     .db()?;
                 if n > 0 {
+                    library_sync::materialize_all(&tx, &id.0, &cat.0)?;
                     tx.execute(
                         "INSERT OR IGNORE INTO item_categories (item_id, category_id, added_at)
                          VALUES (?1, ?2, MAX(COALESCE((SELECT MAX(added_at) FROM item_categories WHERE category_id = ?2), 0) + 1, ?3))",
@@ -2686,6 +2687,7 @@ impl ItemStore for SqliteStore {
             if !exists {
                 return Err(ShelfError::ItemNotFound(id.0.clone()));
             }
+            library_sync::materialize_all(&tx, &id.0, &c.0)?;
             tx.execute(
                 "INSERT OR IGNORE INTO item_categories (item_id, category_id, added_at)
                  VALUES (?1, ?2, MAX(COALESCE((SELECT MAX(added_at) FROM item_categories WHERE category_id = ?2), 0) + 1, ?3))",

@@ -658,6 +658,17 @@ pub(super) fn set_category_cloud(
     .db()
 }
 
+pub(super) fn stamp_all_true(tx: &Transaction<'_>, uid: &str) -> Result<()> {
+    let target: String = tx.query_row("SELECT quote(?1)", [uid], |r| r.get(0)).db()?;
+    tx.execute_batch(&format!(
+        "{} {} {}",
+        tick(ITEM, &target),
+        touch(ITEM, &target),
+        field(ITEM, &target, "'all'", "'true'", "1")
+    ))
+    .db()
+}
+
 pub(super) fn mark_category_deleted(tx: &Transaction<'_>, id: &str) -> Result<()> {
     let shared = tx
         .query_row("SELECT shared FROM categories WHERE id = ?1", [id], |r| {

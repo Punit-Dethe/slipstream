@@ -549,6 +549,84 @@ pub(super) fn last_place(conn: &Connection, id: &ItemId, category: &str) -> Resu
     )
 }
 
+/// If an item returned to All only by the derived deleted-collection rule (`all = false` on the
+/// wire, visible in All here), record `all = true` before adding a collection so it stays in All.
+pub(super) fn materialize_all(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    target_category: &str,
+) -> Result<()> {
+    let uid: Option<String> = tx
+        .query_row(
+            "SELECT sync_uid FROM items
+             WHERE id = ?1 AND lane = 'clipboard' AND hidden_from_history = 0
+               AND secret_kind IS NULL AND secret_concealed = 0
+               AND grain_dictation_id IS NULL AND desktop_peer = 0 AND sync_uid IS NOT NULL",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()
+        .db()?;
+    let Some(uid) = uid else {
+        return Ok(());
+    };
+    let f = fields(tx, ITEM, &uid)?;
+    let Some(all) = f.get("all").filter(|a| a.v == "false") else {
+        return Ok(());
+    };
+    if f.contains_key("local:private") || deleted(&f) || withdrawn(&f) {
+        return Ok(());
+    }
+    let target_shared = tx
+        .query_row(
+            "SELECT shared FROM categories WHERE id = ?1",
+            [target_category],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()
+        .db()?
+        .unwrap_or(false);
+    if !target_shared && !returned_to_all_by_deleted_collection(tx, &f, None, all)? {
+        return Ok(());
+    }
+    super::library_sync_schema::stamp_all_true(tx, &uid)
+}
+
+fn returned_to_all_by_deleted_collection(
+    conn: &Connection,
+    fields: &Fields,
+    exclude_category: Option<&str>,
+    all: &Stamped<String>,
+) -> Result<bool> {
+    for (field, v) in fields {
+        if field == "all" || !is_member(field) || v.v != "true" {
+            continue;
+        }
+        let category = canonical(conn, CATEGORY, field)?;
+        if exclude_category.is_some_and(|ex| ex == category) {
+            continue;
+        }
+        if local_id(conn, CATEGORY, &category)?.is_some() {
+            continue;
+        }
+        let tombstone: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM library_objects WHERE kind = 0 AND uid = ?1 AND removed_at IS NOT NULL)",
+                [&category],
+                |r| r.get(0),
+            )
+            .db()?;
+        if tombstone
+            && self::fields(conn, CATEGORY, &category)?
+                .get("deleted")
+                .is_some_and(|d| d.t > all.t)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn remove_memberships(conn: &Connection, id: &str, kept: &BTreeSet<String>) -> Result<bool> {
     let mut changed = false;
     let current: Vec<String> = {
@@ -1316,12 +1394,14 @@ fn project_item(
     }
     let mut waiting_category = false;
     let mut collection_gone = false;
+    let mut has_shared_cat = false;
     for (field, v) in fields {
         if field != "all" && is_member(field) && v.v == "true" {
             let category = canonical(conn, CATEGORY, field)?;
             if let Some(id) = local_id(conn, CATEGORY, &category)? {
                 if !private(conn, &category)? {
                     cats.insert(id);
+                    has_shared_cat = true;
                 }
             } else {
                 let tombstone = conn.query_row(
@@ -1343,7 +1423,7 @@ fn project_item(
         let kept_here = fields
             .get(super::library_sync_schema::ALL_KEPT)
             .is_some_and(|kept| all_membership.is_some_and(|all| all.t <= kept.v));
-        in_all |= cats.is_empty() && (collection_gone || kept_here);
+        in_all |= (cats.is_empty() && collection_gone) || (!has_shared_cat && kept_here);
     }
     if !all_private && all_membership.is_some() {
         let local_cutoff = super::schema::get_meta(conn, "library_all_max_age")

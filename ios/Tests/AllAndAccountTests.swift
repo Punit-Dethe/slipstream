@@ -183,6 +183,26 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(state.places(of: try XCTUnwrap(state.items[uid])), [])
     }
 
+    func testAddingToACollectionAfterPreviousCollectionWasDeletedKeepsItemInAll() throws {
+        let (store, other) = try twoStores()
+        let work = try category(store, "Work")
+        let ideas = try category(store, "Ideas")
+        let uid = try add(store, "Returned to All", to: work)
+        _ = try edit(store, "shelf/items/\(uid)/delete", ["place": all])
+        _ = try edit(store, "shelf/categories/\(work)/delete")
+        XCTAssertEqual(try store.shelf().items[uid]?.inAll, true)
+
+        let afterAdd = try edit(store, "shelf/items/\(uid)/update", ["add_category": ideas])
+        XCTAssertEqual(afterAdd.items[uid]?.inAll, true)
+        XCTAssertEqual(afterAdd.items[uid]?.effectiveCategories, [ideas])
+
+        let (cols, rows) = try lan(store)
+        _ = try other.apply(LibraryPage(cursor: "1", full: true, more: false, collections: cols, items: rows),
+                            from: "phone", since: nil)
+        XCTAssertEqual(try other.shelf().items[uid]?.inAll, true)
+        XCTAssertEqual(try other.shelf().items[uid]?.effectiveCategories, [ideas])
+    }
+
     func testADeleteOnAnotherDeviceLeavesTheItemInAPrivateCollectionHere() throws {
         let (store, other) = try twoStores()
         func send(_ from: LibraryStore, to target: LibraryStore) throws {

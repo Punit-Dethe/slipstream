@@ -133,6 +133,28 @@ class AllAndAccountsTest {
         assertTrue(a.texts().isEmpty() && b.texts().isEmpty())
     }
 
+    @Test fun addingToACollectionAfterPreviousCollectionWasDeletedKeepsItemInAll() {
+        val a = TestDevice(1)
+        val b = TestDevice(2)
+        val work = a.library.createCollection("Work")
+        val ideas = a.library.createCollection("Ideas")
+        val item = a.library.addText(work, "text", "returned to all", "Phone")
+        a.time += 1000
+        a.library.removeFromAll(item)
+        transfer(a, b)
+        a.time += 1000
+        a.library.deleteCollection(work)
+        transfer(a, b)
+        assertEquals(true to emptyList<String>(), a.item("returned to all").let { it.inAll to it.effectiveCategories })
+        assertEquals(true to emptyList<String>(), b.item("returned to all").let { it.inAll to it.effectiveCategories })
+
+        a.time += 1000
+        a.library.addToCollection(item, ideas)
+        transfer(a, b)
+        assertEquals(true to listOf(ideas), a.item("returned to all").let { it.inAll to it.effectiveCategories })
+        assertEquals(true to listOf(ideas), b.item("returned to all").let { it.inAll to it.effectiveCategories })
+    }
+
     @Test fun removingFromTheLastPlaceStampsDeletedAndDeleteEverywhereRemovesAllPlaces() {
         val a = CloudPhone(1, cloud, root)
         val b = CloudPhone(2, cloud, root)
