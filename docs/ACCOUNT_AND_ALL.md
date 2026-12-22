@@ -1,8 +1,37 @@
-# All with your devices, and switching Google accounts (contract draft)
+# Folders, All with your devices, and switching Google accounts (contract)
 
 Owner's decisions of 2026-12-22. Builds on [COLLECTION_SYNC.md](COLLECTION_SYNC.md) (merge rules, aliases, private collections),
 [CLOUD.md](CLOUD.md) (Drive state, the account is the group) and [HUB.md](HUB.md). Computers, Android and iPhone behave the same.
 Not built yet. Combining two accounts' data may come later as an option; it is not part of this.
+
+## 0. Folders: one file, several places
+
+Slipstream is heading toward quick file storage and retrieval, not only clipboard history. Collections are folders, and All is a
+folder too. An item is **one file** that can be in several places (All and any number of collections), like labels in Gmail.
+
+**Place actions change only the folder you are in:**
+
+| Action | Result |
+| --- | --- |
+| Drag or "Add to" a collection | Also in that collection; it stays everywhere it was |
+| Delete inside a collection | Removed from that collection only, **also when it is the last collection**: it stays in All |
+| Delete in All | Removed from All only; it stays in its collections |
+| Delete everywhere | The file is deleted (a stamped delete that syncs). Offered in the right-click menu only when the file is in more than one place |
+| The file is in no place any more | The file is deleted (stamped) |
+
+- An item captured straight into a collection that keeps it out of All was never in All, so deleting it from its last collection deletes it.
+- Undo works as today for every delete. Starred and locked items keep today's "unstar / unlock to delete" guard, for place deletes too.
+- Quick Send items are not folders' items and keep their own rules.
+
+**File actions change the file wherever it is:** star, rename, edit, protect, lock. The Starred view lists each file once.
+
+- Being in All is a membership like any collection's (the `all` uid of section 1), stamped like the others. Locally it maps to today's
+  "hidden from All" flag (hidden = not in All). Removing from All on one device removes it from All on the others when All syncs.
+- Each place follows its own folder's rules: a file in shared "Work" and private "Personal" is seen in Work and never in Personal on other
+  devices. A rename made while looking at it in Personal shows in Work on the other devices too, because it is the same file.
+- Clearing old history (retention) only takes files out of All on this device, never out of collections, and never as a delete for
+  other devices. A file that is then in no place is removed locally without a stamped delete.
+- Phones show the same places and the same actions, including Delete everywhere.
 
 ## 1. All syncs with your devices
 
@@ -83,7 +112,8 @@ Signing out keeps its existing choice: keep the backup, or delete it from Drive.
 | All sync off on one device, on elsewhere | That device neither sends nor takes All-only items; category items still sync. |
 | Older builds without this feature | They ignore `all` and its switches; they keep syncing categories only. Update every device. |
 
-## 6. Open question
+## 6. Open question (default until the owner decides)
 
-- With All's backup off, All-only items do not reach a phone away from home (the hub follows the backup switch, as for categories).
-  If the owner wants All everywhere but not stored in Drive, the hub would need to follow "Sync with your devices" for All instead.
+- **Default:** the hub follows "Back up to Google Drive", for All and for collections, as today. So with backup off, changes travel only
+  over the local network. Keep this in one place in each platform's code, so it can be switched to "the hub follows Sync with your
+  devices" (records only; files still need Drive or the local network) without other changes.
