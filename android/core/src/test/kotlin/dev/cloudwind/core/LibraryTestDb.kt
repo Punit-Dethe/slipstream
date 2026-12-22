@@ -91,10 +91,11 @@ class TestDevice(number: Int, var time: Long = 1_900_000_000_000) {
     /** Nothing may depend on what an object remembers. */
     fun restart() { library = open() }
 
+    /** The collections and what is in them. Items that are only in All are left out. */
     fun shown(): Pair<Map<String, String>, Map<String, List<Any?>>> {
         val view = library.viewSince(0)
         return view.collections.associate { it.id to it.name } to
-            view.items.associate { it.id to listOf(it.text, it.custom_title, it.favorite, it.effectiveCategories.toSet()) }
+            view.items.filter { it.effectiveCategories.isNotEmpty() }.associate { it.id to listOf(it.text, it.custom_title, it.favorite, it.effectiveCategories.toSet()) }
     }
 }
 

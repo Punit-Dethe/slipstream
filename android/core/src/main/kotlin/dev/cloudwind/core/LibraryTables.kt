@@ -117,8 +117,33 @@ internal fun SqlDb.excludedFromAll(uid: String): Boolean =
         it.long(0) == 1L || it.string(1).trim().equals("Grain", ignoreCase = true)
     } == true
 
-internal fun SqlDb.inAllLive(uid: String, fields: Fields): Boolean =
-    fields[SharedLibrary.ALL_UID]?.v == "true" && !localHiddenFromAll(uid)
+internal fun SqlDb.inAllLive(uid: String, fields: Fields): Boolean = inAll(fields) && !localHiddenFromAll(uid)
+
+/**
+ * In All on your devices, whatever this phone's own clean-up hides here (docs/ACCOUNT_AND_ALL.md §0). Leaving the last collection,
+ * also because the collection was deleted, puts an item in All unless it was taken out of All later.
+ */
+internal fun SqlDb.inAll(fields: Fields): Boolean {
+    val all = fields[SharedLibrary.ALL_UID]
+    if (all?.v == "true") return true
+    if (liveCollections(fields).isNotEmpty()) return false
+    return fields.any { (place, field) ->
+        if (place == SharedLibrary.ALL_UID || !isMember(place)) return@any false
+        if (field.v != "true") return@any all == null
+        val deletion = fields(CATEGORY, place).takeIf(::deletedCollection)?.get("deleted")
+        deletion != null && (all == null || deletion.t > all.t)
+    }
+}
+
+/**
+ * This phone knows that no device has the item in All, so leaving its last collection is a delete. Who sent the item may not have
+ * said whether it is in All: Drive does not carry that while All is not backed up.
+ */
+internal fun SqlDb.neverInAll(fields: Fields, collections: List<String>, device: String): Boolean {
+    val all = fields[SharedLibrary.ALL_UID]
+    if (all != null) return all.v != "true"
+    return fields["created"]?.t?.endsWith(device) == true || collections.all { private(it) || excludedFromAll(it) }
+}
 
 /** User collections that are shown and contain the item, in the order it was added to them. */
 internal fun SqlDb.liveCollections(fields: Fields): List<String> = fields.entries
@@ -130,7 +155,7 @@ internal fun SqlDb.liveCollections(fields: Fields): List<String> = fields.entrie
 /** All places (user collections and built-in All) that currently hold the item. */
 internal fun SqlDb.liveMemberships(fields: Fields, uid: String? = null): List<String> {
     val collections = liveCollections(fields)
-    val inAll = fields[SharedLibrary.ALL_UID]?.v == "true" && (uid == null || !localHiddenFromAll(uid))
+    val inAll = inAll(fields) && (uid == null || !localHiddenFromAll(uid))
     return if (inAll) collections + SharedLibrary.ALL_UID else collections
 }
 

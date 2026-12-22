@@ -1151,7 +1151,8 @@ final class CloudTests: XCTestCase {
         let key = CloudWire.blob + hex(SHA256.hash(data: bytes))
         try fake.seed(key, bytes)
         let drive = fake.store(retryScale: 0.001)
-        let object = try XCTUnwrap(try await drive.list(key: key).first)
+        let listed = try await drive.list(key: key)
+        let object = try XCTUnwrap(listed.first)
         fake.mediaStatuses = [503, 401]
         let target = root.appendingPathComponent("downloaded")
         try await drive.download(object, to: target, maximum: 1024)

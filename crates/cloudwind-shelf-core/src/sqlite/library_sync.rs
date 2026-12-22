@@ -488,26 +488,23 @@ fn rekey_category(conn: &Connection, uid: &str, old: &str) -> Result<()> {
 }
 
 /// Grain keeps its items out of All.
-fn only_grain(conn: &Connection, categories: &BTreeSet<String>) -> Result<bool> {
-    let mut q = conn
-        .prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?1 AND (lower(trim(name)) = 'grain'
-                 OR id = (SELECT value FROM meta WHERE key = 'grain_category')))",
-        )
-        .db()?;
-    for id in categories {
-        if !q.query_row([id], |r| r.get::<_, bool>(0)).db()? {
-            return Ok(false);
-        }
-    }
-    Ok(!categories.is_empty())
+fn is_grain(conn: &Connection, category: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?1 AND (lower(trim(name)) = 'grain'
+             OR id = (SELECT value FROM meta WHERE key = 'grain_category')))",
+        [category],
+        |r| r.get(0),
+    )
+    .db()
 }
 
 /// What removing an item from the only place this device shows it in does.
 pub(super) enum LastPlace {
     /// It is in no place any more: a delete that syncs.
     Delete,
-    /// It can still be in All elsewhere: only the removal syncs, and the item leaves this device.
+    /// This device was not told whether it is in All. Only the removal syncs, and it is there.
+    KeepInAll,
+    /// It is in All elsewhere, which this device does not show: only the removal syncs.
     Forget,
 }
 
@@ -521,16 +518,31 @@ pub(super) fn last_place(conn: &Connection, id: &ItemId, category: &str) -> Resu
         Some(uid) => fields(conn, ITEM, uid)?,
         None => Fields::new(),
     };
-    Ok(match f.get("all") {
-        // Old history was cleared here only.
-        Some(all) if all.v == "true" => LastPlace::Forget,
-        None if f.contains_key("content")
-            && !only_grain(conn, &BTreeSet::from([category.to_owned()]))? =>
-        {
+    if let Some(all) = f.get("all") {
+        // Hidden while in All: old history was cleared here only.
+        return Ok(if all.v == "true" {
             LastPlace::Forget
-        }
-        _ => LastPlace::Delete,
-    })
+        } else {
+            LastPlace::Delete
+        });
+    }
+    // The device an item was captured on knows that it never was in All. Any other is not told:
+    // Drive does not carry it while All is not backed up.
+    let Some(created) = f.get("created") else {
+        return Ok(LastPlace::Delete);
+    };
+    let device: String = conn
+        .query_row("SELECT device FROM library_state", [], |r| r.get(0))
+        .db()?;
+    Ok(
+        if created.t.ends_with(&device) || is_grain(conn, category)? {
+            LastPlace::Delete
+        } else if private(conn, "all")? {
+            LastPlace::Forget
+        } else {
+            LastPlace::KeepInAll
+        },
+    )
 }
 
 fn remove_memberships(conn: &Connection, id: &str, kept: &BTreeSet<String>) -> Result<bool> {
@@ -1328,12 +1340,6 @@ fn project_item(
         // Deleting a collection never deletes its items: one it was the last place of is in All
         // again, on every device by the same rule.
         in_all |= cats.is_empty() && collection_gone;
-        // Whoever sent the item does not say whether it is in All (Drive does not carry that while
-        // All is not backed up). It is shown there, unless its collection keeps its items out.
-        in_all |= all_membership.is_none()
-            && old.is_none()
-            && !cats.is_empty()
-            && !only_grain(conn, &cats)?;
     }
     if !all_private && all_membership.is_some() {
         let local_cutoff = super::schema::get_meta(conn, "library_all_max_age")

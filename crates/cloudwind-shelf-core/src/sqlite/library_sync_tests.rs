@@ -1854,7 +1854,7 @@ fn leaving_the_only_collection_known_here_keeps_the_item_in_all_elsewhere() {
     let work = cat(&a, "Work");
     let note = text(&a, &work, "in All and Work");
     over_drive(&a, &b);
-    assert_eq!(in_place(&b, "in All and Work"), Some((true, 1)));
+    assert_eq!(in_place(&b, "in All and Work"), Some((false, 1)));
     let received = b.list(&crate::Query::All, 100, 0).pop().unwrap();
     let b_work = received.all_categories()[0].clone();
     b.remove_category(&received.id, &b_work).unwrap();
@@ -1973,6 +1973,10 @@ fn taking_an_item_out_of_all_is_told_also_when_nobody_said_it_was_in_all() {
     text(&a, &work, "note");
     over_drive(&a, &b);
     let received = b.list(&crate::Query::All, 100, 0).pop().unwrap();
+    let b_work = received.all_categories()[0].clone();
+    b.remove_category(&received.id, &b_work).unwrap();
+    b.add_category(&received.id, &cat(&b, "Ideas")).unwrap();
+    assert_eq!(in_place(&b, "note"), Some((true, 1)));
     b.set_hidden_from_history(&received.id, true).unwrap();
     transfer(&b, &a, "b", 500);
     assert_eq!(in_place(&a, "note"), Some((false, 1)));

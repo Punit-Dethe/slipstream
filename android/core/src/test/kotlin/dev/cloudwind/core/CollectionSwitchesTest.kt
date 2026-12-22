@@ -453,7 +453,9 @@ class CollectionSwitchesTest {
         assertNull(lanPriv.title)
         assertNull(lanPriv.favorite)
         transfer(a.device, lan)
-        assertEquals(listOf("going cloud off"), lan.texts())
+        // What left the last collection the others know of stays in All there.
+        assertEquals(listOf("going cloud off", "going private"), lan.texts())
+        assertTrue(lan.item("going private").let { it.inAll && it.effectiveCategories.isEmpty() })
 
         // Hub: BOTH moves send only {A: false} with no content and no B/P membership.
         val hubItems = a.engine.hubRecords(beforeMove, a.library.revision).mapNotNull { it.item }.associateBy { it.uid }
@@ -476,9 +478,10 @@ class CollectionSwitchesTest {
             assertNull(record.favorite)
         }
 
-        // Another device syncing from Drive removes both from CloudOn, and a fresh device shows neither.
+        // Another device syncing from Drive removes both from CloudOn and keeps them in All, and a fresh device shows neither.
         b.sync()
-        assertEquals(emptyList(), b.texts())
+        assertEquals(listOf("going cloud off", "going private"), b.texts())
+        assertTrue(b.library.viewSince(0).items.all { it.inAll && it.effectiveCategories.isEmpty() })
         val fresh = CloudPhone(4, cloud, root)
         fresh.sync()
         assertEquals(emptyList(), fresh.texts())

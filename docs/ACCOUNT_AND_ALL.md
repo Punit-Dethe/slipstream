@@ -2,7 +2,7 @@
 
 Owner's decisions of 2026-12-22. Builds on [COLLECTION_SYNC.md](COLLECTION_SYNC.md) (merge rules, aliases, private collections),
 [CLOUD.md](CLOUD.md) (Drive state, the account is the group) and [HUB.md](HUB.md). Computers, Android and iPhone behave the same.
-Not built yet. Combining two accounts' data may come later as an option; it is not part of this.
+Combining two accounts' data may come later as an option; it is not part of this.
 
 ## 0. Folders: one file, several places
 
@@ -20,6 +20,11 @@ folder too. An item is **one file** that can be in several places (All and any n
 | The file is in no place any more | The file is deleted (stamped) |
 
 - An item captured straight into a collection that keeps it out of All was never in All, so deleting it from its last collection deletes it.
+  Only the device it was captured on knows that. Another device is not told whether an item is in All when Drive is all it has to go by
+  and All is not backed up. Deleting from the last collection it knows of then only sends that removal, and the item stays in All there.
+  The same when only this device's own clean-up took the item out of All. Grain items are never in All.
+- Deleting a collection never deletes its items. One it was the last place of is in All again, on every device by the same rule: `all` is
+  off, no other collection is left, and the collection was deleted after `all` was turned off.
 - Undo works as today for every delete. Starred and locked items keep today's "unstar / unlock to delete" guard, for place deletes too.
 - Quick Send items are not folders' items and keep their own rules.
 
@@ -63,7 +68,7 @@ A device that has never been signed in to Google, or was last signed in to this 
 - Collections set to sync are added to the account with their settings. Private collections stay on the device, never uploaded and never
   joined by name. Each device's Grain stays its own.
 - A synced collection with the same name as one in the account joins it (the first-merge rule of COLLECTION_SYNC.md). If their `cloud`
-  values differ, the joined collection gets **off**: nothing ends up in Drive that one device kept out of it. That choice is stamped at
+  values differ, the joined collection gets **off** (also when they join over the local network): nothing ends up in Drive that one device kept out of it. That choice is stamped at
   the time of joining, so it wins everywhere.
 - All joins the account's All by its own switches.
 - If the device is already in a group of devices (joined by code or QR), those devices come along: they are the user's devices too.
@@ -80,7 +85,8 @@ When a device signs in to a Google account other than the one it last used:
    copy, while signed out or before syncing starts.
    A copy restores on the same kind of device (computer, Android, iPhone); the others refuse it with a clear message.
 3. **Leave the old group.** The device publishes its signed removal to the old group (LAN and old Drive while access remains), then
-   clears its Google access, as in CLOUD.md.
+   clears its Google access, as in CLOUD.md. On computers the new sign-in replaces the old one, so there the removal goes over the
+   local network only; a device that was away keeps showing the computer until it is removed there.
 4. **Wipe** the library, files, thumbnails, Drive bookkeeping, hub state and device-group records of this device. Settings that are
    not data (shortcuts, appearance, retention) stay.
 5. **Join the new account** as a new device and take its data, as any fresh install does.

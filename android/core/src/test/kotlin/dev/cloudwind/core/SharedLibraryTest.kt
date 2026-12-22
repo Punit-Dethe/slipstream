@@ -41,11 +41,12 @@ class SharedLibraryTest {
             assertEquals(expected.getValue("items"), encoded.getValue("items"), "$name: items")
             val view = device.library.viewSince(0)
             assertEquals(expected.count("collection_count"), view.collections.size, name)
-            assertEquals(expected.count("visible_item_count"), view.items.size, name)
-            // Without a list for it on the phone, History is what has content but is not shown.
+            val filed = view.items.filter { it.effectiveCategories.isNotEmpty() }
+            assertEquals(expected.count("visible_item_count"), filed.size, name)
+            // The rest is in All only, which the computers call History.
             val kept = device.db.query("SELECT uid FROM library_objects WHERE kind = 1") { it.string(0) }.count { uid ->
                 val fields = device.db.fields(ITEM, uid)
-                fields["content"] != null && !deleted(fields) && !withdrawn(fields) && view.items.none { it.id == uid }
+                fields["content"] != null && !deleted(fields) && !withdrawn(fields) && filed.none { it.id == uid }
             }
             assertEquals(expected.count("history_item_count"), kept, name)
         }
@@ -147,7 +148,8 @@ class SharedLibraryTest {
         val hidden = device.library.snapshot().items.single()
         assertNull(hidden.title)
         assertNull(hidden.content)
-        assertTrue(device.library.viewSince(0).items.isEmpty())
+        // An edit after the delete brings it back, in All.
+        assertTrue(device.library.viewSince(0).items.single().let { it.inAll && it.effectiveCategories.isEmpty() })
         device.time += 1000
         device.library.addToCollection(item, collection)
         val back = device.library.snapshot().items.single()
@@ -348,9 +350,11 @@ class SharedLibraryTest {
                 if (collection !in known) target.within[collection] = true
             }
             else -> if (collection in within) {
+                // Only the device it was added on knows that it is not in All, or anywhere else.
+                val known = device.db.fields(ITEM, id).let { it["all"]?.v == "false" || it.getValue("created").t.endsWith(device.id.takeLast(16)) }
                 library.removeFromCollection(id, collection)
                 target.within[collection] = false
-                if (within.size == 1) target.deleted = true
+                if (within.size == 1 && known) target.deleted = true
             } else {
                 library.addToCollection(id, collection)
                 target.within[collection] = true
@@ -535,9 +539,15 @@ class SharedLibraryTest {
         before = device.db.statementsRun
         device.library.deleteCollection(big)
         assertTrue(device.db.statementsRun - before < 40, "deleting a collection must not visit every item")
-        assertTrue(device.library.viewSince(0).items.isEmpty())
-        assertEquals(0, device.db.query("SELECT docid FROM items_fts") { it.long(0) }.size)
-        assertNotNull(device.library.viewSince(view.rev).removedItems[items[0].uid].let { items[0].uid })
-        assertEquals(5000, device.library.viewSince(view.rev).removedItems.size)
+        // They stay in All, and the lists are told that they changed.
+        val changed = device.library.viewSince(view.rev)
+        assertTrue(changed.removedItems.isEmpty())
+        assertEquals(5000, changed.items.count { it.inAll && it.effectiveCategories.isEmpty() })
+        assertEquals(5000, device.db.query("SELECT docid FROM items_fts") { it.long(0) }.size)
+        // What was taken out of All after that is gone with its next collection.
+        val next = device.library.createCollection("Next")
+        device.library.addToCollection(items[0].uid, next)
+        device.library.removeFromAll(items[0].uid)
+        assertEquals(1, device.library.viewSince(0).items.count { !it.inAll })
     }
 }

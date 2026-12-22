@@ -2714,23 +2714,33 @@ impl ItemStore for SqliteStore {
                 && item.hidden_from_history
                 && item.all_categories().as_slice() == [c.clone()]
             {
-                let forget =
-                    matches!(library_sync::last_place(&tx, id, &c.0)?, library_sync::LastPlace::Forget);
-                if forget {
+                let last = library_sync::last_place(&tx, id, &c.0)?;
+                if !matches!(last, library_sync::LastPlace::Delete) {
                     tx.execute(
                         "DELETE FROM item_categories WHERE item_id = ?1 AND category_id = ?2",
                         params![id.0, c.0],
                     )
                     .db()?;
+                    // What follows is how it looks here, and nothing to tell the others.
                     tx.execute("UPDATE library_state SET applying = 1", [])
                         .db()?;
                 }
-                tx.execute("DELETE FROM items WHERE id = ?1", [&id.0])
+                if matches!(last, library_sync::LastPlace::KeepInAll) {
+                    tx.execute(
+                        "UPDATE items SET category = NULL, hidden_from_history = 0 WHERE id = ?1",
+                        [&id.0],
+                    )
                     .db()?;
-                if forget {
                     tx.execute("UPDATE library_state SET applying = 0", [])
                         .db()?;
+                    tx.commit().db()?;
+                    self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
+                    return Ok(());
                 }
+                tx.execute("DELETE FROM items WHERE id = ?1", [&id.0])
+                    .db()?;
+                tx.execute("UPDATE library_state SET applying = 0", [])
+                    .db()?;
                 tx.commit().db()?;
                 self.remove_owned_files(&conn, std::slice::from_ref(&item));
                 self.emit([ShelfEvent::Removed(id.clone()), ShelfEvent::CountsChanged]);

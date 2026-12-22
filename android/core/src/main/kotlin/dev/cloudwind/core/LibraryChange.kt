@@ -301,10 +301,11 @@ internal class LibraryChange(
     fun removeFromCollection(id: String, collection: String, at: Long?) {
         val target = if (collection == SharedLibrary.ALL_UID) SharedLibrary.ALL_UID else db.shown(CATEGORY, collection)
         editItem(id, at) { current ->
-            if (target !in current || current[target]?.v != "true") return@editItem emptyMap()
-            val after = current + (target to Field("false", ""))
-            // Local retention only hides All on this phone; an item still in All globally must not stamp deleted.
-            if (db.liveMemberships(after).isEmpty()) {
+            val isAll = target == SharedLibrary.ALL_UID
+            if (current[target]?.v != "true" && !(isAll && db.inAll(current))) return@editItem emptyMap()
+            val before = db.liveCollections(current)
+            // Local retention only hides All on this phone, and Drive may not say that an item is in All. Neither is a delete.
+            if ((before - target).isEmpty() && (isAll || db.neverInAll(current, before, state.device))) {
                 mapOf(target to "false", "deleted" to "true")
             } else {
                 mapOf(target to "false")
@@ -682,7 +683,7 @@ internal class LibraryChange(
 
     fun showCollection(uid: String, current: Fields) {
         val name = current["name"]?.let { unquote(it.v) } ?: return
-        if (deletedCollection(current)) return hideCollection(uid)
+        if (deletedCollection(current)) return hideCollection(uid, current["deleted"]?.t)
         val color = current["color"]?.let { unquote(it.v) }
         val order = current["order"]?.v?.toLongOrNull() ?: 0
         val updated = Stamps.clock(maxOf(current.getValue("name").t, current["color"]?.t.orEmpty()))?.millis ?: 0
@@ -710,20 +711,26 @@ internal class LibraryChange(
     }
 
     /** In few statements, because a collection can hold thousands of items. */
-    private fun hideCollection(uid: String) {
+    private fun hideCollection(uid: String, deleted: String?) {
         if (!db.shows(CATEGORY, uid)) return
         val only = """SELECT a.item_id FROM item_categories a JOIN items i ON i.id = a.item_id
             WHERE a.category_id = ? AND i.in_all = 0 AND NOT EXISTS
             (SELECT 1 FROM item_categories b WHERE b.item_id = a.item_id AND b.category_id != a.category_id)"""
+        // Items this was the last place of are in All again, see inAll.
+        if (deleted != null) db.run(
+            """UPDATE items SET in_all = 1 WHERE id IN ($only) AND NOT EXISTS (SELECT 1 FROM library_local_hidden h WHERE h.uid = items.id)
+               AND NOT EXISTS (SELECT 1 FROM library_fields f WHERE f.kind = 1 AND f.uid = items.id AND f.field = 'all' AND f.stamp >= ?)""",
+            uid, deleted,
+        )
         db.run("INSERT OR REPLACE INTO view_removed(kind, id, view_rev) SELECT 1, item_id, ? FROM ($only)", changedView(), uid)
         db.run("DELETE FROM items_fts WHERE docid IN (SELECT rowid FROM items WHERE id IN ($only))", uid)
         db.run("DELETE FROM items WHERE id IN ($only)", uid)
-        val others = db.query("SELECT i.id FROM item_categories c JOIN items i ON i.id = c.item_id WHERE c.category_id = ?", uid) { it.string(0) }
-        db.run("DELETE FROM item_categories WHERE category_id = ?", uid)
-        for (item in others) db.run(
+        db.run(
             """UPDATE items SET view_rev = ?, category = coalesce((SELECT category_id FROM item_categories WHERE item_id = items.id
-               ORDER BY sort_idx LIMIT 1), '') WHERE id = ?""", view, item,
+               AND category_id != ? ORDER BY sort_idx LIMIT 1), '') WHERE id IN (SELECT item_id FROM item_categories WHERE category_id = ?)""",
+            view, uid, uid,
         )
+        db.run("DELETE FROM item_categories WHERE category_id = ?", uid)
         db.run("DELETE FROM categories WHERE id = ?", uid)
         db.run("DELETE FROM recent_categories WHERE category_id = ?", uid)
         gone(CATEGORY, uid)
@@ -862,7 +869,7 @@ internal class LibraryChange(
         val stale = db.query("SELECT kind, uid FROM library_objects WHERE base = 1 ORDER BY kind DESC, uid") { it.long(0).toInt() to it.string(1) }
         for ((kind, uid) in stale) {
             if (kind == CATEGORY) {
-                hideCollection(uid)
+                hideCollection(uid, null)
             } else if (db.shows(ITEM, uid)) {
                 hideRow(uid)
                 gone(ITEM, uid)

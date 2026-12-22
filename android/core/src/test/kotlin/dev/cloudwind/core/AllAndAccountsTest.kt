@@ -67,6 +67,72 @@ class AllAndAccountsTest {
         assertEquals(listOf(work), b.item("keep in work").effectiveCategories)
     }
 
+    @Test fun leavingTheOnlyCollectionKnownHereKeepsTheItemInAllElsewhere() {
+        val a = CloudPhone(1, cloud, root)
+        val b = CloudPhone(2, cloud, root)
+        val work = a.library.createCollection("Work")
+        val both = a.library.addText(work, "text", "in All and Work", "Phone")
+        val filed = a.library.addText(work, "text", "only Work", "Phone", includeInAll = false)
+        a.sync(); b.sync()
+
+        // Drive does not say that an item is in All while All is not backed up.
+        assertFalse(b.library.item(both)!!.inAll)
+        b.device.time += 1000
+        b.library.removeFromCollection(both, work)
+        assertEquals(true to 0, b.library.item(both)!!.let { it.inAll to it.effectiveCategories.size })
+        b.sync(); a.sync()
+        assertEquals(true to 0, a.library.item(both)!!.let { it.inAll to it.effectiveCategories.size })
+        transfer(b.device, a.device)
+        transfer(a.device, b.device)
+        assertEquals(true to 0, a.library.item(both)!!.let { it.inAll to it.effectiveCategories.size })
+
+        // The phone it was added on knows that it never was in All, and says so.
+        assertFalse(b.library.item(filed)!!.inAll)
+        a.device.time += 5000
+        a.library.removeFromCollection(filed, work)
+        assertNull(a.library.item(filed))
+        transfer(a.device, b.device)
+        assertNull(b.library.item(filed))
+
+        // A delete in All is told also when nobody said that the item was in All.
+        val other = a.library.addText(work, "text", "other", "Phone")
+        a.sync(); b.sync()
+        b.device.time += 9000
+        b.library.removeFromCollection(other, work)
+        assertTrue(b.library.item(other)!!.inAll)
+        b.library.removeFromAll(other)
+        assertNull(b.library.item(other))
+        transfer(b.device, a.device)
+        assertNull(a.library.item(other))
+    }
+
+    @Test fun deletingACollectionReturnsItsItemsToAllOnEveryDevice() {
+        val a = TestDevice(1)
+        val b = TestDevice(2)
+        val work = a.library.createCollection("Work")
+        val item = a.library.addText(work, "text", "taken out of All", "Phone")
+        a.time += 1000
+        a.library.removeFromAll(item)
+        transfer(a, b)
+        assertFalse(b.item("taken out of All").inAll)
+        a.time += 1000
+        a.library.deleteCollection(work)
+        transfer(a, b)
+        for (device in listOf(a, b)) {
+            device.restart()
+            assertEquals(true to 0, device.item("taken out of All").let { it.inAll to it.effectiveCategories.size })
+        }
+        b.time += 5000
+        b.library.setFavorite(item, true)
+        transfer(b, a)
+        assertTrue(a.item("taken out of All").let { it.inAll && it.favorite })
+        a.time += 9000
+        a.library.setFavorite(item, false)
+        a.library.removeFromAll(item)
+        transfer(a, b)
+        assertTrue(a.texts().isEmpty() && b.texts().isEmpty())
+    }
+
     @Test fun removingFromTheLastPlaceStampsDeletedAndDeleteEverywhereRemovesAllPlaces() {
         val a = CloudPhone(1, cloud, root)
         val b = CloudPhone(2, cloud, root)
