@@ -1,4 +1,5 @@
 use std::{
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
@@ -33,6 +34,15 @@ struct Snapshot {
     limits: Limits,
     deletion_pending: bool,
     message: Option<String>,
+    #[serde(default)]
+    switch: Option<Switch>,
+}
+
+/// Signed in to a different Google account than this computer last used.
+#[derive(Deserialize)]
+struct Switch {
+    devices: Vec<String>,
+    unsent: u64,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +102,53 @@ pub fn attach(window: &MainWindow, api: Api) {
                 action => json!({"action": action}),
             };
             post(&weak, &api, &revision, body);
+        });
+    }
+    // Both answers that replace this computer's data pick a file first, off the UI thread.
+    let picking = Arc::new(AtomicBool::new(false));
+    {
+        let weak = window.as_weak();
+        let api = api.clone();
+        let revision = revision.clone();
+        let picking = picking.clone();
+        settings.on_cloud_switch(move |save_copy| {
+            if !save_copy {
+                post(
+                    &weak,
+                    &api,
+                    &revision,
+                    json!({"action": "switch_account", "copy": null}),
+                );
+                return;
+            }
+            let name = crate::copy_dialog::default_name(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |time| time.as_secs()),
+            );
+            pick(
+                &weak,
+                &api,
+                &revision,
+                &picking,
+                move || crate::copy_dialog::save(&name),
+                |path| json!({"action": "switch_account", "copy": path}),
+            );
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let api = api.clone();
+        let revision = revision.clone();
+        settings.on_cloud_restore(move || {
+            pick(
+                &weak,
+                &api,
+                &revision,
+                &picking,
+                crate::copy_dialog::open,
+                |path| json!({"action": "restore_copy", "path": path}),
+            );
         });
     }
     {
@@ -161,6 +218,46 @@ fn post(weak: &Weak<MainWindow>, api: &Api, revision: &AtomicU64, body: Value) {
     });
 }
 
+/// Open a file picker on its own thread, then post `body(path)`. Cancelling posts nothing.
+fn pick(
+    weak: &Weak<MainWindow>,
+    api: &Api,
+    revision: &Arc<AtomicU64>,
+    picking: &Arc<AtomicBool>,
+    choose: impl FnOnce() -> anyhow::Result<Option<PathBuf>> + Send + 'static,
+    body: impl FnOnce(String) -> Value + Send + 'static,
+) {
+    if picking.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let (weak, api, revision, picking) =
+        (weak.clone(), api.clone(), revision.clone(), picking.clone());
+    thread::spawn(move || {
+        let chosen = choose();
+        picking.store(false, Ordering::Relaxed);
+        let _ = weak.clone().upgrade_in_event_loop(move |w| match chosen {
+            Ok(Some(path)) => post(
+                &weak,
+                &api,
+                &revision,
+                body(path.to_string_lossy().into_owned()),
+            ),
+            Ok(None) => {}
+            Err(err) => w
+                .global::<SettingsState>()
+                .set_cloud_message(err.to_string().into()),
+        });
+    });
+}
+
+fn changes_not_reached(unsent: u64) -> String {
+    match unsent {
+        0 => String::new(),
+        1 => "1 change on this computer has not reached another device yet.".into(),
+        n => format!("{n} changes on this computer have not reached another device yet."),
+    }
+}
+
 fn apply(window: &MainWindow, snapshot: Snapshot) {
     let settings = window.global::<SettingsState>();
     let activity = match (snapshot.account.as_str(), snapshot.activity.as_str()) {
@@ -169,6 +266,9 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
             "Sign in again to finish deleting the backup.".into()
         }
         ("sign_in_again", _) => "Sign in again to resume cloud backup.".into(),
+        (_, "switching") => "Switching Google accounts…".into(),
+        (_, "restoring") => "Restoring this computer from the copy…".into(),
+        ("signed_in", _) if snapshot.switch.is_some() => "Waiting for your answer below.".into(),
         (_, "deleting") => "Deleting the backup from Google Drive…".into(),
         (_, "delete_failed") => "Could not finish deleting the backup. You can retry.".into(),
         ("signed_in", "paused") if snapshot.enabled => {
@@ -189,7 +289,7 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
         _ => String::new(),
     };
     let activity_tone = match (snapshot.account.as_str(), snapshot.activity.as_str()) {
-        ("waiting_for_browser", _) | (_, "syncing") => "blue",
+        ("waiting_for_browser", _) | (_, "syncing" | "switching" | "restoring") => "blue",
         ("signed_out" | "sign_in_again", _) if snapshot.deletion_pending => "red",
         ("sign_in_again", _) | (_, "delete_failed" | "error") => "red",
         ("signed_in", "up_to_date") if snapshot.enabled => "green",
@@ -207,6 +307,21 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
         settings.set_cloud_confirming(false);
         settings.set_cloud_editing(false);
     }
+    let switching = snapshot.switch.is_some();
+    if !switching {
+        // The next warning starts with a copy again.
+        settings.set_cloud_save_copy(true);
+    }
+    let (devices, unsent) = snapshot
+        .switch
+        .map_or((String::new(), 0), |s| (s.devices.join(", "), s.unsent));
+    settings.set_cloud_switching(switching);
+    settings.set_cloud_switch_devices(devices.into());
+    settings.set_cloud_switch_unsent(changes_not_reached(unsent).into());
+    settings.set_cloud_replacing(matches!(
+        snapshot.activity.as_str(),
+        "switching" | "restoring"
+    ));
     settings.set_cloud_account(snapshot.account.into());
     settings.set_cloud_email(snapshot.email.unwrap_or_default().into());
     settings.set_cloud_enabled(snapshot.enabled);
@@ -275,7 +390,27 @@ pub(crate) fn opened(api: &crate::api::Api) {
 
 #[cfg(test)]
 mod tests {
-    use super::ago_from;
+    use super::{ago_from, changes_not_reached, Snapshot};
+
+    #[test]
+    fn the_switch_warning_reads_from_the_snapshot() {
+        let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+            "account": "signed_in", "email": null, "enabled": true,
+            "collections_enabled": true, "activity": "paused", "last_sync": null,
+            "backed_up": 0, "waiting": 0, "over_limit": 0, "bytes_used": 0,
+            "drive_free": null, "deletion_pending": false, "message": null,
+            "limits": {"file_bytes": 1, "total_bytes": 1, "reserve_bytes": 1},
+            "switch": {"devices": ["Desk", "Pixel"], "unsent": 3}
+        }))
+        .unwrap();
+        let switch = snapshot.switch.unwrap();
+        assert_eq!(switch.devices.join(", "), "Desk, Pixel");
+        assert_eq!(
+            changes_not_reached(switch.unsent),
+            "3 changes on this computer have not reached another device yet."
+        );
+        assert_eq!(changes_not_reached(0), "");
+    }
 
     #[test]
     fn ago_formats_minutes_hours_and_days() {

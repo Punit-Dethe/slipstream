@@ -750,5 +750,34 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_cloud_editing(true);
     render_window_to_png(window, 820.0, 780.0, &out.join("cb_09_limits_edit_dark.png"))?;
 
+    // 10. Signed in to a different Google account: the warning (dark + light)
+    reset(&s);
+    s.set_cloud_account("signed_in".into());
+    s.set_cloud_email("sam.lee@example.com".into());
+    s.set_cloud_enabled(true);
+    s.set_cloud_toggle(true);
+    s.set_cloud_activity("Waiting for your answer below.".into());
+    s.set_cloud_switching(true);
+    s.set_cloud_switch_devices("Desk PC, Pixel 8".into());
+    s.set_cloud_switch_unsent(
+        "3 changes on this computer have not reached another device yet.".into(),
+    );
+    s.set_cloud_save_copy(true);
+    render_window_to_png(window, 820.0, 840.0, &out.join("cb_10_switch_warning_dark.png"))?;
+    window.global::<DesktopTheme>().set_dark(false);
+    render_window_to_png(window, 820.0, 840.0, &out.join("cb_10_switch_warning_light.png"))?;
+    window.global::<DesktopTheme>().set_dark(true);
+    s.set_cloud_save_copy(false);
+    render_window_to_png(window, 820.0, 820.0, &out.join("cb_11_switch_without_copy_dark.png"))?;
+    s.set_cloud_switching(false);
+    s.set_cloud_save_copy(true);
+
+    // 12. Restore from a copy, signed out
+    reset(&s);
+    s.set_cloud_account("signed_out".into());
+    s.set_cloud_restore_confirming(true);
+    render_window_to_png(window, 820.0, 720.0, &out.join("cb_12_restore_confirm_dark.png"))?;
+    s.set_cloud_restore_confirming(false);
+
     Ok(())
 }

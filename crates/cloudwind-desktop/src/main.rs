@@ -11,6 +11,7 @@ mod notifications;
 mod send;
 mod settings;
 mod cloud_backup;
+mod copy_dialog;
 mod single_instance;
 mod titlebar;
 

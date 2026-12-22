@@ -128,6 +128,16 @@ export global SettingsState {
     in property <string> cloud-file-gb;
     in property <string> cloud-total-gb;
     in property <string> cloud-reserve-gb;
+    // Signed in to a different Google account than this computer last used: the warning.
+    in property <bool> cloud-switching;
+    in property <string> cloud-switch-devices;
+    in property <string> cloud-switch-unsent;
+    in-out property <bool> cloud-save-copy: true;
+    // A switch or a restore is replacing this computer's data.
+    in property <bool> cloud-replacing;
+    in-out property <bool> cloud-restore-confirming: false;
+    callback cloud-switch(bool);
+    callback cloud-restore();
     callback cloud-refresh();
     callback cloud-action(string);
     callback cloud-save-limits(string, string, string);
@@ -838,12 +848,38 @@ component CloudLimit inherits HorizontalLayout {
     field := DarkInput { width: 94px; mono: true; }
 }
 
+// "Restore from a copy": replaces this computer's data, so it asks before the file picker.
+component CloudRestoreConfirm inherits VerticalLayout {
+    in property <bool> busy;
+    spacing: 10px;
+    CloudNote {
+        text: "Restoring replaces everything on this computer with the copy: All, every category and their files.";
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        PillButton {
+            label: "Choose copy…";
+            variant: "danger";
+            enabled: !root.busy;
+            clicked => {
+                SettingsState.cloud-restore-confirming = false;
+                SettingsState.cloud-restore();
+            }
+        }
+        PillButton {
+            label: "Cancel";
+            clicked => { SettingsState.cloud-restore-confirming = false; }
+        }
+    }
+}
+
 component CloudBackupSection inherits VerticalLayout {
     spacing: 8px;
     property <bool> signed-in: SettingsState.cloud-account == "signed_in";
     property <bool> waiting: SettingsState.cloud-account == "waiting_for_browser";
     property <bool> sign-in-again: SettingsState.cloud-account == "sign_in_again";
-    property <bool> busy: SettingsState.cloud-busy || SettingsState.cloud-deleting;
+    property <bool> busy: SettingsState.cloud-busy || SettingsState.cloud-deleting || SettingsState.cloud-replacing;
     property <bool> is-error: SettingsState.cloud-activity-tone == "red";
     property <bool> is-green: SettingsState.cloud-activity-tone == "green";
     property <bool> is-blue: SettingsState.cloud-activity-tone == "blue";
@@ -928,8 +964,9 @@ component CloudBackupSection inherits VerticalLayout {
 
                     if SettingsState.cloud-message != "": CloudErrorNote { text: SettingsState.cloud-message; }
 
-                    HorizontalLayout {
+                    if !SettingsState.cloud-restore-confirming: HorizontalLayout {
                         padding-top: 2px;
+                        spacing: 8px;
                         alignment: start;
                         PillButton {
                             label: root.waiting ? "Cancel" : "Sign in with Google";
@@ -937,7 +974,13 @@ component CloudBackupSection inherits VerticalLayout {
                             enabled: !root.busy;
                             clicked => { SettingsState.cloud-action(root.waiting ? "cancel" : "sign_in"); }
                         }
+                        if !root.waiting && !SettingsState.cloud-delete-pending: PillButton {
+                            label: "Restore from a copy";
+                            enabled: !root.busy;
+                            clicked => { SettingsState.cloud-restore-confirming = true; }
+                        }
                     }
+                    if SettingsState.cloud-restore-confirming: CloudRestoreConfirm { busy: root.busy; }
                 }
             }
 
@@ -1002,7 +1045,7 @@ component CloudBackupSection inherits VerticalLayout {
                     ToggleSwitch {
                         y: (parent.height - self.height) / 2;
                         checked <=> SettingsState.cloud-toggle;
-                        enabled: !root.busy && !SettingsState.cloud-delete-pending;
+                        enabled: !root.busy && !SettingsState.cloud-delete-pending && !SettingsState.cloud-switching;
                         toggled(value) => {
                             SettingsState.cloud-toggle = SettingsState.cloud-enabled;
                             if value { SettingsState.cloud-action("enable"); }
@@ -1017,8 +1060,69 @@ component CloudBackupSection inherits VerticalLayout {
 
                 Hairline { }
 
+                // A different Google account: nothing syncs until this is answered.
+                if SettingsState.cloud-switching: VerticalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 12px;
+                    padding-bottom: 14px;
+                    spacing: 10px;
+
+                    Text {
+                        text: "This is a different Google account";
+                        color: DesktopTheme.ink;
+                        font-family: Theme.font-sans;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    CloudNote {
+                        text: "To use it, everything on this computer will be removed: All, every category including private ones, and their files. Then this computer starts fresh with this account.";
+                    }
+                    if SettingsState.cloud-switch-devices != "": CloudNote {
+                        text: "This computer will leave your devices: " + SettingsState.cloud-switch-devices + ".";
+                    }
+                    if SettingsState.cloud-switch-unsent != "": CloudErrorNote { text: SettingsState.cloud-switch-unsent; }
+                    if SettingsState.cloud-message != "": CloudErrorNote { text: SettingsState.cloud-message; }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text {
+                            text: "Save a copy first";
+                            color: DesktopTheme.ink;
+                            font-family: Theme.font-sans;
+                            font-size: 12.5px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        ToggleSwitch {
+                            checked <=> SettingsState.cloud-save-copy;
+                            enabled: !root.busy;
+                        }
+                    }
+                    if SettingsState.cloud-save-copy: CloudNote {
+                        text: "One file with All, every category and their files, saved to a folder you pick. Restore it later from Settings.";
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        PillButton {
+                            label: SettingsState.cloud-save-copy ? "Save copy and switch" : "Remove and switch";
+                            variant: "danger";
+                            enabled: !root.busy;
+                            clicked => { SettingsState.cloud-switch(SettingsState.cloud-save-copy); }
+                        }
+                        PillButton {
+                            label: "Cancel";
+                            enabled: !root.busy;
+                            clicked => { SettingsState.cloud-action("cancel_switch"); }
+                        }
+                    }
+                }
+
                 // Storage details, errors, and actions
-                VerticalLayout {
+                if !SettingsState.cloud-switching: VerticalLayout {
                     padding-left: 16px;
                     padding-right: 16px;
                     padding-top: 12px;
@@ -1033,7 +1137,9 @@ component CloudBackupSection inherits VerticalLayout {
 
                     if SettingsState.cloud-message != "": CloudErrorNote { text: SettingsState.cloud-message; }
 
-                    if !SettingsState.cloud-confirming && !SettingsState.cloud-editing: HorizontalLayout {
+                    if SettingsState.cloud-restore-confirming: CloudRestoreConfirm { busy: root.busy; }
+
+                    if !SettingsState.cloud-confirming && !SettingsState.cloud-editing && !SettingsState.cloud-restore-confirming: HorizontalLayout {
                         spacing: 8px;
                         alignment: start;
                         if !SettingsState.cloud-delete-pending: PillButton {
@@ -1050,6 +1156,12 @@ component CloudBackupSection inherits VerticalLayout {
                                 root.reserve-gb = SettingsState.cloud-reserve-gb;
                                 SettingsState.cloud-editing = true;
                             }
+                        }
+                        // Before syncing starts: backup is off for this computer.
+                        if !SettingsState.cloud-enabled && !SettingsState.cloud-delete-pending: PillButton {
+                            label: "Restore from a copy";
+                            enabled: !root.busy;
+                            clicked => { SettingsState.cloud-restore-confirming = true; }
                         }
                         if SettingsState.cloud-delete-pending: PillButton {
                             label: "Retry deletion";
