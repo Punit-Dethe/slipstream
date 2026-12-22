@@ -2509,6 +2509,33 @@ fn remove_it_from_drive_takes_the_collection_out_of_drive_and_the_hub_but_not_de
 }
 
 #[test]
+fn removing_a_previously_kept_collection_cleans_unchanged_shards() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = shelf(dir.path(), 1);
+    let cloud = Fake::default();
+    let category = cat(&a, "Saved");
+    let item = note(&a, &category, "keep on this computer");
+    let mut engine = computer(a.clone(), &cloud, 1);
+    flush(&mut engine);
+
+    a.set_category_backup(&category, false, false).unwrap();
+    flush(&mut engine);
+    assert!(drive_items(&cloud).contains_key(&item.id.0));
+
+    // Both actions happen between Drive passes. The item is withheld at both
+    // passes, but the second choice must remove its previously kept payload.
+    a.set_category_backup(&category, true, false).unwrap();
+    a.set_category_backup(&category, false, true).unwrap();
+    flush(&mut engine);
+    assert!(!drive_items(&cloud).contains_key(&item.id.0));
+    assert!(a.get(&item.id).is_some());
+
+    let uploads = cloud.uploads();
+    flush(&mut engine);
+    assert_eq!(cloud.uploads(), uploads);
+}
+
+#[test]
 fn removing_all_from_drive_keeps_items_that_other_collections_back_up() {
     let dir = tempfile::tempdir().unwrap();
     let cloud = Fake::default();
