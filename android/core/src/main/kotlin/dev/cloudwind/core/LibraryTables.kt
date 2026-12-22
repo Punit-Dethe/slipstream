@@ -150,7 +150,7 @@ internal fun SqlDb.neverInAll(fields: Fields, collections: List<String>, device:
         }
         return !returned
     }
-    return fields["created"]?.t?.endsWith(device) == true || collections.all { private(it) || excludedFromAll(it) }
+    return fields["created"]?.t?.endsWith(device) == true || collections.all(::excludedFromAll)
 }
 
 /** User collections that are shown and contain the item, in the order it was added to them. */

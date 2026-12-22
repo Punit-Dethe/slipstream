@@ -2467,3 +2467,23 @@ fn remote_delete_splits_private_copies_for_all_actions_and_duplicate_routes() {
     assert!(b.get(&local_note.id).is_none());
     assert!(b.list(&crate::Query::Category(private_files), 100, 0).is_empty());
 }
+
+#[test]
+fn leaving_a_collection_made_private_here_never_deletes_another_devices_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let work = cat(&a, "Work");
+    text(&a, &work, "from the other computer");
+    over_drive(&a, &b);
+
+    // Drive does not say that A has it in All too, and being only in a private collection here
+    // does not prove otherwise.
+    let here = b.categories().into_iter().find(|c| c.name == "Work").unwrap().id;
+    b.set_category_shared(&here, false).unwrap();
+    let received = b.list(&crate::Query::Category(here.clone()), 100, 0).pop().unwrap();
+    b.remove_category(&received.id, &here).unwrap();
+    over_drive(&b, &a);
+    transfer(&b, &a, "b", 500);
+    assert_eq!(in_place(&a, "from the other computer"), Some((true, 1)));
+    assert_eq!(in_place(&b, "from the other computer"), Some((true, 0)));
+}

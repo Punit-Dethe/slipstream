@@ -417,6 +417,14 @@ struct LibraryState {
         return places.isEmpty || !places.allSatisfy { isPrivate($0) || Self.excludesFromAll(collections[$0]?.name?.v) }
     }
 
+    /// For an item whose All membership is absent and that is not in All here: this device knows that no other has it
+    /// there, because it made the item or its collections keep their items out of All (Grain).
+    func neverInAll(_ item: LibraryItem, writer: String) -> Bool {
+        let places = categories(of: item)
+        return item.meta_t?.hasSuffix(writer.prefix(16)) == true
+            || !places.isEmpty && places.allSatisfy { Self.excludesFromAll(collections[$0]?.name?.v) }
+    }
+
     /// The places (All and visible collections) an item is in.
     func places(of item: LibraryItem, hidden: Bool = false) -> [String] {
         (inAll(item, hidden: hidden) ? [Self.allUID] : []) + categories(of: item)

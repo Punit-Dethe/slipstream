@@ -200,6 +200,22 @@ class AllAndAccountsTest {
         assertNull(b.library.item(note))
     }
 
+    @Test fun leavingACollectionMadePrivateHereNeverDeletesAnotherDevicesItem() {
+        val a = CloudPhone(1, cloud, root)
+        val b = CloudPhone(2, cloud, root)
+        val work = a.library.createCollection("Work")
+        val note = a.library.addText(work, "text", "from the other phone", "Phone")
+        a.sync(); b.sync()
+
+        // Drive does not say that A has it in All too, and being only in a private collection here does not prove otherwise.
+        b.library.setShared(work, false)
+        b.device.time += 1000
+        b.library.removeFromCollection(note, work)
+        b.sync(); a.sync()
+        assertEquals(true to listOf(work), a.library.item(note)!!.let { it.inAll to it.effectiveCategories })
+        assertEquals(true to emptyList<String>(), b.library.item(note)!!.let { it.inAll to it.effectiveCategories })
+    }
+
     @Test fun removingFromTheLastPlaceStampsDeletedAndDeleteEverywhereRemovesAllPlaces() {
         val a = CloudPhone(1, cloud, root)
         val b = CloudPhone(2, cloud, root)

@@ -389,6 +389,35 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(state.items[uid]?.membership?[personal]?.t, at(5))
     }
 
+    func testLeavingACollectionMadePrivateHereNeverDeletesAnotherDevicesItem() throws {
+        let (store, other) = try twoStores()
+        let work = try category(other, "Work")
+        let uid = try add(other, "from the other phone", to: work)
+        let ideas = try category(other, "Ideas")
+        let second = try add(other, "second", to: work)
+        // Drive does not say that the other device has them in All too.
+        let (cols, rows) = try lan(other)
+        let told = rows.map { row in
+            var row = row
+            row.membership?[all] = nil
+            return row
+        }
+        try store.applyCloud(collections: cols.filter { $0.uid != all }, items: told, identities: Set(cols.map(\.uid)))
+        _ = try edit(store, "shelf/categories/\(work)/update", ["shared": false])
+
+        // Being only in a private collection here does not prove that no other device has it in All.
+        let after = try edit(store, "shelf/items/\(uid)/delete", ["place": work])
+        XCTAssertEqual(after.items[uid]?.inAll, true)
+        _ = try edit(store, "shelf/items/\(second)/update", ["add_category": ideas])
+        _ = try edit(store, "shelf/categories/\(work)/update", ["shared": true])
+        var sent: [Slipstream.LibraryItem] = []
+        try store.visitCloudRows(collections: false, collection: { _ in }, item: { sent.append($0) })
+        XCTAssertFalse(sent.contains { $0.deleted?.v == true })
+        let (_, network) = try lan(store)
+        XCTAssertFalse(network.contains { $0.deleted?.v == true || $0.membership?[all] != nil })
+        XCTAssertEqual(network.first { $0.uid == second }?.membership?.filter { $0.value.v }.keys.sorted(), [work, ideas].sorted())
+    }
+
     func testDeleteEverywhereStampsADeleteThatReachesYourOtherDevices() throws {
         let (store, other) = try twoStores()
         let work = try category(store, "Work")
