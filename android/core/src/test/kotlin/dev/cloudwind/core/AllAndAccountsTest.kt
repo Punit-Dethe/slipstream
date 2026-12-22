@@ -318,6 +318,34 @@ class AllAndAccountsTest {
         // Sync phone -> PC: PC keeps all its older items untouched!
         phoneLib.changesFor(pc.id)?.let { pc.library.apply(phone.id, wire(it.page), remember = false) }
         assertEquals(listOf("old clip", "old work", "recent clip"), pc.allTexts())
+
+        // Removing oldInWork from its last collection on the 7-day phone must NOT stamp deleted
+        // and delete it from the PC's All history (where it is still in All).
+        phone.time += 1000
+        phoneLib.removeFromCollection(oldInWork, work)
+        assertNull(phoneLib.item(oldInWork), "Hidden locally on 7-day phone")
+        phoneLib.changesFor(pc.id)?.let { pc.library.apply(phone.id, wire(it.page), remember = false) }
+        val pcItem = pc.library.item(oldInWork)
+        assertNotNull(pcItem, "PC must keep item in All")
+        assertTrue(pcItem.inAll)
+        assertTrue(pcItem.effectiveCategories.isEmpty())
+    }
+
+    @Test fun wideningRetentionUnhidesLocallyHiddenItemsInAll() {
+        val dayMs = 86_400_000L
+        val phone = TestDevice(1, time = 1_900_000_000_000L)
+        var retention = 7 * dayMs
+        val phoneLib = SharedLibrary(phone.db, phone.files, { phone.time }, retentionMs = { retention })
+        val work = phoneLib.createCollection("Work")
+        val item = phoneLib.addText(work, "text", "keep me", "Phone")
+        phone.time += 10 * dayMs
+        phoneLib.pruneHistory()
+        assertFalse(phoneLib.item(item)!!.inAll)
+
+        // Switching retention to Forever (0) brings the still-present item back into All locally.
+        retention = 0L
+        phoneLib.pruneHistory()
+        assertTrue(phoneLib.item(item)!!.inAll)
     }
 
     // ==================== Section 2: First sign-in combines with stricter `cloud` ====================

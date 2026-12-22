@@ -127,7 +127,7 @@ class SharedLibrary(
 
     /** Clears old All history locally according to [retentionMs] without stamping deletes for other devices. */
     fun pruneHistory() {
-        if (retentionMs() <= 0L) return
+        if (retentionMs() <= 0L && !db.exists("SELECT 1 FROM library_local_hidden LIMIT 1")) return
         write(local = false) { pruneRetention() }
     }
 
