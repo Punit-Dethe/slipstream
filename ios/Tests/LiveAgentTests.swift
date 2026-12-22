@@ -9,21 +9,27 @@ final class LiveAgentTests: XCTestCase {
         var files: [String]
     }
 
-    struct PairOffer: Decodable { var code: String }
+    struct AddCard: Decodable { var qr: String }
 
     func testPairsSendsFileAndReceivesBatch() async throws {
         let fixture = try loadFixture()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let disk = try Disk(root: root)
-        let offerJSON = try await localAPI("pair", port: fixture.apiPort)
-        let offer = try JSONDecoder().decode(PairOffer.self, from: offerJSON)
-        var pairing = try XCTUnwrap(Pairing.parse(offer.code))
+        let cardJSON = try await localAPI("peers/add/open", port: fixture.apiPort, body: ["fresh": true])
+        let card = try JSONDecoder().decode(AddCard.self, from: cardJSON)
+        var pairing = try XCTUnwrap(Pairing.parse(card.qr))
         pairing.port = fixture.lanPort
         pairing.addresses = ["127.0.0.1"]
-        let (lan, enrolled) = try await Discovery().connect(pairing, name: "Test iPhone", enrollForGroup: false)
+        let (lan, enrolled) = try await Discovery().connect(pairing, name: "Test iPhone", enrollForGroup: true)
+        defer {
+            if let groupDisk = try? Disk(pairing: enrolled) {
+                try? FileManager.default.removeItem(at: groupDisk.root)
+            }
+        }
+        _ = try await localAPI("peers/add/close", port: fixture.apiPort, body: [:])
         let deviceID = try XCTUnwrap(enrolled.deviceID)
-        XCTAssertNotNil(enrolled.token)
+        XCTAssertEqual(enrolled.group, true)
         XCTAssertEqual(lan.host, "127.0.0.1")
 
         let outgoing = root.appendingPathComponent("synthetic-upload.bin")
@@ -69,12 +75,13 @@ final class LiveAgentTests: XCTestCase {
         let fixture = try loadFixture()
         let identity = try PhoneIdentity.load()
 
-        // 1. Join the computer's device group through /lan/v1/pair.
-        let offer = try JSONDecoder().decode(PairOffer.self, from: await localAPI("pair", port: fixture.apiPort))
-        var pairing = try XCTUnwrap(Pairing.parse(offer.code))
+        // 1. Join the computer's device group through /lan/v1/pair using an open Add a device card.
+        let card = try JSONDecoder().decode(AddCard.self, from: await localAPI("peers/add/open", port: fixture.apiPort, body: ["fresh": true]))
+        var pairing = try XCTUnwrap(Pairing.parse(card.qr))
         pairing.port = fixture.lanPort
         pairing.addresses = ["127.0.0.1"]
         let (groupLAN, enrolled) = try await Discovery().connect(pairing, name: "Live Group iPhone", enrollForGroup: true)
+        _ = try await localAPI("peers/add/close", port: fixture.apiPort, body: [:])
         let disk = try Disk(pairing: enrolled)
         defer { try? FileManager.default.removeItem(at: disk.root) }
 
@@ -100,17 +107,11 @@ final class LiveAgentTests: XCTestCase {
         XCTAssertEqual(afterRename.records[identity.id]?.name.v, "Live Renamed iPhone")
 
         // 4. Sync a collection item both ways against the real Rust agent.
-        let helperOffer = try JSONDecoder().decode(PairOffer.self, from: await localAPI("pair", port: fixture.apiPort))
-        var helperPairing = try XCTUnwrap(Pairing.parse(helperOffer.code))
-        helperPairing.port = fixture.lanPort
-        helperPairing.addresses = ["127.0.0.1"]
-        let (pcWriter, _) = try await Discovery().connect(helperPairing, name: "PC Helper", enrollForGroup: false)
-
-        let catData = try await pcWriter.data("shelf/categories", method: "POST", json: [
+        let catData = try await groupLAN.data("shelf/categories", method: "POST", json: [
             "client_id": UUID().uuidString, "name": "Live Shared"
         ])
         let pcCat = try JSONDecoder().decode(Category.self, from: catData)
-        _ = try await pcWriter.data("shelf/items", method: "POST", json: [
+        _ = try await groupLAN.data("shelf/items", method: "POST", json: [
             "client_id": UUID().uuidString, "category": pcCat.id, "kind": "text", "text": "From computer to phone"
         ])
 
@@ -138,7 +139,7 @@ final class LiveAgentTests: XCTestCase {
         repeat {
             var query = ["wait": "0"]
             if let cursor { query["since"] = cursor }
-            let changes = try JSONDecoder().decode(Changes.self, from: await pcWriter.data("shelf/changes", query: query))
+            let changes = try JSONDecoder().decode(Changes.self, from: await groupLAN.data("shelf/changes", query: query))
             pcShelf.apply(changes)
             cursor = changes.more ? changes.cursor : nil
         } while cursor != nil
@@ -183,7 +184,7 @@ final class LiveAgentTests: XCTestCase {
         }
         let (data, response) = try await URLSession.shared.data(for: request)
         let code = (response as? HTTPURLResponse)?.statusCode
-        XCTAssertEqual(code, 200)
+        XCTAssertTrue(code == 200 || code == 204, "unexpected HTTP status: \(String(describing: code))")
         return data
     }
 }

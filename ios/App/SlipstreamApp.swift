@@ -68,7 +68,7 @@ struct ShelfHome: View {
                             }
                         }
                     } footer: {
-                        Text("Scan the pairing code on one of your computers.")
+                        Text("Open Add a device in Slipstream on your computer, then scan the QR code.")
                     }
                     if model.cloudState.email == nil {
                         CloudBackupSection(model: model, onboarding: true)
@@ -610,11 +610,16 @@ struct SettingsView: View {
                             }
                         }
                     }
+                    if model.usesGroup && model.devices.computers.isEmpty {
+                        Button { scan() } label: {
+                            Text("Scan a Computer's Code").foregroundStyle(Color.blue)
+                        }
+                    }
                     Button { model.syncNow() } label: {
                         Text("Sync Now").foregroundStyle(Color.blue)
                     }
                     Button("Leave", role: .destructive) { removing = true }
-                } else if model.cloudState.email == nil {
+                } else {
                     Button { scan() } label: {
                         Text("Scan a Computer's Code").foregroundStyle(Color.blue)
                     }

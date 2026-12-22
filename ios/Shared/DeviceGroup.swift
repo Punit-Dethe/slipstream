@@ -542,6 +542,16 @@ struct DeviceList: Codable, Equatable {
         }.min { ($0.value.t, $0.key) < ($1.value.t, $1.key) }?.value.v
     }
 
+    func pairingConflicts(incomingMembers: [DeviceMember], incomingAccounts: [String: DeviceAccount]?, anchorID: String) -> Bool {
+        guard let own = groupAccount, let incomingAccounts else { return false }
+        let incoming = incomingAccounts.filter { id, account in
+            account.v != nil && account.valid(for: id) &&
+                (id == anchorID || incomingMembers.contains { $0.id == id && $0.live })
+        }.min { ($0.value.t, $0.key) < ($1.value.t, $1.key) }?.value.v
+        guard let incoming else { return false }
+        return incoming != own
+    }
+
     func setAside(_ id: String, own: String?) -> Bool {
         guard let group = groupAccount else { return false }
         return [id, own ?? id].contains { accounts?[$0]?.v.map { $0 != group } == true }

@@ -110,6 +110,7 @@ struct Pairing: Codable, Equatable {
     var storageID = UUID()
     var group: Bool? = nil
     var authorizationID: UUID? = nil
+    var meeting: String? = nil
 
     func matchesConnection(_ other: Pairing?) -> Bool {
         guard let other else { return false }
@@ -126,7 +127,7 @@ struct Pairing: Codable, Equatable {
 
     private struct Payload: Decodable {
         var v: Int?
-        var f, t, n, a, k, key, fp, pair_token, pc_name: String?
+        var f, t, n, a, k, m, key, fp, pair_token, pc_name: String?
         var p, port: Int?
         var addrs: [String]?
     }
@@ -137,6 +138,31 @@ struct Pairing: Codable, Equatable {
         let padding = (4 - normalized.count % 4) % 4
         guard padding == 0 || !normalized.contains("=") else { return nil }
         return Data(base64Encoded: normalized + String(repeating: "=", count: padding))
+    }
+
+    static func normalizeAddCode(_ raw: String) -> String? {
+        let alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+        var out = ""
+        out.reserveCapacity(8)
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if v == 0x2d || v == 0x20 || v == 0x09 || v == 0x0a || v == 0x0b || v == 0x0c || v == 0x0d {
+                continue
+            }
+            guard v < 128, let ascii = UnicodeScalar(v) else { return nil }
+            let upper = Character(ascii).uppercased()
+            let mapped: Character
+            switch upper {
+            case "O": mapped = "0"
+            case "I", "L": mapped = "1"
+            default:
+                guard upper.count == 1, let ch = upper.first else { return nil }
+                mapped = ch
+            }
+            guard alphabet.contains(mapped) else { return nil }
+            out.append(mapped)
+        }
+        return out.count == 8 ? out : nil
     }
 
     static func parse(_ raw: String) -> Pairing? {
@@ -157,10 +183,15 @@ struct Pairing: Codable, Equatable {
                            pcName: name(payload.pc_name), addresses: unique((payload.addrs ?? []).map {
                                $0.trimmingCharacters(in: .whitespacesAndNewlines)
                            }.filter { !$0.isEmpty }))
-        case 2:
+        case 2, 3:
             let port = payload.p ?? 47615
+            let current = payload.v == 3
             guard let fp = payload.f.flatMap(base64url), fp.count == 32,
-                  let offer = payload.t, base64url(offer)?.count == 16,
+                  let offer = payload.t,
+                  current ? (!offer.isEmpty && offer.rangeOfCharacter(from: .whitespacesAndNewlines) == nil &&
+                      (base64url(offer)?.count ?? 0) >= 16 &&
+                      payload.m.map { matches($0, #"^[0-9ABCDEFGHJKMNPQRSTVWXYZ]{4}$"#) } == true)
+                    : base64url(offer)?.count == 16,
                   let packed = base64url(payload.a ?? ""), packed.count % 4 == 0,
                   (1...65535).contains(port) else { return nil }
             let key = payload.k.flatMap(base64url)
@@ -169,7 +200,7 @@ struct Pairing: Codable, Equatable {
                 packed[$0..<($0 + 4)].map(String.init).joined(separator: ".")
             }
             return Pairing(key: key, fingerprint: hex(fp), port: port, offer: offer,
-                           pcName: name(payload.n), addresses: unique(addresses))
+                           pcName: name(payload.n), addresses: unique(addresses), meeting: current ? payload.m : nil)
         default:
             return nil
         }

@@ -37,6 +37,7 @@ final class ShelfModel: ObservableObject {
     var connected: Bool { connectionState == .connected }
     func deviceOnline(_ id: String) -> Bool { deviceStates[id] == .connected || cloud.hubOnline(id) }
     var usesGroup: Bool { pairing?.group == true }
+    var canScanComputer: Bool { pairing == nil || (usesGroup && devices.computers.isEmpty) }
     var hasLocalLibrary: Bool { library != nil }
     var computersForSending: [DeviceMember] {
         let last = SharedConfig.lastComputer
@@ -360,24 +361,34 @@ final class ShelfModel: ObservableObject {
     }
 
     func pair(_ code: String) async {
-        guard pairing == nil, !pairingInProgress else { return }
+        guard canScanComputer, !pairingInProgress else { return }
         guard var offer = Pairing.parse(code) else {
             message = "Scan the pairing QR code shown on the PC."
             return
         }
-        if let retained = SharedConfig.retainedLibrary { offer.storageID = retained }
+        if let existing = pairing?.storageID ?? SharedConfig.retainedLibrary { offer.storageID = existing }
         pairingInProgress = true
         connectionState = .connecting
         defer { pairingInProgress = false }
         do {
-            let (_, paired) = try await discovery.connect(offer, name: phoneName, manual: true)
+            let paired: Pairing
+            let offNetwork: Bool
+            if offer.meeting != nil {
+                (paired, offNetwork) = try await PhoneInvitation.enroll(offer, name: phoneName)
+            } else {
+                (_, paired) = try await discovery.connect(offer, name: phoneName, manual: true)
+                offNetwork = false
+            }
             try PairingStore.save(paired)
             open(paired)
             if cloud.signedIn || usesGroup { try cloud.attach(openLocalLibrary()) }
             startNetworkMonitor()
             restart()
+            if offNetwork, devices.cloudWith(paired.fingerprint, own: paired.deviceID ?? "") == false {
+                message = "Added. They sync when both are on the same Wi-Fi. To sync from anywhere, sign in with Google on both."
+            } else if let name = paired.pcName { message = "\(name) joined your devices" }
         } catch {
-            connectionState = .needsPairing
+            connectionState = pairing == nil ? .needsPairing : .offline
             message = error.localizedDescription
         }
     }

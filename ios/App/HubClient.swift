@@ -17,7 +17,7 @@ private final class HubRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 @MainActor
-private final class URLSessionHubSocket: HubSocket {
+final class URLSessionHubSocket: HubSocket {
     private let session: URLSession
     private let task: URLSessionWebSocketTask
 
