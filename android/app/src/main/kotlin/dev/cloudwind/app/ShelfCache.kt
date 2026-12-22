@@ -61,12 +61,12 @@ object ShelfCache {
 
     fun thumbFile(ctx: Context, itemId: String): File = File(thumbDir(ctx), "${safeKey(itemId)}.img")
 
-    fun existingThumbPath(ctx: Context, itemId: String): String? {
-        val f = thumbFile(ctx, itemId)
-        return if (f.exists() && f.length() > 0L) {
-            f.setLastModified(System.currentTimeMillis())
-            f.absolutePath
-        } else null
+    fun existingThumbPath(ctx: Context, itemId: String, sha256: String? = null): String? {
+        val hash = Outbox.normalizeSha256(sha256)
+        val candidates = if (hash != null) listOf(thumbFile(ctx, hash), thumbFile(ctx, itemId)) else listOf(thumbFile(ctx, itemId))
+        val f = candidates.firstOrNull { it.exists() && it.length() > 0L } ?: return null
+        f.setLastModified(System.currentTimeMillis())
+        return f.absolutePath
     }
 
     /**
@@ -111,6 +111,7 @@ object ShelfCache {
     private fun sharedThumb(ctx: Context, library: SharedLibrary, itemId: String): String? {
         val item = library.item(itemId) ?: return null
         val hash = item.sha256 ?: return null
+        existingThumbPath(ctx, itemId, hash)?.let { return it }
         val here = library.original(hash)?.let { File(it.path) }?.takeIf(File::isFile)
             ?: cachedContent(ctx, hash)
         val isVideo = item.mime?.startsWith("video/") == true
@@ -123,10 +124,10 @@ object ShelfCache {
                 } catch (_: IOException) {
                     null
                 }
-                if (found != null) return saveThumb(ctx, itemId, found.bytes)
+                if (found != null) return saveThumb(ctx, hash, found.bytes)
             }
             val cloud = CloudBackup.signedIn(ctx)
-            cloud?.thumbnail(hash)?.let { return saveThumb(ctx, itemId, it) }
+            cloud?.thumbnail(hash)?.let { return saveThumb(ctx, hash, it) }
             if (isVideo || item.size > THUMB_SOURCE_MAX_BYTES) return null
             if (cloud?.has(hash) == true && DeviceLinks.online.value.isEmpty()) return null
         }
@@ -134,7 +135,7 @@ object ShelfCache {
         return try {
             val bitmap = if (isVideo) ThumbnailUtils.createVideoThumbnail(source, Size(THUMB_PIXELS, THUMB_PIXELS), null)
             else image(source, THUMB_PIXELS)
-            saveThumb(ctx, itemId, jpeg(bitmap, 82))
+            saveThumb(ctx, hash, jpeg(bitmap, 82))
         } catch (_: IOException) {
             null // Not an image or video this phone can read.
         }

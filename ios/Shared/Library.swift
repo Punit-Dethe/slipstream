@@ -405,15 +405,27 @@ struct LibraryState {
     func inAll(_ item: LibraryItem, hidden: Bool = false) -> Bool {
         if item.suppressed { return false }
         let places = categories(of: item)
+        let allPrivate = isPrivate(Self.allUID)
         if let field = item.membership?[Self.allUID] {
             return field.v || places.isEmpty && (item.membership ?? [:]).contains { uid, membership in
-                guard membership.v, uid != Self.allUID,
+                guard membership.v, uid != Self.allUID, !allPrivate || isPrivate(uid),
                       let gone = collections[collectionIndex.resolve(uid)], !gone.visible,
                       let deleted = gone.deleted, deleted.v else { return false }
                 return deleted.t > field.t
             }
         }
         if hidden { return false }
+        if allPrivate {
+            guard places.isEmpty else { return false }
+            let members = item.membership ?? [:]
+            if members.isEmpty { return true }
+            return members.contains { uid, membership in
+                guard membership.v, uid != Self.allUID, isPrivate(uid),
+                      let gone = collections[collectionIndex.resolve(uid)], !gone.visible,
+                      let deleted = gone.deleted, deleted.v else { return false }
+                return true
+            }
+        }
         return places.isEmpty || !places.allSatisfy { isPrivate($0) || Self.excludesFromAll(collections[$0]?.name?.v) }
     }
 
@@ -421,7 +433,7 @@ struct LibraryState {
     /// there, because it made the item or its collections keep their items out of All (Grain).
     func neverInAll(_ item: LibraryItem, writer: String) -> Bool {
         let places = categories(of: item)
-        return item.meta_t?.hasSuffix(writer.prefix(16)) == true
+        return item.meta_t.map { $0.hasSuffix(writer.prefix(16)) && stampMillis($0) > 0 } == true
             || !places.isEmpty && places.allSatisfy { Self.excludesFromAll(collections[$0]?.name?.v) }
     }
 
@@ -663,8 +675,19 @@ struct LibraryState {
         let priorAtUID = items[uid]
         var result = LibraryItem(uid: uid)
         var removedAny = false
-        for id in matches {
+        var privatePlaces: [String] = []
+        let checkPrivate = !local && !remapping && !privateCollections.isEmpty
+        for id in matches.sorted() {
             if let old = items.removeValue(forKey: id) {
+                if checkPrivate, !old.suppressed, old.content != nil {
+                    for place in categories(of: old) where isPrivate(place) && !privatePlaces.contains(place) {
+                        privatePlaces.append(place)
+                    }
+                    if isPrivate(Self.allUID), inAll(old, hidden: hidden.contains(id)),
+                       !privatePlaces.contains(Self.allUID) {
+                        privatePlaces.append(Self.allUID)
+                    }
+                }
                 itemIndex.remove(id, aliases: old.aliases, keys: old.keys)
                 result.merge(old)
                 if id != uid {
@@ -672,14 +695,6 @@ struct LibraryState {
                     delta.itemsChanged.remove(id)
                     removedAny = true
                 }
-            }
-        }
-        var privatePlaces: [String] = []
-        if !local, !privateCollections.isEmpty, !result.suppressed, result.content != nil {
-            privatePlaces = categories(of: result).filter(isPrivate)
-            let isHidden = hidden.contains(uid) || matches.contains(where: hidden.contains)
-            if isPrivate(Self.allUID), inAll(result, hidden: isHidden) {
-                privatePlaces.append(Self.allUID)
             }
         }
         result.merge(incoming)

@@ -17,9 +17,14 @@ import dev.cloudwind.core.CloudSchedule
 import dev.cloudwind.core.CloudStatus
 import dev.cloudwind.core.ConnectionState
 import dev.cloudwind.core.FakeDrive
+import dev.cloudwind.core.Field
 import dev.cloudwind.core.HubConnector
 import dev.cloudwind.core.HubSocket
 import dev.cloudwind.core.LanRevoked
+import dev.cloudwind.core.LibraryCollection
+import dev.cloudwind.core.LibraryContent
+import dev.cloudwind.core.LibraryItem
+import dev.cloudwind.core.LibraryPage
 import dev.cloudwind.core.Pairing
 import dev.cloudwind.core.StagedFile
 import java.security.MessageDigest
@@ -696,5 +701,66 @@ class CloudBackupTest {
         vm.refreshShelf(force = true)
         assertTrue("Old categories must not linger after wipe", vm.state.value.shelfCategories.isEmpty())
         assertTrue("Old items must not linger after wipe", vm.state.value.shelfItems.isEmpty())
+    }
+
+    @Test fun splitPrivateCopyKeepsCachedThumbnailAndFileAfterRestart() = runBlocking {
+        signIn()
+        val remoteDev = "bbbbbbbbbbbbbbbb"
+        val now = System.currentTimeMillis()
+        val t1 = "%012x-0000-$remoteDev".format(now - 60_000L)
+        val t2 = "%012x-0000-$remoteDev".format(now + 60_000L)
+        val work = "1".repeat(32)
+        val oldUid = "2".repeat(32)
+        val fileBytes = ByteArray(1024) { (it * 7).toByte() }
+        val fileSha = MessageDigest.getInstance("SHA-256").digest(fileBytes).joinToString("") { "%02x".format(it) }
+        val thumbImage = byteArrayOf(10, 20, 30, 40, 50)
+        val thumbBody = MessageDigest.getInstance("SHA-256").digest(thumbImage) + thumbImage
+        drive.seed("slipstream/v1/blob/$fileSha", fileBytes)
+        drive.seed("slipstream/v1/thumb/$fileSha", thumbBody)
+        assertNull(finish())
+
+        // Remote video arrives in Work (size > THUMB_SOURCE_MAX_BYTES so thumbnail cannot be regenerated from file alone).
+        val workCol = LibraryCollection(uid = work, name = Field("Work", t1), order = Field(0L, t1), deleted = Field(false, t1))
+        val remoteItem = LibraryItem(
+            uid = oldUid,
+            content = Field(LibraryContent("file", name = "clip.mp4", mime = "video/mp4", size = fileBytes.size.toLong(), sha256 = fileSha), t1),
+            favorite = Field(false, t1),
+            deleted = Field(false, t1),
+            memberships = mapOf(work to Field(true, t1)),
+            origin = "PC",
+            created = 1_000L,
+            metaStamp = t1,
+        )
+        library.apply("pc-1", LibraryPage(cursor = "1", collections = listOf(workCol), items = listOf(remoteItem)))
+        val personal = library.createCollection("Personal", private = true)
+        library.addToCollection(oldUid, personal)
+
+        // Fetch thumbnail and full file while still under oldUid.
+        val thumbBefore = ShelfCache.fetchThumbIfNeeded(ctx, oldUid)
+        assertNotNull(thumbBefore)
+        val fileBefore = ShelfCache.fetchFullFile(ctx, oldUid, "clip.mp4", fileBytes.size.toLong(), fileSha)
+        assertNotNull(fileBefore)
+
+        // Remote device deletes the item everywhere -> Android splits it onto a fresh copy uid.
+        library.apply("pc-1", LibraryPage(cursor = "2", items = listOf(LibraryItem(uid = oldUid, deleted = Field(true, t2)))))
+        assertNull(library.item(oldUid))
+        val copy = library.viewSince(0).items.single { it.sha256 == fileSha }
+        assertTrue(copy.id != oldUid)
+
+        // Sign out (no Drive, no LAN) and reopen ShelfDb to simulate an offline restart.
+        cloud.signOut()
+        (instance(ShelfDb::class.java, null) as ShelfDb?)?.close()
+
+        val restartedCopy = library.item(copy.id)!!
+        val thumbAfter = ShelfCache.existingThumbPath(ctx, restartedCopy.id, restartedCopy.sha256)
+        assertNotNull("Split copy must find its cached thumbnail by sha256 after restart", thumbAfter)
+        assertEquals(thumbImage.toList(), File(thumbAfter!!).readBytes().toList())
+        assertEquals(thumbAfter, ShelfCache.fetchThumbIfNeeded(ctx, restartedCopy.id))
+        val fileAfter = ShelfCache.fetchFullFile(ctx, restartedCopy.id, restartedCopy.name, restartedCopy.size, restartedCopy.sha256)
+        assertNotNull("Split copy must still open its cached file after restart", fileAfter)
+        assertEquals(fileBytes.toList(), fileAfter!!.readBytes().toList())
+        val vm = MainViewModel(ctx as Application)
+        vm.refreshShelf(force = true)
+        assertEquals(thumbAfter, vm.state.value.shelfThumbPaths[restartedCopy.id])
     }
 }
