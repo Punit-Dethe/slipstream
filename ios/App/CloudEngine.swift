@@ -169,6 +169,39 @@ actor CloudEngine {
 
     func clearHubKey() async throws { try await hubKeys?.clear() }
 
+    /// Deletes all Slipstream backup files from Google Drive (sign-out "delete backup" choice, ACCOUNT_AND_ALL.md section 4).
+    func deleteAllFromDrive() async throws {
+        let objects = try await drive.list().sorted { ($0.key == "@folder" ? 1 : 0) < ($1.key == "@folder" ? 1 : 0) }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            var running = 0
+            for object in objects {
+                if running >= 4 {
+                    try await group.next()
+                    running -= 1
+                }
+                let id = object.id
+                let drive = self.drive
+                group.addTask { try await drive.delete(id) }
+                running += 1
+            }
+            try await group.waitForAll()
+        }
+        try? await hubKeys?.clear()
+        journal = Journal()
+        retry.removeAll()
+        filesToUpload.removeAll()
+        mediaIndex = nil
+        deviceResult = nil
+        hubKey = nil
+        publishedKeys.removeAll()
+        hubCollections.removeAll()
+        fileCheckpointFresh = false
+        if let entries = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            for entry in entries { try? FileManager.default.removeItem(at: entry) }
+        }
+        try save()
+    }
+
     func restoreHubKey() async -> HubKey? {
         if hubKey == nil { hubKey = await hubKeys?.savedKey() }
         return hubKey

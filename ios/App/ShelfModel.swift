@@ -136,7 +136,9 @@ final class ShelfModel: ObservableObject {
         await cloud.signIn { try openLocalLibrary() }
     }
 
-    func signOutOfCloud() { cloud.signOut() }
+    func signOutOfCloud(deleteBackup: Bool = false) {
+        cloud.signOut(deleteBackup: deleteBackup) { [weak self] err in self?.message = err }
+    }
     func syncCloudNow() { cloud.syncNow() }
 
     private func applyCloudDevices(_ list: DeviceList) {
