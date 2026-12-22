@@ -418,6 +418,36 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(network.first { $0.uid == second }?.membership?.filter { $0.value.v }.keys.sorted(), [work, ideas].sorted())
     }
 
+    func testMirroredItemLeavingPrivateCollectionNeverDeletesOrStripsAll() throws {
+        let disk = try Disk(root: try directory())
+        var mirror = Shelf()
+        mirror.categories["cat-work"] = Category(id: "cat-work", name: "Work", order: 1, updated: 1_000)
+        let first = "it-000000000001-123456789abc"
+        let second = "it-000000000002-123456789abd"
+        mirror.items[first] = Clip(id: first, kind: "text", category: "cat-work", text: "from computer",
+            size: 13, created: 1_000, updated: 1_000, favorite: false, has_file: false, has_thumb: false)
+        mirror.items[second] = Clip(id: second, kind: "text", category: "cat-work", text: "second from computer",
+            size: 20, created: 1_000, updated: 1_000, favorite: false, has_file: false, has_thumb: false)
+        try disk.save(mirror, "shelf.json")
+        let store = LibraryStore(disk: disk, writer: writer)
+        try store.migrate()
+
+        let ideas = try category(store, "Ideas")
+        _ = try edit(store, "shelf/categories/cat-work/update", ["shared": false])
+
+        // Timestamp-0 baseline meta_t is from the mirrored PC, not created here: leaving Work never deletes it,
+        // and adding it to Ideas or sharing Work again never stamps all = false.
+        let after = try edit(store, "shelf/items/\(first)/delete", ["place": "cat-work"])
+        XCTAssertEqual(after.items[first]?.inAll, true)
+        _ = try edit(store, "shelf/items/\(second)/update", ["add_category": ideas])
+        _ = try edit(store, "shelf/categories/cat-work/update", ["shared": true])
+        var sent: [Slipstream.LibraryItem] = []
+        try store.visitCloudRows(collections: false, collection: { _ in }, item: { sent.append($0) })
+        XCTAssertFalse(sent.contains { $0.deleted?.v == true })
+        let (_, network) = try lan(store)
+        XCTAssertFalse(network.contains { $0.deleted?.v == true || $0.membership?[all] != nil })
+    }
+
     func testDeleteEverywhereStampsADeleteThatReachesYourOtherDevices() throws {
         let (store, other) = try twoStores()
         let work = try category(store, "Work")

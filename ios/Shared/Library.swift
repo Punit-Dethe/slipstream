@@ -421,7 +421,7 @@ struct LibraryState {
     /// there, because it made the item or its collections keep their items out of All (Grain).
     func neverInAll(_ item: LibraryItem, writer: String) -> Bool {
         let places = categories(of: item)
-        return item.meta_t?.hasSuffix(writer.prefix(16)) == true
+        return item.meta_t.map { $0.hasSuffix(writer.prefix(16)) && stampMillis($0) > 0 } == true
             || !places.isEmpty && places.allSatisfy { Self.excludesFromAll(collections[$0]?.name?.v) }
     }
 
