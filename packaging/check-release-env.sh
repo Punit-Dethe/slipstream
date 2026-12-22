@@ -1,13 +1,19 @@
 # Sourced by the desktop package scripts before they build or stage files.
 if [ "${SLIPSTREAM_DEV_PACKAGE:-0}" != 1 ]; then
-    require_value() {
-        case "$1" in
-            *[![:space:]]*) ;;
-            *) printf 'Missing required release variable: %s\n' "$2" >&2; exit 1 ;;
-        esac
+    missing_value() {
+        printf 'Missing required release variable: %s\n' "$1" >&2
+        exit 1
     }
-    require_value "${SLIPSTREAM_GOOGLE_CLIENT_ID:-}" SLIPSTREAM_GOOGLE_CLIENT_ID
-    require_value "${SLIPSTREAM_GOOGLE_CLIENT_SECRET:-}" SLIPSTREAM_GOOGLE_CLIENT_SECRET
-    require_value "${SLIPSTREAM_HUB_URL:-}" SLIPSTREAM_HUB_URL
-    require_value "${SLIPSTREAM_WAKE_RELAY_URL:-}" SLIPSTREAM_WAKE_RELAY_URL
+    case "${SLIPSTREAM_GOOGLE_CLIENT_ID:-}" in
+        *[![:space:]]*) ;; *) missing_value SLIPSTREAM_GOOGLE_CLIENT_ID ;;
+    esac
+    case "${SLIPSTREAM_GOOGLE_CLIENT_SECRET:-}" in
+        *[![:space:]]*) ;; *) missing_value SLIPSTREAM_GOOGLE_CLIENT_SECRET ;;
+    esac
+    case "${SLIPSTREAM_HUB_URL:-}" in
+        *[![:space:]]*) ;; *) missing_value SLIPSTREAM_HUB_URL ;;
+    esac
+    case "${SLIPSTREAM_WAKE_RELAY_URL:-}" in
+        *[![:space:]]*) ;; *) missing_value SLIPSTREAM_WAKE_RELAY_URL ;;
+    esac
 fi
