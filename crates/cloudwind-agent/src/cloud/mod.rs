@@ -207,7 +207,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         self.wake();
     }
 
-    fn set_devices(&mut self, devices: Arc<devices::Devices>) {
+    pub(crate) fn set_devices(&mut self, devices: Arc<devices::Devices>) {
         self.full = devices.needs_inventory();
         self.devices = Some(devices);
     }
@@ -1635,6 +1635,6 @@ fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod fake;
+pub(crate) mod fake;
 #[cfg(test)]
 mod tests;

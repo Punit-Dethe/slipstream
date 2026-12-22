@@ -3123,3 +3123,1397 @@ fn mid_transfer_network_change_switches_between_lan_and_drive() {
         "resumed Drive download must continue from partial offset without re-reading earlier bytes"
     );
 }
+
+fn lan_with_files(from: &SqliteStore, to: &SqliteStore, peer: &str) {
+    lan(from, to, peer);
+    let mut after = String::new();
+    loop {
+        let pending = to.library_pending(peer, &after, 64).unwrap();
+        if pending.is_empty() {
+            break;
+        }
+        for item in pending {
+            if let Some(mut blob) = from
+                .library_blob(&item.uid, &item.sha256, u64::MAX)
+                .unwrap()
+            {
+                let _ = to.library_complete(&item, &mut blob.body).unwrap();
+            }
+            after = item.uid;
+        }
+    }
+}
+
+fn visible_library(
+    store: &SqliteStore,
+) -> (
+    BTreeMap<String, bool>,
+    BTreeMap<String, (BTreeSet<String>, bool, Option<String>, Option<String>)>,
+) {
+    let cats: BTreeMap<String, String> = store
+        .sync_categories()
+        .into_iter()
+        .filter(|c| c.shared)
+        .map(|c| (c.id.0.clone(), c.name))
+        .collect();
+    let cat_cloud: BTreeMap<String, bool> = store
+        .sync_categories()
+        .into_iter()
+        .filter(|c| c.shared)
+        .map(|c| (c.name, c.cloud))
+        .collect();
+    let mut items = BTreeMap::new();
+    for item in store.list(&cloudwind_shelf_core::Query::All, 5000, 0) {
+        let places: BTreeSet<String> = item
+            .categories
+            .iter()
+            .filter_map(|id| cats.get(&id.0).cloned())
+            .collect();
+        let in_all = !item.hidden_from_history;
+        if places.is_empty() && !in_all {
+            continue;
+        }
+        if item.secret_concealed {
+            continue;
+        }
+        let key = match &item.payload {
+            cloudwind_shelf_core::Payload::Text(t)
+            | cloudwind_shelf_core::Payload::Url(t)
+            | cloudwind_shelf_core::Payload::Hex(t) => format!("text:{t}"),
+            cloudwind_shelf_core::Payload::File { sha256, size, .. } => {
+                format!("file:{}:{size}", sha256.as_deref().unwrap_or(""))
+            }
+            cloudwind_shelf_core::Payload::PendingFile { sha256, size, .. } => {
+                format!("pending:{sha256}:{size}")
+            }
+        };
+        let mut all_places = places;
+        if in_all {
+            all_places.insert("All".into());
+        }
+        items.insert(
+            key,
+            (
+                all_places,
+                item.favorite,
+                item.custom_title.clone(),
+                item.origin.device.clone().into(),
+            ),
+        );
+    }
+    (cat_cloud, items)
+}
+
+fn drive_blobs(cloud: &Fake) -> BTreeSet<String> {
+    cloud
+        .keys()
+        .into_iter()
+        .filter_map(|k| k.strip_prefix(BLOB).map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn wifi_paired_library_migration_to_google_converges_in_all_orders() {
+    for (all_backup_on, simultaneous) in [(false, false), (true, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let cloud = Fake::default();
+        let a = shelf(&dir.path().join("a"), 1);
+        let b = shelf(&dir.path().join("b"), 2);
+        let c = shelf(&dir.path().join("c"), 3);
+
+        // Build a rich Wi-Fi-only library BEFORE anyone signs in to Google.
+        let work = cat(&a, "Work");
+        let recipes = cat(&a, "Recipes");
+        let grain = cat(&a, "Grain");
+        let private_a = cat(&a, "Secret Local");
+        a.set_category_shared(&private_a, false).unwrap();
+        let wifi_only = cat(&a, "Local Only Switch");
+        a.set_category_cloud(&wifi_only, false).unwrap();
+        let all_cat = CategoryId("all".into());
+        a.set_category_cloud(&all_cat, all_backup_on).unwrap();
+
+        let multi = note(&a, &work, "multi-place note");
+        a.add_category(&multi.id, &recipes).unwrap();
+        a.set_favorite(&multi.id, true).unwrap();
+        a.update_item(&multi.id, None, Some(Some("Edited Title".into())))
+            .unwrap();
+
+        let to_delete = note(&a, &work, "deleted before signin");
+        let file_data = b"shared pdf payload from wifi era";
+        let file_item = pdf(&a, &work, file_data);
+        let file_hash = match &file_item.payload {
+            cloudwind_shelf_core::Payload::File { sha256, .. } => sha256.clone().unwrap(),
+            _ => panic!("expected file"),
+        };
+        let _priv_item = note(&a, &private_a, "private never in drive");
+        let _wifi_item = note(&a, &wifi_only, "backup off before signin");
+        let wifi_only_no_all = note(&a, &wifi_only, "only in backup-off never in all");
+        a.set_hidden_from_history(&wifi_only_no_all.id, true)
+            .unwrap();
+        let _grain_item = note(&a, &grain, "grain dictation entry");
+        let to_protect = note(&a, &work, "protected secret value");
+        a.protect_existing_item(&to_protect.id).unwrap();
+        let _all_only = a
+            .insert_with_status(
+                NewItem::from_text(
+                    Lane::Clipboard,
+                    "all-only clipboard clip",
+                    Origin::pc(None),
+                    cloudwind_shelf_core::now_secs(),
+                ),
+                false,
+            )
+            .unwrap()
+            .0;
+
+        // Sync over Wi-Fi across A, B, C before signing in.
+        for _ in 0..2 {
+            lan_with_files(&a, &b, "pc-1");
+            lan_with_files(&b, &c, "pc-2");
+            lan_with_files(&a, &c, "pc-1");
+        }
+        // Delete an item on B over Wi-Fi before anyone signs in.
+        let b_del = b
+            .list(&cloudwind_shelf_core::Query::All, 100, 0)
+            .into_iter()
+            .find(|i| i.payload.as_text() == Some("deleted before signin"))
+            .unwrap();
+        b.delete(&b_del.id).unwrap();
+        lan_with_files(&b, &a, "pc-2");
+        assert!(a.get(&to_delete.id).is_none());
+
+        // C goes offline and keeps editing & adding while A and B sign in!
+        let c_work = c
+            .sync_categories()
+            .into_iter()
+            .find(|cat| cat.name == "Work")
+            .unwrap()
+            .id;
+        let _c_offline_note = note(&c, &c_work, "added offline on C during signin");
+        let c_multi = c
+            .list(&cloudwind_shelf_core::Query::All, 100, 0)
+            .into_iter()
+            .find(|i| i.payload.as_text() == Some("multi-place note"))
+            .unwrap();
+        c.update_item(&c_multi.id, None, Some(Some("Offline C Title".into())))
+            .unwrap();
+
+        let mut ca = computer(a.clone(), &cloud, 1);
+        let mut cb = computer(b.clone(), &cloud, 2);
+        let mut cc = computer(c.clone(), &cloud, 3);
+
+        if simultaneous {
+            // A and B sign in at once on different networks (no LAN between them during sign-in).
+            flush(&mut ca);
+            flush(&mut cb);
+            cloud.advance(310);
+            flush(&mut ca);
+            flush(&mut cb);
+        } else {
+            // A signs in first; hours later B signs in on a different network.
+            flush(&mut ca);
+            cloud.advance(310);
+            flush(&mut ca);
+            cloud.advance(4 * 3600);
+            flush(&mut cb);
+            cloud.advance(310);
+            flush(&mut ca);
+            flush(&mut cb);
+        }
+
+        // Now offline C signs in too (and reconnects over LAN for Wi-Fi-only items).
+        cloud.advance(310);
+        flush(&mut cc);
+        cloud.advance(310);
+        for _ in 0..3 {
+            flush(&mut ca);
+            flush(&mut cb);
+            flush(&mut cc);
+            cloud.advance(310);
+        }
+        // Exchange LAN so Wi-Fi-only collections (and All if backup off) also converge across the paired group.
+        for _ in 0..2 {
+            lan_with_files(&a, &b, "pc-1");
+            lan_with_files(&b, &c, "pc-2");
+            lan_with_files(&c, &a, "pc-3");
+        }
+
+        // End state assertions:
+        let drive_dump = cloud_text(&cloud);
+        assert!(!drive_dump.contains("private never in drive"));
+        assert!(!drive_dump.contains("Secret Local"));
+        assert!(!drive_dump.contains("protected secret value"));
+        assert!(!drive_dump.contains("only in backup-off never in all"));
+        assert_eq!(
+            drive_dump.contains("backup off before signin"),
+            all_backup_on,
+            "item in backup-off collection + All reaches Drive iff All backup is on"
+        );
+        if all_backup_on {
+            let wifi_uid = a.sync_category(&wifi_only).unwrap().id.0;
+            let row = drive_items(&cloud)
+                .into_values()
+                .find(|i| {
+                    i.content.as_ref().and_then(|c| c.v.text.as_deref())
+                        == Some("backup off before signin")
+                })
+                .unwrap();
+            assert!(row.memberships.contains_key("all"));
+            assert!(!row.memberships.contains_key(&wifi_uid));
+        }
+        assert!(!drive_dump.contains("deleted before signin"));
+        assert_eq!(
+            drive_dump.contains("all-only clipboard clip"),
+            all_backup_on,
+            "All-only item Drive presence must match All backup switch ({all_backup_on})"
+        );
+        assert_eq!(drive_blobs(&cloud), BTreeSet::from([file_hash.clone()]));
+        assert_eq!(one_file_per_shard(&cloud), Ok(()));
+
+        // Identical shared libraries on A, B, C (excluding A's private local collection).
+        let (cats_b, items_b) = visible_library(&b);
+        let (cats_c, items_c) = visible_library(&c);
+        assert_eq!(cats_b, cats_c);
+        assert_eq!(items_b, items_c);
+        assert!(items_b.contains_key("text:multi-place note"));
+        assert!(items_b.contains_key("text:added offline on C during signin"));
+        assert!(items_b.contains_key("text:grain dictation entry"));
+        assert!(items_b.contains_key("text:backup off before signin"));
+        assert!(!items_b.contains_key("text:deleted before signin"));
+        assert!(!items_b.contains_key("text:private never in drive"));
+        assert_eq!(
+            items_b["text:multi-place note"].2.as_deref(),
+            Some("Offline C Title")
+        );
+        assert!(items_b["text:multi-place note"].1);
+        assert!(items_b["text:multi-place note"].0.contains("Work"));
+        assert!(items_b["text:multi-place note"].0.contains("Recipes"));
+        assert_eq!(
+            b.list(&cloudwind_shelf_core::Query::All, 200, 0)
+                .into_iter()
+                .filter(|i| i.payload.as_text() == Some("multi-place note"))
+                .count(),
+            1
+        );
+
+        // Steady state: no more Drive uploads.
+        let uploads = cloud.uploads();
+        cloud.advance(310);
+        flush(&mut ca);
+        flush(&mut cb);
+        flush(&mut cc);
+        assert_eq!(cloud.uploads(), uploads);
+    }
+}
+
+#[test]
+fn single_signed_in_computer_relays_paired_only_computer_and_phone_both_ways() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1); // ONLY device in paired group signed in
+    let b = shelf(&dir.path().join("b"), 2); // paired-only computer, never signs in
+    let d = shelf(&dir.path().join("d"), 4); // remote computer on Drive only
+
+    let work_b = cat(&b, "Work");
+    let _b_note = note(&b, &work_b, "from paired-only computer");
+    let b_file_bytes = b"file created on paired-only computer";
+    let b_file = pdf(&b, &work_b, b_file_bytes);
+    let b_hash = match &b_file.payload {
+        cloudwind_shelf_core::Payload::File { sha256, .. } => sha256.clone().unwrap(),
+        _ => panic!("expected file"),
+    };
+
+    // B syncs over LAN to A.
+    lan_with_files(&b, &a, "pc-2");
+
+    // Simulated paired-only phone P pushes a text item and file item over LAN to A.
+    let a_work_uid = a
+        .library_changes(None, 50)
+        .unwrap()
+        .collections
+        .into_iter()
+        .find(|c| c.name.as_ref().is_some_and(|n| n.v == "Work"))
+        .unwrap()
+        .uid;
+    let phone_bytes = b"photo taken on paired-only phone";
+    let phone_hash = format!("{:x}", Sha256::digest(phone_bytes));
+    let phone_stamp = format!(
+        "{:012x}-0001-{}",
+        cloudwind_shelf_core::now_secs() * 1000,
+        "9".repeat(16)
+    );
+    let phone_file_uid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
+    let phone_text_uid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned();
+    let mut mem = BTreeMap::new();
+    mem.insert(
+        a_work_uid.clone(),
+        cloudwind_shelf_core::sqlite::Stamped {
+            v: true,
+            t: phone_stamp.clone(),
+        },
+    );
+    let phone_page = cloudwind_shelf_core::sqlite::LibraryPage {
+        v: 1,
+        cursor: "phone.1".into(),
+        full: false,
+        more: false,
+        collections: vec![],
+        items: vec![
+            cloudwind_shelf_core::sqlite::LibraryItem {
+                uid: phone_text_uid.clone(),
+                content: Some(cloudwind_shelf_core::sqlite::Stamped {
+                    v: cloudwind_shelf_core::sqlite::LibraryContent {
+                        kind: "text".into(),
+                        text: Some("from paired-only phone".into()),
+                        ..Default::default()
+                    },
+                    t: phone_stamp.clone(),
+                }),
+                memberships: mem.clone(),
+                origin: Some("Phone".into()),
+                created: Some(1_764_849_000_000),
+                meta_t: Some(phone_stamp.clone()),
+                ..Default::default()
+            },
+            cloudwind_shelf_core::sqlite::LibraryItem {
+                uid: phone_file_uid.clone(),
+                content: Some(cloudwind_shelf_core::sqlite::Stamped {
+                    v: cloudwind_shelf_core::sqlite::LibraryContent {
+                        kind: "file".into(),
+                        name: Some("phone.pdf".into()),
+                        mime: Some("application/pdf".into()),
+                        size: Some(phone_bytes.len() as u64),
+                        sha256: Some(phone_hash.clone()),
+                        ..Default::default()
+                    },
+                    t: phone_stamp.clone(),
+                }),
+                memberships: mem,
+                origin: Some("Phone".into()),
+                created: Some(1_764_849_000_000),
+                meta_t: Some(phone_stamp),
+                ..Default::default()
+            },
+        ],
+    };
+    let want = a.apply_library_push("phone-peer", &phone_page).unwrap();
+    assert_eq!(want, vec![phone_hash.clone()]);
+    let pending = a.library_pending("phone-peer", "", 8).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(a
+        .library_complete(&pending[0], &mut Cursor::new(phone_bytes.as_slice()))
+        .unwrap());
+
+    // A signs in (only signed-in device in A+B+P) -> relays B's and P's items & files to Drive after relay wait.
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cd = computer(d.clone(), &cloud, 4);
+    ca.tick(Tick::default()).unwrap();
+    cloud.advance(310);
+    flush(&mut ca);
+    flush(&mut cd);
+
+    // Remote Drive-only computer D received BOTH B's and P's text items AND file blobs!
+    assert!(remote_texts(&d).contains("from paired-only computer"));
+    assert!(remote_texts(&d).contains("from paired-only phone"));
+    assert_eq!(
+        drive_blobs(&cloud),
+        BTreeSet::from([b_hash, phone_hash.clone()])
+    );
+    let d_phone_file = d
+        .list(&cloudwind_shelf_core::Query::All, 50, 0)
+        .into_iter()
+        .find(|i| matches!(&i.payload, cloudwind_shelf_core::Payload::File { sha256, .. } if sha256.as_deref() == Some(phone_hash.as_str())));
+    assert!(
+        d_phone_file.is_some(),
+        "remote computer must download phone's file relayed through A"
+    );
+
+    // Reverse direction: D adds a new text + file, edits B's item, deletes P's text item -> reaches B and P via A!
+    let d_work = d
+        .sync_categories()
+        .into_iter()
+        .find(|c| c.name == "Work")
+        .unwrap()
+        .id;
+    note(&d, &d_work, "from remote drive computer");
+    let d_pdf_bytes = b"pdf created remotely on drive";
+    let d_pdf = pdf(&d, &d_work, d_pdf_bytes);
+    let d_hash = match &d_pdf.payload {
+        cloudwind_shelf_core::Payload::File { sha256, .. } => sha256.clone().unwrap(),
+        _ => panic!("expected file"),
+    };
+    let d_phone_text = d
+        .list(&cloudwind_shelf_core::Query::All, 50, 0)
+        .into_iter()
+        .find(|i| i.payload.as_text() == Some("from paired-only phone"))
+        .unwrap();
+    d.delete(&d_phone_text.id).unwrap();
+
+    flush(&mut cd);
+    flush(&mut ca);
+    lan_with_files(&a, &b, "pc-1");
+
+    assert!(remote_texts(&b).contains("from remote drive computer"));
+    assert!(!remote_texts(&b).contains("from paired-only phone"));
+    assert!(b.list(&cloudwind_shelf_core::Query::All, 50, 0).iter().any(|i| {
+        matches!(&i.payload, cloudwind_shelf_core::Payload::File { sha256, .. } if sha256.as_deref() == Some(d_hash.as_str()))
+    }));
+    // Phone pulling from A sees the Drive addition and deletion too.
+    let phone_pull = a.library_changes(None, 500).unwrap();
+    assert!(phone_pull.items.iter().any(|i| {
+        i.content.as_ref().and_then(|c| c.v.text.as_deref()) == Some("from remote drive computer")
+    }));
+    assert!(phone_pull
+        .items
+        .iter()
+        .any(|i| { i.uid == phone_text_uid && i.deleted.as_ref().is_some_and(|d| d.v) }));
+}
+
+#[test]
+fn pre_signin_deletes_place_removals_and_collection_deletes_survive_first_signin() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let c = shelf(&dir.path().join("c"), 3);
+
+    let work = cat(&a, "Work");
+    let recipes = cat(&a, "Recipes");
+    let temp = cat(&a, "Temp");
+    let del_on_a = note(&a, &work, "deleted on A before signin");
+    let multi = note(&a, &work, "removed from Work on B");
+    a.add_category(&multi.id, &recipes).unwrap();
+    let _in_temp = note(&a, &temp, "returns to All when Temp deleted");
+    let _del_on_c = note(&a, &recipes, "deleted on away C");
+
+    lan(&a, &b, "pc-1");
+    lan(&a, &c, "pc-1");
+
+    // Pre-sign-in actions while paired-only:
+    // 1. A deletes del_on_a.
+    a.delete(&del_on_a.id).unwrap();
+    // 2. B removes multi from Work (keeping it in Recipes).
+    let b_work = b
+        .sync_categories()
+        .into_iter()
+        .find(|x| x.name == "Work")
+        .unwrap()
+        .id;
+    let b_multi = b
+        .list(&cloudwind_shelf_core::Query::All, 50, 0)
+        .into_iter()
+        .find(|i| i.payload.as_text() == Some("removed from Work on B"))
+        .unwrap();
+    b.remove_category(&b_multi.id, &b_work).unwrap();
+    // 3. C goes away BEFORE anyone signs in, deletes Temp collection and deletes _del_on_c.
+    let c_temp = c
+        .sync_categories()
+        .into_iter()
+        .find(|x| x.name == "Temp")
+        .unwrap()
+        .id;
+    c.delete_category(&c_temp).unwrap();
+    let c_del = c
+        .list(&cloudwind_shelf_core::Query::All, 50, 0)
+        .into_iter()
+        .find(|i| i.payload.as_text() == Some("deleted on away C"))
+        .unwrap();
+    c.delete(&c_del.id).unwrap();
+
+    // A and B sync over Wi-Fi and sign in to Google (C is still away!).
+    lan(&a, &b, "pc-1");
+    lan(&b, &a, "pc-2");
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    flush(&mut ca);
+    flush(&mut cb);
+    cloud.advance(310);
+    flush(&mut ca);
+    flush(&mut cb);
+
+    // Later C returns and signs in (or syncs over LAN).
+    let mut cc = computer(c.clone(), &cloud, 3);
+    flush(&mut cc);
+    cloud.advance(310);
+    for _ in 0..2 {
+        flush(&mut ca);
+        flush(&mut cb);
+        flush(&mut cc);
+        cloud.advance(310);
+    }
+
+    for store in [&a, &b, &c] {
+        let names: BTreeSet<_> = store
+            .sync_categories()
+            .into_iter()
+            .map(|x| x.name)
+            .collect();
+        assert_eq!(names, BTreeSet::from(["Recipes".into(), "Work".into()]));
+        let items = store.list(&cloudwind_shelf_core::Query::All, 100, 0);
+        assert!(items
+            .iter()
+            .all(|i| i.payload.as_text() != Some("deleted on A before signin")));
+        assert!(items
+            .iter()
+            .all(|i| i.payload.as_text() != Some("deleted on away C")));
+        let moved = items
+            .iter()
+            .find(|i| i.payload.as_text() == Some("removed from Work on B"))
+            .unwrap();
+        let rec_id = store
+            .sync_categories()
+            .into_iter()
+            .find(|x| x.name == "Recipes")
+            .unwrap()
+            .id;
+        assert_eq!(moved.categories, vec![rec_id]);
+    }
+}
+
+#[test]
+fn first_signin_merges_same_name_collections_shared_items_and_existing_account_data() {
+    for wifi_cloud_off in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let cloud = Fake::default();
+        // Outside computer D already uses this Google account.
+        let d = shelf(&dir.path().join("d"), 4);
+        let d_work = cat(&d, "Work");
+        let d_archive = cat(&d, "Archive");
+        note(&d, &d_work, "shared note on both sides");
+        note(&d, &d_work, "only from outside D");
+        note(&d, &d_archive, "archive item");
+        let shared_pdf = b"identical pdf present on both sides before signin";
+        let d_pdf = pdf(&d, &d_work, shared_pdf);
+        let shared_hash = match &d_pdf.payload {
+            cloudwind_shelf_core::Payload::File { sha256, .. } => sha256.clone().unwrap(),
+            _ => panic!("expected file"),
+        };
+        let mut cd = computer(d.clone(), &cloud, 4);
+        flush(&mut cd);
+
+        // Paired Wi-Fi group (A, B) separately made "Work" and the same note + same PDF!
+        let a = shelf(&dir.path().join("a"), 1);
+        let b = shelf(&dir.path().join("b"), 2);
+        let a_work = cat(&a, "work");
+        if wifi_cloud_off {
+            a.set_category_cloud(&a_work, false).unwrap();
+        }
+        note(&a, &a_work, "shared note on both sides");
+        note(&a, &a_work, "only from wifi group");
+        pdf(&a, &a_work, shared_pdf);
+        lan_with_files(&a, &b, "pc-1");
+
+        let mut ca = computer(a.clone(), &cloud, 1);
+        let mut cb = computer(b.clone(), &cloud, 2);
+        flush(&mut ca);
+        flush(&mut cb);
+        flush(&mut cd);
+        cloud.advance(310);
+        for _ in 0..2 {
+            flush(&mut ca);
+            flush(&mut cb);
+            flush(&mut cd);
+            lan_with_files(&a, &b, "pc-1");
+            lan_with_files(&b, &a, "pc-2");
+            cloud.advance(310);
+        }
+
+        // Exactly ONE Work collection (no duplicate!) and ONE Archive collection.
+        for store in [&a, &b, &d] {
+            let works: Vec<_> = store
+                .sync_categories()
+                .into_iter()
+                .filter(|c| c.name.eq_ignore_ascii_case("Work"))
+                .collect();
+            assert_eq!(
+                works.len(),
+                1,
+                "same-name Work collections must merge into one"
+            );
+            assert_eq!(
+                works[0].cloud, !wifi_cloud_off,
+                "stricter cloud switch must win"
+            );
+            assert!(store.sync_categories().iter().any(|c| c.name == "Archive"));
+            assert!(remote_texts(store).contains("archive item"));
+            // Identical text item must NOT be duplicated.
+            let shared_count = store
+                .list(&cloudwind_shelf_core::Query::All, 100, 0)
+                .into_iter()
+                .filter(|i| i.payload.as_text() == Some("shared note on both sides"))
+                .count();
+            assert_eq!(
+                shared_count, 1,
+                "identical item on both sides must not duplicate"
+            );
+        }
+        // Identical file stored ONCE in Drive.
+        assert_eq!(drive_blobs(&cloud), BTreeSet::from([shared_hash]));
+        if wifi_cloud_off {
+            assert!(!cloud_text(&cloud).contains("only from wifi group"));
+        } else {
+            assert!(remote_texts(&d).contains("only from wifi group"));
+        }
+    }
+}
+
+#[test]
+fn extreme_wifi_stamps_cursors_and_wrong_clock_before_signin() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+
+    // A's clock is 30 days BEHIND during Wi-Fi era; B's clock is 48 hours AHEAD (> 24h skew cap!).
+    let day_ms = 24 * 60 * 60 * 1_000_i64;
+    a.set_library_clock_offset(-30 * day_ms).unwrap();
+    b.set_library_clock_offset(2 * day_ms).unwrap();
+
+    let a_work = cat(&a, "Work");
+    let old_item = note(&a, &a_work, "ancient wifi clip");
+    lan(&a, &b, "pc-1");
+    let b_work = b
+        .sync_categories()
+        .into_iter()
+        .find(|c| c.name == "Work")
+        .unwrap()
+        .id;
+    let future_item = note(&b, &b_work, "48h future wifi clip");
+    lan(&b, &a, "pc-2");
+
+    // Clocks are corrected before signing in to Google!
+    a.set_library_clock_offset(0).unwrap();
+    b.set_library_clock_offset(0).unwrap();
+
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    flush(&mut ca);
+    flush(&mut cb);
+
+    // Now A (with corrected normal clock) edits the 48h-future item AND deletes the 30-day-old item!
+    let a_future = a
+        .list(&cloudwind_shelf_core::Query::All, 50, 0)
+        .into_iter()
+        .find(|i| i.payload.as_text() == Some("48h future wifi clip"))
+        .unwrap();
+    a.update_item(&a_future.id, None, Some(Some("Beat Future Stamp".into())))
+        .unwrap();
+    a.delete(&old_item.id).unwrap();
+    // And B edits after clock correction too.
+    b.set_favorite(&future_item.id, true).unwrap();
+
+    // Sync via both Drive and existing Wi-Fi cursors.
+    for _ in 0..2 {
+        flush(&mut ca);
+        flush(&mut cb);
+        lan(&a, &b, "pc-1");
+        lan(&b, &a, "pc-2");
+        cloud.advance(310);
+    }
+
+    for store in [&a, &b] {
+        assert!(!remote_texts(store).contains("ancient wifi clip"));
+        let item = store
+            .list(&cloudwind_shelf_core::Query::All, 50, 0)
+            .into_iter()
+            .find(|i| i.payload.as_text() == Some("48h future wifi clip"))
+            .unwrap();
+        assert_eq!(item.custom_title.as_deref(), Some("Beat Future Stamp"));
+        assert!(item.favorite);
+    }
+}
+
+#[test]
+fn large_library_first_signin_order_quota_restart_and_network_loss() {
+    use std::sync::Mutex;
+
+    #[derive(Clone)]
+    struct OrderStore {
+        inner: Fake,
+        put_order: Arc<Mutex<Vec<String>>>,
+    }
+    impl ObjectStore for OrderStore {
+        fn put(&self, key: &str, upload: Upload<'_>) -> io::Result<Object> {
+            self.put_order.lock().unwrap().push(key.to_owned());
+            self.inner.put(key, upload)
+        }
+        fn put_new(&self, key: &str, upload: Upload<'_>) -> io::Result<Object> {
+            self.put_order.lock().unwrap().push(key.to_owned());
+            self.inner.put_new(key, upload)
+        }
+        fn get(&self, key: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
+            self.inner.get(key, offset)
+        }
+        fn list(&self, prefix: &str) -> io::Result<Listing<'_, Object>> {
+            self.inner.list(prefix)
+        }
+        fn changed(&self, token: Option<&str>) -> io::Result<Changes<'_>> {
+            self.inner.changed(token)
+        }
+        fn delete(&self, key: &str) -> io::Result<()> {
+            self.inner.delete(key)
+        }
+        fn usage(&self) -> io::Result<Usage> {
+            self.inner.usage()
+        }
+        fn upload_parallelism(&self) -> usize {
+            1
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = shelf(dir.path(), 1);
+    let work = cat(&a, "Work");
+    let refs = cat(&a, "Reference");
+    // 1,200 text items + 8 files of different sizes (2 KiB .. 64 KiB) built before first sign-in.
+    for i in 0..1200 {
+        note(
+            &a,
+            if i % 2 == 0 { &work } else { &refs },
+            &format!("item-{i:04}"),
+        );
+    }
+    let mut file_sizes: Vec<(u64, String)> = Vec::new();
+    for (idx, kb) in [48u64, 4, 32, 2, 64, 8, 16, 24].into_iter().enumerate() {
+        let data = vec![(idx + 1) as u8; (kb * 1024) as usize];
+        let item = pdf(&a, &work, &data);
+        let hash = match &item.payload {
+            cloudwind_shelf_core::Payload::File { sha256, .. } => sha256.clone().unwrap(),
+            _ => panic!("expected file"),
+        };
+        file_sizes.push((kb * 1024, hash));
+    }
+
+    // Nearly full Drive: enough space for all state shards + smaller files (~100 KiB), NOT the 64 KiB file.
+    let inner = Fake::default();
+    inner.quota(Some(1_300_000));
+    let put_order = Arc::new(Mutex::new(Vec::new()));
+    let store = OrderStore {
+        inner: inner.clone(),
+        put_order: put_order.clone(),
+    };
+    let clock = inner.clone();
+    let mut engine = Engine::new(
+        a.clone(),
+        store.clone(),
+        Box::new(move || clock.now()) as Box<dyn Fn() -> i64>,
+        "pc-1".into(),
+        Limits {
+            reserve_bytes: 1_100_000,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    engine
+        .tick(Tick {
+            flush: true,
+            ..Tick::default()
+        })
+        .unwrap();
+    engine.file_handle().wait_idle();
+    let partial = engine.status();
+    assert!(
+        partial.over_limit > 0,
+        "largest files must be marked over_limit on nearly full Drive: {partial:?}"
+    );
+    assert!(
+        partial.backed_up >= 1200 + 3,
+        "collections, all 1200 text items, and small files must back up first: {partial:?}"
+    );
+
+    // Verify upload order: collections shard (bucket 64) before item shards, and small blobs before larger blobs.
+    let order = put_order.lock().unwrap().clone();
+    let first_col = order
+        .iter()
+        .position(|k| StateKey::parse(k).is_some_and(|s| s.bucket == COLLECTIONS))
+        .unwrap();
+    let first_item = order
+        .iter()
+        .position(|k| StateKey::parse(k).is_some_and(|s| s.bucket < COLLECTIONS))
+        .unwrap();
+    assert!(
+        first_col < first_item,
+        "collections shard must upload before item shards"
+    );
+    let uploaded_blob_sizes: Vec<u64> = order
+        .iter()
+        .filter_map(|k| k.strip_prefix(BLOB))
+        .filter_map(|h| file_sizes.iter().find(|(_, fh)| fh == h).map(|(sz, _)| *sz))
+        .collect();
+    assert!(uploaded_blob_sizes.len() >= 3);
+    assert!(
+        uploaded_blob_sizes.windows(2).all(|w| w[0] <= w[1]),
+        "files must upload smallest first, got {uploaded_blob_sizes:?}"
+    );
+
+    // Simulate app closed halfway: drop Engine, reopen on the same DB, free up Drive space -> finishes without re-uploading earlier objects!
+    drop(engine);
+    let puts_before_restart = put_order.lock().unwrap().len();
+    inner.quota(Some(10 * MIB));
+    inner.advance(10);
+    let a_reopened = shelf(dir.path(), 1);
+    let clock = inner.clone();
+    let mut engine2 = Engine::new(
+        a_reopened.clone(),
+        store,
+        Box::new(move || clock.now()) as Box<dyn Fn() -> i64>,
+        "pc-1".into(),
+        Limits {
+            reserve_bytes: 920_000,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    engine2
+        .tick(Tick {
+            flush: true,
+            ..Tick::default()
+        })
+        .unwrap();
+    engine2.file_handle().wait_idle();
+    let done = engine2.status();
+    assert_eq!(done.over_limit, 0);
+    assert_eq!(done.waiting, 0);
+    assert_eq!(done.backed_up, 1200 + 8);
+    assert_eq!(drive_blobs(&inner).len(), 8);
+    // Only the remaining blobs were uploaded after restart (no state shards or earlier blobs re-uploaded!).
+    let new_puts = &put_order.lock().unwrap()[puts_before_restart..];
+    assert!(new_puts.iter().all(|k| k.starts_with(BLOB)));
+    assert_eq!(new_puts.len(), 8 - uploaded_blob_sizes.len());
+}
+
+#[test]
+fn sign_out_keep_or_delete_backup_continue_over_wifi_and_sign_in_again() {
+    for delete_backup in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let cloud = Fake::default();
+        let a = shelf(&dir.path().join("a"), 1);
+        let b = shelf(&dir.path().join("b"), 2);
+
+        let work = cat(&a, "Work");
+        let doomed_col = cat(&a, "OldCol");
+        let edited = note(&a, &work, "original text");
+        let deleted_wifi = note(&a, &work, "will delete while signed out");
+        let _in_doomed = note(&a, &doomed_col, "in doomed collection");
+        let keep_pdf = pdf(&a, &work, b"pdf kept across sign out");
+        let keep_hash = match &keep_pdf.payload {
+            cloudwind_shelf_core::Payload::File { sha256, .. } => sha256.clone().unwrap(),
+            _ => panic!("expected file"),
+        };
+
+        let mut ca = computer(a.clone(), &cloud, 1);
+        let mut cb = computer(b.clone(), &cloud, 2);
+        flush(&mut ca);
+        flush(&mut cb);
+
+        // Both sign out: either keeping the Drive backup OR deleting everything from Drive.
+        drop(ca);
+        drop(cb);
+        if delete_backup {
+            for key in cloud.keys() {
+                cloud.delete(&key).unwrap();
+            }
+            a.cloud_bind_account("").unwrap();
+            b.cloud_bind_account("").unwrap();
+            assert!(cloud.keys().is_empty());
+        }
+
+        // Go on over Wi-Fi ONLY while signed out: edit, delete item, delete collection, add new item + file.
+        a.update_item(&edited.id, None, Some(Some("Edited Over Wi-Fi".into())))
+            .unwrap();
+        a.delete(&deleted_wifi.id).unwrap();
+        let new_wifi = note(&a, &work, "added while signed out");
+        let new_pdf = pdf(&a, &work, b"new pdf while signed out");
+        let new_hash = match &new_pdf.payload {
+            cloudwind_shelf_core::Payload::File { sha256, .. } => sha256.clone().unwrap(),
+            _ => panic!("expected file"),
+        };
+        let b_doomed = b
+            .sync_categories()
+            .into_iter()
+            .find(|c| c.name == "OldCol")
+            .unwrap()
+            .id;
+        b.delete_category(&b_doomed).unwrap();
+        lan_with_files(&a, &b, "pc-1");
+        lan_with_files(&b, &a, "pc-2");
+
+        // Both sign in again to the same Google account.
+        a.cloud_bind_account("same-account").unwrap();
+        b.cloud_bind_account("same-account").unwrap();
+        let mut ca = computer(a.clone(), &cloud, 1);
+        let mut cb = computer(b.clone(), &cloud, 2);
+        for _ in 0..3 {
+            flush(&mut ca);
+            flush(&mut cb);
+            cloud.advance(310);
+        }
+
+        // Verify no duplicates, Wi-Fi edits win over old Drive state, Wi-Fi deletes stay deleted!
+        for store in [&a, &b] {
+            let names: BTreeSet<_> = store
+                .sync_categories()
+                .into_iter()
+                .map(|c| c.name)
+                .collect();
+            assert_eq!(names, BTreeSet::from(["Work".into()]));
+            assert!(store.get(&deleted_wifi.id).is_none());
+            assert!(!remote_texts(store).contains("will delete while signed out"));
+            assert!(remote_texts(store).contains("added while signed out"));
+            let e = store
+                .list(&cloudwind_shelf_core::Query::All, 100, 0)
+                .into_iter()
+                .filter(|i| i.payload.as_text() == Some("original text"))
+                .collect::<Vec<_>>();
+            assert_eq!(e.len(), 1);
+            assert_eq!(e[0].custom_title.as_deref(), Some("Edited Over Wi-Fi"));
+            assert_eq!(
+                store
+                    .list(&cloudwind_shelf_core::Query::All, 100, 0)
+                    .into_iter()
+                    .filter(|i| i.payload.as_text()
+                        == Some(&new_wifi.payload.as_text().unwrap().to_owned()))
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(drive_blobs(&cloud), BTreeSet::from([keep_hash, new_hash]));
+        assert_eq!(one_file_per_shard(&cloud), Ok(()));
+    }
+}
+
+#[test]
+fn long_absent_paired_only_device_meets_group_that_moved_to_google() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let c = shelf(&dir.path().join("c"), 3);
+
+    let work = cat(&a, "Work");
+    let shared = note(&a, &work, "shared before absence");
+    let doomed = note(&a, &work, "deleted while C absent");
+    lan(&a, &b, "pc-1");
+    lan(&a, &c, "pc-1");
+
+    // C goes offline for > 180 days (past SILENT takeover window) and makes an offline addition.
+    let c_work = c
+        .sync_categories()
+        .into_iter()
+        .find(|x| x.name == "Work")
+        .unwrap()
+        .id;
+    note(&c, &c_work, "added offline on long-absent C");
+
+    // Meanwhile A and B move to Google, edit `shared`, delete `doomed`, and add a cloud-era item.
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    a.update_item(&shared.id, None, Some(Some("Updated In Cloud Era".into())))
+        .unwrap();
+    a.delete(&doomed.id).unwrap();
+    let b_work = b
+        .sync_categories()
+        .into_iter()
+        .find(|x| x.name == "Work")
+        .unwrap()
+        .id;
+    note(&b, &b_work, "born in google era");
+    flush(&mut ca);
+    flush(&mut cb);
+    cloud.advance(200 * 24 * 3600); // > 180 days pass
+    flush(&mut ca);
+    flush(&mut cb);
+
+    // Long-absent paired-only C reconnects over Wi-Fi to A!
+    lan(&a, &c, "pc-1");
+    lan(&c, &a, "pc-3");
+    flush(&mut ca);
+    cloud.advance(310);
+    flush(&mut ca);
+    flush(&mut cb);
+
+    for store in [&a, &b, &c] {
+        let texts = remote_texts(store);
+        assert!(texts.contains("shared before absence"));
+        assert!(texts.contains("born in google era"));
+        assert!(texts.contains("added offline on long-absent C"));
+        assert!(!texts.contains("deleted while C absent"));
+        let item = store
+            .list(&cloudwind_shelf_core::Query::All, 50, 0)
+            .into_iter()
+            .find(|i| i.payload.as_text() == Some("shared before absence"))
+            .unwrap();
+        assert_eq!(item.custom_title.as_deref(), Some("Updated In Cloud Era"));
+    }
+}
+
+#[test]
+fn mixed_topology_two_on_lan_one_remote_all_signed_in_and_one_unsigned() {
+    for b_signed_in in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let cloud = Fake::default();
+        let a = shelf(&dir.path().join("a"), 1); // LAN + Drive
+        let b = shelf(&dir.path().join("b"), 2); // LAN (+ Drive iff b_signed_in)
+        let c = shelf(&dir.path().join("c"), 3); // Remote (Drive only)
+
+        let work = cat(&a, "Work");
+        note(&a, &work, "initial note");
+        let a_pdf = pdf(&a, &work, b"initial pdf");
+        let a_hash = match &a_pdf.payload {
+            cloudwind_shelf_core::Payload::File { sha256, .. } => sha256.clone().unwrap(),
+            _ => panic!("expected file"),
+        };
+
+        let mut ca = computer(a.clone(), &cloud, 1);
+        let mut cb = b_signed_in.then(|| computer(b.clone(), &cloud, 2));
+        let mut cc = computer(c.clone(), &cloud, 3);
+
+        // Initial sync: A<->B over LAN, A<->C (and B if signed in) over Drive.
+        lan_with_files(&a, &b, "pc-1");
+        flush(&mut ca);
+        if let Some(cb) = &mut cb {
+            flush(cb);
+        }
+        flush(&mut cc);
+
+        // Concurrent activity across all 3 devices:
+        let b_work = b
+            .sync_categories()
+            .into_iter()
+            .find(|x| x.name == "Work")
+            .unwrap()
+            .id;
+        let c_work = c
+            .sync_categories()
+            .into_iter()
+            .find(|x| x.name == "Work")
+            .unwrap()
+            .id;
+        note(&b, &b_work, "from lan peer B");
+        let b_pdf = pdf(&b, &b_work, b"pdf from lan peer B");
+        let b_hash = match &b_pdf.payload {
+            cloudwind_shelf_core::Payload::File { sha256, .. } => sha256.clone().unwrap(),
+            _ => panic!("expected file"),
+        };
+        note(&c, &c_work, "from remote C");
+        let c_pdf = pdf(&c, &c_work, b"pdf from remote C");
+        let c_hash = match &c_pdf.payload {
+            cloudwind_shelf_core::Payload::File { sha256, .. } => sha256.clone().unwrap(),
+            _ => panic!("expected file"),
+        };
+        let c_init = c
+            .list(&cloudwind_shelf_core::Query::All, 50, 0)
+            .into_iter()
+            .find(|i| i.payload.as_text() == Some("initial note"))
+            .unwrap();
+        c.delete(&c_init.id).unwrap();
+
+        // Converge: A<->B on LAN, signed-in devices on Drive.
+        for _ in 0..3 {
+            lan_with_files(&b, &a, "pc-2");
+            lan_with_files(&a, &b, "pc-1");
+            cloud.advance(310);
+            flush(&mut ca);
+            if let Some(cb) = &mut cb {
+                flush(cb);
+            }
+            flush(&mut cc);
+            lan_with_files(&a, &b, "pc-1");
+        }
+
+        let expected = BTreeSet::from(["from lan peer B".into(), "from remote C".into()]);
+        for store in [&a, &b, &c] {
+            assert_eq!(remote_texts(store), expected);
+            let hashes: BTreeSet<_> = store
+                .list(&cloudwind_shelf_core::Query::All, 50, 0)
+                .into_iter()
+                .filter_map(|i| match i.payload {
+                    cloudwind_shelf_core::Payload::File { sha256, .. } => sha256,
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                hashes,
+                BTreeSet::from([a_hash.clone(), b_hash.clone(), c_hash.clone()])
+            );
+        }
+        assert_eq!(
+            drive_blobs(&cloud),
+            BTreeSet::from([a_hash, b_hash, c_hash])
+        );
+        assert_eq!(one_file_per_shard(&cloud), Ok(()));
+    }
+}
+
+#[test]
+fn lan_to_drive_fallback_and_concurrent_edit_deduplication_during_network_change() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct DroppingLan {
+        allow_lan: Arc<AtomicBool>,
+    }
+    impl LanFiles for DroppingLan {
+        fn fetch(
+            &self,
+            _item: &cloudwind_shelf_core::sqlite::LibraryPending,
+            _allowed: &dyn Fn() -> bool,
+        ) -> io::Result<bool> {
+            // Simulates LAN peer leaving mid-transfer before finishing -> returns false so Drive takes over.
+            Ok(self.allow_lan.load(Ordering::Acquire))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let work = cat(&a, "Work");
+    let data = vec![0x99; 128 * 1024];
+    let file_item = pdf(&a, &work, &data);
+    let edited = note(&a, &work, "edit during network switch");
+
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    cb.set_lan_files(Some(Arc::new(DroppingLan {
+        allow_lan: Arc::new(AtomicBool::new(false)),
+    })));
+    flush(&mut ca);
+
+    // Edit happens right during network change, arriving on B via BOTH LAN and Drive!
+    a.update_item(&edited.id, None, Some(Some("Arrives Once".into())))
+        .unwrap();
+    lan(&a, &b, "pc-1"); // LAN delivered metadata (and cut before file bytes)
+    flush(&mut ca);
+    flush(&mut cb); // Drive delivers the same edit AND completes the file via Drive fallback!
+
+    let ticket = cb.fetch_now([file_item.id.0.clone()]);
+    cb.file_handle().wait_idle();
+    assert!(ticket.all_here());
+    let matches: Vec<_> = b
+        .list(&cloudwind_shelf_core::Query::All, 50, 0)
+        .into_iter()
+        .filter(|i| i.payload.as_text() == Some("edit during network switch"))
+        .collect();
+    assert_eq!(
+        matches.len(),
+        1,
+        "edit arriving across network switch must appear exactly once"
+    );
+    assert_eq!(matches[0].custom_title.as_deref(), Some("Arrives Once"));
+}
+
+#[test]
+fn randomized_multi_order_lifecycle_computers_and_phones() {
+    // 6 seeds mixing starting orders:
+    // seeds 1-2: Wi-Fi paired first, then sign in to Google
+    // seeds 3-4: Google first, then code-paired unsigned device + sign out/in
+    // seeds 5-6: mixed simultaneous LAN + Drive + sign-out (keep & delete) + simulated phone pushes
+    for seed in 1..=6_i64 {
+        let dir = tempfile::tempdir().unwrap();
+        let cloud = Fake::default();
+        let devices: Vec<_> = (1..=4)
+            .map(|i| shelf(&dir.path().join(i.to_string()), i))
+            .collect();
+        // Device 3 acts as a phone (only syncs over LAN or Drive, never captures desktop clipboard).
+        let mut signed_in = match seed {
+            1 | 2 => [false, false, false, false], // Wi-Fi first
+            3 | 4 => [true, true, false, true],    // Google first (+ 1 unsigned code-paired device)
+            _ => [true, false, true, false],       // Mixed
+        };
+        let mut engines: Vec<Option<Computer>> = (0..4)
+            .map(|i| signed_in[i].then(|| computer(devices[i].clone(), &cloud, i as u64 + 1)))
+            .collect();
+        // Track per-device network partition: 0 = LAN A, 1 = LAN B, 2 = Offline.
+        let mut net = [0usize, 0, 1, 0];
+        let mut rng = seed * 1_000_003 + 17;
+        let mut next = || -> usize {
+            rng = (rng.wrapping_mul(48271)) % 2_147_483_647;
+            rng as usize
+        };
+
+        // Shared starting collection names (sometimes created independently on separate devices!).
+        let mut created_cats: [Vec<CategoryId>; 4] = Default::default();
+        for i in 0..4 {
+            let name = if i % 2 == 0 { "Work" } else { "Ideas" };
+            created_cats[i].push(cat(&devices[i], name));
+        }
+        // Device 0 also keeps a private local collection that must NEVER appear in Drive.
+        let priv_cat = cat(&devices[0], "PrivateLocal");
+        devices[0].set_category_shared(&priv_cat, false).unwrap();
+        note(&devices[0], &priv_cat, "never-in-drive-secret");
+
+        let mut deleted_texts = BTreeSet::new();
+        let mut live_texts = BTreeSet::new();
+        let mut live_hashes = BTreeSet::new();
+
+        for step in 0..48 {
+            let i = next() % 4;
+            let action = next() % 12;
+            cloud.advance(((next() % 180) + 15) as i64);
+
+            match action {
+                0..=2 => {
+                    // Add a text item to a shared collection.
+                    let cats = devices[i].sync_categories();
+                    if let Some(c) = cats.iter().find(|c| c.shared) {
+                        let text = format!("s{seed}-step{step}-d{i}");
+                        note(&devices[i], &c.id, &text);
+                        live_texts.insert(text);
+                    }
+                }
+                3 => {
+                    // Add a file item (small PDF) to a shared collection.
+                    let cats = devices[i].sync_categories();
+                    if let Some(c) = cats.iter().find(|c| c.shared) {
+                        let payload = vec![((step + i) % 251 + 1) as u8; 2048 + (step % 5) * 512];
+                        let item = pdf(&devices[i], &c.id, &payload);
+                        if let cloudwind_shelf_core::Payload::File {
+                            sha256: Some(h), ..
+                        } = item.payload
+                        {
+                            live_hashes.insert(h);
+                        }
+                    }
+                }
+                4 => {
+                    // Edit or star an existing non-private item.
+                    let list = devices[i].list(&cloudwind_shelf_core::Query::All, 100, 0);
+                    if let Some(item) = list.iter().find(|it| {
+                        it.payload
+                            .as_text()
+                            .is_some_and(|t| t != "never-in-drive-secret")
+                            && !it.categories.is_empty()
+                    }) {
+                        let _ = devices[i].set_favorite(&item.id, step % 2 == 0);
+                        let _ =
+                            devices[i].update_item(&item.id, None, Some(Some(format!("t{step}"))));
+                    }
+                }
+                5 => {
+                    // Delete an existing non-private text item.
+                    let list = devices[i].list(&cloudwind_shelf_core::Query::All, 100, 0);
+                    if let Some(item) = list.iter().find(|it| {
+                        it.payload
+                            .as_text()
+                            .is_some_and(|t| t != "never-in-drive-secret" && live_texts.contains(t))
+                    }) {
+                        let text = item.payload.as_text().unwrap().to_owned();
+                        devices[i].delete(&item.id).unwrap();
+                        live_texts.remove(&text);
+                        deleted_texts.insert(text);
+                    }
+                }
+                6 => {
+                    // Change network partition (LAN A / LAN B / Offline).
+                    net[i] = next() % 3;
+                }
+                7 => {
+                    // Sign in or sign out (sometimes keeping backup, sometimes deleting backup).
+                    if !signed_in[i] {
+                        signed_in[i] = true;
+                        devices[i].cloud_bind_account("same").unwrap();
+                        engines[i] = Some(computer(devices[i].clone(), &cloud, i as u64 + 1));
+                    } else if step % 6 == 0 {
+                        signed_in[i] = false;
+                        engines[i] = None;
+                        if step % 12 == 0 && signed_in.iter().all(|&s| !s) {
+                            // Everyone signed out with delete backup!
+                            for key in cloud.keys() {
+                                cloud.delete(&key).unwrap();
+                            }
+                            for d in &devices {
+                                d.cloud_bind_account("").unwrap();
+                            }
+                        }
+                    }
+                }
+                8..=9 => {
+                    // LAN exchange between two devices currently on the same local network.
+                    let j = (i + 1 + (next() % 3)) % 4;
+                    if net[i] != 2 && net[i] == net[j] {
+                        lan_with_files(&devices[i], &devices[j], &format!("pc-{}", i + 1));
+                    }
+                }
+                _ => {
+                    // Drive sync for a signed-in online device.
+                    if net[i] != 2 {
+                        if let Some(engine) = engines[i].as_mut() {
+                            cloud.disorder(step % 2, true, step % 3 == 0);
+                            let _ = engine.tick(Tick::default());
+                            engine.file_handle().wait_idle();
+                        }
+                    }
+                }
+            }
+        }
+
+        // End phase: bring everyone online, ensure everyone has signed in (or syncs over LAN with signed-in devices), and converge!
+        for i in 0..4 {
+            if !signed_in[i] {
+                signed_in[i] = true;
+                devices[i].cloud_bind_account("same").unwrap();
+                engines[i] = Some(computer(devices[i].clone(), &cloud, i as u64 + 1));
+            }
+        }
+        cloud.disorder(0, true, true);
+        for _ in 0..4 {
+            cloud.advance(310);
+            for i in 0..4 {
+                let j = (i + 1) % 4;
+                lan_with_files(&devices[i], &devices[j], &format!("pc-{}", i + 1));
+            }
+            for engine in engines.iter_mut().flatten() {
+                flush(engine);
+            }
+        }
+
+        // Verify global invariants across all 4 devices + Drive!
+        assert!(!cloud_text(&cloud).contains("never-in-drive-secret"));
+        assert!(!cloud_text(&cloud).contains("PrivateLocal"));
+        assert_eq!(one_file_per_shard(&cloud), Ok(()));
+        for hash in &live_hashes {
+            assert!(
+                drive_blobs(&cloud).contains(hash),
+                "seed {seed}: every live file must be backed up in Drive"
+            );
+        }
+        for i in 0..4 {
+            let texts = remote_texts(&devices[i]);
+            assert_eq!(
+                texts, live_texts,
+                "seed {seed}, device {i}: must converge to exact live text set without losses or resurrections"
+            );
+            for gone in &deleted_texts {
+                assert!(!texts.contains(gone));
+            }
+            // No duplicate Work or Ideas collections.
+            assert_eq!(
+                devices[i]
+                    .sync_categories()
+                    .iter()
+                    .filter(|c| c.name == "Work")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                devices[i]
+                    .sync_categories()
+                    .iter()
+                    .filter(|c| c.name == "Ideas")
+                    .count(),
+                1
+            );
+        }
+        // Steady-state idle produces zero further Drive uploads.
+        let uploads = cloud.uploads();
+        cloud.advance(310);
+        for engine in engines.iter_mut().flatten() {
+            flush(engine);
+        }
+        assert_eq!(
+            cloud.uploads(),
+            uploads,
+            "seed {seed}: idle must not upload"
+        );
+    }
+}

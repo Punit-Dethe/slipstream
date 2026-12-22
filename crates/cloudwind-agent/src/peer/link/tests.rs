@@ -74,7 +74,7 @@ impl Agent {
                 collections: enabled,
                 ..Default::default()
             },
-            feed,
+            feed.clone(),
             false,
             Box::new(move || match addr {
                 SocketAddr::V4(addr) => vec![*addr.ip()],
@@ -1411,4 +1411,516 @@ fn a_device_that_signed_in_connects_once_both_have_heard_of_each_other() {
         .unwrap();
     assert!(client.session(members).is_ok());
     assert!(connect(&a).session(&b.manager.members).is_ok());
+}
+
+#[cfg(feature = "shelf")]
+#[test]
+fn google_first_devices_transfer_files_live_clipboard_and_quick_send_directly_over_lan() {
+    use crate::{
+        cloud::{
+            devices::{Devices, Publication},
+            fake::Fake,
+            Engine, LanFiles, Limits, ObjectStore, Tick,
+        },
+        outbox::Outgoing,
+        peer::{
+            feed::{FeedPolicy, SyncFeed},
+            library::LibrarySync,
+            quick_send::PeerQuickSend,
+            receive::{ClipboardGroup, ClipboardWriter},
+        },
+    };
+    use cloudwind_shelf_core::{
+        capture::CapturePolicy, now_secs, sqlite::SqliteStore, ItemStore, Lane, NewItem, Origin,
+        Payload, Query,
+    };
+    use std::sync::atomic::AtomicUsize;
+
+    struct RecordingClipboard(Arc<Mutex<Vec<String>>>);
+    impl ClipboardWriter for RecordingClipboard {
+        fn token(&self) -> Option<u64> {
+            Some(1)
+        }
+        fn write(&self, _: u64, group: &ClipboardGroup) -> bool {
+            if let Some(text) = &group.text {
+                self.0.lock().unwrap().push(text.clone());
+            }
+            true
+        }
+    }
+
+    struct DirectLan {
+        peers: Arc<PeerManager>,
+        library: Arc<LibrarySync>,
+    }
+    impl LanFiles for DirectLan {
+        fn fetch(
+            &self,
+            item: &cloudwind_shelf_core::sqlite::LibraryPending,
+            allowed: &dyn Fn() -> bool,
+        ) -> io::Result<bool> {
+            self.library.fetch_from_lan(&self.peers, item, allowed)
+        }
+        fn epoch(&self) -> u64 {
+            self.peers.collection_links_epoch()
+        }
+    }
+
+    #[derive(Clone)]
+    struct CountingDrive {
+        inner: Fake,
+        blob_gets: Arc<AtomicUsize>,
+    }
+    impl ObjectStore for CountingDrive {
+        fn put(
+            &self,
+            key: &str,
+            upload: crate::cloud::Upload<'_>,
+        ) -> io::Result<crate::cloud::Object> {
+            self.inner.put(key, upload)
+        }
+        fn put_new(
+            &self,
+            key: &str,
+            upload: crate::cloud::Upload<'_>,
+        ) -> io::Result<crate::cloud::Object> {
+            self.inner.put_new(key, upload)
+        }
+        fn get(&self, key: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
+            if key.starts_with("slipstream/v1/blobs/") {
+                self.blob_gets.fetch_add(1, Ordering::AcqRel);
+            }
+            self.inner.get(key, offset)
+        }
+        fn list(
+            &self,
+            prefix: &str,
+        ) -> io::Result<crate::cloud::Listing<'_, crate::cloud::Object>> {
+            self.inner.list(prefix)
+        }
+        fn changed(&self, token: Option<&str>) -> io::Result<crate::cloud::Changes<'_>> {
+            self.inner.changed(token)
+        }
+        fn delete(&self, key: &str) -> io::Result<()> {
+            self.inner.delete(key)
+        }
+        fn usage(&self) -> io::Result<crate::cloud::Usage> {
+            self.inner.usage()
+        }
+    }
+
+    let make_agent = |name: &str| {
+        let dir = Arc::new(TempDir::new().unwrap());
+        let store = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+        let identity = lan::load_or_create_identity(dir.path()).unwrap();
+        let manager_slot = Arc::new(OnceLock::<Weak<PeerManager>>::new());
+        let (lookup, settings, allowed) = (
+            manager_slot.clone(),
+            manager_slot.clone(),
+            manager_slot.clone(),
+        );
+        let library = Arc::new(
+            LibrarySync::new(store.clone(), &identity.fingerprint, move |peer| {
+                let manager = allowed.get()?.upgrade()?;
+                manager
+                    .feed_peer(&peer.id)?
+                    .sync_collections
+                    .then(|| manager.settings().max_file_bytes())
+            })
+            .unwrap(),
+        );
+        let wake = Arc::downgrade(&store);
+        library.on_change(move || {
+            if let Some(store) = wake.upgrade() {
+                store.wake_peer_feed();
+            }
+        });
+        let outbox = Arc::new(crate::outbox::Outbox::open(dir.path()).unwrap());
+        let clips = Arc::new(Mutex::new(Vec::new()));
+        let received = dir.path().join("received");
+        std::fs::create_dir_all(&received).unwrap();
+        let drops = Arc::new(crate::drops::DropStore::load(dir.path()).unwrap());
+        let feed = Arc::new(
+            SyncFeed::new(
+                store.clone(),
+                move || FeedPolicy {
+                    settings: settings
+                        .get()
+                        .and_then(Weak::upgrade)
+                        .map_or_else(DeviceSyncSettings::default, |m| m.settings()),
+                    capture: CapturePolicy::default(),
+                },
+                move |id| lookup.get()?.upgrade()?.feed_peer(id),
+                Arc::new(RecordingClipboard(clips.clone())),
+                {
+                    let recv = received.clone();
+                    move || recv.clone()
+                },
+                |_| {},
+                |_| false,
+            )
+            .with_outbox_signal({
+                let outbox = outbox.clone();
+                move |peer_id| outbox.pending_generation_for(&format!("peer:{peer_id}"))
+            })
+            .with_library(library.clone()),
+        );
+        let (server, addr) = lan::start(&identity, "127.0.0.1", 0).unwrap();
+        let manager = PeerManager::new(
+            dir.path(),
+            &identity,
+            name.into(),
+            addr.port(),
+            DeviceSyncSettings {
+                enabled: true,
+                collections: true,
+                ..Default::default()
+            },
+            feed.clone(),
+            false,
+            Box::new(move || match addr {
+                SocketAddr::V4(addr) => vec![*addr.ip()],
+                _ => Vec::new(),
+            }),
+        )
+        .unwrap();
+        assert!(manager_slot.set(Arc::downgrade(&manager)).is_ok());
+        let runtime = Arc::new(Runtime::new(
+            None,
+            received.clone(),
+            3600,
+            addr.port(),
+            0,
+            identity.fingerprint.clone(),
+            None,
+            String::new(),
+        ));
+        runtime.load_identity_prefs(Some(name.into()));
+        assert!(runtime.peers.set(manager.clone()).is_ok());
+        let state = Arc::new(State::load(dir.path()).unwrap());
+        let key = LibraryKey::generate();
+        let phones = Arc::new(PairedDevices::load(dir.path(), None).unwrap());
+        manager.set_outbox(&outbox);
+        assert!(runtime.outbox.set(outbox.clone()).is_ok());
+        runtime.set_paired_devices(phones.clone());
+        let lan = Arc::new(
+            lan::Lan::new(state, &key)
+                .with_runtime(runtime.clone())
+                .with_paired_devices(phones.clone())
+                .with_drops(drops, received)
+                .with_outbox(Some(outbox.clone()))
+                .with_shelf_store(Some(store.clone())),
+        );
+        let listener_feed = feed.clone();
+        let quick = PeerQuickSend::with_push_delay(
+            lan.clone(),
+            outbox.clone(),
+            move |id| listener_feed.has_listener(id),
+            Duration::from_millis(50),
+        );
+        manager.set_quick_send(quick.clone());
+        let wake_store = store.clone();
+        let weak_qs = Arc::downgrade(&quick);
+        outbox.set_peer_ready_hook(Some(Arc::new(move |device_id: &str| {
+            if !device_id.starts_with("peer:") {
+                return;
+            }
+            wake_store.wake_peer_feed();
+            if let Some(qs) = weak_qs.upgrade() {
+                qs.on_outbox_ready(device_id);
+            }
+        })));
+        let serving = server.clone();
+        let lan_srv = lan.clone();
+        let worker = thread::spawn(move || {
+            serving.serve(
+                Arc::new(move |req: &mut lan_http::Request<'_>| lan_srv.handle(req)),
+                Arc::new(|| {}),
+            )
+        });
+        let agent = Agent {
+            manager,
+            identity,
+            server,
+            worker: Some(worker),
+            lost_confirm: Arc::new(Mutex::new(None)),
+            phones,
+            outbox,
+            _dir: dir,
+        };
+        (agent, store, library, clips, quick)
+    };
+
+    let (a, store_a, lib_a, _clips_a, qs_a) = make_agent("Studio");
+    let (b, store_b, lib_b, clips_b, _qs_b) = make_agent("Laptop");
+
+    // Google first ONLY: never use pairing codes. Discover each other via Drive introductions.
+    let cloud = Fake::default();
+    let b_blob_gets = Arc::new(AtomicUsize::new(0));
+    let dev_a = Arc::new(Devices::new(a.manager.clone(), Some("acct")).unwrap());
+    let dev_b = Arc::new(Devices::new(b.manager.clone(), Some("acct")).unwrap());
+    let clock_a = cloud.clone();
+    let mut eng_a = Engine::new(
+        store_a.clone(),
+        cloud.clone(),
+        Box::new(move || clock_a.now()),
+        a.identity.fingerprint.clone(),
+        Limits {
+            reserve_bytes: 0,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    let clock_b = cloud.clone();
+    let mut eng_b = Engine::new(
+        store_b.clone(),
+        CountingDrive {
+            inner: cloud.clone(),
+            blob_gets: b_blob_gets.clone(),
+        },
+        Box::new(move || clock_b.now()),
+        b.identity.fingerprint.clone(),
+        Limits {
+            reserve_bytes: 0,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    eng_a.set_devices(dev_a.clone());
+    eng_b.set_devices(dev_b.clone());
+    eng_a.set_lan_files(Some(Arc::new(DirectLan {
+        peers: a.manager.clone(),
+        library: lib_a.clone(),
+    })));
+    eng_b.set_lan_files(Some(Arc::new(DirectLan {
+        peers: b.manager.clone(),
+        library: lib_b.clone(),
+    })));
+
+    let now = a.manager.members.now_ms();
+    let since_a = a.manager.members.cloud_sign_in(now).unwrap();
+    let mut pub_a = Publication::load(&store_a, "acct").unwrap();
+    pub_a.since = since_a;
+    pub_a
+        .publish_observed(
+            &cloud,
+            &store_a,
+            "acct",
+            &a.manager.members,
+            Some(&dev_a),
+            now,
+            |_| {},
+        )
+        .unwrap();
+    let since_b = b.manager.members.cloud_sign_in(now + 5).unwrap();
+    let mut pub_b = Publication::load(&store_b, "acct").unwrap();
+    pub_b.since = since_b;
+    pub_b
+        .publish_observed(
+            &cloud,
+            &store_b,
+            "acct",
+            &b.manager.members,
+            Some(&dev_b),
+            now + 5,
+            |_| {},
+        )
+        .unwrap();
+
+    // Resolve cloud device introductions on both computers -> triggers membership_changed -> LAN links start!
+    eng_a.wake();
+    eng_a.tick(Tick::default()).unwrap();
+    dev_a.resolve(now + 10, since_a).unwrap();
+    eng_b.wake();
+    eng_b.tick(Tick::default()).unwrap();
+    dev_b.resolve(now + 10, since_b).unwrap();
+
+    // 1. Both computers automatically find and connect over LAN (never paired by code!).
+    wait_until(|| {
+        a.manager.collection_connections().len() == 1
+            && b.manager.collection_connections().len() == 1
+    });
+
+    // 2. File transfer goes directly over LAN, NOT through Drive (0 Drive blob gets on B!).
+    let work = store_a
+        .sync_create_category("work", "Work", None)
+        .unwrap()
+        .category
+        .id;
+    let payload = vec![0x3d; 96 * 1024];
+    let (file_path, hash) = store_a
+        .write_owned_file_from("direct.pdf", &mut payload.as_slice(), payload.len() as u64)
+        .unwrap();
+    store_a
+        .insert(
+            NewItem::from_file(
+                Lane::Clipboard,
+                file_path,
+                payload.len() as u64,
+                "application/pdf",
+                Some(hash.clone()),
+                Origin::pc(None),
+                now_secs(),
+            )
+            .in_category(Some(work)),
+        )
+        .unwrap();
+    wait_until(|| {
+        store_b.list(&Query::All, 20, 0).iter().any(|item| {
+            matches!(&item.payload, Payload::File { path, size, .. } if *size == payload.len() as u64 && path.is_file())
+        })
+    });
+    assert_eq!(
+        b_blob_gets.load(Ordering::Acquire),
+        0,
+        "Google-first computers on the same network must transfer files directly over LAN, not via Drive"
+    );
+
+    // 3. Live clipboard travels directly over LAN.
+    let live_clip = store_a
+        .insert(NewItem::from_text(
+            Lane::Clipboard,
+            "live clipboard over lan",
+            Origin::pc(None),
+            now_secs(),
+        ))
+        .unwrap();
+    store_a
+        .append_peer_capture(
+            &[cloudwind_shelf_core::sqlite::peer_feed::FeedCapture {
+                id: &live_clip.id,
+                bitmap: false,
+                file_modified: None,
+            }],
+            false,
+            crate::peer::feed::now_ms(),
+        )
+        .unwrap();
+    wait_until(|| {
+        clips_b
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|text| text == "live clipboard over lan")
+    });
+
+    // 4. Quick Send travels directly over LAN.
+    let target = format!("peer:{}", b.identity.fingerprint);
+    a.outbox
+        .enqueue_for(
+            std::slice::from_ref(&target),
+            vec![Outgoing::Text("quick send direct".into())],
+        )
+        .unwrap();
+    a.outbox.wait_staging_idle();
+    store_a.wake_peer_feed();
+    qs_a.on_outbox_ready(&target);
+    wait_until(|| {
+        store_b
+            .list(&Query::All, 50, 0)
+            .iter()
+            .any(|item| item.payload.as_text() == Some("quick send direct"))
+    });
+}
+
+#[cfg(feature = "shelf")]
+#[test]
+fn pairing_over_wifi_after_signing_in_to_same_account_keeps_one_group() {
+    let a = Agent::new("Studio", true);
+    let b = Agent::new("Laptop", true);
+    let (id_a, id_b) = (
+        a.identity.fingerprint.clone(),
+        b.identity.fingerprint.clone(),
+    );
+
+    // Already in one group through Google Drive (never paired by code).
+    let now = a.manager.members.now_ms();
+    let since_a = a.manager.members.cloud_sign_in(now).unwrap();
+    let since_b = b.manager.members.cloud_sign_in(now + 2).unwrap();
+    a.manager
+        .members
+        .join_cloud(&b.manager.members.own(), &b.manager.members.list(), since_b)
+        .unwrap();
+    b.manager
+        .members
+        .join_cloud(&a.manager.members.own(), &a.manager.members.list(), since_a)
+        .unwrap();
+    a.manager.membership_changed(None).unwrap();
+    b.manager.membership_changed(None).unwrap();
+    assert_eq!(a.manager.members.live_ids().len(), 2);
+
+    // Now explicitly pair over Wi-Fi with a 6-digit code even though already in one group.
+    a.pair(&b);
+
+    assert_eq!(a.identity.fingerprint, id_a);
+    assert_eq!(b.identity.fingerprint, id_b);
+    assert_eq!(a.manager.members.live_ids().len(), 2);
+    assert_eq!(b.manager.members.live_ids().len(), 2);
+    assert_eq!(a.manager.store.list().len(), 1);
+    assert_eq!(b.manager.store.list().len(), 1);
+    wait_until(|| {
+        a.manager
+            .store
+            .get(&id_b)
+            .is_some_and(|r| a.manager.view(&r).state == PeerState::Connected)
+    });
+}
+
+#[cfg(feature = "shelf")]
+#[test]
+fn google_first_then_code_paired_unsigned_device_syncs_and_joins_google_later() {
+    let a = Agent::new("Studio", true);
+    let b = Agent::new("Remote", true);
+    let c = Agent::new("Unsigned", true);
+
+    // A and B join via Google first (never used a code).
+    let now = a.manager.members.now_ms();
+    let since_a = a.manager.members.cloud_sign_in(now).unwrap();
+    let since_b = b.manager.members.cloud_sign_in(now + 2).unwrap();
+    a.manager
+        .members
+        .join_cloud(&b.manager.members.own(), &b.manager.members.list(), since_b)
+        .unwrap();
+    b.manager
+        .members
+        .join_cloud(&a.manager.members.own(), &a.manager.members.list(), since_a)
+        .unwrap();
+    a.manager.membership_changed(None).unwrap();
+    b.manager.membership_changed(None).unwrap();
+
+    // C (NOT signed in to Google) pairs to A by code over Wi-Fi.
+    let id_c = c.identity.fingerprint.clone();
+    a.pair(&c);
+    assert_eq!(a.manager.members.live_ids().len(), 3);
+    assert_eq!(c.manager.members.live_ids().len(), 3);
+    assert!(c
+        .manager
+        .members
+        .live_kind(&b.identity.fingerprint)
+        .is_some());
+
+    // A publishes updated list to Drive -> B learns of C through A's cloud introduction.
+    b.manager
+        .members
+        .merge_cloud(&a.manager.members.own(), &a.manager.members.list())
+        .unwrap();
+    b.manager.membership_changed(None).unwrap();
+    assert_eq!(b.manager.members.live_ids().len(), 3);
+    assert!(b.manager.members.live_kind(&id_c).is_some());
+
+    // Later C signs in to Google itself -> same identity, each device listed once everywhere.
+    let since_c = c.manager.members.cloud_sign_in(now + 5000).unwrap();
+    a.manager
+        .members
+        .merge_cloud(&c.manager.members.own(), &c.manager.members.list())
+        .unwrap();
+    b.manager
+        .members
+        .merge_cloud(&c.manager.members.own(), &c.manager.members.list())
+        .unwrap();
+    assert_eq!(c.identity.fingerprint, id_c);
+    assert!(since_c >= now + 5000);
+    for agent in [&a, &b, &c] {
+        assert_eq!(agent.manager.members.live_ids().len(), 3);
+    }
 }

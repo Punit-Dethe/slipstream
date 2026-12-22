@@ -615,3 +615,198 @@ fn republishes_own_introduction_after_backup_deleted_from_drive() {
     c.sync();
     assert!(c.known(a.id()));
 }
+
+#[test]
+fn paired_group_device_identity_and_pre_signin_removal_across_signin() {
+    let cloud = Fake::default();
+    let mut a = Computer::new(&cloud, "Studio");
+    let mut b = Computer::new(&cloud, "Laptop");
+    let mut c = Computer::new(&cloud, "Travel");
+
+    let (id_a, id_b, id_c) = (a.id().to_owned(), b.id().to_owned(), c.id().to_owned());
+    // Pair A, B, C over Wi-Fi only (before any Google sign-in).
+    paired(&a, &b);
+    paired(&a, &c);
+    // Sync A->B so B also knows C before going offline.
+    b.devices
+        .peers
+        .members
+        .merge(a.id(), &a.devices.peers.members.list())
+        .unwrap();
+    assert!(a.known(&id_b) && a.known(&id_c));
+    assert!(b.known(&id_a) && b.known(&id_c));
+
+    // A removes C while paired-only; B is offline and still has C in its list.
+    a.removes(&id_c);
+    assert!(!a.known(&id_c));
+    assert!(b.known(&id_c));
+
+    // Hardest order: offline B signs in FIRST (carrying stale live C), then A signs in (carrying C's removal).
+    b.sign_in();
+    b.sync();
+    a.sign_in();
+    a.sync();
+    b.sync();
+
+    // Same identity before and after sign-in; each device appears once; C stays removed.
+    assert_eq!(a.id(), id_a);
+    assert_eq!(b.id(), id_b);
+    assert_eq!(c.id(), id_c);
+    assert!(a.known(&id_a) && a.known(&id_b) && !a.known(&id_c));
+    assert!(b.known(&id_a) && b.known(&id_b) && !b.known(&id_c));
+    assert_eq!(a.devices.peers.members.live_ids().len(), 2);
+    assert_eq!(b.devices.peers.members.live_ids().len(), 2);
+
+    // Now C signs in on its OWN -> C comes back with its exact same identity on all devices.
+    thread::sleep(Duration::from_millis(5));
+    c.sign_in();
+    c.sync();
+    a.sync();
+    b.sync();
+    c.sync();
+    assert_eq!(c.id(), id_c);
+    for device in [&a, &b, &c] {
+        assert_eq!(device.devices.peers.members.live_ids().len(), 3);
+        assert!(device.known(&id_a) && device.known(&id_b) && device.known(&id_c));
+    }
+}
+
+#[test]
+fn wrong_clock_before_signin_device_list_converges_after_clock_correction() {
+    let cloud = Fake::default();
+    let mut a = Computer::new(&cloud, "FastClock");
+    let mut b = Computer::new(&cloud, "NormalClock");
+
+    // A's clock ran 48 hours ahead during Wi-Fi paired-only usage.
+    let ahead = 48 * 60 * 60 * 1_000_i64;
+    a.devices.peers.members.set_clock_offset(ahead).unwrap();
+    a.devices
+        .peers
+        .members
+        .update_local("FastClock Renamed".into(), Vec::new(), 49731)
+        .unwrap();
+    paired(&a, &b);
+
+    // Clock is corrected back to real time before signing in (e.g. OS sync or hub time sample).
+    a.devices.peers.members.set_clock_offset(0).unwrap();
+    a.sign_in();
+    b.sign_in();
+    a.sync();
+    b.sync();
+    a.sync();
+
+    assert!(a.known(b.id()) && b.known(a.id()));
+    assert_eq!(
+        a.devices.peers.members.digest(),
+        b.devices.peers.members.digest()
+    );
+}
+
+#[test]
+fn google_first_all_sign_out_wifi_and_sign_in_again_keeps_identities() {
+    let cloud = Fake::default();
+    let mut a = Computer::new(&cloud, "Desk");
+    let mut b = Computer::new(&cloud, "Book");
+    let (id_a, id_b) = (a.id().to_owned(), b.id().to_owned());
+
+    // Google first: never paired by code.
+    a.sign_in();
+    b.sign_in();
+    a.sync();
+    b.sync();
+    a.sync();
+    assert!(a.known(&id_b) && b.known(&id_a));
+
+    // Everyone signs out (withdrawing introductions from Drive) and continues over Wi-Fi only.
+    Publication::load(&a.shelf, "test")
+        .unwrap()
+        .remove(&cloud, &a.shelf, "test")
+        .unwrap();
+    Publication::load(&b.shelf, "test")
+        .unwrap()
+        .remove(&cloud, &b.shelf, "test")
+        .unwrap();
+    assert!(cloud.keys().is_empty());
+
+    // Continue over Wi-Fi: rename on A and exchange device lists directly over LAN.
+    a.devices
+        .peers
+        .members
+        .update_local("Desk Renamed".into(), Vec::new(), 49731)
+        .unwrap();
+    b.devices
+        .peers
+        .members
+        .merge(a.id(), &a.devices.peers.members.list())
+        .unwrap();
+    assert_eq!(
+        b.devices.peers.members.get(&id_a).unwrap().name.v,
+        "Desk Renamed"
+    );
+
+    // Sign in again -> same identities, each device once, Wi-Fi rename preserved.
+    a.sign_in();
+    b.sign_in();
+    a.sync();
+    b.sync();
+    a.sync();
+    assert_eq!(a.id(), id_a);
+    assert_eq!(b.id(), id_b);
+    assert_eq!(a.devices.peers.members.live_ids().len(), 2);
+    assert_eq!(b.devices.peers.members.live_ids().len(), 2);
+    assert_eq!(
+        b.devices.peers.members.get(&id_a).unwrap().name.v,
+        "Desk Renamed"
+    );
+}
+
+#[test]
+fn long_absent_paired_only_device_rejoins_group_that_moved_to_google() {
+    let cloud = Fake::default();
+    let mut a = Computer::new(&cloud, "Studio");
+    let mut b = Computer::new(&cloud, "Laptop");
+    let c = Computer::new(&cloud, "LongAbsent");
+    paired(&a, &b);
+    paired(&a, &c);
+    b.devices
+        .peers
+        .members
+        .merge(a.id(), &a.devices.peers.members.list())
+        .unwrap();
+    c.devices
+        .peers
+        .members
+        .merge(a.id(), &a.devices.peers.members.list())
+        .unwrap();
+
+    // C goes silent. Meanwhile A and B move to Google, and a brand-new cloud-only Computer D joins.
+    a.sign_in();
+    b.sign_in();
+    a.sync();
+    b.sync();
+    let mut d = Computer::new(&cloud, "NewCloud");
+    d.sign_in();
+    d.sync();
+    a.sync();
+    b.sync();
+    assert_eq!(a.devices.peers.members.live_ids().len(), 4);
+    assert!(d.known(c.id()));
+
+    // Long-absent paired-only C reconnects over Wi-Fi to A: learns about D, keeps same identity, no duplicates.
+    c.devices
+        .peers
+        .members
+        .merge(a.id(), &a.devices.peers.members.list())
+        .unwrap();
+    a.devices
+        .peers
+        .members
+        .merge(c.id(), &c.devices.peers.members.list())
+        .unwrap();
+    assert_eq!(c.devices.peers.members.live_ids().len(), 4);
+    assert!(c.known(a.id()) && c.known(b.id()) && c.known(d.id()));
+    assert_eq!(
+        a.devices.peers.members.digest(),
+        c.devices.peers.members.digest()
+    );
+}

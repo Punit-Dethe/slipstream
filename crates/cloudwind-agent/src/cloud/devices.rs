@@ -140,7 +140,7 @@ struct Inbox {
     index_changed: bool,
 }
 
-pub(super) struct Devices {
+pub(crate) struct Devices {
     pub peers: Arc<PeerManager>,
     cache: PathBuf,
     _temporary: Option<tempfile::TempDir>,
@@ -447,7 +447,7 @@ impl Devices {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
-pub(super) struct Publication {
+pub(crate) struct Publication {
     pub since: u64,
     current: Option<Published>,
     pending: Option<Published>,
