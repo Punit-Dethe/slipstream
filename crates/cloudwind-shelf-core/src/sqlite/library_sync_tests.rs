@@ -2217,3 +2217,29 @@ fn adding_a_collection_after_the_previous_one_was_deleted_keeps_the_item_in_all(
     assert_eq!(in_place(&a, "returned to all"), Some((true, 1)));
     assert_eq!(in_place(&b, "returned to all"), Some((true, 1)));
 }
+
+#[test]
+fn leaving_the_last_collection_after_another_collection_was_deleted_returns_to_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let work = cat(&a, "Work");
+    let note = text(&a, &work, "saved");
+    a.set_hidden_from_history(&note.id, true).unwrap();
+    transfer(&a, &b, "a", 500);
+    let personal = cat(&b, "Personal");
+    b.set_category_shared(&personal, false).unwrap();
+    let received = b.list(&crate::Query::All, 100, 0).pop().unwrap();
+    b.add_category(&received.id, &personal).unwrap();
+
+    // Deleting Work puts the item back in All on A, while B still holds it in Personal.
+    a.delete_category(&work).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert_eq!(in_place(&a, "saved"), Some((true, 0)));
+    assert_eq!(in_place(&b, "saved"), Some((false, 1)));
+
+    // Removing it from Personal on B must return it to All instead of deleting it everywhere.
+    b.remove_category(&received.id, &personal).unwrap();
+    transfer(&b, &a, "b", 500);
+    assert_eq!(in_place(&b, "saved"), Some((true, 0)));
+    assert_eq!(in_place(&a, "saved"), Some((true, 0)));
+}

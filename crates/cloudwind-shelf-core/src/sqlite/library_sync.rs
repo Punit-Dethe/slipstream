@@ -524,11 +524,29 @@ pub(super) fn last_place(conn: &Connection, id: &ItemId, category: &str) -> Resu
     }
     if let Some(all) = f.get("all") {
         // Hidden while in All: old history was cleared here only.
-        return Ok(if all.v == "true" {
-            LastPlace::Forget
-        } else {
-            LastPlace::Delete
-        });
+        if all.v == "true" {
+            return Ok(LastPlace::Forget);
+        }
+        let cat_uid: Option<String> = conn
+            .query_row(
+                "SELECT sync_uid FROM categories WHERE id = ?1",
+                [category],
+                |r| r.get(0),
+            )
+            .optional()
+            .db()?
+            .flatten();
+        let kept_here = f
+            .get(super::library_sync_schema::ALL_KEPT)
+            .is_some_and(|kept| all.t <= kept.v);
+        if kept_here || returned_to_all_by_deleted_collection(conn, &f, cat_uid.as_deref(), all)? {
+            return Ok(if private(conn, "all")? {
+                LastPlace::Forget
+            } else {
+                LastPlace::KeepInAll
+            });
+        }
+        return Ok(LastPlace::Delete);
     }
     // The device an item was captured on knows that it never was in All. Any other is not told:
     // Drive does not carry it while All is not backed up.

@@ -155,6 +155,33 @@ class AllAndAccountsTest {
         assertEquals(true to listOf(ideas), b.item("returned to all").let { it.inAll to it.effectiveCategories })
     }
 
+    @Test fun leavingLastCollectionAfterAnotherCollectionWasDeletedReturnsItemToAll() {
+        val a = TestDevice(1)
+        val b = TestDevice(2)
+        val work = a.library.createCollection("Work")
+        val item = a.library.addText(work, "text", "saved", "Phone")
+        a.time += 1000
+        a.library.removeFromAll(item)
+        transfer(a, b)
+        val personal = b.library.createCollection("Personal", private = true)
+        b.time += 1000
+        b.library.addToCollection(item, personal)
+
+        // Deleting Work returns the item to All on A while B still holds it in Personal.
+        a.time += 2000
+        a.library.deleteCollection(work)
+        transfer(a, b)
+        assertEquals(true to emptyList<String>(), a.item("saved").let { it.inAll to it.effectiveCategories })
+        assertEquals(false to listOf(personal), b.item("saved").let { it.inAll to it.effectiveCategories })
+
+        // Removing it from Personal on B returns it to All instead of deleting it on A.
+        b.time += 3000
+        b.library.removeFromCollection(item, personal)
+        transfer(b, a)
+        assertEquals(true to emptyList<String>(), b.item("saved").let { it.inAll to it.effectiveCategories })
+        assertEquals(true to emptyList<String>(), a.item("saved").let { it.inAll to it.effectiveCategories })
+    }
+
     @Test fun removingFromTheLastPlaceStampsDeletedAndDeleteEverywhereRemovesAllPlaces() {
         val a = CloudPhone(1, cloud, root)
         val b = CloudPhone(2, cloud, root)

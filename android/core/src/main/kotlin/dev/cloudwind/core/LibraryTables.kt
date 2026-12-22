@@ -155,7 +155,14 @@ internal fun SqlDb.inAll(fields: Fields): Boolean {
  */
 internal fun SqlDb.neverInAll(fields: Fields, collections: List<String>, device: String): Boolean {
     val all = fields[SharedLibrary.ALL_UID]
-    if (all != null) return all.v != "true"
+    if (all != null) {
+        if (all.v == "true") return false
+        val returned = fields.any { (place, field) ->
+            place != SharedLibrary.ALL_UID && place !in collections && isMember(place) && field.v == "true" &&
+                fields(CATEGORY, place).takeIf(::deletedCollection)?.get("deleted")?.let { it.t > all.t } == true
+        }
+        return !returned
+    }
     return fields["created"]?.t?.endsWith(device) == true || collections.all { private(it) || excludedFromAll(it) }
 }
 
