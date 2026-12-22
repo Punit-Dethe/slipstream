@@ -843,6 +843,7 @@ fn join_identity(
     old_uids: &[String],
     (match_keys, content): (&[String], Option<&str>),
     category: Option<&LibraryCollection>,
+    cloud_local_only: bool,
     events: &mut Vec<ShelfEvent>,
 ) -> Result<Option<(String, bool)>> {
     let original = canonical(conn, kind, received)?;
@@ -886,7 +887,7 @@ fn join_identity(
                 }
             }
         }
-    } else {
+    } else if !cloud_local_only || local_id(conn, ITEM, &original)?.is_none() {
         let mut q = conn
             .prepare_cached("SELECT uid FROM library_keys WHERE kind = ?1 AND key = ?2")
             .db()?;
@@ -900,6 +901,18 @@ fn join_identity(
                 .db()?
             {
                 let uid = row.db()?;
+                if cloud_local_only {
+                    let already_in_cloud: bool = conn
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM cloud_coverage WHERE kind = 1 AND uid = ?1)",
+                            [&uid],
+                            |r| r.get(0),
+                        )
+                        .db()?;
+                    if already_in_cloud {
+                        continue;
+                    }
+                }
                 let values = fields(conn, kind, &uid)?;
                 if !deleted(&values)
                     && !withdrawn(&values)
@@ -2788,6 +2801,7 @@ impl SqliteStore {
                 if c.uid == "all" { &[] } else { &c.aliases },
                 (&[], None),
                 (c.uid != "all").then_some(matchable),
+                false,
                 &mut events,
             )?
             else {
@@ -2864,8 +2878,9 @@ impl SqliteStore {
                 ITEM,
                 &item.uid,
                 &item.aliases,
-                (&keys, if cloud { None } else { content.as_deref() }),
+                (&keys, if by_uid { None } else { content.as_deref() }),
                 None,
+                cloud && !by_uid,
                 &mut events,
             )?
             else {
@@ -2925,7 +2940,7 @@ impl SqliteStore {
                 let content = content_key(&merged)?;
                 let same = (same.as_slice(), content.as_deref());
                 if let Some((joined, true)) =
-                    join_identity(&tx, ITEM, &uid, &[], same, None, &mut events)?
+                    join_identity(&tx, ITEM, &uid, &[], same, None, false, &mut events)?
                 {
                     uid = joined;
                     merged = fields(&tx, ITEM, &uid)?;
