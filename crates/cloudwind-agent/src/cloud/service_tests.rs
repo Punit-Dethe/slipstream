@@ -923,6 +923,112 @@ fn restarting_after_the_wipe_finishes_the_new_account_introduction() {
 }
 
 #[test]
+fn restarting_after_a_paired_account_switch_does_not_sign_out_of_the_new_account() {
+    let auth = FakeLogin::new(Account::SignedIn);
+    let (dir, _rt, service) = setup(Some(auth.clone()));
+    let other_dir = tempfile::tempdir().unwrap();
+    let identity = crate::lan::load_or_create_identity(dir.path()).unwrap();
+    let other_identity = crate::lan::load_or_create_identity(other_dir.path()).unwrap();
+    let open_peers = |root: &Path, id: &crate::lan::Identity, port: u16| {
+        crate::peer::PeerManager::new(
+            root,
+            id,
+            "Computer".into(),
+            port,
+            cloudwind_shelf_core::DeviceSyncSettings {
+                enabled: false,
+                ..Default::default()
+            },
+            Arc::new(crate::peer::NoopFeed),
+            false,
+            Box::new(Vec::new),
+        )
+        .unwrap()
+    };
+    let peers = open_peers(dir.path(), &identity, 49731);
+    let other_peers = open_peers(other_dir.path(), &other_identity, 49732);
+    peers
+        .members
+        .join_computer(
+            &other_peers.members.own(),
+            &[],
+            std::net::Ipv4Addr::LOCALHOST,
+            49732,
+        )
+        .unwrap();
+
+    // Simulate switch_account's local goodbye + atomic wipe, followed by a restart before sync
+    // resolves pending_introduction for the new account.
+    peers.remove_member(&identity.fingerprint).unwrap();
+    let scope = auth.scope().unwrap();
+    let since = devices::wall_ms();
+    let prefs = Prefs {
+        account: Some(scope.clone()),
+        pending_introduction: Some((scope.clone(), since)),
+        ..Default::default()
+    };
+    let saved = serde_json::to_string(&prefs).unwrap();
+    service
+        .shelf
+        .clear_for_new_account(&[(PREFS, &saved)])
+        .unwrap();
+    peers.shutdown();
+    other_peers.shutdown();
+
+    let rt2 = Arc::new(Runtime::new(
+        None,
+        dir.path().join("received"),
+        3600,
+        0,
+        0,
+        String::new(),
+        None,
+        String::new(),
+    ));
+    let peers2 = open_peers(dir.path(), &identity, 49731);
+    assert!(rt2.peers.set(peers2.clone()).is_ok());
+    let shelf2 = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let clock = auth.store.clone();
+    let after = Service::new(
+        &rt2,
+        shelf2,
+        identity.fingerprint.clone(),
+        Some(auth.clone()),
+        Arc::new(NoLan),
+        move || clock.now(),
+    )
+    .unwrap();
+    after.reconcile();
+    wait_for(|| {
+        after.snapshot().account == Account::SignedOut
+            || (after
+                .state
+                .lock()
+                .unwrap()
+                .prefs
+                .pending_introduction
+                .is_none()
+                && after
+                    .state
+                    .lock()
+                    .unwrap()
+                    .prefs
+                    .introduction
+                    .as_ref()
+                    .is_some_and(|(account, _)| account == &scope))
+    });
+    assert_eq!(
+        after.snapshot().account,
+        Account::SignedIn,
+        "restarting after a paired account switch must not sign out of the new Google account"
+    );
+    assert!(peers2.members.own().live());
+    after.shutdown();
+    wait_for(|| after.state.lock().unwrap().job.is_none());
+    peers2.shutdown();
+}
+
+#[test]
 fn a_failed_copy_removes_nothing() {
     let auth = FakeLogin::new(Account::SignedIn);
     let (dir, _rt, service) = setup(Some(auth.clone()));

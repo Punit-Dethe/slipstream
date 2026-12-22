@@ -948,7 +948,8 @@ impl<A: Login> Service<A> {
         if state.closed || state.signing_in.is_some() || rt.is_shutdown() || state.replacing {
             return;
         }
-        if self.switching_to(&state, auth.scope().ok().as_deref()) {
+        let scope = auth.scope().ok();
+        if self.switching_to(&state, scope.as_deref()) {
             // Nothing syncs with the new account, or leaves for the old one, until the user
             // answers the warning.
             if state.job.is_some() {
@@ -956,11 +957,20 @@ impl<A: Login> Service<A> {
             }
             return;
         }
+        let pending_join = scope.as_deref().is_some_and(|scope| {
+            state
+                .prefs
+                .pending_introduction
+                .as_ref()
+                .is_some_and(|(account, _)| account == scope)
+        });
         if let Some(peers) = rt.peers.get().filter(|peers| peers.take_cloud_departure()) {
             let leaving = peers.take_cloud_leave();
-            // A sign-in can have readmitted this device while the notification was pending.
-            if !peers.members.own().live() {
-                state.signing_out = auth.scope().is_ok();
+            // A sign-in can have readmitted this device while the notification was pending, or a
+            // restarted account switch may still be waiting to introduce this device to the new
+            // account after leaving the old local group.
+            if !peers.members.own().live() && !pending_join {
+                state.signing_out = scope.is_some();
                 state.leaving = state.signing_out && leaving;
                 if let Some(job) = &state.job {
                     job.disconnect_hub();
@@ -971,7 +981,6 @@ impl<A: Login> Service<A> {
                 }
             }
         }
-        let scope = auth.scope().ok();
         let deleting = scope.is_some() && scope == state.prefs.deleting;
         let sync = scope.is_some()
             && state.prefs.deleting.is_none()
