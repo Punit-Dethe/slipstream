@@ -103,6 +103,8 @@ struct State {
     online: BTreeSet<String>,
     connected: bool,
     connect_look: bool,
+    /// A device was removed, so its remover is moving everyone to a new key.
+    awaiting_key: bool,
     incoming: BTreeSet<String>,
     publications: BTreeSet<String>,
     publish_at: Option<Instant>,
@@ -292,6 +294,9 @@ impl Socket {
         let Some(room) = state.room.as_ref().filter(|_| state.connected) else {
             return false;
         };
+        if state.awaiting_key {
+            return true;
+        }
         let known: BTreeSet<_> = group
             .members
             .list()
@@ -759,13 +764,21 @@ impl Socket {
                                 member.live() && connection.room.address_of(&member.id) == from
                             });
                             if let Some(sender) = sender {
-                                let updated = group
+                                let changed = group
                                     .members
                                     .merge(&sender.id, &members)
-                                    .is_ok_and(|changed| !changed.is_empty());
+                                    .unwrap_or_default();
+                                let updated = !changed.is_empty();
+                                let removed = changed
+                                    .iter()
+                                    .any(|id| group.members.live_kind(id).is_none());
                                 let accounts_changed =
                                     group.members.merge_accounts(accounts).unwrap_or(false);
                                 let mut state = self.state.lock().unwrap();
+                                if removed && self.cloud.load(Relaxed) {
+                                    state.awaiting_key = true;
+                                    state.connect_look = true;
+                                }
                                 if backup
                                     && group.members.cloud_with(&sender.id)
                                     && state.online.contains(&from)
@@ -782,6 +795,9 @@ impl Socket {
                                 drop(state);
                                 if updated || accounts_changed {
                                     let _ = group.membership_changed(Some(&sender.id));
+                                }
+                                if removed {
+                                    (self.changed)();
                                 }
                             }
                         }

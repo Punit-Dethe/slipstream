@@ -827,19 +827,24 @@ fn signing_out_and_pausing_close_the_hub_and_release_the_worker() {
 }
 
 #[test]
-fn removing_a_device_rotates_the_hub_and_disconnects_the_removed_device() {
+fn removing_a_device_moves_the_others_to_a_new_hub_and_disconnects_the_removed_one() {
     let server = hub::tests::FakeHub::start();
     let a_auth = FakeLogin::new(Account::SignedOut);
     let mut b_auth = FakeLogin::new(Account::SignedOut);
     b_auth.store = a_auth.store.clone();
+    let mut c_auth = FakeLogin::new(Account::SignedOut);
+    c_auth.store = a_auth.store.clone();
     let (a_dir, a_rt, a) = setup(Some(a_auth.clone()));
     let (b_dir, b_rt, mut b) = setup(Some(b_auth));
+    let (c_dir, c_rt, mut c) = setup(Some(c_auth));
     let a_identity = crate::lan::load_or_create_identity(a_dir.path()).unwrap();
     let b_identity = crate::lan::load_or_create_identity(b_dir.path()).unwrap();
+    let c_identity = crate::lan::load_or_create_identity(c_dir.path()).unwrap();
     // The other service tests use a single synthetic ID.
     let mut a = a;
     Arc::get_mut(&mut a).unwrap().device = a_identity.fingerprint.clone();
     Arc::get_mut(&mut b).unwrap().device = b_identity.fingerprint.clone();
+    Arc::get_mut(&mut c).unwrap().device = c_identity.fingerprint.clone();
     let install = |rt: &Runtime, dir: &Path, identity: &_, service: &Arc<Service<FakeLogin>>| {
         service.hub_url.set(server.url.clone()).unwrap();
         let peers = crate::peer::PeerManager::new(
@@ -876,6 +881,7 @@ fn removing_a_device_rotates_the_hub_and_disconnects_the_removed_device() {
     };
     let a_peers = install(&a_rt, a_dir.path(), &a_identity, &a);
     let b_peers = install(&b_rt, b_dir.path(), &b_identity, &b);
+    let c_peers = install(&c_rt, c_dir.path(), &c_identity, &c);
     a.action(Action::SignIn).unwrap();
     wait_for(|| {
         a_auth
@@ -885,18 +891,27 @@ fn removing_a_device_rotates_the_hub_and_disconnects_the_removed_device() {
             .any(|key| key.contains("/device/"))
     });
     b.action(Action::SignIn).unwrap();
+    c.action(Action::SignIn).unwrap();
+    let live = |peers: &crate::peer::PeerManager, id: &str| {
+        peers.members.get(id).is_some_and(|member| member.live())
+    };
     wait_for(|| {
         a.hub_online(&b.device)
             && b.hub_online(&a.device)
-            && a_peers
-                .members
-                .get(&b.device)
-                .is_some_and(|member| member.live())
+            && c.hub_online(&a.device)
+            && live(&a_peers, &b.device)
+            && live(&a_peers, &c.device)
+            && live(&c_peers, &a.device)
+            && live(&c_peers, &b.device)
     });
     a_peers.remove_member(&b.device).unwrap();
+    // The third computer is on another network: it hears of the removal through the hub only, and
+    // must find the new key in Drive without waiting for the slow regular look.
+    wait_for(|| a.hub_online(&c.device) && c.hub_online(&a.device) && !c.hub_online(&b.device));
+    assert!(!live(&c_peers, &b.device));
     wait_for(|| {
         b.snapshot().account == Account::SignedOut
-            && server.count() == 1
+            && server.count() == 2
             && a_auth
                 .store
                 .keys()
@@ -906,8 +921,10 @@ fn removing_a_device_rotates_the_hub_and_disconnects_the_removed_device() {
     assert!(!a.hub_online(&b.device));
     a.shutdown();
     b.shutdown();
+    c.shutdown();
     a_peers.shutdown();
     b_peers.shutdown();
+    c_peers.shutdown();
 }
 
 fn add_note(service: &Service<FakeLogin>, text: &str) {
