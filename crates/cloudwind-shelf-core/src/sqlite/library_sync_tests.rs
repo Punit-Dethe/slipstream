@@ -2031,3 +2031,17 @@ fn cloud_withheld_collections_includes_all_while_its_backup_is_default_off() {
     store.set_category_cloud(&all, false).unwrap();
     assert!(store.cloud_withheld_collections().unwrap().contains("all"));
 }
+
+#[test]
+fn a_backup_switch_for_all_does_not_break_a_device_that_keeps_all_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let all = CategoryId("all".into());
+    b.set_category_shared(&all, false).unwrap();
+    a.set_category_backup(&all, true, false).unwrap();
+    let work = cat(&a, "Work");
+    text(&a, &work, "note");
+    transfer(&a, &b, "a", 500);
+    assert_eq!(b.categories().len(), 1);
+    assert_eq!(in_place(&b, "note"), Some((false, 1)));
+}

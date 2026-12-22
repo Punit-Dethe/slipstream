@@ -2573,8 +2573,11 @@ impl SqliteStore {
                 // It stays as it is on this device. Only the backup switch counts, so that
                 // "Remove it from Drive" also reaches what this device wrote there earlier.
                 incoming.retain(|field, _| matches!(field.as_str(), "cloud" | "drive_removed"));
+                if incoming.is_empty() {
+                    continue;
+                }
+                object(&tx, CATEGORY, &known)?;
                 if merge_fields(&tx, CATEGORY, &known, &incoming)? {
-                    object(&tx, CATEGORY, &known)?;
                     mark_revision(&tx, CATEGORY, &known, false)?;
                 }
                 continue;
