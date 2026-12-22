@@ -266,7 +266,7 @@ fn safe_name(entry: &Entry) -> String {
 impl SyncFeed {
     fn receiver(&self, id: &str) -> Option<Peer> {
         let peer = (self.lookup)(id)?;
-        ((self.policy)().settings.enabled && peer.is_computer() && peer.allow_receive).then_some(peer)
+        (self.policy().settings.enabled && peer.is_computer() && peer.allow_receive).then_some(peer)
     }
 
     pub(super) fn apply_page(&self, source: &str, page: Page) -> Result<(), PeerError> {
@@ -283,7 +283,7 @@ impl SyncFeed {
         let Some(peer) = self.receiver(source) else {
             return Ok(());
         };
-        let settings = (self.policy)().settings;
+        let settings = self.policy().settings;
         let previous = self
             .store
             .peer_receive_cursor(source)
@@ -413,10 +413,10 @@ impl SyncFeed {
         let Some(live) = newest.take() else {
             return;
         };
-        if self.receiver(&live.source).is_none() || !(self.policy)().settings.write_clipboard {
+        if self.receiver(&live.source).is_none() || !self.policy().settings.write_clipboard {
             return;
         }
-        let settings = (self.policy)().settings;
+        let settings = self.policy().settings;
         let mut clipboard = ClipboardGroup::default();
         for (kind, item) in live.items.into_values() {
             if !kind.allowed(&settings, item.payload.size()) {
@@ -684,7 +684,7 @@ impl SyncFeed {
         self.receiver(source).is_some()
             && entry
                 .size
-                .is_some_and(|size| entry.kind.allowed(&(self.policy)().settings, size))
+                .is_some_and(|size| entry.kind.allowed(&self.policy().settings, size))
     }
 
     fn record_result(

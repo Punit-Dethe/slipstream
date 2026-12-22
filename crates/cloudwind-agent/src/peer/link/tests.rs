@@ -949,6 +949,28 @@ fn three_computers_and_two_phones_join_through_different_devices_and_converge() 
 }
 
 #[test]
+fn computer_removed_while_away_leaves_when_any_device_refuses_it() {
+    let a = Agent::new("First", false);
+    let away = Agent::new("Away", false);
+    a.pair(&away);
+    // A device that joined later, which the one that was away has never heard of, removes it.
+    let late = Agent::new("Late", false);
+    a.pair(&late);
+    let id = away.manager.members.key.id.clone();
+    assert!(late.manager.remove_member(&id).unwrap());
+    a.manager.exchange_members(&late.client()).unwrap();
+
+    assert!(matches!(
+        away.manager.exchange_members(&a.client()),
+        Err(PeerError::NeedsPairing)
+    ));
+    assert!(!away.manager.members.own().live());
+    away.manager.membership_changed(None).unwrap();
+    assert!(!away.manager.members.joined());
+    assert!(away.manager.store.list().is_empty());
+}
+
+#[test]
 fn removed_phone_loses_sessions_after_the_tombstone_arrives() {
     let a = Agent::new("First", false);
     let b = Agent::new("Second", false);

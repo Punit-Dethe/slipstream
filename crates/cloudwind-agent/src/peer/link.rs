@@ -735,14 +735,15 @@ impl PeerManager {
                 local.settings.clone(),
             )
         };
+        let clips = settings.enabled && self.feed.live_clips();
         Hello {
             v: PROTOCOL,
             name: device.name,
             os: device.os,
             port,
             addrs,
-            accepts: settings.enabled && peer.allow_receive,
-            sends: settings.enabled && peer.allow_send,
+            accepts: clips && peer.allow_receive,
+            sends: clips && peer.allow_send,
             collections: settings.collections && peer.sync_collections,
             feed_cursor: self.feed.cursor_for(&peer.id),
             members: Some(self.members.digest()),
@@ -1058,6 +1059,11 @@ impl PeerManager {
                 Err(error) => Err(LinkError::Peer(error)),
             };
             stop.stop();
+            if !self.members.own().live() {
+                // The other device refused us with proof that this computer was removed.
+                let _ = self.membership_changed(Some(id));
+                break;
+            }
             let attempt = match result {
                 Err(LinkError::Peer(PeerError::Stopped)) => continue,
                 Err(LinkError::Peer(PeerError::NeedsPairing)) => AttemptState::NeedsPairing,

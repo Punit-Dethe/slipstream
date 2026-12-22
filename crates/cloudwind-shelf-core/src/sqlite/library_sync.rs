@@ -2704,6 +2704,16 @@ impl SqliteStore {
         tx.execute_batch("UPDATE library_state SET applying = 0;")
             .db()?;
         if lan == Some(true) {
+            if page.full {
+                // A device that no longer knows our cursor has a new library: tell it everything
+                // again, also what it had taken before.
+                tx.execute(
+                    "DELETE FROM library_sent WHERE peer = ?1
+                     AND EXISTS (SELECT 1 FROM library_source WHERE peer = ?1)",
+                    [peer],
+                )
+                .db()?;
+            }
             tx.execute(
                 "INSERT INTO library_source(peer, cursor) VALUES (?1, ?2)
                     ON CONFLICT(peer) DO UPDATE SET cursor = excluded.cursor",

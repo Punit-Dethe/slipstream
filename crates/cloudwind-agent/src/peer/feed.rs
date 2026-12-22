@@ -230,9 +230,16 @@ impl SyncFeed {
         self
     }
 
+    /// The live clipboard carries what goes to All, so it stops while All stays on this device.
+    pub(super) fn policy(&self) -> FeedPolicy {
+        let mut policy = (self.policy)();
+        policy.settings.enabled = policy.settings.enabled && self.live_clips();
+        policy
+    }
+
     fn library_peer(&self, id: &str) -> Option<Peer> {
         let peer = (self.lookup)(id)?;
-        (peer.sync_collections && (self.policy)().settings.collections).then_some(peer)
+        (peer.sync_collections && self.policy().settings.collections).then_some(peer)
     }
 
     fn library_tip(&self, id: &str) -> Option<String> {
@@ -241,7 +248,7 @@ impl SyncFeed {
 
     fn current_sender(&self, id: &str) -> Option<(Peer, FeedPolicy)> {
         let peer = (self.lookup)(id)?;
-        let policy = (self.policy)();
+        let policy = self.policy();
         (peer.is_computer() && peer.allow_send && policy.settings.enabled).then_some((peer, policy))
     }
 
@@ -686,7 +693,7 @@ impl SyncFeed {
         while !conn.stopped() {
             let peer = conn.peer();
             let remote = conn.remote();
-            let settings = (self.policy)().settings;
+            let settings = self.policy().settings;
             let clips = settings.enabled && peer.allow_receive && remote.sends;
             let library = self
                 .library
@@ -736,10 +743,16 @@ impl SyncFeed {
 }
 
 impl PeerFeed for SyncFeed {
+    fn live_clips(&self) -> bool {
+        self.store
+            .category_shared(&cloudwind_shelf_core::CategoryId("all".into()))
+            != Some(false)
+    }
+
     fn run(&self, conn: Arc<dyn PeerConn>) -> Result<(), PeerError> {
         let peer = conn.peer();
         let remote = conn.remote();
-        let settings = (self.policy)().settings;
+        let settings = self.policy().settings;
         let can_push_clips = settings.enabled && peer.allow_send && remote.accepts;
         let can_push_library = settings.collections && peer.sync_collections
             && remote.collections && self.library.is_some();
@@ -750,7 +763,7 @@ impl PeerFeed for SyncFeed {
             || (peer.sync_collections
                 && remote.collections
                 && self.library.is_some()
-                && (self.policy)().settings.collections);
+                && self.policy().settings.collections);
         let push = |stop: &AtomicBool| -> Result<(), PeerError> {
             let heartbeat = Instant::now() + Duration::from_secs(60);
             let mut cursor = remote.feed_cursor.as_deref().and_then(FeedCursor::parse);

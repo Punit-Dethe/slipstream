@@ -158,6 +158,8 @@ Target: text copied on one computer is on the other's clipboard within 150 ms on
 
 ## Settings
 
+The live clipboard carries what goes to All. While All's "Sync with your devices" is off on a computer, it neither sends nor takes it.
+
 `shelf.device_sync` in the agent config: `enabled` (true), `write_clipboard` (true), `text`, `links`, `images`, `files` (all true;
 `text` includes rich text and colors), `collections` (true), `max_file_mb` (512, range 1–4096). The type switches and size limit apply both when sending
 and when receiving. Changes apply without a restart.

@@ -904,3 +904,25 @@ fn principals_without_a_desktop_os_cannot_access_the_clip_feed() {
         .unwrap();
     assert_eq!(response.status, 403);
 }
+
+#[test]
+fn the_live_clipboard_stops_in_both_directions_while_all_stays_on_this_device() {
+    let (a, b) = pair();
+    let all = cloudwind_shelf_core::CategoryId("all".into());
+    a.text("before");
+    a.store.set_category_shared(&all, false).unwrap();
+    assert!(!a.feed.live_clips());
+    let conn = Connection::new(&b, &a);
+    assert!(a.feed.current_sender(&b.id.id).is_none());
+    assert!(conn.page(&None, false).entries.is_empty());
+
+    // Nor does it take what others copy.
+    b.text("from the other computer");
+    let page = Connection::new(&a, &b).page(&None, false);
+    a.feed.apply_page(&b.id.id, page).unwrap();
+    assert_eq!(a.history().len(), 1);
+
+    a.store.set_category_shared(&all, true).unwrap();
+    pull_clip(&b, &conn, false);
+    assert_eq!(b.history().len(), 2);
+}

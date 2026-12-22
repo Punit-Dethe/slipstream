@@ -172,6 +172,11 @@ pub(crate) trait PeerFeed: Send + Sync {
     /// the path after `/lan/v1/peer/`. Returns `false` for a route it does not know.
     fn handle(&self, peer: &Peer, route: &str, req: &mut Request<'_>) -> bool;
 
+    /// Whether the live clipboard may run at all, beyond its own switch.
+    fn live_clips(&self) -> bool {
+        true
+    }
+
     /// Our receive cursor for `hello`.
     fn cursor_for(&self, peer_id: &str) -> Option<String>;
 

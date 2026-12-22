@@ -117,6 +117,9 @@ pub(crate) struct Failure {
     pub error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attempts_left: Option<u8>,
+    /// With `removed`: the signed removal, so the caller need not take our word for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<super::members::Member>,
 }
 
 impl Failure {
@@ -125,6 +128,7 @@ impl Failure {
             status,
             error: error.into(),
             attempts_left: None,
+            members: Vec::new(),
         }
     }
 }
@@ -574,6 +578,7 @@ fn wrong_code(left: u8) -> Failure {
         status: 403,
         error: "wrong_code".into(),
         attempts_left: Some(left),
+        members: Vec::new(),
     }
 }
 

@@ -509,7 +509,7 @@ impl Client {
         };
         let response = self.request(method, path, headers, Some(&token), body, idle)?;
         if response.status == 401 {
-            return denied_session(response);
+            return denied_session(members, &self.id, response);
         }
         Ok(response)
     }
@@ -522,12 +522,13 @@ impl Client {
         }
         let id = &members.key.id;
         let challenge: Challenge =
-            self.login_call("challenge", &ChallengeRequest { id: id.clone() })?;
+            self.login_call(members, "challenge", &ChallengeRequest { id: id.clone() })?;
         let sig = members
             .key
             .sign(session_input(&self.id, id, &challenge.nonce).as_bytes())
             .map_err(|error| PeerError::Offline(io::Error::other(error)))?;
         let lease: Lease = self.login_call(
+            members,
             "session",
             &Login {
                 id: id.clone(),
@@ -547,6 +548,7 @@ impl Client {
 
     fn login_call<T: serde::Serialize, R: serde::de::DeserializeOwned>(
         &self,
+        members: &Members,
         path: &str,
         data: &T,
     ) -> Result<R, PeerError> {
@@ -563,7 +565,7 @@ impl Client {
         )?;
         match response.status {
             200 => read_json(response),
-            401 => denied_session(response),
+            401 => denied_session(members, &self.id, response),
             _ => Err(PeerError::Offline(invalid("peer session refused"))),
         }
     }
@@ -667,8 +669,16 @@ impl Client {
     }
 }
 
-fn denied_session<T>(response: PeerResponse) -> Result<T, PeerError> {
+fn denied_session<T>(
+    members: &Members,
+    peer: &str,
+    response: PeerResponse,
+) -> Result<T, PeerError> {
     let error: super::pairing::Failure = read_json(response)?;
+    if !error.members.is_empty() {
+        // Only a removal signed by one of our devices, newer than our admission, changes anything.
+        let _ = members.merge(peer, &error.members);
+    }
     Err(if error.error == "unknown_device" {
         PeerError::AwaitingApproval
     } else {

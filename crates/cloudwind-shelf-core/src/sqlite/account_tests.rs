@@ -340,3 +340,29 @@ fn restore_refuses_other_files_and_copies_from_newer_versions() {
     assert!(err.contains("newer Slipstream"), "{err}");
     assert_eq!(all(&a).len(), 1);
 }
+
+#[test]
+fn a_device_with_a_new_library_is_told_everything_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (open(dir.path(), 1), open(dir.path(), 2));
+    let ideas = cat(&a, "Ideas");
+    text(&a, Some(&ideas), "one");
+    b.apply_library_push("a", &page(&a)).unwrap();
+    a.library_acknowledge_push("b", &page(&a).cursor).unwrap();
+    a.apply_library_page("b", &page(&b)).unwrap();
+    // A normal restart keeps what was sent.
+    let next = b
+        .library_changes(a.library_cursor("b").unwrap().as_deref(), 100)
+        .unwrap();
+    assert!(!next.full);
+    a.apply_library_page("b", &next).unwrap();
+    assert!(a.library_sent_cursor("b").unwrap().is_some());
+
+    b.clear_for_new_account(&[]).unwrap();
+    let fresh = b
+        .library_changes(a.library_cursor("b").unwrap().as_deref(), 100)
+        .unwrap();
+    assert!(fresh.full);
+    a.apply_library_page("b", &fresh).unwrap();
+    assert_eq!(a.library_sent_cursor("b").unwrap(), None);
+}

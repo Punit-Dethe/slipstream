@@ -171,7 +171,13 @@ impl Sessions {
         let member = if let Some(known) = known.filter(Member::live) {
             known
         } else {
-            let denied = || Failure::new(401, if removed { "removed" } else { "unknown_device" });
+            let denied = || {
+                let mut failure =
+                    Failure::new(401, if removed { "removed" } else { "unknown_device" });
+                // The caller has proved that this is its own record.
+                failure.members = members.removal(&login.id);
+                failure
+            };
             let candidate = login
                 .member
                 .as_ref()

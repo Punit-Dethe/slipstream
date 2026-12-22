@@ -125,6 +125,13 @@ pub(crate) struct Member {
     grants: Vec<Attestation>,
 }
 
+// Addresses and wake tokens stay out of logs.
+impl std::fmt::Debug for Member {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Member({})", self.id)
+    }
+}
+
 impl Member {
     pub fn live(&self) -> bool {
         self.removed
@@ -918,6 +925,26 @@ impl Members {
             resign_orphans(data, key, now)?;
             Ok((true, true))
         })
+    }
+
+    /// The signed removal of a device, with its signer's admission in case the device never heard
+    /// of the signer. Empty while the device is live or unknown.
+    pub fn removal(&self, id: &str) -> Vec<Member> {
+        let data = self.data.lock().unwrap();
+        let Some(member) = data.records.get(id).filter(|member| !member.live()) else {
+            return Vec::new();
+        };
+        let signer = member
+            .removed
+            .as_ref()
+            .filter(|removal| removal.by != id)
+            .and_then(|removal| data.records.get(&removal.by))
+            .cloned()
+            .map(|mut signer| {
+                blank_profile(&mut signer);
+                signer
+            });
+        signer.into_iter().chain([member.clone()]).collect()
     }
 
     pub fn clear_departed(&self) -> Result<()> {
