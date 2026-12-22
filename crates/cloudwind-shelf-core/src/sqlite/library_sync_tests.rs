@@ -2261,3 +2261,24 @@ fn leaving_a_shared_collection_over_drive_does_not_enter_private_all() {
     assert_eq!(in_place(&a, "work note"), Some((true, 0)));
     assert_eq!(in_place(&b, "work note"), None);
 }
+
+#[test]
+fn protecting_an_item_withdraws_it_even_from_a_private_collection_or_private_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = make(dir.path(), 1).with_sealer(std::sync::Arc::new(crate::TestSealer::default()));
+    let b = make(dir.path(), 2);
+    let work = cat(&a, "Work");
+    let secret = text(&a, &work, "secret value");
+    transfer(&a, &b, "a", 500);
+    let personal = cat(&b, "Personal");
+    b.set_category_shared(&personal, false).unwrap();
+    b.set_category_shared(&CategoryId("all".into()), false)
+        .unwrap();
+    let received = b.list(&crate::Query::All, 100, 0).pop().unwrap();
+    b.add_category(&received.id, &personal).unwrap();
+    assert_eq!(in_place(&b, "secret value"), Some((true, 2)));
+
+    a.protect_existing_item(&secret.id).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert_eq!(in_place(&b, "secret value"), None);
+}

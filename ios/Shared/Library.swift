@@ -668,7 +668,8 @@ struct LibraryState {
         let held = local || privateCollections.isEmpty ? []
             : (result.membership ?? [:]).keys.filter { isPrivate($0) && holds(result, $0) }
         result.merge(incoming)
-        if !held.isEmpty, result.suppressed, let deletion = result.deleted?.t {
+        if !held.isEmpty, result.suppressed, result.withdrawn?.v != true, result.deleted?.v == true,
+           let deletion = result.deleted?.t {
             // The delete does not reach what stays on this device.
             for place in held { result.membership?[place] = Field(v: true, t: deletion) }
         }

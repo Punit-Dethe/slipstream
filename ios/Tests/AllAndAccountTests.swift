@@ -260,6 +260,30 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertTrue(rowsAfter.isEmpty)
     }
 
+    func testWithdrawingAnItemDoesNotRewindPrivateMembershipStamp() throws {
+        var state = LibraryState(replica: String(repeating: "b", count: 32))
+        let work = String(repeating: "1", count: 32)
+        let personal = String(repeating: "2", count: 32)
+        let uid = String(repeating: "3", count: 32)
+        func at(_ ms: Int64) -> String { LibraryClock.at(ms, 0, writer) }
+        state.privateCollections = [personal]
+        _ = state.applyTracking(LibraryPage(cursor: "1", full: false, more: false,
+                                            collections: [
+                                                LibraryCollection(uid: work, name: Field(v: "Work", t: at(1)), deleted: Field(v: false, t: at(1))),
+                                                LibraryCollection(uid: personal, name: Field(v: "Personal", t: at(1)), deleted: Field(v: false, t: at(1))),
+                                            ],
+                                            items: [Slipstream.LibraryItem(
+                                                uid: uid,
+                                                content: Field(v: LibraryContent(kind: "text", text: "secret"), t: at(1)),
+                                                deleted: Field(v: false, t: at(1)),
+                                                membership: [work: Field(v: true, t: at(1)), personal: Field(v: true, t: at(5))]
+                                            )]), now: 10, local: true)
+        state.apply(LibraryPage(cursor: "2", full: false, more: false, collections: [],
+                                items: [Slipstream.LibraryItem(uid: uid, withdrawn: Field(v: true, t: at(9)))]), now: 10)
+        XCTAssertNil(state.shelf().items[uid])
+        XCTAssertEqual(state.items[uid]?.membership?[personal]?.t, at(5))
+    }
+
     func testDeleteEverywhereStampsADeleteThatReachesYourOtherDevices() throws {
         let (store, other) = try twoStores()
         let work = try category(store, "Work")

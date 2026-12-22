@@ -1376,7 +1376,7 @@ fn project_item(
     };
     if deleted(fields) || withdrawn(fields) {
         if let Some(item) = old {
-            if cats.is_empty() && !(all_private && in_all) {
+            if withdrawn(fields) || (cats.is_empty() && !(all_private && in_all)) {
                 let Item {
                     payload,
                     thumb,
