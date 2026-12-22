@@ -480,7 +480,37 @@ impl<S: ObjectStore> FileHandle<S> {
         }
     }
 
+    fn refresh_bucket_counts(&self, limits: Limits, buckets: &BTreeSet<u8>) -> bool {
+        let mut updates = Vec::with_capacity(buckets.len());
+        for &bucket in buckets {
+            if let Ok(counts) =
+                self.inner
+                    .shelf
+                    .cloud_refresh_file_counts(bucket, BLOB, limits.file_bytes)
+            {
+                updates.push((bucket, counts));
+            }
+        }
+        let mut work = self.inner.work.lock().unwrap();
+        let mut changed = false;
+        for (bucket, (backed_up, waiting, over_limit)) in updates {
+            let entry = &mut work.status[bucket as usize];
+            if (entry.backed_up, entry.waiting, entry.over_limit)
+                != (backed_up, waiting, over_limit)
+            {
+                entry.backed_up = backed_up;
+                entry.waiting = waiting;
+                entry.over_limit = over_limit;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub(super) fn start_background(&self, limits: Limits, buckets: BTreeSet<u8>) {
+        if !buckets.is_empty() {
+            self.refresh_bucket_counts(limits, &buckets);
+        }
         let mut work = self.inner.work.lock().unwrap();
         work.pending.extend(buckets);
         let now = self.inner.now.load(Ordering::Relaxed);
@@ -646,18 +676,35 @@ impl<S: ObjectStore> FileHandle<S> {
                     break;
                 }
             }
+            let mut touched = BTreeSet::new();
+            let mut batch_err = None;
             for (bucket, result) in parallel(batch, |(bucket, row, local)| {
                 (
                     bucket,
                     self.sync_file(limits, now, row, local, &allowed, &budget),
                 )
             }) {
-                let result = result?;
-                let total = &mut status[bucket as usize];
-                total.backed_up += result.backed_up;
-                total.waiting += result.waiting;
-                total.over_limit += result.over_limit;
-                total.error |= result.error;
+                touched.insert(bucket);
+                match result {
+                    Ok(result) => {
+                        let total = &mut status[bucket as usize];
+                        total.backed_up += result.backed_up;
+                        total.waiting += result.waiting;
+                        total.over_limit += result.over_limit;
+                        total.error |= result.error;
+                    }
+                    Err(err) => {
+                        if batch_err.is_none() {
+                            batch_err = Some(err);
+                        }
+                    }
+                }
+            }
+            if !touched.is_empty() && self.refresh_bucket_counts(limits, &touched) {
+                self.wake();
+            }
+            if let Some(err) = batch_err {
+                return Err(err);
             }
         }
         Ok(status)

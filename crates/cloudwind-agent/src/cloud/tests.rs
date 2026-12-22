@@ -2745,3 +2745,146 @@ fn remove_it_from_drive_drops_rows_that_were_previously_kept() {
     assert!(!cloud_text(&cloud).contains("kept then removed"));
     assert!(a.get(&item.id).is_some());
 }
+
+#[test]
+fn large_initial_file_upload_reports_live_progress_and_survives_interruption() {
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    };
+
+    #[derive(Clone)]
+    struct GatedStore {
+        inner: Fake,
+        fail_after: usize,
+        blob_puts: Arc<AtomicUsize>,
+        allow_continue: Arc<AtomicBool>,
+        blocked_tx: Arc<std::sync::Mutex<Option<mpsc::Sender<()>>>>,
+        release_rx: Arc<std::sync::Mutex<Option<mpsc::Receiver<()>>>>,
+        fail_next: Arc<AtomicBool>,
+    }
+
+    impl ObjectStore for GatedStore {
+        fn put(&self, key: &str, upload: Upload<'_>) -> io::Result<Object> {
+            self.inner.put(key, upload)
+        }
+        fn put_new(&self, key: &str, upload: Upload<'_>) -> io::Result<Object> {
+            if key.starts_with(BLOB) {
+                let n = self.blob_puts.fetch_add(1, Ordering::AcqRel);
+                if n >= self.fail_after && !self.allow_continue.load(Ordering::Acquire) {
+                    if let Some(tx) = self.blocked_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = self.release_rx.lock().unwrap().take() {
+                        let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
+                    }
+                    if self.fail_next.load(Ordering::Acquire) {
+                        self.blob_puts.fetch_sub(1, Ordering::AcqRel);
+                        return Err(io::Error::from(io::ErrorKind::NetworkDown));
+                    }
+                }
+            }
+            self.inner.put_new(key, upload)
+        }
+        fn get(&self, key: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
+            self.inner.get(key, offset)
+        }
+        fn list(&self, prefix: &str) -> io::Result<Listing<'_, Object>> {
+            self.inner.list(prefix)
+        }
+        fn changed(&self, token: Option<&str>) -> io::Result<Changes<'_>> {
+            self.inner.changed(token)
+        }
+        fn delete(&self, key: &str) -> io::Result<()> {
+            self.inner.delete(key)
+        }
+        fn usage(&self) -> io::Result<Usage> {
+            self.inner.usage()
+        }
+        fn upload_parallelism(&self) -> usize {
+            1
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = shelf(dir.path(), 1);
+    let work = cat(&a, "Work");
+    for i in 0..12u8 {
+        let data = vec![i + 1; 4096 + (i as usize) * 512];
+        pdf(&a, &work, &data);
+    }
+
+    let inner = Fake::default();
+    let (blocked_tx, blocked_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let blob_puts = Arc::new(AtomicUsize::new(0));
+    let allow_continue = Arc::new(AtomicBool::new(false));
+    let fail_next = Arc::new(AtomicBool::new(true));
+    let store = GatedStore {
+        inner: inner.clone(),
+        fail_after: 5,
+        blob_puts: blob_puts.clone(),
+        allow_continue: allow_continue.clone(),
+        blocked_tx: Arc::new(std::sync::Mutex::new(Some(blocked_tx))),
+        release_rx: Arc::new(std::sync::Mutex::new(Some(release_rx))),
+        fail_next: fail_next.clone(),
+    };
+    let clock = inner.clone();
+    let mut engine = Engine::new(
+        a.clone(),
+        store,
+        Box::new(move || clock.now()) as Box<dyn Fn() -> i64>,
+        "pc-1".into(),
+        Limits {
+            reserve_bytes: 0,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+
+    engine
+        .tick(Tick {
+            flush: true,
+            ..Tick::default()
+        })
+        .unwrap();
+    blocked_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+
+    // While upload is actively in progress (5 files uploaded, 7 waiting), status must show live progress.
+    let mid = engine.status();
+    assert!(
+        mid.backed_up >= 5 && mid.waiting >= 7,
+        "expected live progress during initial file upload, got {mid:?}"
+    );
+
+    // Network drops halfway through. Status must still reflect the 5 uploaded and 7 remaining, not 0/0.
+    release_tx.send(()).unwrap();
+    engine.file_handle().wait_idle();
+    let after_drop = engine.status();
+    assert!(
+        after_drop.backed_up >= 5 && after_drop.waiting >= 7,
+        "expected preserved progress after mid-pass network loss, got {after_drop:?}"
+    );
+
+    // Network returns: resumes without re-uploading the 5 already-uploaded blobs.
+    allow_continue.store(true, Ordering::Release);
+    fail_next.store(false, Ordering::Release);
+    inner.advance(10);
+    engine
+        .tick(Tick {
+            flush: true,
+            ..Tick::default()
+        })
+        .unwrap();
+    engine.file_handle().wait_idle();
+    let done = engine.status();
+    assert_eq!(done.backed_up, 12);
+    assert_eq!(done.waiting, 0);
+    assert_eq!(
+        blob_puts.load(Ordering::Acquire),
+        12,
+        "each of the 12 blobs must be uploaded once across interruption"
+    );
+}

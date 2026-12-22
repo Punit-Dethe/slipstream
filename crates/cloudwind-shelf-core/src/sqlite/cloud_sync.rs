@@ -773,6 +773,35 @@ impl SqliteStore {
             .db()
     }
 
+    /// Returns `(backed_up, waiting, over_limit)` for file rows in `bucket`.
+    pub fn cloud_refresh_file_counts(
+        &self,
+        bucket: u8,
+        blob_prefix: &str,
+        max_file_bytes: u64,
+    ) -> Result<(u64, u64, u64)> {
+        self.lock()
+            .query_row(
+                "WITH rows AS (
+                    SELECT
+                        coalesce(c.digest = r.digest AND i.bytes = r.size AND i.health != -1, 0) AS backed,
+                        coalesce(r.over_limit OR r.size > ?3, 0) AS over_lim
+                    FROM cloud_rows r
+                    LEFT JOIN cloud_coverage c USING(kind, uid)
+                    LEFT JOIN cloud_inventory i ON i.key = ?2 || r.hash
+                    WHERE r.bucket = ?1 AND r.kind = 1 AND r.hash IS NOT NULL
+                 )
+                 SELECT
+                    count(*) FILTER (WHERE backed),
+                    count(*) FILTER (WHERE NOT backed AND NOT over_lim),
+                    count(*) FILTER (WHERE NOT backed AND over_lim)
+                 FROM rows",
+                params![bucket, blob_prefix, to_db(max_file_bytes)],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .db()
+    }
+
     /// All-only changes share one publication schedule across the state shards. The flag tells
     /// that the shard is due for another change as well, which does not wait for the batch.
     pub fn cloud_all_batch(&self, now: i64) -> Result<(Vec<(u8, bool)>, Option<i64>)> {
