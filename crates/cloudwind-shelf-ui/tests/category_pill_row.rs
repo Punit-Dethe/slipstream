@@ -451,6 +451,21 @@ fn category_pill_row_pinned_plus_context_menu_and_colors() {
         assert_eq!(api.category_cloud(&color_id), Some(true));
         assert!(!w.get_pill_menu_cloud_off());
 
+        // Either answer to "Stop backing up?" turns backup off and keeps the category.
+        w.invoke_category_backup_off(CAT_COLORS.into(), true);
+        layout(w);
+        assert_eq!(api.category_cloud(&color_id), Some(false));
+        assert!(store
+            .categories()
+            .iter()
+            .any(|c| c.id.as_str() == CAT_COLORS));
+        w.invoke_category_set_cloud(CAT_COLORS.into(), true);
+        w.invoke_category_backup_off(CAT_COLORS.into(), false);
+        layout(w);
+        assert_eq!(api.category_cloud(&color_id), Some(false));
+        w.invoke_category_set_cloud(CAT_COLORS.into(), true);
+        layout(w);
+
         // Esc dismisses the open pill menu.
         press(w, Key::Escape);
         layout(w);

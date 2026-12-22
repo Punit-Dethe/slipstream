@@ -1035,7 +1035,7 @@ export component ShelfWindow inherits Window {
     in-out property <bool> pill-menu-color-expanded: false;
     in-out property <length> pill-menu-x: 200px;
     in-out property <length> pill-menu-y: 78px;
-    // "main" or "confirm-delete"
+    // "main", "confirm-delete" or "backup-off"
     in-out property <string> pill-menu-page: "main";
     in property <[CategoryColorSwatch]> color-swatches-muted;
     in property <[CategoryColorSwatch]> color-swatches-tonal;
@@ -1201,6 +1201,8 @@ export component ShelfWindow inherits Window {
     callback category-set-color(category-id: string, color-hex: string);
     callback category-toggle-private(category-id: string);
     callback category-set-cloud(category-id: string, cloud: bool);
+    // Backup turned off from the pill menu, keeping or removing what is already in Google Drive.
+    callback category-backup-off(category-id: string, remove-from-drive: bool);
     callback category-delete(category-id: string);
     callback category-shortcut(category-id: string);
     callback cycle-tab(step: int);
@@ -3456,7 +3458,9 @@ export component ShelfWindow inherits Window {
                     y: clamp(root.pill-menu-y - pill-menu-layer.absolute-position.y, 6px, max(6px, parent.height - self.height - 6px));
                     width: min(196px, max(164px, parent.width - 12px));
                     height: min(
-                        root.pill-menu-page == "main" ? pill-main-col.preferred-height : pill-confirm-col.preferred-height,
+                        root.pill-menu-page == "main" ? pill-main-col.preferred-height
+                            : root.pill-menu-page == "backup-off" ? pill-backup-col.preferred-height
+                            : pill-confirm-col.preferred-height,
                         parent.height - 12px
                     );
                     border-radius: Theme.radius-menu;
@@ -3698,8 +3702,13 @@ export component ShelfWindow inherits Window {
                                 checked: !root.pill-menu-cloud-off;
                                 enabled: !root.pill-menu-private;
                                 clicked => {
-                                    root.category-set-cloud(root.pill-menu-cat-id, root.pill-menu-cloud-off);
-                                    root.close-pill-menu();
+                                    if root.pill-menu-cloud-off {
+                                        root.category-set-cloud(root.pill-menu-cat-id, true);
+                                        root.close-pill-menu();
+                                    } else {
+                                        // Ask once whether what is already in Drive stays.
+                                        root.pill-menu-page = "backup-off";
+                                    }
                                 }
                             }
                             if root.pill-menu-cloud-off : CollectionMenuFootnote {
@@ -3780,6 +3789,62 @@ export component ShelfWindow inherits Window {
                                 root.close-pill-menu();
                             }
                             TrashIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.red; }
+                        }
+                    }
+
+                    // Turning "Back up to Google Drive" off: keep what is in Drive (default) or
+                    // remove it from Drive. Nothing is deleted on any device either way.
+                    pill-backup-col := VerticalLayout {
+                        visible: root.pill-menu-page == "backup-off";
+                        padding: 5px;
+                        spacing: 1px;
+
+                        VerticalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 5px;
+                            padding-bottom: 5px;
+                            spacing: 3px;
+
+                            Text {
+                                text: "Stop backing up \"" + root.pill-menu-cat-name + "\"?";
+                                color: Theme.ink;
+                                font-family: Theme.font-sans;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: "It stays on your devices either way.";
+                                color: Theme.ink-2;
+                                font-family: Theme.font-sans;
+                                font-size: 10.5px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        MenuSeparator {}
+
+                        MenuRow {
+                            text: "Keep what's in Drive";
+                            clicked => {
+                                root.category-backup-off(root.pill-menu-cat-id, false);
+                                root.close-pill-menu();
+                            }
+                        }
+
+                        MenuRow {
+                            text: "Remove it from Drive";
+                            clicked => {
+                                root.category-backup-off(root.pill-menu-cat-id, true);
+                                root.close-pill-menu();
+                            }
+                        }
+
+                        MenuRow {
+                            text: "Cancel";
+                            clicked => { root.close-pill-menu(); }
                         }
                     }
                 }
