@@ -474,6 +474,32 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertTrue(try store.driveRemovals().isEmpty)
     }
 
+    func testRemovalFromDriveReachesADeviceThatKeepsTheCollectionPrivate() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")), writer: writer)
+        try store.migrate()
+        let other = LibraryStore(disk: try Disk(root: root.appendingPathComponent("tablet")), writer: String(repeating: "d", count: 64))
+        try other.migrate()
+        let work = try category(store, "Work")
+        let item = try add(store, "Only in Work", to: work)
+        let engine = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        let otherEngine = try CloudEngine(store: other, drive: fake.store(), account: "account")
+        _ = try await engine.sync()
+        _ = try await otherEngine.sync()
+        _ = try edit(store, "shelf/categories/\(work)/update", ["shared": false])
+        _ = try await engine.sync()
+        XCTAssertTrue(try driveItems(fake).contains { $0.uid == item })
+
+        _ = try edit(other, "shelf/categories/\(work)/update", ["cloud": false, "drive": "remove"])
+        _ = try await otherEngine.sync()
+        _ = try await engine.sync()
+        XCTAssertFalse(try driveItems(fake).contains { $0.uid == item })
+        XCTAssertFalse(try driveCollections(fake).contains { $0.name != nil })
+        // It stays private and whole on the phone.
+        XCTAssertEqual(try store.shelf().items[item]?.effectiveCategories, [work])
+    }
+
     func testRowsKeptFromThePreviousDriveFileLoseRemovedCollections() {
         let time = LibraryClock.at(1, 0, String(repeating: "c", count: 16))
         let removed = String(repeating: "1", count: 32), other = String(repeating: "2", count: 32)

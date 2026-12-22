@@ -476,7 +476,21 @@ struct LibraryState {
         let priorCollections = page.collections.isEmpty ? [:] : collections
         for row in page.collections {
             let matchesPrivate = isPrivate(row.uid) || (row.aliases ?? []).contains(where: isPrivate)
-            if !local && matchesPrivate { continue }
+            if !local && matchesPrivate {
+                // It stays as it is on this device. Only the backup switch counts, so that "Remove it from Drive"
+                // also reaches what this device wrote there earlier.
+                let id = ([row.uid] + (row.aliases ?? [])).map(collectionIndex.resolve).first(where: isPrivate)
+                if let id, var known = collections[id] {
+                    let before = known
+                    known.cloud = newest(known.cloud, row.cloud)
+                    known.drive_removed = newest(known.drive_removed, row.drive_removed)
+                    if known != before {
+                        collections[id] = known
+                        delta.collectionsChanged.insert(id)
+                    }
+                }
+                continue
+            }
             if observeClock { for stamp in row.stamps { clock.observe(stamp, now: now) } }
             let previous = collectionIndex.resolve(row.uid)
             let known = collections[previous]

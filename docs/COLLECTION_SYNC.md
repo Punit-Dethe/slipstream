@@ -133,6 +133,8 @@ change: newest stamp wins per field, a `cloud` tie goes to true, a missing `clou
    republish drops an old backup-off membership. A check whether Drive already has an up-to-date row ignores withheld
    memberships.
 8. **Making a collection private deletes nothing in Drive.** Its collection record and its items stay there (rule 3).
+   A private collection still takes the backup switch (`cloud`, `drive_removed`) from other devices, and nothing else, so
+   “Remove it from Drive” chosen elsewhere also clears what this device wrote.
 9. **Devices without these switches ignore `cloud`.** See CLOUD.md.
 
 - `device_sync.collections` (default true) and, per paired computer, `sync_collections` (default true, both directions). Both are independent of the

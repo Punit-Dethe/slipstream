@@ -508,6 +508,30 @@ class AllAndAccountsTest {
         assertTrue(driveRecords().any { it.item?.uid == onlyIdeas })
     }
 
+    @Test fun removingACollectionFromDriveReachesAPhoneThatKeepsItPrivate() {
+        val a = CloudPhone(1, cloud, root)
+        val b = CloudPhone(2, cloud, root)
+        val ideas = a.library.createCollection("Ideas")
+        val item = a.library.addText(ideas, "text", "idea", "Phone")
+        a.sync(); b.sync()
+        a.library.setShared(ideas, false)
+        a.sync()
+        assertTrue(driveRecords().any { it.item?.uid == item })
+
+        b.device.time += 1000
+        b.library.setCloud(ideas, false, removeFromDrive = true)
+        b.sync()
+        a.device.time += 2000
+        a.sync()
+        b.sync()
+        assertTrue(driveRecords().none { it.item?.uid == item })
+        assertTrue(driveRecords().none { it.collection?.name != null })
+        // It stays private and whole on the phone.
+        assertTrue(a.device.db.private(ideas))
+        assertEquals(listOf("idea"), a.device.texts())
+        assertEquals(listOf("Ideas"), a.device.names())
+    }
+
     @Test fun turningAllBackupOffWithRemoveClearsAllFromDriveWhileKeepingLocalAll() {
         val a = CloudPhone(1, cloud, root)
         a.library.setAllCloud(true)

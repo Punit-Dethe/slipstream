@@ -620,7 +620,8 @@ class CollectionSwitchesTest {
         phone.time += 5000
         phone.library.setShared(ideas, true)
         assertNull(phone.library.cursor(pc.id))
-        assertNull(phone.library.snapshot().collections.single { it.uid == ideas }.cloud, "Never restamp cloud")
+        // The backup switch arrived while private, with the stamp it was set with.
+        assertEquals(pc.library.snapshot().collections.single { it.uid == ideas }.cloud, phone.library.snapshot().collections.single { it.uid == ideas }.cloud, "Never restamp cloud")
 
         // Even with pull = false (standing link after local edit), the cleared cursor forces a full pull before push.
         sync.sync(remote, pull = false)

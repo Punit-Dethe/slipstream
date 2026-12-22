@@ -366,9 +366,26 @@ internal class LibraryChange(
         return changed
     }
 
+    /**
+     * A collection that stays on this phone keeps everything as it is here. Only its backup switch counts, so that
+     * "Remove it from Drive" also reaches what this phone wrote there earlier.
+     */
+    private fun mergePrivate(uid: String, entry: LibraryCollection): String {
+        val incoming = fieldsOf(entry).filterKeys { it == "cloud" || it == DRIVE_REMOVED }
+        incoming.values.forEach { observe(it.t) }
+        val current = db.fields(CATEGORY, uid)
+        val removedBefore = removedFromDrive(current)
+        newObject(CATEGORY, uid)
+        if (mergeInto(CATEGORY, uid, current, incoming)) {
+            switched(uid, dropHeld = removedFromDrive(current) && !removedBefore)
+            mark(CATEGORY, uid, removed = false, merged = true)
+        }
+        return uid
+    }
+
     fun mergeCollection(peer: String, entry: LibraryCollection): String {
         if (entry.uid == SharedLibrary.ALL_UID) {
-            if (db.private(SharedLibrary.ALL_UID)) return SharedLibrary.ALL_UID
+            if (db.private(SharedLibrary.ALL_UID)) return mergePrivate(SharedLibrary.ALL_UID, entry)
             val incoming = fieldsOf(entry).filterKeys { it == "cloud" || it == DRIVE_REMOVED }
             if (incoming.isEmpty()) return SharedLibrary.ALL_UID
             incoming.values.forEach { observe(it.t) }
@@ -387,7 +404,7 @@ internal class LibraryChange(
         incoming.values.forEach { observe(it.t) }
         // A collection that stays on this phone ignores what the others do with it, as on the computers.
         val original = db.canonical(CATEGORY, entry.uid)
-        if (db.private(original) || entry.aliases.any { db.private(db.canonical(CATEGORY, it)) }) return original
+        (listOf(original) + entry.aliases.map { db.canonical(CATEGORY, it) }).firstOrNull(db::private)?.let { mergePrivate(it, entry); return original }
         val (uid, joined, cloudMismatch) = joinCollection(entry)
         val current = db.fields(CATEGORY, uid)
         val cloudBefore = current["cloud"]?.v
