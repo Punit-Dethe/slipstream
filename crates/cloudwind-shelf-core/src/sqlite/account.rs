@@ -277,35 +277,35 @@ impl SqliteStore {
         fs::create_dir_all(&staged_sealed)?;
         let mut moved = Vec::new();
         let mut sealed = Vec::new();
-        let mut files = 0;
-        while let Some((name, size)) = tar.next()? {
-            let Some(file) = by_entry.remove(name.as_str()) else {
-                tar.skip(size)?;
-                continue;
-            };
-            if let Some(id) = &file.sealed {
-                let target = staged_sealed.join(format!("{}", sealed.len()));
-                tar.extract(size, &mut File::create(&target)?)?;
-                sealed.push((target, self.sealed_blob_path(&ItemId(id.clone()))));
-            } else if let Some(path) = &file.path {
-                let name = Path::new(path)
-                    .file_name()
-                    .map_or_else(|| "file".into(), |name| name.to_string_lossy().into_owned());
-                let (target, ()) = self.publish_blob(&self.shelf_dir, &name, |out| {
-                    tar.extract(size, out)?;
-                    Ok(())
-                })?;
-                moved.push((path.clone(), path_str(&target)?.to_owned()));
-            } else {
-                tar.skip(size)?;
-                continue;
+        let restored = (|| {
+            let mut files = 0;
+            while let Some((name, size)) = tar.next()? {
+                let Some(file) = by_entry.remove(name.as_str()) else {
+                    tar.skip(size)?;
+                    continue;
+                };
+                if let Some(id) = &file.sealed {
+                    let target = staged_sealed.join(format!("{}", sealed.len()));
+                    tar.extract(size, &mut File::create(&target)?)?;
+                    sealed.push((target, self.sealed_blob_path(&ItemId(id.clone()))));
+                } else if let Some(path) = &file.path {
+                    let name = Path::new(path)
+                        .file_name()
+                        .map_or_else(|| "file".into(), |name| name.to_string_lossy().into_owned());
+                    let (target, ()) = self.publish_blob(&self.shelf_dir, &name, |out| {
+                        tar.extract(size, out)?;
+                        Ok(())
+                    })?;
+                    moved.push((path.clone(), path_str(&target)?.to_owned()));
+                } else {
+                    tar.skip(size)?;
+                    continue;
+                }
+                files += 1;
             }
-            files += 1;
-        }
-        if !by_entry.is_empty() {
-            return Err(invalid_copy("This copy is incomplete."));
-        }
-        let summary = {
+            if !by_entry.is_empty() {
+                return Err(invalid_copy("This copy is incomplete."));
+            }
             let mut conn = self.lock();
             let removed = item_ids(&conn)?;
             conn.execute("ATTACH DATABASE ?1 AS copy", [path_str(&library)?])
@@ -326,8 +326,14 @@ impl SqliteStore {
                     .map(|id| ShelfEvent::Removed(ItemId(id)))
                     .chain([ShelfEvent::CountsChanged]),
             );
-            summary
-        };
+            Ok::<_, ShelfError>((summary, files))
+        })();
+        if restored.is_err() {
+            for (_, path) in &moved {
+                self.discard_blob(Path::new(path));
+            }
+        }
+        let (summary, files) = restored?;
         remove_entries(old);
         if !sealed.is_empty() {
             fs::create_dir_all(self.sealed_dir())?;

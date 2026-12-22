@@ -379,3 +379,38 @@ fn truncated_copy_does_not_replace_the_library() {
         assert_eq!(all(&b)[0].payload.as_text(), Some("keep me"));
     }
 }
+
+#[test]
+fn restore_that_runs_out_of_database_space_keeps_the_library_and_discards_new_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = open(dir.path(), 1);
+    let b = open(dir.path(), 2);
+    let saved = cat(&a, "Saved");
+    file(
+        &a,
+        &saved,
+        "attachment.bin",
+        b"should not leak into the shelf directory",
+    );
+    text(&a, Some(&saved), &"large note ".repeat(200_000));
+    text(&b, None, "keep me");
+    {
+        let conn = b.lock();
+        let pages: u32 = conn
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap();
+        conn.pragma_update(None, "max_page_count", pages).unwrap();
+    }
+    let before = b.stored_entries(None).unwrap();
+    let copy = dir.path().join("copy.tar");
+    a.write_copy(&copy, "Desk").unwrap();
+
+    let error = b.restore_copy(&copy, &[]).unwrap_err();
+    assert_eq!(
+        error.storage_kind(),
+        Some(StorageHealthKind::DiskFull),
+        "{error}"
+    );
+    assert_eq!(all(&b)[0].payload.as_text(), Some("keep me"));
+    assert_eq!(b.stored_entries(None).unwrap(), before);
+}
