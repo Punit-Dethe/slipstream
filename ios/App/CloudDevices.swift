@@ -181,10 +181,12 @@ extension DeviceList {
                     // Only a computer can vouch for a device. The phone accepts the computer's signed list.
                     guard writer.kind == "computer" else { continue }
                     seedComputers(from: intro.records, startingAt: id, now: now)
-                    if let known = records[id], !known.live, writer.added.by == id,
-                       writer.added.t == LibraryClock.at(intro.since, 0, id),
-                       writer.validGrant(writer.added, using: writer) {
-                        records[id]?.keepGrant(writer.added)
+                    if let known = records[id], !known.live,
+                       let grant = writer.admissions.first(where: {
+                           $0.by == id && $0.t == LibraryClock.at(intro.since, 0, id)
+                               && writer.validGrant($0, using: writer)
+                       }) {
+                        records[id]?.keepGrant(grant)
                     }
                 }
                 merge(intro.records.values.sorted { $0.id < $1.id }, sender: id, now: now, allowRejoin: true)

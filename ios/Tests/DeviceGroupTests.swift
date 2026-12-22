@@ -1254,6 +1254,52 @@ final class DeviceGroupTests: XCTestCase {
         XCTAssertEqual(try reloaded.unsent().count, 1)
     }
 
+    func testCloudRejoinAcceptsSelfGrantInGrantsWhenHigherIDCosignerIsInAdded() throws {
+        let pair = try [TestCert.makeP256(), TestCert.makeP256()].sorted { $0.id < $1.id }
+        let computer = pair[0]
+        let cosigner = pair[1]
+        let phone = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+
+        var list = DeviceList()
+        _ = try list.cloudSignIn(identity: phone, name: "iPhone", now: 100, explicit: true)
+        let original = try makeComputerMember(
+            computer, os: "macos", name: "Mac", addrs: ["192.168.1.10"], port: 4433,
+            signer: computer, addStamp: LibraryClock.at(100, 0, computer.id),
+            profileStamp: LibraryClock.at(100, 1, computer.id)
+        )
+        list.records[computer.id] = original
+        try list.remove(computer.id, identity: phone, now: 200)
+        XCTAssertEqual(list.records[computer.id]?.live, false)
+
+        // Computer rejoins Drive at since = 300; a higher-ID computer co-signs the same stamp so
+        // keepGrant promotes the co-signer into `added` and moves the computer's self-grant into `grants`.
+        let since: Int64 = 300
+        let rejoinStamp = LibraryClock.at(since, 0, computer.id)
+        let profileStamp = LibraryClock.at(since, 1, computer.id)
+        var rejoined = try makeComputerMember(
+            computer, os: "macos", name: "Mac", addrs: ["192.168.1.10"], port: 4433,
+            signer: computer, addStamp: rejoinStamp, profileStamp: profileStamp
+        )
+        let cosignSig = try cosigner.sign(DeviceMember.additionInput(id: computer.id, kind: "computer", stamp: rejoinStamp))
+        rejoined.keepGrant(.init(by: cosigner.id, t: rejoinStamp, sig: cosignSig))
+        XCTAssertEqual(rejoined.added.by, cosigner.id)
+        XCTAssertTrue(rejoined.grants.contains { $0.by == computer.id && $0.t == rejoinStamp })
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let array = try encoder.encode([rejoined])
+        let hash = hex(SHA256.hash(data: array))
+        let sig = try computer.sign("slipstream-device/1\n\(computer.id)\n\(since)\n\(since)\n\(hash)")
+        var body = Data("{\"v\":1,\"id\":\"\(computer.id)\",\"since\":\(since),\"at\":\(since),\"members\":".utf8)
+        body.append(array)
+        body.append(Data(",\"sig\":\"\(sig)\"}".utf8))
+        let key = CloudIntroduction.prefix + computer.id + "/" + CloudWire.id() + ".json"
+        let intro = try XCTUnwrap(CloudIntroduction(key: key, body: body, now: since))
+
+        list.resolveCloud([intro], own: phone.id, now: since)
+        XCTAssertEqual(list.records[computer.id]?.live, true)
+    }
+
     // MARK: - Helpers
 
     private func makeDisk() throws -> Disk {
