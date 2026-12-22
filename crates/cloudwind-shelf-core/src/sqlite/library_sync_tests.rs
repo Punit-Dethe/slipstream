@@ -2045,3 +2045,29 @@ fn a_backup_switch_for_all_does_not_break_a_device_that_keeps_all_private() {
     assert_eq!(b.categories().len(), 1);
     assert_eq!(in_place(&b, "note"), Some((false, 1)));
 }
+
+#[test]
+fn a_backup_switch_reaches_a_private_collection_under_the_id_the_others_joined_it_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut stores = [make(dir.path(), 1), make(dir.path(), 2)];
+    for s in &stores {
+        cat(s, "Work");
+    }
+    let uid = |s: &SqliteStore| uid_of(s, "categories", &s.categories()[0].id.0);
+    if uid(&stores[0]) > uid(&stores[1]) {
+        stores.reverse();
+    }
+    // `a` has the smaller id, so the joined collection takes that one.
+    let [a, b] = stores;
+    let c = make(dir.path(), 3);
+    transfer(&b, &c, "b", 500);
+    let b_work = b.categories()[0].id.clone();
+    b.set_category_shared(&b_work, false).unwrap();
+    transfer(&a, &c, "a", 500);
+    let c_work = c.categories()[0].id.clone();
+    assert_eq!(c.categories().len(), 1);
+    c.set_category_backup(&c_work, false, true).unwrap();
+    transfer(&c, &b, "c", 500);
+    assert_eq!(b.category_cloud(&b_work), Some(false));
+    assert!(b.cloud_removed_collections().unwrap().contains(&uid(&b)));
+}

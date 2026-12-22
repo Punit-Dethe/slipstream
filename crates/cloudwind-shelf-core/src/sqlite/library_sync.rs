@@ -2568,8 +2568,16 @@ impl SqliteStore {
         for c in &page.collections {
             let mut incoming = category_fields(c)?;
             advance_clock(&tx, &incoming, now)?;
-            let known = canonical(&tx, CATEGORY, &c.uid)?;
-            if private(&tx, &known)? {
+            // The others may have joined a collection that is private here to another one.
+            let mut here = None;
+            for uid in std::iter::once(&c.uid).chain(&c.aliases) {
+                let uid = canonical(&tx, CATEGORY, uid)?;
+                if private(&tx, &uid)? {
+                    here = Some(uid);
+                    break;
+                }
+            }
+            if let Some(known) = here {
                 // It stays as it is on this device. Only the backup switch counts, so that
                 // "Remove it from Drive" also reaches what this device wrote there earlier.
                 incoming.retain(|field, _| matches!(field.as_str(), "cloud" | "drive_removed"));
