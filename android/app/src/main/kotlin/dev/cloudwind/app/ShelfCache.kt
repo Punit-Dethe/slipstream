@@ -510,7 +510,7 @@ object ShelfCache {
         stageDir(ctx).listFiles()?.forEach { f ->
             if (f.absolutePath !in keep) f.deleteRecursively()
         }
-        DataChangeBus.notifyShelfChanged()
+        DataChangeBus.notifyShelfReset()
         return summary
     }
 

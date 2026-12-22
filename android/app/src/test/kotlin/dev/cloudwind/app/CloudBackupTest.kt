@@ -680,4 +680,21 @@ class CloudBackupTest {
         val work = WorkManager.getInstance(ctx).getWorkInfosForUniqueWork("slipstream-cloud").get().single()
         assertTrue(work.state == WorkInfo.State.ENQUEUED || work.state == WorkInfo.State.RUNNING)
     }
+
+    @Test fun clearingLibraryResetsIncrementalViewCursorInMainViewModel() {
+        signIn()
+        val col = library.createCollection("OldAccount")
+        library.addText(col, "text", "secret item", "Phone")
+        val vm = MainViewModel(ctx as Application)
+        vm.refreshShelf(force = true)
+        assertEquals(1, vm.state.value.shelfCategories.size)
+        assertEquals(1, vm.state.value.shelfItems.size)
+
+        // Simulate account-switch wipe + immediate activation of new account while UI reacts to shelfVersion.
+        ShelfDb(ctx).clearAll()
+        YourDevices.begin(ctx)
+        vm.refreshShelf(force = true)
+        assertTrue("Old categories must not linger after wipe", vm.state.value.shelfCategories.isEmpty())
+        assertTrue("Old items must not linger after wipe", vm.state.value.shelfItems.isEmpty())
+    }
 }
