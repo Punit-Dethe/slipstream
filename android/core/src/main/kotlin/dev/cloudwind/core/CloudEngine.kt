@@ -997,20 +997,45 @@ class CloudEngine(
 
     /** Deletes all Slipstream backup files from Google Drive (sign-out "delete backup" choice, §4). */
     fun deleteAllFromDrive(stop: () -> Boolean = DriveStore.NEVER) = synchronized(passes) {
-        val ids = ArrayList<String>()
-        drive.list(stop = stop) { page -> page.forEach { ids += it.id } }
-        val results = together(ids) { id ->
-            check(stop)
-            drive.delete(id)
+        synchronized(uploads) {
+            val fileIds = LinkedHashSet<String>()
+            val folderIds = LinkedHashSet<String>()
+            fun collect(id: String?, key: String?, mime: String? = null) {
+                if (id.isNullOrEmpty()) return
+                if (key == "@folder" || mime == "application/vnd.google-apps.folder") folderIds += id
+                else fileIds += id
+            }
+            drive.list(stop = stop) { page -> page.forEach { collect(it.id, it.key, it.mime) } }
+            // Also include locally known Drive IDs in case Drive's files.list index lags behind recent uploads.
+            db.query("SELECT id, key, mime FROM cloud_objects") { Triple(it.string(0), it.text(1), it.text(2)) }
+                .forEach { (id, key, mime) -> collect(id, key, mime) }
+            db.query("SELECT id, key FROM cloud_uploads") { it.string(0) to it.text(1) }
+                .forEach { (id, key) -> collect(id, key) }
+            db.query("SELECT file FROM cloud_hub WHERE file IS NOT NULL") { it.string(0) }
+                .forEach { fileIds += it }
+            db.query("SELECT file FROM cloud_introductions WHERE file IS NOT NULL") { it.string(0) }
+                .forEach { fileIds += it }
+            db.query("SELECT file FROM cloud_writes WHERE file IS NOT NULL") { it.string(0) }
+                .forEach { fileIds += it }
+            fileIds.removeAll(folderIds)
+            val fileResults = together(fileIds.toList()) { id ->
+                check(stop)
+                drive.delete(id)
+            }
+            fileResults.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
+            val folderResults = together(folderIds.toList()) { id ->
+                check(stop)
+                drive.delete(id)
+            }
+            folderResults.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
+            db.transaction { ShelfSchema.clearCloud(db) }
+            hubSent.clear()
+            missingSince.clear()
+            retry.clear()
+            settledAt = -1
+            overLimit = 0
+            dir.listFiles()?.forEach { it.delete() }
         }
-        results.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
-        db.transaction { ShelfSchema.clearCloud(db) }
-        hubSent.clear()
-        missingSince.clear()
-        retry.clear()
-        settledAt = -1
-        overLimit = 0
-        dir.listFiles()?.forEach { it.delete() }
     }
 
     companion object {

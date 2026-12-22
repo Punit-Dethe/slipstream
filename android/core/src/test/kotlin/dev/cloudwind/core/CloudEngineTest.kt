@@ -1128,6 +1128,22 @@ class CloudEngineTest {
         assertTrue(b.engine.has(tiny.sha256) && b.engine.has(medium.sha256) && b.engine.has(bigger.sha256))
     }
 
+    @Test fun deleteAllFromDriveRemovesLocallyKnownObjectsEvenWhenListingLags() {
+        val space = File(root, "delete-lagging").apply { mkdirs() }
+        val drive = FakeDrive(File(space, "drive").apply { mkdirs() })
+        val phone = CloudPhone(1, drive, space)
+        val col = phone.library.createCollection("Notes")
+        phone.library.addText(col, "text", "freshly uploaded", "Phone")
+        phone.sync()
+        assertTrue(drive.states().isNotEmpty())
+
+        // Simulate Drive's files.list index lagging behind recently uploaded state files.
+        drive.lagging = true
+        phone.engine.deleteAllFromDrive()
+        drive.lagging = false
+        assertTrue(drive.objects.isEmpty(), "Expected all Drive objects (including lagged state files) to be deleted, remaining: ${drive.keys}")
+    }
+
     @Test fun signOutKeepAndDeleteBackupWifiEditsThenSignInAgain() {
         // Case 8 & Case 13: Sign out keeping backup AND deleting backup -> continue over Wi-Fi only
         // (edits, deletes, new items) -> sign in again: no duplicates, no old state winning, no resurrection.

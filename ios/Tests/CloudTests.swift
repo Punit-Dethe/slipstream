@@ -1751,6 +1751,27 @@ final class CloudTests: XCTestCase {
         XCTAssertEqual(try storeB.shelf().items.values.filter { $0.text == "edit during switch" }.count, 1)
     }
 
+    func testDeleteAllFromDriveRemovesLocallyKnownObjectsEvenWhenListingLags() async throws {
+        let root = try directory()
+        let fake = try makeDrive(in: root)
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")),
+                                 writer: String(repeating: "a", count: 64))
+        try store.migrate()
+        let col = try XCTUnwrap(try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Work"}"#.utf8))).ordered.first?.id)
+        _ = try store.add([.text("freshly uploaded")], category: col)
+
+        let engine = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        _ = try await engine.sync()
+        XCTAssertFalse(try await fake.store().list().isEmpty)
+
+        // Simulate Drive's files.list index lagging behind recently uploaded state files.
+        fake.lagListing = true
+        try await engine.deleteAllFromDrive()
+        fake.lagListing = false
+        let left = try await fake.store().list()
+        XCTAssertTrue(left.isEmpty, "Expected all Drive objects including lagged state files to be deleted")
+    }
+
     func testDeleteAllFromDriveRemovesRemoteBackupAndKeepsLocalLibrary() async throws {
         let root = try directory()
         let fake = try makeDrive(in: root)

@@ -795,6 +795,38 @@ class CloudBackupTest {
         }
     }
 
+    @Test fun signOutDeleteBackupStillDeletesFromDriveWhenSetAside() = runBlocking {
+        signIn()
+        val col = library.createCollection("Work")
+        library.addText(col, "text", "backed up before conflict", "Phone")
+        assertNull(finish())
+        assertTrue(drive.objects.isNotEmpty())
+
+        // Put this phone in set-aside state (another live member uses a different Google account with an older stamp).
+        val current = YourDevices.current(ctx)!!
+        val otherId = "b".repeat(64)
+        val otherStamp = "000000000001-0001-${otherId.take(16)}"
+        val otherMember = current.ownRecord!!.copy(
+            id = otherId,
+            kind = dev.cloudwind.core.DeviceMember.COMPUTER,
+            os = "windows",
+            removed = null,
+        )
+        val conflicted = current.copy(
+            records = current.records + otherMember,
+            accounts = current.accounts + (otherId to dev.cloudwind.core.Field(dev.cloudwind.core.groupAccountId("other-account"), otherStamp)),
+        )
+        assertTrue(conflicted.setAside(current.own))
+        SecureStore(ctx).saveGroup(conflicted.encode())
+        // Force YourDevices cache to reload the set-aside group.
+        val knownField = YourDevices::class.java.getDeclaredField("known").apply { isAccessible = true }
+        knownField.set(YourDevices, conflicted)
+
+        cloud.signOut(deleteBackup = true)
+        assertNull(state.email)
+        assertTrue("Expected Drive backup to be deleted even while set aside, remaining: ${drive.keys}", drive.objects.isEmpty())
+    }
+
     @Test fun midTransferNetworkChangeResumesPartialFileThroughDriveAndDeduplicatesEdit() {
         // Case 14: File transfer partially downloaded on LAN (.part file) resumes seamlessly through
         // Google Drive from exact offset after leaving Wi-Fi, and an edit arriving over both routes

@@ -173,6 +173,8 @@ actor HubKeys {
 
     func clear() throws { try CloudKeychain.remove(credential) }
 
+    func knownObjectID() -> String? { current?.object.id }
+
     func savedKey() -> HubKey? {
         guard let data = try? CloudKeychain.read(credential),
               let saved = try? JSONDecoder().decode(Saved.self, from: data),
