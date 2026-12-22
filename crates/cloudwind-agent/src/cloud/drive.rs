@@ -117,17 +117,26 @@ impl Drive {
     }
 
     pub(super) fn delete_backup(&self) -> io::Result<()> {
+        let backup =
+            |key: &str| key == README_KEY || key.starts_with(super::service::BACKUP_PREFIX);
+        // Drive's list can lag behind, so files uploaded just now may be missing from it.
+        let mut unlisted: BTreeSet<_> = self
+            .index
+            .uploads()
+            .map_err(db)?
+            .into_iter()
+            .filter_map(|(key, id)| backup(&key).then_some(id))
+            .collect();
         let mut ids = tempfile::tempfile()?;
         self.walk_files(&self.query(None, true), |files| {
             for file in files {
                 if file.owned_by_me
                     && file.belongs(&self.namespace)
                     && file.mime_type.as_deref() != Some(FOLDER)
-                    && file.key().is_some_and(|key| {
-                        key == README_KEY || key.starts_with(super::service::BACKUP_PREFIX)
-                    })
+                    && file.key().is_some_and(backup)
                 {
                     validate_id(&file.id)?;
+                    unlisted.remove(&file.id);
                     writeln!(ids, "{}", file.id)?;
                 }
             }
@@ -136,6 +145,9 @@ impl Drive {
         ids.rewind()?;
         for id in BufReader::new(ids).lines() {
             self.purge_id(&id?)?;
+        }
+        for id in &unlisted {
+            self.purge_id(id)?;
         }
         Ok(())
     }

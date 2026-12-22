@@ -1762,7 +1762,8 @@ final class CloudTests: XCTestCase {
 
         let engine = try CloudEngine(store: store, drive: fake.store(), account: "account")
         _ = try await engine.sync()
-        XCTAssertFalse(try await fake.store().list().isEmpty)
+        let uploaded = try await fake.store().list()
+        XCTAssertFalse(uploaded.isEmpty)
 
         // Simulate Drive's files.list index lagging behind recently uploaded state files.
         fake.lagListing = true

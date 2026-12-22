@@ -160,6 +160,18 @@ impl Index {
         Ok(())
     }
 
+    /// Everything this computer uploaded or began to upload, as (key, file ID).
+    pub fn uploads(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.shelf.lock();
+        let mut stmt = conn
+            .prepare("SELECT key, id FROM drive_uploads WHERE account = ?1")
+            .db()?;
+        let rows = stmt
+            .query_map([&self.account], |row| Ok((row.get(0)?, row.get(1)?)))
+            .db()?;
+        rows.collect::<rusqlite::Result<_>>().db()
+    }
+
     pub fn scan(&self) -> Result<Scan<'_>> {
         let id = self
             .shelf

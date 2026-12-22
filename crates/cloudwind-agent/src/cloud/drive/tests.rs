@@ -28,6 +28,7 @@ struct Data {
     granted_scope: Option<String>,
     challenge: Option<String>,
     files: BTreeMap<String, Entry>,
+    list_lags: bool,
     journal: Vec<Value>,
     uploads: BTreeMap<String, Entry>,
     next_id: usize,
@@ -129,6 +130,7 @@ impl Mock {
             granted_scope: Some("https://www.googleapis.com/auth/drive.file".into()),
             challenge: None,
             files: BTreeMap::new(),
+            list_lags: false,
             journal: Vec::new(),
             uploads: BTreeMap::new(),
             next_id: 0,
@@ -404,7 +406,8 @@ fn serve(mut request: LocalRequest, origin: &Url, data_lock: &Mutex<Data>) {
                     let props = &file.metadata["appProperties"];
                     let namespace = props["s"].as_str().unwrap();
                     let key = props["k"].as_str().unwrap();
-                    q.contains(&prop("s", namespace))
+                    !data.list_lags
+                        && q.contains(&prop("s", namespace))
                         && (!q.contains("key='k'") || q.contains(&prop("k", key)))
                         && (!q.contains("trashed = false") || file.metadata["trashed"] != true)
                 })
@@ -837,6 +840,36 @@ fn uploads_recover_conflicts_and_chunk_interruptions_with_ranges() {
             .kind(),
         io::ErrorKind::InvalidInput
     );
+}
+
+#[test]
+fn delete_backup_removes_uploads_missing_from_the_list() {
+    let server = Mock::new();
+    let auth = server.auth(None);
+    server.login(&auth);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let drive = Drive::new(auth, store).unwrap();
+    for key in ["slipstream/v1/state/fresh", "unrelated"] {
+        drive
+            .put(
+                key,
+                Upload {
+                    bytes: 1,
+                    reader: &mut Cursor::new(b"x"),
+                },
+            )
+            .unwrap();
+    }
+    server.data.lock().unwrap().list_lags = true;
+    drive.delete_backup().unwrap();
+    let mock = server.data.lock().unwrap();
+    let left = mock
+        .files
+        .values()
+        .map(|file| file.metadata["appProperties"]["k"].as_str().unwrap())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(left, BTreeSet::from([FOLDER_KEY, "unrelated"]));
 }
 
 #[test]
