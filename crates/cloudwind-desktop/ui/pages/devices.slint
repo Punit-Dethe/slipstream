@@ -37,10 +37,12 @@ export global DevicesState {
     in-out property <[PairedPhoneView]> paired-phones: [];
     in-out property <string> confirm-unpair-id: "";
 
-    // Pairing QR flow (collapsed by default; expanded inline on demand in Send)
-    in-out property <bool> pair-panel-open: false;
+    // The invitation is cleared as soon as the card closes.
     in-out property <bool> pair-available: false;
+    in-out property <bool> pair-replacing: false;
+    in-out property <string> pair-joined-name: "";
     in-out property <string> pair-code: "";
+    in-out property <string> pair-display-code: "";
     in-out property <image> pair-qr;
     in-out property <string> pair-error: "";
 
@@ -48,9 +50,8 @@ export global DevicesState {
 
     callback refresh();
     callback save-pc-name(string);
-    callback toggle-pair-panel();
-    callback regenerate-pair-qr();
     callback copy-pair-code();
+    callback new-pair-code();
     callback request-unpair-phone(string);
     callback cancel-unpair-phone();
     callback confirm-unpair-phone(string);
@@ -72,36 +73,91 @@ component MonitorGlyph inherits Path {
     commands: "M 4 5 A 2 2 0 0 1 6 3 H 18 A 2 2 0 0 1 20 5 V 14 A 2 2 0 0 1 18 16 H 6 A 2 2 0 0 1 4 14 Z M 8 20 H 16 M 12 16 V 20";
 }
 
-component QrGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.tile-blue-fg;
-    width: 20px;
-    height: 20px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.75px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 4 4 H 10 V 10 H 4 Z M 14 4 H 20 V 10 H 14 Z M 4 14 H 10 V 20 H 4 Z M 14 14 H 16.5 V 16.5 M 19.5 14 V 19.5 H 14";
-}
+// One invitation, with the short code beside the QR link for copying on a phone.
+export component PairingQrCard inherits SurfaceCard {
+    callback done();
 
-component ShieldCheckGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.green;
-    width: 14px;
-    height: 14px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.8px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 12 3 L 5 6 V 11.5 C 5 16.2 8 19.8 12 21 C 16 19.8 19 16.2 19 11.5 V 6 Z M 9 12.2 L 11.2 14.4 L 15.5 9.8";
+    HorizontalLayout {
+        padding: 22px;
+        spacing: 24px;
+        alignment: start;
+
+        Rectangle {
+            width: 174px;
+            height: 174px;
+            border-radius: 12px;
+            background: DevicesState.pair-available && !DevicesState.pair-replacing ? #fff : DesktopTheme.recessed-bg;
+            if DevicesState.pair-available && !DevicesState.pair-replacing: Image {
+                x: 6px;
+                y: 6px;
+                width: 162px;
+                height: 162px;
+                source: DevicesState.pair-qr;
+                image-fit: contain;
+                image-rendering: pixelated;
+            }
+            if !DevicesState.pair-available || DevicesState.pair-replacing: Text {
+                width: 100%;
+                height: 100%;
+                text: DevicesState.pair-replacing ? "Getting new code…"
+                    : DevicesState.pair-error == "" ? "Getting code…" : "Unavailable";
+                font-family: Theme.font-sans;
+                font-size: 12px;
+                color: DesktopTheme.ink-2;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 10px;
+
+            Text {
+                text: "Add a device";
+                color: DesktopTheme.ink;
+                font-family: Theme.font-sans;
+                font-size: 17px;
+                font-weight: 650;
+            }
+            Text {
+                text: DevicesState.pair-replacing && DevicesState.pair-joined-name != ""
+                    ? DevicesState.pair-joined-name + " joined your devices. A new code will appear in a moment."
+                    : "Scan this with Slipstream on your phone, or type the code on your other computer.";
+                color: DesktopTheme.ink-2;
+                font-family: Theme.font-sans;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if DevicesState.pair-available && !DevicesState.pair-replacing: Text {
+                text: DevicesState.pair-display-code;
+                color: DesktopTheme.ink;
+                font-family: Theme.font-mono;
+                font-size: 28px;
+                font-weight: 650;
+                letter-spacing: 3px;
+            }
+            if DevicesState.pair-error != "": FeedbackBar { message: DevicesState.pair-error; is-error: true; }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                if DevicesState.pair-available && !DevicesState.pair-replacing: PillButton {
+                    label: "Copy QR link";
+                    clicked => { DevicesState.copy-pair-code(); }
+                }
+                if DevicesState.pair-replacing: PillButton {
+                    label: "New code";
+                    clicked => { DevicesState.new-pair-code(); }
+                }
+                PillButton {
+                    label: "Done";
+                    variant: "ghost";
+                    clicked => { root.done(); }
+                }
+            }
+        }
+    }
 }
 
 // Embedded at the top of General settings.
@@ -178,160 +234,3 @@ export component ThisDeviceCard inherits SurfaceCard {
     }
 }
 
-// Expandable Pairing QR card shown on demand inside Send with a large, easy-to-scan 260x260 QR code.
-export component PairingQrCard inherits VerticalLayout {
-    callback done();
-    spacing: 10px;
-
-    if DevicesState.pair-error != "": FeedbackBar {
-        message: DevicesState.pair-error;
-        is-error: true;
-    }
-
-    SurfaceCard {
-        VerticalLayout {
-            padding-top: 24px;
-            padding-bottom: 24px;
-            padding-left: 22px;
-            padding-right: 22px;
-            spacing: 12px;
-            alignment: center;
-
-            HorizontalLayout {
-                alignment: center;
-                Rectangle {
-                    width: 40px;
-                    height: 40px;
-                    border-radius: 11px;
-                    background: DesktopTheme.tile-blue-bg;
-                    QrGlyph {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        icon-color: DesktopTheme.tile-blue-fg;
-                    }
-                }
-            }
-
-            VerticalLayout {
-                spacing: 3px;
-                Text {
-                    text: "Add a phone";
-                    color: DesktopTheme.ink;
-                    font-family: Theme.font-sans;
-                    font-size: 17px;
-                    font-weight: 650;
-                    letter-spacing: -0.25px;
-                    horizontal-alignment: center;
-                }
-                Text {
-                    text: "Open Slipstream on your phone and scan to join your devices over Wi-Fi.";
-                    color: DesktopTheme.ink-2;
-                    font-family: Theme.font-sans;
-                    font-size: 12px;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
-            }
-
-            // Large, razor-sharp 260x260 QR plate for effortless scanning
-            HorizontalLayout {
-                padding-top: 4px;
-                padding-bottom: 2px;
-                alignment: center;
-
-                if DevicesState.pair-available: Rectangle {
-                    width: 272px;
-                    height: 272px;
-                    border-radius: 18px;
-                    background: #ffffff;
-                    border-width: 1px;
-                    border-color: DesktopTheme.card-border;
-                    drop-shadow-blur: 18px;
-                    drop-shadow-offset-y: 5px;
-                    drop-shadow-color: DesktopTheme.dark ? #00000048 : #00000014;
-
-                    Image {
-                        x: 6px;
-                        y: 6px;
-                        width: 260px;
-                        height: 260px;
-                        source: DevicesState.pair-qr;
-                        image-fit: contain;
-                        image-rendering: pixelated;
-                    }
-                }
-
-                if !DevicesState.pair-available: Rectangle {
-                    width: 272px;
-                    height: 272px;
-                    border-radius: 18px;
-                    background: DesktopTheme.recessed-bg;
-                    border-width: 1px;
-                    border-color: DesktopTheme.recessed-border;
-
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 10px;
-                        padding: 16px;
-                        Text {
-                            text: DevicesState.pair-error != "" ? "Unavailable" : "Generating QR…";
-                            color: DesktopTheme.ink-2;
-                            font-family: Theme.font-sans;
-                            font-size: 12.5px;
-                            horizontal-alignment: center;
-                        }
-                        HorizontalLayout {
-                            alignment: center;
-                            PillButton {
-                                label: "Generate code";
-                                variant: "primary";
-                                clicked => { DevicesState.regenerate-pair-qr(); }
-                            }
-                        }
-                    }
-                }
-            }
-
-            HorizontalLayout {
-                alignment: center;
-                spacing: 6px;
-                ShieldCheckGlyph {
-                    y: (parent.height - self.height) / 2;
-                    icon-color: DesktopTheme.green;
-                }
-                Text {
-                    text: "End-to-end encrypted · Single-use code";
-                    color: DesktopTheme.ink-2;
-                    font-family: Theme.font-sans;
-                    font-size: 11.5px;
-                    font-weight: 500;
-                    vertical-alignment: center;
-                }
-            }
-
-            if DevicesState.pair-available: HorizontalLayout {
-                padding-top: 2px;
-                alignment: center;
-                spacing: 8px;
-
-                PillButton {
-                    label: "Copy pairing code";
-                    variant: "default";
-                    clicked => { DevicesState.copy-pair-code(); }
-                }
-
-                PillButton {
-                    label: "New QR";
-                    variant: "default";
-                    clicked => { DevicesState.regenerate-pair-qr(); }
-                }
-
-                PillButton {
-                    label: "Done";
-                    variant: "ghost";
-                    clicked => { root.done(); }
-                }
-            }
-        }
-    }
-}

@@ -1,5 +1,5 @@
 //! Your devices on the Send page: unified computers & phones, adding a device,
-//! incoming pairing code, removing/leaving, and sync settings (docs/DEVICE_GROUP.md
+//! removing or leaving, and sync settings (docs/DEVICE_GROUP.md
 //! & docs/DEVICE_SYNC.md).
 //!
 //! Everything lives on the UI thread; requests run on short threads and post their answer back.
@@ -9,7 +9,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::Deserialize;
@@ -19,7 +19,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, Vec
 use crate::{
     api::{Api, CallError},
     send::fmt_ago,
-    ComputersState, DeviceView, DevicesState, MainWindow, NearbyComputerView,
+    ComputersState, DeviceView, DevicesState, MainWindow,
 };
 
 const POLL_PAIRING: Duration = Duration::from_secs(1);
@@ -29,6 +29,7 @@ const POLL_AGAIN: Duration = Duration::from_millis(100);
 const GET_TIMEOUT: Duration = Duration::from_secs(5);
 /// The agent tries several addresses before it answers a pairing request.
 const PAIR_TIMEOUT: Duration = Duration::from_secs(20);
+const LEGACY_PHONE_NOTE: &str = "Update the app to sync with all your devices";
 
 /// Phone info supplied by `/api/devices` when `/api/peers` returns 404 or no `kind` fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,11 +54,8 @@ struct ThisDevice {
 struct Snapshot {
     #[serde(rename = "this")]
     this_device: ThisDevice,
-    discovery: String,
     settings: SyncSettings,
-    nearby: Vec<Nearby>,
     peers: Vec<PeerDevice>,
-    incoming_pair: Option<Incoming>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -91,10 +89,8 @@ impl Default for SyncSettings {
 
 #[derive(Deserialize, Default, Clone)]
 #[serde(default)]
-struct Nearby {
-    id: String,
+struct PairedDevice {
     name: String,
-    os: String,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -120,47 +116,32 @@ struct PeerDevice {
 #[serde(default)]
 struct JoiningDevice {
     name: String,
-    os: String,
-}
-
-#[derive(Deserialize, Default, Clone)]
-#[serde(default)]
-struct Incoming {
-    session: String,
-    name: String,
-    code: String,
-    expires_in: u64,
-    also_joining: Vec<JoiningDevice>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct PairStarted {
-    session: String,
-    name: String,
-    expires_in: u64,
+struct Invitation {
+    code: String,
+    qr: String,
+    joined: Option<String>,
+    joined_seq: u64,
+    replacing: bool,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Paired {
-    peer: Nearby,
+    peer: PairedDevice,
+    off_network: bool,
 }
 
-/// The code was right. Nothing has joined yet, so the user can see first who comes along.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct CodeAccepted {
-    /// Only from an older agent, which joins at once.
-    peer: Option<Nearby>,
-    also_joining: Vec<JoiningDevice>,
-}
-
-/// What the user chose to pair with, kept to start over with a fresh code.
-#[derive(Clone)]
-struct Target {
-    body: Value,
+    session: String,
     name: String,
+    also_joining: Vec<JoiningDevice>,
+    confirm: bool,
 }
 
 struct Controller {
@@ -168,18 +149,16 @@ struct Controller {
     api: Api,
     visible: Cell<bool>,
     poll: Timer,
-    /// Ticks the visible countdowns; runs only while a code is on screen.
+    /// Refreshes the invitation while its card is visible.
     clock: Timer,
     polling: Cell<bool>,
     /// Bumped by every change made here, so an answer read before it is not applied after it.
     revision: Cell<u64>,
     /// Bumped when a pairing attempt starts or is cancelled; late answers are ignored.
     attempt: Cell<u64>,
-    target: RefCell<Option<Target>>,
     session: RefCell<Option<String>>,
-    code_deadline: Cell<Option<Instant>>,
-    incoming: RefCell<Option<String>>,
-    incoming_deadline: Cell<Option<Instant>>,
+    card_request: Cell<bool>,
+    last_joined_seq: Cell<u64>,
     /// Latest successful `/api/peers` snapshot (`None` until loaded or when 404).
     last_snapshot: RefCell<Option<Snapshot>>,
     /// Fallback phone list & PC name from `/api/devices`.
@@ -212,11 +191,9 @@ pub fn attach(window: &MainWindow, api: Api) {
         polling: Cell::new(false),
         revision: Cell::new(0),
         attempt: Cell::new(0),
-        target: RefCell::new(None),
         session: RefCell::new(None),
-        code_deadline: Cell::new(None),
-        incoming: RefCell::new(None),
-        incoming_deadline: Cell::new(None),
+        card_request: Cell::new(false),
+        last_joined_seq: Cell::new(0),
         last_snapshot: RefCell::new(None),
         fallback_this_name: RefCell::new(String::new()),
         fallback_phones: RefCell::new(Vec::new()),
@@ -227,39 +204,19 @@ pub fn attach(window: &MainWindow, api: Api) {
     let s = window.global::<ComputersState>();
     s.set_this_os(current_os_name().into());
     s.set_devices(ModelRc::new(VecModel::<DeviceView>::default()));
-    s.set_nearby(ModelRc::new(VecModel::<NearbyComputerView>::default()));
     s.on_toggle_add(|| with(Controller::toggle_add));
     s.on_open_add(|| with(Controller::open_add));
+    s.on_open_code(|| with(Controller::open_code));
     s.on_close_add(|| with(Controller::close_add));
-    s.on_choose_add_computer(|| with(Controller::choose_add_computer));
-    s.on_choose_add_phone(|| with(Controller::choose_add_phone));
     s.on_toggle_expand(|id| with(|_, w| toggle_expand(w, &id)));
-    s.on_pair_nearby(|id, name| {
-        with(|c, w| {
-            c.start_pair(
-                w,
-                Target {
-                    body: json!({ "id": id.as_str() }),
-                    name: name.into(),
-                },
-            )
-        });
-    });
     s.on_pair_address(|address| {
-        // "192.168.1.42 : 47615" is how the other computer shows it.
         let address: String = address.chars().filter(|c| !c.is_whitespace()).collect();
         if !address.is_empty() {
-            let target = Target {
-                body: json!({ "address": address }),
-                name: address,
-            };
-            with(|c, w| c.start_pair(w, target));
+            with(|c, w| c.submit_code(w, Some(address)));
         }
     });
     s.on_code_edited(|text| with(|c, w| c.code_edited(w, &text)));
     s.on_retry_pair(|| with(Controller::retry));
-    s.on_cancel_pair(|| with(Controller::cancel_pair));
-    s.on_cancel_incoming(|| with(Controller::cancel_incoming));
     s.on_set_allow(|id, key, on| {
         with(|c, _| {
             c.change(
@@ -275,6 +232,9 @@ pub fn attach(window: &MainWindow, api: Api) {
         with(|c, w| c.confirm_remove(w, id, from_devices_api));
     });
     s.on_confirm_leave_group(|| with(Controller::confirm_leave));
+    window
+        .global::<DevicesState>()
+        .on_new_pair_code(|| with(Controller::fresh_card));
 }
 
 /// The Send page was shown or left. Polling only runs while it is on screen.
@@ -283,10 +243,10 @@ pub fn set_visible(visible: bool) {
         c.visible.set(visible);
         if visible {
             c.fetch(true);
-            c.sync_clock(w);
+            c.sync_card_clock(w);
         } else {
             c.poll.stop();
-            c.clock.stop();
+            c.close_add(w);
         }
     });
 }
@@ -376,50 +336,22 @@ impl Controller {
             Err(CallError::Status { code: 404, .. }) => {
                 *self.last_snapshot.borrow_mut() = None;
                 s.set_available(false);
-                self.clear_incoming(&s);
                 self.rebuild_devices(w);
                 return;
             }
             Err(_) => {}
         }
         if keep_polling {
-            let pairing = s.get_step() != "" || self.incoming.borrow().is_some();
-            self.schedule(if pairing { POLL_PAIRING } else { POLL_IDLE });
+            self.schedule(POLL_IDLE);
         }
     }
 
     fn apply(&self, w: &MainWindow, data: Snapshot) {
         let s = w.global::<ComputersState>();
         s.set_available(true);
-        s.set_can_search(data.discovery != "unavailable");
         apply_settings(&s, &data.settings);
-        update_rows(
-            &s.get_nearby(),
-            data.nearby.iter().map(nearby_view).collect(),
-        );
-
-        match data.incoming_pair.clone() {
-            Some(incoming) => {
-                let deadline = Instant::now() + Duration::from_secs(incoming.expires_in);
-                // Whole seconds arrive here; don't let them make the countdown stutter.
-                let steady = self.incoming.borrow().as_deref() == Some(&incoming.session)
-                    && self.incoming_deadline.get().is_some_and(|old| {
-                        old.max(deadline) - old.min(deadline) < Duration::from_secs(2)
-                    });
-                if !steady {
-                    self.incoming_deadline.set(Some(deadline));
-                }
-                s.set_incoming_name(device_display_name(&incoming.name, "computer").into());
-                s.set_incoming_code(group_code(&incoming.code).into());
-                s.set_incoming_also_joining(format_also_joining(&incoming.also_joining).into());
-                self.incoming.replace(Some(incoming.session));
-            }
-            None => self.clear_incoming(&s),
-        }
-
         *self.last_snapshot.borrow_mut() = Some(data);
         self.rebuild_devices(w);
-        self.sync_clock(w);
     }
 
     fn rebuild_devices(&self, w: &MainWindow) {
@@ -469,43 +401,102 @@ impl Controller {
         update_rows(&s.get_devices(), built.devices);
     }
 
-    fn clear_incoming(&self, s: &ComputersState) {
-        self.incoming.replace(None);
-        self.incoming_deadline.set(None);
-        s.set_incoming_code("".into());
-        s.set_incoming_also_joining("".into());
-    }
-
-    fn sync_clock(&self, w: &MainWindow) {
-        self.tick(w);
-        let counting = self.code_deadline.get().is_some() || self.incoming_deadline.get().is_some();
-        if !counting || !self.visible.get() {
+    fn sync_card_clock(&self, w: &MainWindow) {
+        let open = w.global::<ComputersState>().get_add_mode() == "show";
+        if !open || !self.visible.get() {
             self.clock.stop();
         } else if !self.clock.running() {
-            self.clock
-                .start(TimerMode::Repeated, Duration::from_secs(1), || {
-                    with(Controller::sync_clock);
-                });
+            self.clock.start(TimerMode::Repeated, POLL_PAIRING, || {
+                with(|controller, window| controller.fetch_card(window, false, false));
+            });
         }
     }
 
-    fn tick(&self, w: &MainWindow) {
-        let s = w.global::<ComputersState>();
-        let left = |deadline: Instant| deadline.saturating_duration_since(Instant::now());
-        if let Some(deadline) = self.incoming_deadline.get() {
-            if left(deadline).is_zero() {
-                self.clear_incoming(&s);
-            } else {
-                s.set_incoming_countdown(countdown(left(deadline)).into());
-            }
+    fn fresh_card(&self, w: &MainWindow) {
+        if w.global::<ComputersState>().get_add_mode() != "show" {
+            return;
         }
-        if let Some(deadline) = self.code_deadline.get() {
-            if left(deadline).is_zero() && !s.get_pair_busy() {
-                self.end_session(&s, EXPIRED);
-            } else {
-                s.set_pair_countdown(countdown(left(deadline)).into());
-            }
+        self.attempt.set(self.attempt.get() + 1);
+        self.card_request.set(false);
+        self.fetch_card(w, true, true);
+    }
+
+    fn fetch_card(&self, w: &MainWindow, opening: bool, fresh: bool) {
+        if w.global::<ComputersState>().get_add_mode() != "show" || self.card_request.replace(true)
+        {
+            return;
         }
+        let attempt = self.attempt.get();
+        let api = self.api.clone();
+        thread::spawn(move || {
+            let (path, body) = if opening {
+                ("/api/peers/add/open", Some(json!({ "fresh": fresh })))
+            } else {
+                ("/api/peers/add", None)
+            };
+            let result: Result<Invitation, CallError> = api.call(path, body.as_ref(), GET_TIMEOUT);
+            let _ = slint::invoke_from_event_loop(move || {
+                with(|c, w| {
+                    c.card_request.set(false);
+                    if c.attempt.get() != attempt {
+                        if opening
+                            && result.is_ok()
+                            && w.global::<ComputersState>().get_add_mode() != "show"
+                        {
+                            c.close_invitation();
+                        }
+                        return;
+                    }
+                    let state = w.global::<DevicesState>();
+                    match result {
+                        Ok(card) => {
+                            if card.joined_seq > c.last_joined_seq.get() {
+                                c.last_joined_seq.set(card.joined_seq);
+                                if let Some(name) = card.joined.as_deref() {
+                                    let display = device_display_name(name, "device");
+                                    crate::notifications::show(
+                                        &c.window,
+                                        format!("{display} joined your devices"),
+                                        false,
+                                    );
+                                    crate::devices::refresh(w);
+                                    c.fetch(c.visible.get());
+                                }
+                            }
+                            state.set_pair_replacing(card.replacing);
+                            state.set_pair_joined_name(
+                                card.joined
+                                    .as_deref()
+                                    .map(|name| device_display_name(name, "device"))
+                                    .unwrap_or_default()
+                                    .into(),
+                            );
+                            if !card.replacing
+                                && state.get_pair_display_code() != card.code.as_str()
+                            {
+                                if let Some(qr) = crate::devices::render_qr_image(&card.qr, 6) {
+                                    state.set_pair_qr(qr);
+                                    state.set_pair_code(card.qr.into());
+                                    state.set_pair_display_code(card.code.into());
+                                    state.set_pair_available(true);
+                                }
+                            }
+                            state.set_pair_error("".into());
+                        }
+                        Err(_) => state.set_pair_error(
+                            "Couldn't open Add a device. Close it and try again.".into(),
+                        ),
+                    }
+                })
+            });
+        });
+    }
+
+    fn close_invitation(&self) {
+        let api = self.api.clone();
+        thread::spawn(move || {
+            let _ = api.post_empty("/api/peers/add/close");
+        });
     }
 
     /// Run a change on the agent, then `done` with its answer. Errors become a notification, and
@@ -627,176 +618,112 @@ impl Controller {
     }
 
     fn open_add(&self, w: &MainWindow) {
-        let s = w.global::<ComputersState>();
-        if s.get_available() {
-            s.set_pair_error("".into());
-            s.set_pair_action("".into());
-            s.set_pair_also_joining("".into());
-            s.set_step("".into());
-            s.set_add_mode("choose".into());
-            w.global::<DevicesState>().set_pair_panel_open(false);
-        } else {
-            self.choose_add_phone(w);
+        if w.global::<ComputersState>().get_add_mode() == "show" {
+            return;
         }
+        self.close_add(w);
+        let s = w.global::<ComputersState>();
+        s.set_add_mode("show".into());
+        self.fetch_card(w, true, false);
+        self.sync_card_clock(w);
+    }
+
+    fn open_code(&self, w: &MainWindow) {
+        self.close_add(w);
+        let s = w.global::<ComputersState>();
+        s.set_add_mode("enter".into());
+        s.set_step("code".into());
     }
 
     fn close_add(&self, w: &MainWindow) {
         self.attempt.set(self.attempt.get() + 1);
-        self.drop_session();
         let s = w.global::<ComputersState>();
+        if s.get_add_mode() == "show" {
+            self.close_invitation();
+        }
+        if s.get_add_mode() == "enter" {
+            self.cancel_entry();
+        }
         s.set_pair_busy(false);
         s.set_pair_code("".into());
         s.set_pair_error("".into());
         s.set_pair_confirm(false);
         s.set_pair_action("".into());
         s.set_pair_also_joining("".into());
+        s.set_pair_result("".into());
+        s.set_address("".into());
         s.set_step("".into());
         s.set_add_mode("".into());
-        w.global::<DevicesState>().set_pair_panel_open(false);
-        self.sync_clock(w);
-    }
-
-    fn choose_add_computer(&self, w: &MainWindow) {
-        w.global::<DevicesState>().set_pair_panel_open(false);
-        let s = w.global::<ComputersState>();
-        s.set_pair_error("".into());
-        s.set_pair_confirm(false);
-        s.set_pair_action("".into());
-        s.set_pair_also_joining("".into());
-        s.set_add_mode("computer".into());
-        s.set_step("list".into());
-        self.fetch(self.visible.get());
-    }
-
-    fn choose_add_phone(&self, w: &MainWindow) {
-        self.attempt.set(self.attempt.get() + 1);
-        self.drop_session();
-        let s = w.global::<ComputersState>();
-        s.set_pair_busy(false);
-        s.set_pair_code("".into());
-        s.set_pair_error("".into());
-        s.set_pair_confirm(false);
-        s.set_pair_action("".into());
-        s.set_pair_also_joining("".into());
-        s.set_step("".into());
-        s.set_add_mode("phone".into());
-        crate::devices::open_pair_qr(w);
-        self.sync_clock(w);
-    }
-
-    fn start_pair(&self, w: &MainWindow, target: Target) {
-        self.drop_session();
-        let s = w.global::<ComputersState>();
-        let attempt = self.attempt.get() + 1;
-        self.attempt.set(attempt);
-        w.global::<DevicesState>().set_pair_panel_open(false);
-        s.set_add_mode("computer".into());
-        s.set_step("list".into());
-        s.set_pair_busy(true);
-        s.set_pair_error("".into());
-        s.set_pair_confirm(false);
-        s.set_pair_action("".into());
-        s.set_pair_also_joining("".into());
-        s.set_pair_name(target.name.as_str().into());
-        let body = target.body.clone();
-        self.target.replace(Some(target));
-        let api = self.api.clone();
-        thread::spawn(move || {
-            let result: Result<PairStarted, CallError> =
-                api.call("/api/peers/pair", Some(&body), PAIR_TIMEOUT);
-            let _ = slint::invoke_from_event_loop(move || {
-                with(|c, w| c.pair_started(w, attempt, result));
-            });
-        });
-    }
-
-    fn pair_started(&self, w: &MainWindow, attempt: u64, result: Result<PairStarted, CallError>) {
-        if attempt != self.attempt.get() {
-            // Cancelled meanwhile: take the code off the other screen.
-            if let Ok(started) = result {
-                self.cancel_session(started.session);
-            }
-            return;
-        }
-        let s = w.global::<ComputersState>();
-        s.set_pair_busy(false);
-        match result {
-            Ok(started) => {
-                if !started.name.trim().is_empty() {
-                    s.set_pair_name(device_display_name(&started.name, "computer").into());
-                }
-                self.session.replace(Some(started.session));
-                self.code_deadline.set(Some(
-                    Instant::now() + Duration::from_secs(started.expires_in),
-                ));
-                s.set_pair_code("".into());
-                s.set_pair_confirm(false);
-                s.set_pair_also_joining("".into());
-                s.set_step("code".into());
-                self.sync_clock(w);
-            }
-            Err(error) => s.set_pair_error(pair_error(&error, &s.get_pair_name()).into()),
-        }
+        let card = w.global::<DevicesState>();
+        card.set_pair_available(false);
+        card.set_pair_replacing(false);
+        card.set_pair_joined_name("".into());
+        card.set_pair_code("".into());
+        card.set_pair_display_code("".into());
+        card.set_pair_error("".into());
+        card.set_pair_qr(Default::default());
+        self.clock.stop();
     }
 
     fn code_edited(&self, w: &MainWindow, text: &str) {
         let s = w.global::<ComputersState>();
-        let code = digits(text);
-        if s.get_pair_code() != code.as_str() {
-            s.set_pair_code(code.as_str().into());
+        let normalized = normalize_code(text);
+        let formatted = format_code(&normalized);
+        if s.get_pair_code() != formatted.as_str() {
+            s.set_pair_code(formatted.as_str().into());
         }
         s.set_pair_error("".into());
         s.set_pair_action("".into());
-        if code.len() == 6 {
-            self.submit_code(w, code);
+        if normalized.len() == 8 && s.get_step() != "address" {
+            self.submit_code(w, None);
         }
     }
 
-    fn submit_code(&self, w: &MainWindow, code: String) {
+    fn submit_code(&self, w: &MainWindow, address: Option<String>) {
         let s = w.global::<ComputersState>();
-        let Some(session) = self.session.borrow().clone() else {
-            return;
-        };
-        if s.get_pair_busy() {
+        let code = normalize_code(&s.get_pair_code());
+        if s.get_pair_busy() || code.len() != 8 {
             return;
         }
         s.set_pair_busy(true);
+        s.set_pair_error("".into());
+        s.set_pair_action("".into());
         let attempt = self.attempt.get();
         let api = self.api.clone();
         thread::spawn(move || {
-            let path = format!("/api/peers/pair/{session}/code");
-            let body = json!({ "code": code, "preview": true });
-            let result = api.call(&path, Some(&body), PAIR_TIMEOUT);
+            let result: Result<CodeAccepted, CallError> = api.call(
+                "/api/peers/add/enter",
+                Some(&json!({ "code": code, "address": address })),
+                PAIR_TIMEOUT,
+            );
             let _ = slint::invoke_from_event_loop(move || {
-                with(|c, w| c.code_checked(w, attempt, result));
+                with(|c, w| c.code_checked(w, attempt, result))
             });
         });
     }
 
-    fn code_checked(
-        &self,
-        w: &MainWindow,
-        attempt: u64,
-        result: Result<CodeAccepted, CallError>,
-    ) {
-        let accepted = match result {
-            Ok(CodeAccepted {
-                peer: Some(peer), ..
-            }) => return self.joined(w, attempt, Ok(Paired { peer })),
-            Err(error) => return self.joined(w, attempt, Err(error)),
-            Ok(accepted) => accepted,
-        };
+    fn code_checked(&self, w: &MainWindow, attempt: u64, result: Result<CodeAccepted, CallError>) {
         if attempt != self.attempt.get() {
             return;
         }
         let s = w.global::<ComputersState>();
         s.set_pair_busy(false);
-        s.set_pair_confirm(true);
-        if accepted.also_joining.is_empty() {
-            self.join(w);
-        } else {
-            s.set_pair_also_joining(format_also_joining(&accepted.also_joining).into());
+        let accepted = match result {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                self.join_error(&s, error);
+                return;
+            }
+        };
+        self.session.replace(Some(accepted.session));
+        s.set_step("code".into());
+        s.set_pair_name(device_display_name(&accepted.name, "computer").into());
+        s.set_pair_also_joining(format_also_joining(&accepted.also_joining).into());
+        s.set_pair_confirm(accepted.confirm);
+        if accepted.confirm {
             s.set_pair_action("Join".into());
+        } else {
+            self.join(w);
         }
     }
 
@@ -812,118 +739,79 @@ impl Controller {
         let attempt = self.attempt.get();
         let api = self.api.clone();
         thread::spawn(move || {
-            let path = format!("/api/peers/pair/{session}/join");
-            let result = api.call(&path, Some(&json!({})), PAIR_TIMEOUT);
-            let _ = slint::invoke_from_event_loop(move || {
-                with(|c, w| c.joined(w, attempt, result));
-            });
+            let result: Result<Paired, CallError> = api.call(
+                "/api/peers/add/join",
+                Some(&json!({ "session": session })),
+                PAIR_TIMEOUT,
+            );
+            let _ =
+                slint::invoke_from_event_loop(move || with(|c, w| c.joined(w, attempt, result)));
         });
     }
 
     fn joined(&self, w: &MainWindow, attempt: u64, result: Result<Paired, CallError>) {
         if attempt != self.attempt.get() {
-            self.fetch(self.visible.get());
             return;
         }
         let s = w.global::<ComputersState>();
         s.set_pair_busy(false);
         match result {
             Ok(paired) => {
-                let name = match paired.peer.name.trim() {
-                    "" => s.get_pair_name().to_string(),
-                    name => name.to_owned(),
-                };
-                self.session.replace(None);
-                self.code_deadline.set(None);
-                self.revision.set(self.revision.get() + 1);
-                s.set_pair_code("".into());
-                s.set_pair_confirm(false);
-                s.set_pair_action("".into());
-                s.set_pair_also_joining("".into());
-                s.set_step("".into());
-                s.set_add_mode("".into());
-                crate::notifications::show(&self.window, format!("Added {name}"), false);
+                let name = device_display_name(&paired.peer.name, "computer");
+                self.close_add(w);
+                if paired.off_network {
+                    s.set_add_mode("enter".into());
+                    s.set_step("done".into());
+                    s.set_pair_result("Added. They sync when both are on the same Wi-Fi. To sync from anywhere, sign in with Google on both.".into());
+                }
+                crate::notifications::show(
+                    &self.window,
+                    format!("{name} joined your devices"),
+                    false,
+                );
                 crate::devices::refresh(w);
                 self.fetch(self.visible.get());
             }
-            Err(error) => match code_error(&error, &s.get_pair_name()) {
-                CodeError::Wrong(text) => {
-                    s.set_pair_code("".into());
-                    s.set_pair_error(text.into());
-                }
-                CodeError::Ended(text) => self.end_session(&s, &text),
-                CodeError::Retry(text) => {
-                    s.set_pair_error(text.into());
-                    s.set_pair_action("Try again".into());
-                }
-            },
+            Err(error) => self.join_error(&s, error),
         }
-        self.sync_clock(w);
     }
 
-    /// The session is over on the other side too; offer a fresh code.
-    fn end_session(&self, s: &ComputersState, text: &str) {
-        self.session.replace(None);
-        self.code_deadline.set(None);
-        s.set_pair_code("".into());
-        s.set_pair_confirm(false);
-        s.set_pair_also_joining("".into());
-        s.set_pair_countdown("".into());
-        s.set_pair_error(text.into());
-        s.set_pair_action("Get a new code".into());
+    fn join_error(&self, state: &ComputersState, error: CallError) {
+        let on_address = state.get_step() == "address";
+        let (message, action) = add_error(&error, on_address);
+        if matches!(
+            error_code(&error),
+            "wrong_code" | "offer_closed" | "account_conflict"
+        ) {
+            self.session.take();
+            state.set_pair_code("".into());
+            state.set_pair_confirm(false);
+            state.set_pair_also_joining("".into());
+            state.set_step("code".into());
+        }
+        state.set_pair_error(message.into());
+        state.set_pair_action(action.into());
     }
 
     fn retry(&self, w: &MainWindow) {
         let s = w.global::<ComputersState>();
-        if self.session.borrow().is_some() {
-            s.set_pair_error("".into());
-            if s.get_pair_confirm() {
-                return self.join(w);
+        match s.get_pair_action().as_str() {
+            "Enter its address" => {
+                s.set_step("address".into());
+                s.set_pair_error("".into());
+                s.set_pair_action("".into());
             }
-            s.set_pair_action("".into());
-            self.submit_code(w, digits(&s.get_pair_code()));
-        } else if let Some(target) = self.target.borrow().clone() {
-            self.start_pair(w, target);
+            "Join" | "Try again" if self.session.borrow().is_some() => self.join(w),
+            _ => self.submit_code(w, None),
         }
     }
 
-    /// Stop the current attempt and go back to the list.
-    fn cancel_pair(&self, w: &MainWindow) {
-        self.attempt.set(self.attempt.get() + 1);
-        self.drop_session();
-        let s = w.global::<ComputersState>();
-        s.set_pair_busy(false);
-        s.set_pair_code("".into());
-        s.set_pair_error("".into());
-        s.set_pair_confirm(false);
-        s.set_pair_action("".into());
-        s.set_pair_also_joining("".into());
-        s.set_step("list".into());
-        self.sync_clock(w);
-    }
-
-    fn drop_session(&self) {
-        self.code_deadline.set(None);
-        if let Some(session) = self.session.take() {
-            self.cancel_session(session);
-        }
-    }
-
-    fn cancel_session(&self, session: String) {
-        self.revision.set(self.revision.get() + 1);
+    fn cancel_entry(&self) {
+        self.session.take();
         let api = self.api.clone();
         thread::spawn(move || {
-            let _ = api.post_empty(&format!("/api/peers/pair/{session}/cancel"));
+            let _ = api.post_empty("/api/peers/add/cancel");
         });
-    }
-
-    fn cancel_incoming(&self, w: &MainWindow) {
-        let session = self.incoming.borrow().clone();
-        self.clear_incoming(&w.global::<ComputersState>());
-        self.sync_clock(w);
-        if let Some(session) = session {
-            self.cancel_session(session);
-        }
     }
 }
 
@@ -964,7 +852,10 @@ fn build_device_list(
     let this_name = if this_name_raw.is_empty() {
         "This device".to_owned()
     } else {
-        this_name_raw.split_whitespace().collect::<Vec<_>>().join(" ")
+        this_name_raw
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     };
     let this_os = snap
         .map(|s| os_name(&s.this_device.os))
@@ -1089,39 +980,6 @@ fn current_os_name() -> &'static str {
     }
 }
 
-fn nearby_view(n: &Nearby) -> NearbyComputerView {
-    let os = os_name(&n.os);
-    NearbyComputerView {
-        id: n.id.as_str().into(),
-        name: device_display_name(&n.name, "computer").into(),
-        os: if os.is_empty() { "Computer" } else { os }.into(),
-    }
-}
-
-fn format_also_joining(devices: &[JoiningDevice]) -> String {
-    let names: Vec<String> = devices
-        .iter()
-        .map(|d| {
-            let name = d.name.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !name.is_empty() {
-                name
-            } else {
-                match os_name(&d.os) {
-                    "" => "Device".into(),
-                    os => os.into(),
-                }
-            }
-        })
-        .collect();
-    if names.is_empty() {
-        String::new()
-    } else {
-        format!("Also joining: {}", names.join(", "))
-    }
-}
-
-const LEGACY_PHONE_NOTE: &str = "Update the app to sync with all your devices";
-
 fn collapsed_note(p: &PeerDevice, kind: &str, connected: bool) -> String {
     if kind == "phone" {
         return if p.legacy {
@@ -1130,7 +988,10 @@ fn collapsed_note(p: &PeerDevice, kind: &str, connected: bool) -> String {
             String::new()
         };
     }
-    if matches!(p.state.as_str(), "needs_pairing" | "incompatible" | "paused") {
+    if matches!(
+        p.state.as_str(),
+        "needs_pairing" | "incompatible" | "paused"
+    ) {
         return String::new();
     }
     let send_off = !p.allow_send || (connected && !p.peer_accepts);
@@ -1234,7 +1095,11 @@ fn fallback_phone_view(phone: &FallbackPhone, unpair_supported: bool, now: u64) 
     let (status, tone, detail) = if phone.online {
         ("Connected", "green", String::new())
     } else {
-        ("Offline", "neutral", offline_detail("", phone.last_seen, now))
+        (
+            "Offline",
+            "neutral",
+            offline_detail("", phone.last_seen, now),
+        )
     };
     DeviceView {
         id: phone.id.as_str().into(),
@@ -1262,30 +1127,38 @@ fn fallback_phone_view(phone: &FallbackPhone, unpair_supported: bool, now: u64) 
     }
 }
 
-/// The first six digits of what was typed or pasted (`"482 193"` works).
-fn digits(text: &str) -> String {
-    text.chars().filter(char::is_ascii_digit).take(6).collect()
+fn normalize_code(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte.to_ascii_uppercase() {
+            b'O' => b'0',
+            b'I' | b'L' => b'1',
+            byte => byte,
+        })
+        .filter(|byte| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(byte))
+        .take(8)
+        .map(char::from)
+        .collect()
 }
 
-fn group_code(code: &str) -> String {
-    match code.split_at_checked(3) {
-        Some((a, b)) if !b.is_empty() => format!("{a} {b}"),
-        _ => code.to_owned(),
+fn format_code(normalized: &str) -> String {
+    if normalized.len() > 4 {
+        format!("{}-{}", &normalized[..4], &normalized[4..])
+    } else {
+        normalized.to_owned()
     }
 }
 
-fn countdown(left: Duration) -> String {
-    let secs = left.as_millis().div_ceil(1000);
-    format!("Expires in {}:{:02}", secs / 60, secs % 60)
-}
-
-const EXPIRED: &str = "This code has expired.";
-
-fn unreachable(name: &str) -> String {
-    format!(
-        "Couldn't reach {name}. Check that both computers are on the same network and that a \
-         firewall isn't blocking Slipstream. On Windows, the network must be set to Private."
-    )
+fn format_also_joining(devices: &[JoiningDevice]) -> String {
+    let names: Vec<_> = devices
+        .iter()
+        .map(|device| device.name.as_str())
+        .filter(|name| !name.is_empty())
+        .collect();
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!("Also joining: {}", names.join(", "))
+    }
 }
 
 fn error_code(error: &CallError) -> &str {
@@ -1295,51 +1168,31 @@ fn error_code(error: &CallError) -> &str {
     }
 }
 
-fn pair_error(error: &CallError, name: &str) -> String {
+fn add_error(error: &CallError, on_address: bool) -> (&'static str, &'static str) {
     match error_code(error) {
-        "unreachable" => unreachable(name),
-        "pairing_busy" => format!("{name} is already pairing. Try again in a moment."),
-        "pairing_locked" => {
-            format!("Too many tries. Open Send in Slipstream on {name}, or wait a few minutes.")
-        }
-        "incompatible" => {
-            format!("Update Slipstream on {name} and on this device, then try again.")
-        }
-        "self" => "That's this device.".into(),
-        _ => "Couldn't start pairing. Try again.".into(),
-    }
-}
-
-#[derive(Debug, PartialEq)]
-enum CodeError {
-    /// Type it again.
-    Wrong(String),
-    /// Only a new code helps.
-    Ended(String),
-    /// Send the same code again.
-    Retry(String),
-}
-
-fn code_error(error: &CallError, name: &str) -> CodeError {
-    let left = match error {
-        CallError::Status { body, .. } => body["attempts_left"].as_u64(),
-        CallError::Failed => None,
-    };
-    match (error_code(error), left) {
-        ("account_conflict", _) => CodeError::Ended(
-            "These devices use different Google accounts. Sign in with the same one on both."
-                .into(),
+        "wrong_code" => ("That code doesn't match. Check it on the other computer.", ""),
+        "offer_closed" => (
+            "That code is no longer shown. Open Add a device on the other computer again.",
+            "",
         ),
-        ("wrong_code", Some(0)) => CodeError::Ended("Wrong code. No tries left.".into()),
-        ("wrong_code", Some(1)) => CodeError::Wrong("Wrong code. 1 try left.".into()),
-        ("wrong_code", Some(n)) => CodeError::Wrong(format!("Wrong code. {n} tries left.")),
-        ("wrong_code", None) => CodeError::Wrong("Wrong code.".into()),
-        ("expired", _) => CodeError::Ended(EXPIRED.into()),
-        ("unreachable", _) => CodeError::Retry(unreachable(name)),
-        _ if matches!(error, CallError::Status { code: 404, .. }) => {
-            CodeError::Ended("Pairing was cancelled.".into())
-        }
-        _ => CodeError::Retry("Couldn't check the code.".into()),
+        "account_conflict" => (
+            "These devices use different Google accounts. Sign in with the same one on both.",
+            "",
+        ),
+        "unreachable" if on_address => (
+            "Couldn't reach that computer. Check its address and that both are on the same Wi-Fi.",
+            "",
+        ),
+        "unreachable" => (
+            "Couldn't reach the other device. Check the internet connection, or connect both to the same Wi-Fi.",
+            "Enter its address",
+        ),
+        "bad_request" if on_address => (
+            "Enter the other computer's address, like 192.168.1.42.",
+            "",
+        ),
+        "self" => ("That's this device.", ""),
+        _ => ("Couldn't add the device. Try again.", "Try again"),
     }
 }
 
@@ -1349,10 +1202,8 @@ mod tests {
 
     const UNIFIED_PAYLOAD: &str = r#"{
         "this":{"id":"aa","name":"Studio PC","os":"windows","extra_field":true},
-        "discovery":"on",
         "settings":{"enabled":true,"collections":true,"write_clipboard":false,"text":true,"links":true,"images":true,
                     "files":false,"max_file_mb":256,"future_toggle":1},
-        "nearby":[{"id":"bb","name":"Living  room","os":"linux"}],
         "peers":[
           {"id":"c2","kind":"computer","name":"Laptop","os":"windows","state":"offline","last_seen":700,
            "allow_send":true,"allow_receive":false,"sync_collections":true,"peer_accepts":false,"peer_sends":false},
@@ -1361,9 +1212,7 @@ mod tests {
           {"id":"c1","kind":"computer","name":"Studio Mac","os":"macos","state":"connected","last_seen":1000,
            "allow_send":true,"allow_receive":true,"sync_collections":true,
            "peer_accepts":false,"peer_sends":true,"peer_collections":false,"unknown_nested":{"a":1}}
-        ],
-        "incoming_pair":{"session":"s1","name":"Work PC","os":"windows","code":"048213",
-                         "expires_in":97,"also_joining":[{"name":"iPhone","os":"ios"},{"name":"Work Laptop","os":"windows"}]}}"#;
+        ]}"#;
 
     fn status(code: u16, body: &str) -> CallError {
         let body: Value = serde_json::from_str(body).unwrap();
@@ -1379,15 +1228,6 @@ mod tests {
         let data: Snapshot = serde_json::from_str(UNIFIED_PAYLOAD).unwrap();
         assert!(!data.settings.write_clipboard && !data.settings.files);
         assert_eq!(data.settings.max_file_mb, 256);
-        assert_eq!(nearby_view(&data.nearby[0]).name, "Living room");
-
-        let incoming = data.incoming_pair.as_ref().unwrap();
-        assert_eq!(group_code(&incoming.code), "048 213");
-        assert_eq!(
-            format_also_joining(&incoming.also_joining),
-            "Also joining: iPhone, Work Laptop"
-        );
-        assert_eq!(format_also_joining(&[]), "");
 
         // Fallback phones are ignored once `/api/peers` returns `kind` fields.
         let fallback = vec![FallbackPhone {
@@ -1409,22 +1249,38 @@ mod tests {
         assert_eq!(ids, vec!["c1", "p1", "p2", "c2"]);
 
         let mac = &built.devices[0];
-        assert_eq!((mac.kind.as_str(), mac.status.as_str(), mac.tone.as_str()), ("computer", "Connected", "green"));
+        assert_eq!(
+            (mac.kind.as_str(), mac.status.as_str(), mac.tone.as_str()),
+            ("computer", "Connected", "green")
+        );
         assert_eq!(mac.detail, "macOS");
         assert_eq!(mac.send_note, "Studio Mac isn't receiving right now");
         assert_eq!(mac.receive_note, "");
-        assert_eq!(mac.collections_note, "Studio Mac isn't syncing collections right now");
+        assert_eq!(
+            mac.collections_note,
+            "Studio Mac isn't syncing collections right now"
+        );
         assert_eq!(mac.note, "Collections off · Not receiving clipboard");
 
         let iphone = &built.devices[1];
-        assert_eq!((iphone.kind.as_str(), iphone.status.as_str(), iphone.detail.as_str()), ("phone", "Connected", "iOS"));
+        assert_eq!(
+            (
+                iphone.kind.as_str(),
+                iphone.status.as_str(),
+                iphone.detail.as_str()
+            ),
+            ("phone", "Connected", "iOS")
+        );
         assert_eq!(iphone.note, "");
 
         let old_android = &built.devices[2];
         assert_eq!(old_android.kind, "phone");
         assert_eq!(old_android.status, "Offline");
         assert_eq!(old_android.detail, "Android · last seen 1 min ago");
-        assert_eq!(old_android.note, "Update the app to sync with all your devices");
+        assert_eq!(
+            old_android.note,
+            "Update the app to sync with all your devices"
+        );
 
         let laptop = &built.devices[3];
         assert_eq!(laptop.status, "Offline");
@@ -1486,7 +1342,10 @@ mod tests {
         assert_eq!(built_404.devices.len(), 2);
         assert_eq!(built_404.devices[0].id, "ph1");
         assert!(built_404.devices[0].from_devices_api);
-        assert_eq!(built_404.devices[1].note, "Update the app to sync with all your devices");
+        assert_eq!(
+            built_404.devices[1].note,
+            "Update the app to sync with all your devices"
+        );
 
         // Older `/api/peers` returning no `kind` fields: merge computers + `/api/devices` phones.
         let old_peers: Snapshot = serde_json::from_str(
@@ -1521,49 +1380,86 @@ mod tests {
         assert_eq!(label("incompatible").1, "Update Slipstream on Mac");
         assert_eq!(label("paused").0, "Sync is off");
         assert_eq!(label("offline").1, "Not seen yet");
+        assert_eq!(label("account_conflict").0, "Uses another Google account");
     }
 
     #[test]
-    fn typed_and_pasted_codes_and_who_comes_along() {
-        assert_eq!(digits("482 193"), "482193");
-        assert_eq!(digits(" 48-21\n93 7"), "482193");
-        assert_eq!(digits("abc"), "");
-        assert_eq!(countdown(Duration::from_millis(96_200)), "Expires in 1:37");
-        assert_eq!(countdown(Duration::from_secs(5)), "Expires in 0:05");
+    fn typed_and_pasted_codes_normalize_format_and_match_fixture() {
+        assert_eq!(normalize_code("k7mp-4xq2"), "K7MP4XQ2");
+        assert_eq!(normalize_code("o1il-4x q2"), "01114XQ2");
+        assert_eq!(format_code("K7MP"), "K7MP");
+        assert_eq!(format_code("K7MP4"), "K7MP-4");
+        assert_eq!(format_code("K7MP4XQ2"), "K7MP-4XQ2");
+
+        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/fixtures/add_device.json");
+        let fixture: Value =
+            serde_json::from_str(&std::fs::read_to_string(fixture_path).unwrap()).unwrap();
+        for case in fixture["codes"].as_array().unwrap() {
+            let raw = case["input"].as_str().unwrap();
+            let normalized = normalize_code(raw);
+            if let Some(expected) = case["normalized"].as_str() {
+                assert_eq!(normalized, expected, "input {raw:?}");
+                assert_eq!(
+                    format_code(&normalized),
+                    format!("{}-{}", &expected[..4], &expected[4..])
+                );
+            }
+        }
 
         let accepted: CodeAccepted = serde_json::from_str(
-            r#"{"session":"abc","also_joining":[{"name":"iPhone","os":"ios"},{"name":"Work Laptop","os":"windows"}]}"#,
+            r#"{"session":"abc","name":"Studio Mac","confirm":true,"also_joining":[{"name":"iPhone","os":"ios"},{"name":"Work Laptop","os":"windows"}]}"#,
         )
         .unwrap();
+        assert!(accepted.confirm);
+        assert_eq!(accepted.name, "Studio Mac");
         assert_eq!(
             format_also_joining(&accepted.also_joining),
             "Also joining: iPhone, Work Laptop"
         );
+        assert_eq!(format_also_joining(&[]), "");
     }
 
     #[test]
-    fn pairing_errors_say_what_to_do() {
-        let wrong = |left: u32| {
-            let body = format!(r#"{{"error":"wrong_code","attempts_left":{left}}}"#);
-            code_error(&status(403, &body), "Mac")
-        };
+    fn add_errors_say_what_to_do_in_plain_words() {
+        let (msg, action) = add_error(&status(403, r#"{"error":"wrong_code"}"#), false);
         assert_eq!(
-            wrong(4),
-            CodeError::Wrong("Wrong code. 4 tries left.".into())
+            msg,
+            "That code doesn't match. Check it on the other computer."
         );
-        assert_eq!(wrong(1), CodeError::Wrong("Wrong code. 1 try left.".into()));
-        assert!(matches!(wrong(0), CodeError::Ended(_)));
-        let expired = status(410, r#"{"error":"expired"}"#);
-        assert!(matches!(code_error(&expired, "Mac"), CodeError::Ended(_)));
-        assert!(matches!(
-            code_error(&CallError::Failed, "Mac"),
-            CodeError::Retry(_)
-        ));
-        let text = pair_error(&status(502, r#"{"error":"unreachable"}"#), "Mac");
-        assert!(["same network", "firewall", "Private"]
-            .iter()
-            .all(|hint| text.contains(hint)));
-        assert_eq!(pair_error(&status(400, r#"{"error":"self"}"#), "Mac"), "That's this device.");
+        assert_eq!(action, "");
+
+        let (msg, action) = add_error(&status(410, r#"{"error":"offer_closed"}"#), false);
+        assert_eq!(
+            msg,
+            "That code is no longer shown. Open Add a device on the other computer again."
+        );
+        assert_eq!(action, "");
+
+        let (msg, action) = add_error(&status(409, r#"{"error":"account_conflict"}"#), false);
+        assert_eq!(
+            msg,
+            "These devices use different Google accounts. Sign in with the same one on both."
+        );
+        assert_eq!(action, "");
+
+        let (msg, action) = add_error(&status(503, r#"{"error":"unreachable"}"#), false);
+        assert!(msg.contains("Couldn't reach the other device"));
+        assert_eq!(action, "Enter its address");
+
+        // Already on the manual address step: don't repeat "Enter its address".
+        let (_, addr_action) = add_error(&status(503, r#"{"error":"unreachable"}"#), true);
+        assert_eq!(addr_action, "");
+
+        let (bad_addr, bad_action) = add_error(&status(400, r#"{"error":"bad_request"}"#), true);
+        assert!(bad_addr.contains("192.168.1.42"));
+        assert_eq!(bad_action, "");
+
+        let (self_msg, _) = add_error(&status(400, r#"{"error":"self"}"#), false);
+        assert_eq!(self_msg, "That's this device.");
+
+        let (_, retry_action) = add_error(&CallError::Failed, false);
+        assert_eq!(retry_action, "Try again");
     }
 
     #[test]
@@ -1604,7 +1500,7 @@ mod tests {
     }
 
     #[test]
-    fn older_agent_remove_leave_and_error_codes_are_handled() {
+    fn older_agent_remove_leave_and_add_endpoints_are_handled() {
         let result: Result<Snapshot, _> =
             serve("404 Not Found", "").call("/api/peers", None, GET_TIMEOUT);
         assert!(matches!(result, Err(CallError::Status { code: 404, .. })));
@@ -1620,17 +1516,31 @@ mod tests {
             .unwrap();
         assert!(with_body.is_some());
 
-        let result: Result<Paired, _> = serve(
-            "403 Forbidden",
-            r#"{"error":"wrong_code","attempts_left":3}"#,
+        let invitation: Invitation = serve(
+            "200 OK",
+            r#"{"code":"K7MP-4XQ2","qr":"cloudwind://pair/abc","joined":"Studio Mac","joined_seq":2,"replacing":true}"#,
         )
-        .call("/code", Some(&json!({ "code": "000000" })), GET_TIMEOUT);
+        .call("/api/peers/add", None, GET_TIMEOUT)
+        .unwrap();
+        assert_eq!(invitation.code, "K7MP-4XQ2");
+        assert_eq!(invitation.joined.as_deref(), Some("Studio Mac"));
+        assert_eq!(invitation.joined_seq, 2);
+        assert!(invitation.replacing);
+
+        let result: Result<Paired, _> = serve("403 Forbidden", r#"{"error":"wrong_code"}"#).call(
+            "/api/peers/add/enter",
+            Some(&json!({ "code": "K7MP4XQ2" })),
+            GET_TIMEOUT,
+        );
         let Err(error) = result else {
             panic!("expected an error")
         };
         assert_eq!(
-            code_error(&error, "Mac"),
-            CodeError::Wrong("Wrong code. 3 tries left.".into())
+            add_error(&error, false),
+            (
+                "That code doesn't match. Check it on the other computer.",
+                ""
+            )
         );
     }
 }

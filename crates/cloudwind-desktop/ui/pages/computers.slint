@@ -1,5 +1,5 @@
 // Your devices on the Send page: unified list of this device, computers, and phones,
-// adding a device (computer or phone), incoming pairing code, and sync settings.
+// adding a device and sync settings.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
 import {
@@ -41,12 +41,6 @@ export struct DeviceView {
     receive-note: string,
 }
 
-export struct NearbyComputerView {
-    id: string,
-    name: string,
-    os: string,
-}
-
 export global ComputersState {
     // False until the agent answers, and with an agent that has no computer sync.
     in-out property <bool> available: false;
@@ -63,29 +57,17 @@ export global ComputersState {
     in-out property <string> expanded-device-id: "";
     in-out property <string> confirm-remove-id: "";
 
-    // Adding a device: "" | "choose" | "computer" | "phone"
     in-out property <string> add-mode: "";
-    // Adding a computer: "" | "list" | "address" | "code"
     in-out property <string> step: "";
-    in-out property <bool> can-search: true;
-    in-out property <[NearbyComputerView]> nearby: [];
     in-out property <string> address: "";
     in-out property <string> pair-name: "";
     in-out property <string> pair-code: "";
-    in-out property <string> pair-countdown: "";
     in-out property <string> pair-also-joining: "";
-    // The code was right; joining needs a yes because more devices come along.
     in-out property <bool> pair-confirm: false;
     in-out property <bool> pair-busy: false;
     in-out property <string> pair-error: "";
-    // Label of the button next to the error; empty hides it.
     in-out property <string> pair-action: "";
-
-    // Another computer is pairing with this one while `incoming-code` is set.
-    in-out property <string> incoming-name: "";
-    in-out property <string> incoming-code: "";
-    in-out property <string> incoming-countdown: "";
-    in-out property <string> incoming-also-joining: "";
+    in-out property <string> pair-result: "";
 
     in-out property <bool> sync-on: true;
     in-out property <bool> sync-collections: true;
@@ -99,15 +81,11 @@ export global ComputersState {
     callback toggle-add();
     callback open-add();
     callback close-add();
-    callback choose-add-computer();
-    callback choose-add-phone();
+    callback open-code();
     callback toggle-expand(string);
-    callback pair-nearby(string, string);
     callback pair-address(string);
     callback code-edited(string);
     callback retry-pair();
-    callback cancel-pair();
-    callback cancel-incoming();
     callback confirm-remove(string, bool);
     callback confirm-leave-group();
     // id, "sync_collections" | "allow_send" | "allow_receive", on
@@ -212,7 +190,7 @@ component ErrorText inherits Text {
 
 component AlsoJoiningBanner inherits HorizontalLayout {
     in property <string> text;
-    alignment: center;
+    alignment: start;
 
     Rectangle {
         horizontal-stretch: 0;
@@ -227,7 +205,7 @@ component AlsoJoiningBanner inherits HorizontalLayout {
             padding-right: 12px;
             padding-top: 6px;
             padding-bottom: 6px;
-            alignment: center;
+            alignment: start;
             Text {
                 horizontal-stretch: 1;
                 min-width: 0px;
@@ -236,7 +214,7 @@ component AlsoJoiningBanner inherits HorizontalLayout {
                 font-family: Theme.font-sans;
                 font-size: 11.5px;
                 font-weight: 550;
-                horizontal-alignment: center;
+                horizontal-alignment: left;
                 wrap: word-wrap;
             }
         }
@@ -275,40 +253,39 @@ component SwitchRow inherits HorizontalLayout {
     }
 }
 
-// Six digits in one field: typing, pasting and selecting work as in any other input.
 component CodeInput inherits Rectangle {
     in property <bool> enabled: true;
-    width: 190px;
+    width: 236px;
     height: 48px;
     border-radius: 10px;
-    opacity: root.enabled ? 1 : 0.45;
+    opacity: root.enabled ? 1 : 0.65;
     background: DesktopTheme.recessed-bg;
-    border-width: 1px;
-    border-color: ti.has-focus ? DesktopTheme.accent : DesktopTheme.recessed-border;
+    border-width: root.enabled && ti.has-focus ? 1.5px : 1px;
+    border-color: root.enabled && ti.has-focus ? DesktopTheme.accent : DesktopTheme.recessed-border;
     if ComputersState.pair-code == "": Text {
-        width: 100%;
+        x: 16px;
+        width: parent.width - 32px;
         height: 100%;
-        text: "000000";
+        text: "XXXX-XXXX";
         color: DesktopTheme.ink-3;
-        opacity: 0.45;
         font-family: Theme.font-mono;
-        font-size: 24px;
-        letter-spacing: 6px;
-        horizontal-alignment: center;
+        font-size: 22px;
+        letter-spacing: 3px;
+        horizontal-alignment: left;
         vertical-alignment: center;
     }
     ti := TextInput {
-        x: 8px;
-        width: parent.width - 16px;
+        x: 16px;
+        width: parent.width - 32px;
         height: 100%;
         text <=> ComputersState.pair-code;
-        accessible-label: "Pairing code";
+        accessible-label: "Device code";
         enabled: root.enabled;
         color: DesktopTheme.ink;
         font-family: Theme.font-mono;
-        font-size: 24px;
-        letter-spacing: 6px;
-        horizontal-alignment: center;
+        font-size: 22px;
+        letter-spacing: 3px;
+        horizontal-alignment: left;
         vertical-alignment: center;
         single-line: true;
         edited => { ComputersState.code-edited(self.text); }
@@ -316,310 +293,74 @@ component CodeInput inherits Rectangle {
     }
 }
 
-// Shown at the top of the page while another computer connects to this device.
-export component IncomingPairCard inherits SurfaceCard {
+export component EnterDeviceCodeCard inherits SurfaceCard {
+    callback sign-in();
+    in property <bool> offer-google: true;
+
     VerticalLayout {
         padding: 22px;
         spacing: 12px;
-        alignment: center;
+        alignment: start;
 
-        VerticalLayout {
-            spacing: 3px;
-            Text {
-                text: ComputersState.incoming-name + " wants to join your devices";
-                color: DesktopTheme.ink;
-                font-family: Theme.font-sans;
-                font-size: 17px;
-                font-weight: 650;
-                letter-spacing: -0.25px;
-                horizontal-alignment: center;
-                overflow: elide;
-            }
-            Text {
-                text: "Type this code on that computer.";
-                color: DesktopTheme.ink-2;
-                font-family: Theme.font-sans;
-                font-size: 12px;
-                horizontal-alignment: center;
-            }
-        }
-        if ComputersState.incoming-also-joining != "": AlsoJoiningBanner {
-            text: ComputersState.incoming-also-joining;
-        }
         Text {
-            text: ComputersState.incoming-code;
+            text: ComputersState.step == "done" ? "Device added"
+                : ComputersState.pair-confirm ? "Join devices with " + ComputersState.pair-name + "?"
+                : ComputersState.step == "address" ? "Enter its address"
+                : "Enter a code";
             color: DesktopTheme.ink;
-            font-family: Theme.font-mono;
-            font-size: 44px;
-            font-weight: 600;
-            letter-spacing: 4px;
-            horizontal-alignment: center;
-        }
-        Text {
-            text: ComputersState.incoming-countdown;
-            color: DesktopTheme.ink-2;
             font-family: Theme.font-sans;
-            font-size: 11.5px;
-            horizontal-alignment: center;
+            font-size: 17px;
+            font-weight: 650;
+            wrap: word-wrap;
+        }
+
+        if ComputersState.pair-also-joining != "": AlsoJoiningBanner { text: ComputersState.pair-also-joining; }
+        if ComputersState.step == "done": RowDetail { text: ComputersState.pair-result; wrap: word-wrap; }
+        if ComputersState.step == "code" && !ComputersState.pair-confirm: HorizontalLayout {
+            alignment: start;
+            CodeInput { enabled: !ComputersState.pair-busy; }
+        }
+        if ComputersState.step == "address": HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            DarkInput {
+                width: 228px;
+                text <=> ComputersState.address;
+                placeholder: "Computer address";
+                enabled: !ComputersState.pair-busy;
+                accepted(address) => { ComputersState.pair-address(address); }
+            }
+            PillButton {
+                label: "Connect";
+                variant: "primary";
+                enabled: !ComputersState.pair-busy && ComputersState.address != "";
+                clicked => { ComputersState.pair-address(ComputersState.address); }
+            }
+        }
+        if ComputersState.pair-error != "": ErrorText { text: ComputersState.pair-error; }
+        if ComputersState.pair-busy: RowDetail {
+            text: ComputersState.pair-confirm ? "Joining…" : "Checking…";
         }
         HorizontalLayout {
-            alignment: center;
+            property <bool> show-google: root.offer-google && !ComputersState.pair-confirm
+                && (ComputersState.step == "code" || ComputersState.step == "done");
+            alignment: start;
+            spacing: 8px;
+            if ComputersState.pair-action != "": PillButton {
+                label: ComputersState.pair-action;
+                variant: "primary";
+                enabled: !ComputersState.pair-busy;
+                clicked => { ComputersState.retry-pair(); }
+            }
+            if show-google: PillButton {
+                label: "Sign in with Google";
+                enabled: !ComputersState.pair-busy;
+                clicked => { root.sign-in(); }
+            }
             PillButton {
-                label: "Cancel";
-                clicked => { ComputersState.cancel-incoming(); }
-            }
-        }
-    }
-}
-
-component AddChoiceRow inherits Rectangle {
-    in property <string> title;
-    in property <string> detail;
-    in property <bool> is-phone: false;
-    callback clicked();
-
-    border-radius: 10px;
-    background: ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-    border-width: focus.has-focus ? 1.5px : 0px;
-    border-color: DesktopTheme.accent;
-    animate background { duration: 90ms; }
-    accessible-role: button;
-    accessible-label: root.title;
-
-    focus := ButtonFocus { activate => { root.clicked(); } }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { focus.focus(); root.clicked(); }
-    }
-
-    HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        padding-top: 11px;
-        padding-bottom: 11px;
-        spacing: 11px;
-
-        VerticalLayout {
-            alignment: center;
-            if !root.is-phone: ComputerBadge { }
-            if root.is-phone: PhoneBadge { }
-        }
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 1px;
-            RowTitle { text: root.title; font-weight: 600; }
-            RowDetail { text: root.detail; }
-        }
-        VerticalLayout {
-            alignment: center;
-            ChevronGlyph { expanded: false; }
-        }
-    }
-}
-
-// Shown when clicking "Add a device": choose Computer or Phone.
-export component AddDeviceChooserCard inherits SurfaceCard {
-    VerticalLayout {
-        padding: 4px;
-        spacing: 2px;
-
-        AddChoiceRow {
-            title: "Computer";
-            detail: "Sync collections, clipboard, and Quick Send with another computer";
-            is-phone: false;
-            clicked => { ComputersState.choose-add-computer(); }
-        }
-
-        Hairline { }
-
-        AddChoiceRow {
-            title: "Phone";
-            detail: "Scan a QR code from Slipstream on your phone";
-            is-phone: true;
-            clicked => { ComputersState.choose-add-phone(); }
-        }
-    }
-}
-
-export component AddComputerCard inherits SurfaceCard {
-    // `if` children only count towards the card height inside a layout.
-    VerticalLayout {
-        if ComputersState.step != "code": VerticalLayout {
-            if ComputersState.nearby.length == 0: HorizontalLayout {
-                padding: 14px;
-                padding-left: 16px;
-                padding-right: 16px;
-                spacing: 11px;
-                VerticalLayout {
-                    alignment: center;
-                    ComputerBadge { }
-                }
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 1px;
-                    RowTitle { text: ComputersState.can-search ? "Looking for computers…" : "Can't search on this network"; }
-                    RowDetail {
-                        text: ComputersState.can-search
-                            ? "Open Slipstream on the other computer. Both must be on the same network."
-                            : "Enter the other computer's address instead.";
-                    }
-                }
-            }
-
-            for computer[idx] in ComputersState.nearby: VerticalLayout {
-                if idx > 0: Hairline { }
-                HorizontalLayout {
-                    padding-left: 16px;
-                    padding-right: 16px;
-                    padding-top: 11px;
-                    padding-bottom: 11px;
-                    spacing: 11px;
-                    VerticalLayout {
-                        alignment: center;
-                        ComputerBadge { }
-                    }
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        spacing: 1px;
-                        RowTitle { text: computer.name; }
-                        RowDetail { text: computer.os; }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        PillButton {
-                            label: "Add";
-                            btn-height: 28px;
-                            enabled: !ComputersState.pair-busy;
-                            clicked => { ComputersState.pair-nearby(computer.id, computer.name); }
-                        }
-                    }
-                }
-            }
-
-            Hairline { }
-
-            VerticalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                padding-top: 11px;
-                padding-bottom: 11px;
-                spacing: 9px;
-
-                if ComputersState.step != "address" && !ComputersState.pair-busy: HorizontalLayout {
-                    alignment: start;
-                    PillButton {
-                        label: "Enter an address";
-                        btn-height: 28px;
-                        clicked => {
-                            ComputersState.pair-error = "";
-                            ComputersState.step = "address";
-                        }
-                    }
-                }
-
-                if ComputersState.step == "address" && !ComputersState.pair-busy: VerticalLayout {
-                    spacing: 7px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        DarkInput {
-                            horizontal-stretch: 1;
-                            mono: true;
-                            text <=> ComputersState.address;
-                            placeholder: "192.168.1.20";
-                            accepted(address) => { ComputersState.pair-address(address); }
-                        }
-                        PillButton {
-                            label: "Connect";
-                            enabled: ComputersState.address != "";
-                            clicked => { ComputersState.pair-address(ComputersState.address); }
-                        }
-                    }
-                    RowDetail { text: "It's on the Home page in Slipstream on the other computer."; }
-                }
-
-                if ComputersState.pair-busy: HorizontalLayout {
-                    spacing: 10px;
-                    Text {
-                        horizontal-stretch: 1;
-                        text: "Connecting to " + ComputersState.pair-name + "…";
-                        color: DesktopTheme.ink-2;
-                        font-family: Theme.font-sans;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    PillButton {
-                        label: "Cancel";
-                        btn-height: 28px;
-                        clicked => { ComputersState.cancel-pair(); }
-                    }
-                }
-
-                if ComputersState.pair-error != "": ErrorText { text: ComputersState.pair-error; }
-            }
-        }
-
-        if ComputersState.step == "code": VerticalLayout {
-            padding: 20px;
-            spacing: 11px;
-
-            VerticalLayout {
-                spacing: 3px;
-                Text {
-                    text: ComputersState.pair-also-joining != ""
-                        ? "Join devices with " + ComputersState.pair-name + "?"
-                        : "Type the code shown on " + ComputersState.pair-name;
-                    color: DesktopTheme.ink;
-                    font-family: Theme.font-sans;
-                    font-size: 15px;
-                    font-weight: 650;
-                    horizontal-alignment: center;
-                    overflow: elide;
-                }
-                Text {
-                    text: ComputersState.pair-also-joining != ""
-                        ? "All of them will sync with each other."
-                        : "Don't see it? Open Send in Slipstream on that computer.";
-                    color: DesktopTheme.ink-2;
-                    font-family: Theme.font-sans;
-                    font-size: 11.5px;
-                    horizontal-alignment: center;
-                }
-            }
-            if ComputersState.pair-also-joining != "": AlsoJoiningBanner {
-                text: ComputersState.pair-also-joining;
-            }
-            if !ComputersState.pair-confirm: HorizontalLayout {
-                alignment: center;
-                CodeInput { enabled: ComputersState.pair-action != "Get a new code"; }
-            }
-            if ComputersState.pair-error != "": ErrorText {
-                text: ComputersState.pair-error;
-                horizontal-alignment: center;
-            }
-            if ComputersState.pair-busy || ComputersState.pair-countdown != "": Text {
-                text: ComputersState.pair-busy ? (ComputersState.pair-confirm ? "Joining…" : "Checking…") : ComputersState.pair-countdown;
-                color: DesktopTheme.ink-2;
-                font-family: Theme.font-sans;
-                font-size: 11.5px;
-                horizontal-alignment: center;
-            }
-            HorizontalLayout {
-                alignment: center;
-                spacing: 8px;
-                if ComputersState.pair-action != "": PillButton {
-                    label: ComputersState.pair-action;
-                    variant: "primary";
-                    enabled: !ComputersState.pair-busy;
-                    clicked => { ComputersState.retry-pair(); }
-                }
-                PillButton {
-                    label: "Cancel";
-                    clicked => { ComputersState.cancel-pair(); }
-                }
+                label: ComputersState.step == "done" ? "Done" : "Cancel";
+                variant: (ComputersState.pair-action == "" && !show-google) ? "default" : "ghost";
+                clicked => { ComputersState.close-add(); }
             }
         }
     }
@@ -876,7 +617,7 @@ export component YourDevicesSection inherits VerticalLayout {
                                 btn-height: 27px;
                                 hpad: 13px;
                                 enabled: !ComputersState.pair-busy;
-                                clicked => { ComputersState.pair-nearby(device.id, device.name); }
+                                clicked => { ComputersState.open-code(); }
                             }
                         }
                     }

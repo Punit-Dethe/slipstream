@@ -48,7 +48,7 @@ impl Platform for HeadlessPlatform {
 fn render_qr_image(payload: &str, scale: usize) -> Image {
     let code = QrCode::new(payload.as_bytes()).expect("qr");
     let width = code.width();
-    let quiet = 2usize;
+    let quiet = 4usize;
     let total = width + quiet * 2;
     let side = (total * scale) as u32;
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(side, side);
@@ -73,7 +73,12 @@ fn render_qr_image(payload: &str, scale: usize) -> Image {
     Image::from_rgba8(buf)
 }
 
-fn render_window_to_png(window: &MainWindow, width: f32, height: f32, path: &Path) -> anyhow::Result<()> {
+fn render_window_to_png(
+    window: &MainWindow,
+    width: f32,
+    height: f32,
+    path: &Path,
+) -> anyhow::Result<()> {
     if let Ok(filter) = std::env::var("CLOUDWIND_SHOTS_FILTER") {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         if !filter.split(',').any(|selected| selected == name) {
@@ -202,31 +207,54 @@ fn populate_send_fake(w: &MainWindow) {
     s.set_received(ModelRc::new(VecModel::from(vec![
         ReceivedItemView {
             card: LibCard {
-                id: "drop-1".into(), kind: "file".into(), title: "boarding-pass-SFO.pdf".into(),
-                size: "428 KB".into(), file_ext: "PDF".into(), ttl: "22h left".into(),
+                id: "drop-1".into(),
+                kind: "file".into(),
+                title: "boarding-pass-SFO.pdf".into(),
+                size: "428 KB".into(),
+                file_ext: "PDF".into(),
+                ttl: "22h left".into(),
                 ext_color: slint::Color::from_rgb_u8(218, 100, 92),
-                source_mono: "PH".into(), source_color: slint::Color::from_rgb_u8(48, 48, 53),
-                is_quick_send: true, can_save: true, ..Default::default()
+                source_mono: "PH".into(),
+                source_color: slint::Color::from_rgb_u8(48, 48, 53),
+                is_quick_send: true,
+                can_save: true,
+                ..Default::default()
             },
             is_quick: true,
         },
         ReceivedItemView {
             card: LibCard {
-                id: "drop-2".into(), kind: "image".into(), title: "Coastal trail.jpg".into(),
-                size: "4.6 MB".into(), file_ext: "JPG".into(), ttl: "18h left".into(),
-                source_mono: "PH".into(), source_color: slint::Color::from_rgb_u8(48, 48, 53),
-                has_thumb: true, thumb: received_artwork(),
-                is_quick_send: true, can_save: true, save_state: "saved".into(), ..Default::default()
+                id: "drop-2".into(),
+                kind: "image".into(),
+                title: "Coastal trail.jpg".into(),
+                size: "4.6 MB".into(),
+                file_ext: "JPG".into(),
+                ttl: "18h left".into(),
+                source_mono: "PH".into(),
+                source_color: slint::Color::from_rgb_u8(48, 48, 53),
+                has_thumb: true,
+                thumb: received_artwork(),
+                is_quick_send: true,
+                can_save: true,
+                save_state: "saved".into(),
+                ..Default::default()
             },
             is_quick: true,
         },
         ReceivedItemView {
             card: LibCard {
-                id: "drop-3".into(), kind: "video".into(), title: "Evening walk.mp4".into(),
-                size: "12 MB".into(), file_ext: "MP4".into(), time: "Yesterday".into(),
-                source_mono: "PH".into(), source_color: slint::Color::from_rgb_u8(48, 48, 53),
-                has_thumb: true, thumb: received_artwork(),
-                is_quick_send: true, ..Default::default()
+                id: "drop-3".into(),
+                kind: "video".into(),
+                title: "Evening walk.mp4".into(),
+                size: "12 MB".into(),
+                file_ext: "MP4".into(),
+                time: "Yesterday".into(),
+                source_mono: "PH".into(),
+                source_color: slint::Color::from_rgb_u8(48, 48, 53),
+                has_thumb: true,
+                thumb: received_artwork(),
+                is_quick_send: true,
+                ..Default::default()
             },
             is_quick: false,
         },
@@ -238,8 +266,7 @@ fn received_artwork() -> Image {
     let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(520, 280);
     for (y, row) in pixels.make_mut_slice().chunks_mut(520).enumerate() {
         for (x, pixel) in row.iter_mut().enumerate() {
-            let ridge = 155.0 + (x as f32 * 0.013).sin() * 34.0
-                + (x as f32 * 0.029).cos() * 15.0;
+            let ridge = 155.0 + (x as f32 * 0.013).sin() * 34.0 + (x as f32 * 0.029).cos() * 15.0;
             let shade = (y / 5) as u8;
             *pixel = if y < 106 {
                 Rgba8Pixel::new(128 + shade, 157 + shade, 174 + shade, 255)
@@ -292,10 +319,12 @@ fn populate_devices_fake(w: &MainWindow) {
         last_seen: "Just now".into(),
     }])));
 
-    let sample_code = "cloudwind://pair/eyJ2IjoxLCJrZXkiOiJkZW1vLXBhaXJpbmcta2V5IiwicG9ydCI6NDc2MTV9";
-    d.set_pair_panel_open(true);
+    let sample_code = "cloudwind://pair/eyJ2IjozLCJmIjoicTZ1cnE2dXJxNnVycTZ1cnE2dXJxNnVycTZ1cnE2dXJxNnVycTZ1cnE2cyIsInQiOiJFQkVTRXhRVkZoY1lHUm9iSEIwZUh5QWhJaU1rSlNZbiIsIm4iOiJTdHVkaW8gUEMiLCJhIjoid0tnQkJRb0FBQUkiLCJtIjoiSzdNUCJ9";
     d.set_pair_available(true);
+    d.set_pair_replacing(false);
+    d.set_pair_joined_name("".into());
     d.set_pair_code(sample_code.into());
+    d.set_pair_display_code("K7MP-4XQ2".into());
     d.set_pair_qr(render_qr_image(sample_code, 4));
     d.set_pair_error("".into());
 
@@ -358,24 +387,39 @@ fn phone_device(name: &str, status: &str, tone: &str, detail: &str, legacy: bool
 
 /// Unified "Your devices" scenes on the Send page.
 fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
-    let shot = |name: &str, height: f32| render_window_to_png(window, 820.0, height, &out.join(name));
+    let shot =
+        |name: &str, height: f32| render_window_to_png(window, 820.0, height, &out.join(name));
     window.set_page("send".into());
-    window.global::<DevicesState>().set_pair_panel_open(false);
+    window
+        .global::<SettingsState>()
+        .set_cloud_account("signed_out".into());
+    let d = window.global::<DevicesState>();
+    d.set_pair_replacing(false);
+    d.set_pair_joined_name("".into());
     let s = window.global::<ComputersState>();
+    let reset_add = |s: &ComputersState| {
+        s.set_add_mode("".into());
+        s.set_step("".into());
+        s.set_address("".into());
+        s.set_pair_name("".into());
+        s.set_pair_code("".into());
+        s.set_pair_also_joining("".into());
+        s.set_pair_confirm(false);
+        s.set_pair_busy(false);
+        s.set_pair_error("".into());
+        s.set_pair_action("".into());
+        s.set_pair_result("".into());
+    };
     s.set_available(true);
     s.set_this_name("Studio PC".into());
     s.set_this_os("Windows".into());
-    s.set_add_mode("".into());
-    s.set_step("".into());
-    s.set_incoming_code("".into());
-    s.set_incoming_also_joining("".into());
-    s.set_pair_also_joining("".into());
+    reset_add(&s);
     s.set_expanded_device_id("".into());
     s.set_confirm_remove_id("".into());
     s.set_confirm_leave(false);
     s.set_sync_on(true);
 
-    // 1. Only this device
+    // 1. Your devices when alone
     populate_send_empty(window);
     s.set_devices(ModelRc::new(VecModel::<DeviceView>::default()));
     s.set_can_leave(false);
@@ -409,7 +453,13 @@ fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
         mac,
         phone_device("Punit's iPhone", "Connected", "green", "iOS", false),
         laptop,
-        phone_device("Pixel 9 Pro", "Offline", "neutral", "Android · last seen 2 h ago", false),
+        phone_device(
+            "Pixel 9 Pro",
+            "Offline",
+            "neutral",
+            "Android · last seen 2 h ago",
+            false,
+        ),
     ];
     s.set_devices(ModelRc::new(VecModel::from(mixed)));
     s.set_can_leave(true);
@@ -448,57 +498,124 @@ fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_connected_count(1);
     shot("25_devices_legacy_phone.png", 760.0)?;
 
-    // 6. Add-device choice (Computer vs Phone)
-    s.set_add_mode("choose".into());
-    shot("26_devices_add_choice.png", 760.0)?;
+    // 6. Add a device open (QR + short code)
+    s.set_devices(ModelRc::new(VecModel::from(vec![
+        computer_device("Studio Mac", "Connected", "green", "macOS", ""),
+        phone_device("Pixel 9 Pro", "Connected", "green", "Android", false),
+    ])));
+    s.set_connected_count(2);
+    reset_add(&s);
+    s.set_add_mode("show".into());
+    shot("26_add_device_open.png", 760.0)?;
 
-    // 7. Also-joining on outgoing code entry
-    s.set_add_mode("computer".into());
+    // 7. Enter a code — empty (new computer alone, signed out -> Sign in with Google)
+    populate_send_empty(window);
+    s.set_devices(ModelRc::new(VecModel::<DeviceView>::default()));
+    s.set_can_leave(false);
+    s.set_has_other_computers(false);
+    s.set_syncs_collections(false);
+    s.set_connected_count(0);
+    reset_add(&s);
+    s.set_add_mode("enter".into());
+    s.set_step("code".into());
+    shot("27_enter_code_empty.png", 700.0)?;
+
+    // 8. Enter a code — checking
+    reset_add(&s);
+    s.set_add_mode("enter".into());
+    s.set_step("code".into());
+    s.set_pair_code("K7MP-4XQ2".into());
+    s.set_pair_busy(true);
+    shot("28_enter_code_checking.png", 700.0)?;
+
+    // 9. Enter a code — wrong code
+    reset_add(&s);
+    s.set_add_mode("enter".into());
+    s.set_step("code".into());
+    s.set_pair_error("That code doesn't match. Check it on the other computer.".into());
+    shot("29_enter_code_wrong.png", 700.0)?;
+
+    // 10. Enter a code — join question with other devices
+    s.set_devices(ModelRc::new(VecModel::from(vec![phone_device(
+        "Pixel 9 Pro",
+        "Connected",
+        "green",
+        "Android",
+        false,
+    )])));
+    s.set_can_leave(true);
+    s.set_syncs_collections(true);
+    s.set_connected_count(1);
+    reset_add(&s);
+    s.set_add_mode("enter".into());
     s.set_step("code".into());
     s.set_pair_name("Studio Mac".into());
-    s.set_pair_code("4821".into());
-    s.set_pair_countdown("Expires in 1:52".into());
-    s.set_pair_error("".into());
-    s.set_pair_action("".into());
     s.set_pair_also_joining("Also joining: iPhone, Work Laptop".into());
     s.set_pair_confirm(true);
     s.set_pair_action("Join".into());
-    shot("27_devices_also_joining_code.png", 760.0)?;
+    shot("30_enter_code_join_question.png", 740.0)?;
 
-    // 8. Also-joining on incoming pair card
-    s.set_add_mode("".into());
-    s.set_step("".into());
-    s.set_pair_also_joining("".into());
-    s.set_pair_confirm(false);
-    s.set_pair_action("".into());
-    s.set_incoming_name("Work Laptop".into());
-    s.set_incoming_code("482 193".into());
-    s.set_incoming_countdown("Expires in 1:37".into());
-    s.set_incoming_also_joining("Also joining: iPhone, Studio Mac".into());
-    shot("28_devices_also_joining_incoming.png", 760.0)?;
-    s.set_incoming_code("".into());
-    s.set_incoming_also_joining("".into());
+    // 11. Enter a code — done on another network (signed out)
+    s.set_devices(ModelRc::new(VecModel::from(vec![computer_device(
+        "Studio Mac",
+        "Offline",
+        "neutral",
+        "macOS · not seen yet",
+        "",
+    )])));
+    s.set_can_leave(true);
+    s.set_has_other_computers(true);
+    s.set_syncs_collections(true);
+    s.set_connected_count(0);
+    reset_add(&s);
+    s.set_add_mode("enter".into());
+    s.set_step("done".into());
+    s.set_pair_result(
+        "Added. They sync when both are on the same Wi-Fi. To sync from anywhere, sign in with Google on both."
+            .into(),
+    );
+    shot("31_enter_code_done_other_network.png", 740.0)?;
+
+    // 12. Different Google accounts
+    window
+        .global::<SettingsState>()
+        .set_cloud_account("signed_in".into());
+    s.set_devices(ModelRc::new(VecModel::<DeviceView>::default()));
+    s.set_can_leave(false);
+    s.set_has_other_computers(false);
+    s.set_syncs_collections(false);
+    s.set_connected_count(0);
+    reset_add(&s);
+    s.set_add_mode("enter".into());
+    s.set_step("code".into());
+    s.set_pair_error(
+        "These devices use different Google accounts. Sign in with the same one on both.".into(),
+    );
+    shot("32_enter_code_different_google.png", 700.0)?;
+
+    reset_add(&s);
     Ok(())
 }
 
 fn populate_settings_fake(w: &MainWindow) {
     // Same middle elision as the app (src/settings.rs) so path fields render their text.
-    w.global::<PathDisplay>().on_middle_elide(|path, max_chars| {
-        let chars: Vec<char> = path.chars().collect();
-        let max = max_chars.max(0) as usize;
-        if chars.len() <= max {
-            return path;
-        }
-        if max == 0 {
-            return "".into();
-        }
-        let head = (max - 1) / 3;
-        let tail = max - 1 - head;
-        let mut out: String = chars[..head].iter().collect();
-        out.push('…');
-        out.extend(&chars[chars.len() - tail..]);
-        out.into()
-    });
+    w.global::<PathDisplay>()
+        .on_middle_elide(|path, max_chars| {
+            let chars: Vec<char> = path.chars().collect();
+            let max = max_chars.max(0) as usize;
+            if chars.len() <= max {
+                return path;
+            }
+            if max == 0 {
+                return "".into();
+            }
+            let head = (max - 1) / 3;
+            let tail = max - 1 - head;
+            let mut out: String = chars[..head].iter().collect();
+            out.push('…');
+            out.extend(&chars[chars.len() - tail..]);
+            out.into()
+        });
     let s = w.global::<SettingsState>();
     s.set_supports_install(true);
     s.set_supports_drag_zone(true);
@@ -526,7 +643,9 @@ fn populate_settings_fake(w: &MainWindow) {
     s.set_version("0.1.2".into());
     s.set_lan_port("47615".into());
     s.set_config_path("C:\\Users\\Sample\\.config\\cloudwind\\config.json".into());
-    s.set_exe_path("C:\\Users\\Sample\\AppData\\Local\\Programs\\Cloudwind\\cloudwind-app.exe".into());
+    s.set_exe_path(
+        "C:\\Users\\Sample\\AppData\\Local\\Programs\\Cloudwind\\cloudwind-app.exe".into(),
+    );
 
     let ev = |kind: &str, message: &str, ago: &str| ActivityView {
         kind: kind.into(),
@@ -603,13 +722,13 @@ fn main() -> anyhow::Result<()> {
         render_window_to_png(&window, width, height, &out.join(name))?;
     }
 
-    // Send collapsed (default) and Send with expanded big QR
+    // Send collapsed (default) and Send with expanded Add a device card
     window.set_page("send".into());
-    window.global::<DevicesState>().set_pair_panel_open(false);
     window.global::<ComputersState>().set_add_mode("".into());
     render_window_to_png(&window, 820.0, 760.0, &out.join("02_send_light.png"))?;
-    window.global::<DevicesState>().set_pair_panel_open(true);
-    window.global::<ComputersState>().set_add_mode("phone".into());
+    window
+        .global::<ComputersState>()
+        .set_add_mode("show".into());
     render_window_to_png(&window, 820.0, 760.0, &out.join("03_send_qr_light.png"))?;
 
     // Dark Mode captures
@@ -620,8 +739,9 @@ fn main() -> anyhow::Result<()> {
     settings.set_category("Shelf".into());
     render_window_to_png(&window, 820.0, 990.0, &out.join("09_shelf_dark.png"))?;
     window.set_page("send".into());
-    window.global::<DevicesState>().set_pair_panel_open(true);
-    window.global::<ComputersState>().set_add_mode("phone".into());
+    window
+        .global::<ComputersState>()
+        .set_add_mode("show".into());
     render_window_to_png(&window, 820.0, 760.0, &out.join("10_send_qr_dark.png"))?;
 
     if settings_only {
@@ -669,7 +789,12 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_cloud_account("waiting_for_browser".into());
     s.set_cloud_activity("Finish signing in in your browser.".into());
     s.set_cloud_activity_tone("blue".into());
-    render_window_to_png(window, 820.0, 680.0, &out.join("cb_02_waiting_browser_dark.png"))?;
+    render_window_to_png(
+        window,
+        820.0,
+        680.0,
+        &out.join("cb_02_waiting_browser_dark.png"),
+    )?;
 
     // 3. Syncing
     reset(&s);
@@ -697,13 +822,20 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_cloud_counts("127 backed up".into());
     render_window_to_png(window, 820.0, 720.0, &out.join("cb_04_up_to_date_dark.png"))?;
     window.global::<DesktopTheme>().set_dark(false);
-    render_window_to_png(window, 820.0, 720.0, &out.join("cb_04_up_to_date_light.png"))?;
+    render_window_to_png(
+        window,
+        820.0,
+        720.0,
+        &out.join("cb_04_up_to_date_light.png"),
+    )?;
     window.global::<DesktopTheme>().set_dark(true);
 
     // 5. Error with long email + long error message + narrow window (720px)
     reset(&s);
     s.set_cloud_account("signed_in".into());
-    s.set_cloud_email("alexandra.montgomery.design.studio+slipstream@very-long-company-domain.example.com".into());
+    s.set_cloud_email(
+        "alexandra.montgomery.design.studio+slipstream@very-long-company-domain.example.com".into(),
+    );
     s.set_cloud_enabled(true);
     s.set_cloud_can_sync(true);
     s.set_cloud_toggle(true);
@@ -712,14 +844,24 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_cloud_usage("9.8 GB used by Slipstream · 0.4 GB free in Google Drive".into());
     s.set_cloud_counts("120 backed up · 4 waiting · 3 over the limit".into());
     s.set_cloud_message("Google Drive returned a temporary server error while uploading large attachments. Slipstream will keep trying automatically.".into());
-    render_window_to_png(window, 720.0, 760.0, &out.join("cb_05_error_narrow_dark.png"))?;
+    render_window_to_png(
+        window,
+        720.0,
+        760.0,
+        &out.join("cb_05_error_narrow_dark.png"),
+    )?;
 
     // 6. Sign in again
     reset(&s);
     s.set_cloud_account("sign_in_again".into());
     s.set_cloud_activity("Sign in again to resume cloud backup.".into());
     s.set_cloud_activity_tone("red".into());
-    render_window_to_png(window, 820.0, 680.0, &out.join("cb_06_sign_in_again_dark.png"))?;
+    render_window_to_png(
+        window,
+        820.0,
+        680.0,
+        &out.join("cb_06_sign_in_again_dark.png"),
+    )?;
 
     // 7. Delete failed / retry deletion
     reset(&s);
@@ -729,7 +871,12 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_cloud_activity("Could not finish deleting the backup. You can retry.".into());
     s.set_cloud_activity_tone("red".into());
     s.set_cloud_message("Sign in to the Google account whose backup you were deleting.".into());
-    render_window_to_png(window, 820.0, 720.0, &out.join("cb_07_delete_pending_dark.png"))?;
+    render_window_to_png(
+        window,
+        820.0,
+        720.0,
+        &out.join("cb_07_delete_pending_dark.png"),
+    )?;
 
     // 8. Sign out / delete backup confirmation
     reset(&s);
@@ -743,12 +890,22 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_cloud_usage("1.4 GB used by Slipstream · 12.6 GB free in Google Drive".into());
     s.set_cloud_counts("127 backed up".into());
     s.set_cloud_confirming(true);
-    render_window_to_png(window, 820.0, 760.0, &out.join("cb_08_sign_out_confirm_dark.png"))?;
+    render_window_to_png(
+        window,
+        820.0,
+        760.0,
+        &out.join("cb_08_sign_out_confirm_dark.png"),
+    )?;
 
     // 9. Limits editing
     s.set_cloud_confirming(false);
     s.set_cloud_editing(true);
-    render_window_to_png(window, 820.0, 780.0, &out.join("cb_09_limits_edit_dark.png"))?;
+    render_window_to_png(
+        window,
+        820.0,
+        780.0,
+        &out.join("cb_09_limits_edit_dark.png"),
+    )?;
 
     // 10. Signed in to a different Google account: the warning (dark + light)
     reset(&s);
@@ -763,12 +920,27 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
         "3 changes on this computer have not reached another device yet.".into(),
     );
     s.set_cloud_save_copy(true);
-    render_window_to_png(window, 820.0, 840.0, &out.join("cb_10_switch_warning_dark.png"))?;
+    render_window_to_png(
+        window,
+        820.0,
+        840.0,
+        &out.join("cb_10_switch_warning_dark.png"),
+    )?;
     window.global::<DesktopTheme>().set_dark(false);
-    render_window_to_png(window, 820.0, 840.0, &out.join("cb_10_switch_warning_light.png"))?;
+    render_window_to_png(
+        window,
+        820.0,
+        840.0,
+        &out.join("cb_10_switch_warning_light.png"),
+    )?;
     window.global::<DesktopTheme>().set_dark(true);
     s.set_cloud_save_copy(false);
-    render_window_to_png(window, 820.0, 820.0, &out.join("cb_11_switch_without_copy_dark.png"))?;
+    render_window_to_png(
+        window,
+        820.0,
+        820.0,
+        &out.join("cb_11_switch_without_copy_dark.png"),
+    )?;
     s.set_cloud_switching(false);
     s.set_cloud_save_copy(true);
 
@@ -776,7 +948,12 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     reset(&s);
     s.set_cloud_account("signed_out".into());
     s.set_cloud_restore_confirming(true);
-    render_window_to_png(window, 820.0, 720.0, &out.join("cb_12_restore_confirm_dark.png"))?;
+    render_window_to_png(
+        window,
+        820.0,
+        720.0,
+        &out.join("cb_12_restore_confirm_dark.png"),
+    )?;
     s.set_cloud_restore_confirming(false);
 
     Ok(())
