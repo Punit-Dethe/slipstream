@@ -33,6 +33,8 @@ class FakeDrive(private val root: File) {
     val requests: MutableList<String> = Collections.synchronizedList(ArrayList())
     var limit: Long? = null
     var usage = 0L
+    var accountId = "account"
+    var accountEmail = "someone@example.invalid"
     /** Whether listings leave out state files, and changes stay unreported. */
     var lagging = false
     var revoked = false
@@ -169,7 +171,7 @@ class FakeDrive(private val root: File) {
         val id = at.substringAfterLast('/')
         return when {
             at == "/drive/v3/about" -> Reply(200, buildJsonObject {
-                putJsonObject("user") { put("emailAddress", "someone@example.invalid"); put("permissionId", "account") }
+                putJsonObject("user") { put("emailAddress", accountEmail); put("permissionId", accountId) }
                 putJsonObject("storageQuota") { limit?.let { put("limit", it.toString()) }; put("usage", usage.toString()) }
             }.toString())
             at == "/drive/v3/changes/startPageToken" -> Reply(200, "{\"startPageToken\":\"${if (lagging) 0 else events.size}\"}")

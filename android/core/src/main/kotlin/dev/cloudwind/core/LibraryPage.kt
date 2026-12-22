@@ -111,21 +111,23 @@ internal object LibraryRules {
     private val color = Regex("#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
     private val kinds = setOf("text", "link", "color", "image", "file")
 
-    fun collectionId(value: String) = isHex(value, 32)
+    fun collectionId(value: String) = value == SharedLibrary.ALL_UID || isHex(value, 32)
     fun itemId(value: String) = isHex(value, 32) || itemId.matches(value)
     fun color(value: String?) = value == null || color.matches(value)
     fun name(value: String) = value.isNotBlank() && bytes(value) <= 4096
     fun bytes(value: String) = value.toByteArray().size
 
-    fun valid(entry: LibraryCollection): Boolean = collectionId(entry.uid) && entry.aliases.all(::collectionId) &&
-        entry.sources.all { isHex(it.key, 32) && collectionId(it.value) } && entry.keys.all { bytes(it) <= 4096 } &&
+    fun valid(entry: LibraryCollection): Boolean = collectionId(entry.uid) &&
+        (entry.uid != SharedLibrary.ALL_UID || entry.aliases.isEmpty() && entry.sources.isEmpty() && entry.keys.isEmpty()) &&
+        entry.aliases.all { isHex(it, 32) } &&
+        entry.sources.all { isHex(it.key, 32) && isHex(it.value, 32) } && entry.keys.all { bytes(it) <= 4096 } &&
         entry.name?.let { name(it.v) } != false && entry.color?.let { color(it.v) } != false &&
         listOfNotNull(entry.name?.t, entry.color?.t, entry.order?.t, entry.deleted?.t, entry.cloud?.t).all(Stamps::valid)
 
     /** In the [cloud] long texts are inline, limited only by the length of a line. */
     fun valid(entry: LibraryItem, cloud: Boolean = false): Boolean = itemId(entry.uid) && entry.aliases.all(::itemId) &&
         entry.memberships.all { collectionId(it.key) && Stamps.valid(it.value.t) } &&
-        entry.keys.all { it.length <= 128 && it.getOrNull(32) == '/' && collectionId(it.substring(0, 32)) } &&
+        entry.keys.all { it.length <= 128 && keyCollection(it) != null } &&
         entry.title?.v?.let { bytes(it) <= 4096 } != false && entry.content?.let { valid(it.v, cloud) } != false &&
         listOfNotNull(entry.content?.t, entry.title?.t, entry.favorite?.t, entry.deleted?.t, entry.withdrawn?.t, entry.metaStamp)
             .all(Stamps::valid)

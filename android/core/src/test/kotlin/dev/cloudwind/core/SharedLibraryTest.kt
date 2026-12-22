@@ -139,7 +139,7 @@ class SharedLibraryTest {
     @Test fun editsOfAnItemOutsideAllCollectionsKeepTheirTimeUntilItReturns() {
         val device = TestDevice(1)
         val collection = device.library.createCollection("Ideas")
-        val item = device.library.addText(collection, "text", "body", "Phone")
+        val item = device.library.addText(collection, "text", "body", "Phone", includeInAll = false)
         device.library.removeFromCollection(item, collection)
         device.time += 1000
         val edited = device.time
@@ -219,7 +219,7 @@ class SharedLibraryTest {
         repeat(8) {
             val (a, b) = List(2) { TestDevice(it + 1) }
             val theirs = a.library.createCollection("Ideas")
-            val item = a.library.addText(theirs, "text", "body", "A")
+            val item = a.library.addText(theirs, "text", "body", "A", includeInAll = false)
             val page = a.library.changesFor(b.id)!!.page
             assertEquals(1, page.collections.size)
             b.library.createCollection("Ideas")
@@ -239,7 +239,7 @@ class SharedLibraryTest {
         while (true) {
             val batch = device.library.changesFor("pc", 2) ?: break
             batch.page.collections.mapTo(known) { it.uid }
-            batch.page.items.forEach { assertTrue(known.containsAll(it.memberships.keys)) }
+            batch.page.items.forEach { assertTrue(known.containsAll(it.memberships.keys - SharedLibrary.ALL_UID)) }
             device.library.acknowledge("pc", batch.upTo)
         }
     }
@@ -308,7 +308,7 @@ class SharedLibraryTest {
         }
         val collection = dice.pick(collections.keys.sorted())
         if (items.isEmpty() || choice < 4) {
-            ideal.items[library.addText(collection, "text", "text $step", "Phone")] = IdealItem("text $step").apply { within[collection] = true }
+            ideal.items[library.addText(collection, "text", "text $step", "Phone", includeInAll = false)] = IdealItem("text $step").apply { within[collection] = true }
             return
         }
         if (choice == 4) {
@@ -350,6 +350,7 @@ class SharedLibraryTest {
             else -> if (collection in within) {
                 library.removeFromCollection(id, collection)
                 target.within[collection] = false
+                if (within.size == 1) target.deleted = true
             } else {
                 library.addToCollection(id, collection)
                 target.within[collection] = true

@@ -1,0 +1,515 @@
+package dev.cloudwind.core
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.ZipInputStream
+import kotlin.io.path.createTempDirectory
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Contract tests for docs/ACCOUNT_AND_ALL.md sections 0, 1, 2, 3 (archive), 4, and 6. */
+class AllAndAccountsTest {
+    private val root = createTempDirectory("all-accounts").toFile()
+    private val cloud = FakeDrive(File(root, "drive").apply { mkdirs() })
+
+    @AfterTest fun clear() { root.deleteRecursively() }
+
+    private fun driveRecords(): List<CloudRecord> = cloud.states().flatMap { cloud.read(it) }
+    private fun TestDevice.item(text: String) = library.viewSince(0).items.single { it.text == text }
+    private fun TestDevice.texts() = library.viewSince(0).items.mapNotNull { it.text }.sorted()
+    private fun TestDevice.allTexts() = library.viewSince(0).items.filter { it.inAll }.mapNotNull { it.text }.sorted()
+    private fun TestDevice.names() = library.viewSince(0).collections.map { it.name }.sorted()
+
+    // ==================== Section 0: Folders (one file, several places) ====================
+
+    @Test fun deleteInsideLastCollectionKeepsItemInAllAndDeleteInAllKeepsItemInCollection() {
+        val a = TestDevice(1)
+        val b = TestDevice(2)
+        val work = a.library.createCollection("Work")
+        val id1 = a.library.addText(work, "text", "keep in all", "Phone")
+        val id2 = a.library.addText(work, "text", "keep in work", "Phone")
+        transfer(a, b)
+
+        assertTrue(b.item("keep in all").inAll)
+        assertEquals(listOf(work), b.item("keep in all").effectiveCategories)
+        assertEquals(2, b.item("keep in all").placesCount)
+
+        // Delete inside last collection -> removed from Work only, stays in All.
+        a.time += 1000
+        a.library.removeFromCollection(id1, work)
+        val afterWorkDelete = a.item("keep in all")
+        assertTrue(afterWorkDelete.inAll)
+        assertTrue(afterWorkDelete.effectiveCategories.isEmpty())
+        assertEquals(1, afterWorkDelete.placesCount)
+        assertEquals(false, a.library.snapshot().items.single { it.uid == id1 }.deleted?.v)
+
+        // Delete in All -> removed from All only, stays in Work.
+        a.time += 1000
+        a.library.removeFromAll(id2)
+        val afterAllDelete = a.item("keep in work")
+        assertFalse(afterAllDelete.inAll)
+        assertEquals(listOf(work), afterAllDelete.effectiveCategories)
+        assertEquals(1, afterAllDelete.placesCount)
+        assertEquals(false, a.library.snapshot().items.single { it.uid == id2 }.deleted?.v)
+
+        // Both place deletes sync cleanly to b over LAN.
+        transfer(a, b)
+        assertTrue(b.item("keep in all").inAll)
+        assertTrue(b.item("keep in all").effectiveCategories.isEmpty())
+        assertFalse(b.item("keep in work").inAll)
+        assertEquals(listOf(work), b.item("keep in work").effectiveCategories)
+    }
+
+    @Test fun removingFromTheLastPlaceStampsDeletedAndDeleteEverywhereRemovesAllPlaces() {
+        val a = CloudPhone(1, cloud, root)
+        val b = CloudPhone(2, cloud, root)
+        val lan = TestDevice(3)
+        val work = a.library.createCollection("Work")
+        val stepByStep = a.library.addText(work, "text", "step by step", "Phone")
+        val everywhere = a.library.addText(work, "text", "delete everywhere", "Phone")
+        a.sync(); b.sync()
+        transfer(a.device, lan)
+
+        // Step-by-step removal from Work then All -> leaves no place -> stamped deleted.
+        a.device.time += 1000
+        a.library.removeFromCollection(stepByStep, work)
+        assertTrue(a.library.item(stepByStep)!!.inAll)
+        a.device.time += 1000
+        val beforeLastRemove = a.library.revision
+        a.library.removeFromAll(stepByStep)
+        assertNull(a.library.item(stepByStep))
+
+        // Delete everywhere on an item in 2 places -> stamped deleted across LAN, Hub, and Drive.
+        a.device.time += 1000
+        a.library.deleteItem(everywhere)
+        assertNull(a.library.item(everywhere))
+
+        // LAN receives stamped deletes for both.
+        val lanItems = a.library.changesFor(lan.id)!!.page.items.associateBy { it.uid }
+        assertEquals(true, lanItems.getValue(stepByStep).deleted?.v)
+        assertEquals(true, lanItems.getValue(everywhere).deleted?.v)
+        transfer(a.device, lan)
+        assertTrue(lan.texts().isEmpty())
+
+        // Hub receives bare/stamped deletes for both.
+        val hubItems = a.engine.hubRecords(beforeLastRemove, a.library.revision).mapNotNull { it.item }.associateBy { it.uid }
+        assertEquals(true, hubItems.getValue(stepByStep).deleted?.v)
+        assertEquals(true, hubItems.getValue(everywhere).deleted?.v)
+
+        // Drive receives deletes and b removes both.
+        a.sync()
+        val driveItems = driveRecords().mapNotNull { it.item }.associateBy { it.uid }
+        assertEquals(true, driveItems.getValue(stepByStep).deleted?.v)
+        assertEquals(true, driveItems.getValue(everywhere).deleted?.v)
+        assertNull(driveItems.getValue(everywhere).content)
+        b.sync()
+        assertTrue(b.device.texts().isEmpty())
+
+        // Undo / restore brings a deleted item back into its places.
+        a.device.time += 1000
+        a.library.restoreItem(everywhere, listOf(work, SharedLibrary.ALL_UID))
+        val restored = a.library.item(everywhere)!!
+        assertTrue(restored.inAll)
+        assertEquals(listOf(work), restored.effectiveCategories)
+    }
+
+    @Test fun itemInPrivateCollectionOnlyNeverEntersAllAndFileActionSyncsThroughSharedPlace() {
+        val a = TestDevice(1)
+        val b = TestDevice(2)
+        val work = a.library.createCollection("Work")
+        val personal = a.library.createCollection("Personal", private = true)
+        val onlyPrivate = a.library.addText(personal, "text", "secret note", "Phone")
+        val both = a.library.addText(work, "text", "shared file", "Phone")
+        a.library.addToCollection(both, personal)
+        assertFalse(a.item("secret note").inAll)
+
+        // Rename file action affects the file wherever it is, including Work on b.
+        a.time += 1000
+        a.library.setTitle(both, "Renamed title")
+        transfer(a, b)
+        assertEquals(listOf("Work"), b.names())
+        assertEquals(listOf("shared file"), b.texts())
+        assertEquals("Renamed title", b.item("shared file").custom_title)
+
+        // Deleting private-only item from its only place stamps deleted immediately.
+        a.time += 1000
+        a.library.removeFromCollection(onlyPrivate, personal)
+        assertNull(a.library.item(onlyPrivate))
+    }
+
+    // ==================== Section 1 & Section 6: All sync, switches, 5-min batching, hub policy ====================
+
+    @Test fun allOnlyItemsSyncOverLanButStayOffDriveAndHubByDefault() {
+        val a = CloudPhone(1, cloud, root)
+        val b = CloudPhone(2, cloud, root)
+        val lan = TestDevice(3)
+        assertTrue(a.library.allShared())
+        assertFalse(a.library.allCloud())
+
+        val beforeRev = a.library.revision
+        val clip = a.library.addText(SharedLibrary.ALL_UID, "text", "clipboard copy", "PC")
+
+        // All is never shown as a category.
+        assertTrue(a.library.viewSince(0).collections.isEmpty())
+        assertTrue(a.library.item(clip)!!.inAll)
+        assertTrue(a.library.item(clip)!!.effectiveCategories.isEmpty())
+
+        // LAN carries All-only items with `"in": {"all": true}`.
+        val lanPage = a.library.changesFor(lan.id)!!.page
+        assertTrue(lanPage.collections.none { it.uid == SharedLibrary.ALL_UID })
+        val lanItem = lanPage.items.single { it.uid == clip }
+        assertEquals(mapOf(SharedLibrary.ALL_UID to true), lanItem.memberships.mapValues { it.value.v })
+        assertEquals("clipboard copy", lanItem.content?.v?.text)
+        transfer(a.device, lan)
+        assertEquals(listOf("clipboard copy"), lan.allTexts())
+
+        // Hub follows backup (Section 6 default): All backup is off, so All-only item is NOT sent on the hub.
+        assertTrue(HubRoutePolicy.FOLLOWS_BACKUP)
+        assertTrue(a.engine.hubRecords(beforeRev, a.library.revision).none { it.item?.uid == clip })
+
+        // Drive: All backup is off, so All-only item is NOT written to Drive.
+        a.sync()
+        assertTrue(driveRecords().none { it.item?.uid == clip })
+        b.sync()
+        assertTrue(b.device.texts().isEmpty())
+
+        // Removing from All sends `"in": {"all": false}` and `deleted: true` on LAN (only place).
+        a.device.time += 1000
+        a.library.removeFromAll(clip)
+        val lanRemoval = a.library.changesFor(lan.id)!!.page.items.single { it.uid == clip }
+        assertEquals(false, lanRemoval.memberships[SharedLibrary.ALL_UID]?.v)
+        assertEquals(true, lanRemoval.deleted?.v)
+        assertNull(lanRemoval.content)
+        transfer(a.device, lan)
+        assertTrue(lan.texts().isEmpty())
+    }
+
+    @Test fun allSyncOffBehavesLikeAPrivateCollectionAndRestampsWhenTurnedBackOn() {
+        val a = TestDevice(1)
+        val b = TestDevice(2)
+        val work = a.library.createCollection("Work")
+        a.library.addText(work, "text", "in work", "Phone")
+        transfer(a, b)
+
+        // Turn All sync OFF on a.
+        a.time += 1000
+        a.library.setAllShared(false)
+        assertFalse(a.library.allShared())
+        val localAll = a.library.addText(SharedLibrary.ALL_UID, "text", "private all on a", "Phone")
+        val workItem = a.library.addText(work, "text", "new in work", "Phone")
+        // On b, add an All-only item and a Work item.
+        b.time += 2000
+        val remoteAll = b.library.addText(SharedLibrary.ALL_UID, "text", "remote all on b", "PC")
+
+        transfer(a, b)
+        transfer(b, a)
+        // All-only items did NOT cross in either direction; Work item DID sync.
+        assertEquals(listOf("in work", "new in work", "remote all on b"), b.texts())
+        assertEquals(listOf("in work", "new in work", "private all on a"), a.texts())
+        assertNull(b.library.item(localAll))
+        assertNull(a.library.item(remoteAll))
+        assertNotNull(b.library.item(workItem))
+
+        // Turn All sync back ON on a -> full re-read + restamp brings both together.
+        a.time += 5000
+        a.library.setAllShared(true)
+        assertNull(a.library.cursor(b.id))
+        // Simulate full pull from b then push.
+        a.library.apply(b.id, wire(b.library.snapshot().copy(cursor = "b.full", full = true)))
+        transfer(a, b)
+        assertEquals(listOf("in work", "new in work", "private all on a", "remote all on b"), a.texts())
+        assertEquals(listOf("in work", "new in work", "private all on a", "remote all on b"), b.texts())
+    }
+
+    @Test fun allBackupOnBatchesDriveWritesAtMostOnceEveryFiveMinutesAndHubCarriesAllRecords() {
+        val a = CloudPhone(1, cloud, root)
+        val b = CloudPhone(2, cloud, root)
+
+        val beforeSwitch = a.library.revision
+        a.library.setAllCloud(true)
+        assertTrue(a.library.allCloud())
+        // All's `cloud` record goes out on hub and Drive, never shown as a user category.
+        val hubSwitch = a.engine.hubRecords(beforeSwitch, a.library.revision)
+        assertEquals(true, hubSwitch.mapNotNull { it.collection }.single { it.uid == SharedLibrary.ALL_UID }.cloud?.v)
+        a.sync()
+        assertEquals(true, driveRecords().mapNotNull { it.collection }.single { it.uid == SharedLibrary.ALL_UID }.cloud?.v)
+        b.sync()
+        assertTrue(b.library.allCloud())
+        assertTrue(b.library.viewSince(0).collections.isEmpty())
+
+        // Copy 1 at t0: hub receives it immediately (since all.cloud == true), Drive batches it (5 min).
+        val beforeCopy1 = a.library.revision
+        val c1 = a.library.addText(SharedLibrary.ALL_UID, "text", "copy 1", "PC")
+        assertTrue(a.engine.hubRecords(beforeCopy1, a.library.revision).any { it.item?.uid == c1 })
+        val status1 = a.sync()
+        assertTrue(driveRecords().none { it.item?.uid == c1 }, "Must not write to Drive on every copy")
+        assertEquals(a.device.time + CloudEngine.ALL_BATCH_MS, status1.wakeAt)
+
+        // Copy 2 at t0 + 60s: still batched, 0 item shards written to Drive yet.
+        a.device.time += 60_000
+        val c2 = a.library.addText(SharedLibrary.ALL_UID, "text", "copy 2", "PC")
+        a.sync()
+        assertTrue(driveRecords().none { it.item?.uid == c1 || it.item?.uid == c2 })
+
+        // At t0 + 5 min: BOTH copies flush together in one Drive batch.
+        a.device.time += CloudEngine.ALL_BATCH_MS - 60_000
+        val uploadsBefore = cloud.count("POST", "/upload/")
+        a.sync()
+        val driveItems = driveRecords().mapNotNull { it.item }.associateBy { it.uid }
+        assertEquals("copy 1", driveItems.getValue(c1).content?.v?.text)
+        assertEquals("copy 2", driveItems.getValue(c2).content?.v?.text)
+        assertTrue(cloud.count("POST", "/upload/") > uploadsBefore)
+
+        // Copy 3 right after the batch: waits another 5 minutes before writing to Drive.
+        a.device.time += 10_000
+        val c3 = a.library.addText(SharedLibrary.ALL_UID, "text", "copy 3", "PC")
+        a.sync()
+        assertTrue(driveRecords().none { it.item?.uid == c3 })
+        a.device.time += CloudEngine.ALL_BATCH_MS
+        a.sync()
+        assertEquals("copy 3", driveRecords().mapNotNull { it.item }.single { it.uid == c3 }.content?.v?.text)
+
+        // b syncs from Drive and receives all three All-only items.
+        b.sync()
+        assertEquals(listOf("copy 1", "copy 2", "copy 3"), b.device.allTexts())
+    }
+
+    @Test fun retentionClearsOldAllItemsLocallyWithoutDeletingElsewhereAndIgnoresOldIncoming() {
+        val dayMs = 86_400_000L
+        val sevenDays = 7 * dayMs
+        val phone = TestDevice(1, time = 1_900_000_000_000L)
+        val pc = TestDevice(2, time = phone.time)
+        // Re-open phone's library with 7-day retention.
+        val phoneLib = SharedLibrary(phone.db, phone.files, { phone.time }, retentionMs = { sevenDays })
+
+        val work = pc.library.createCollection("Work")
+        // Create 10-day-old items on PC (one All-only, one in Work + All) and a 1-day-old All-only item.
+        pc.time = phone.time - 10 * dayMs
+        val oldAllOnly = pc.library.addText(SharedLibrary.ALL_UID, "text", "old clip", "PC")
+        val oldInWork = pc.library.addText(work, "text", "old work", "PC")
+        pc.time = phone.time - dayMs
+        val recentAllOnly = pc.library.addText(SharedLibrary.ALL_UID, "text", "recent clip", "PC")
+
+        // Transfer PC -> 7-day phone: oldAllOnly is NOT stored; oldInWork and recentAllOnly ARE stored.
+        phoneLib.apply(pc.id, wire(pc.library.snapshot().copy(cursor = "pc.1", full = true)))
+        assertNull(phoneLib.item(oldAllOnly))
+        assertNotNull(phoneLib.item(oldInWork))
+        assertNotNull(phoneLib.item(recentAllOnly))
+
+        // Advance phone clock 8 days so recentAllOnly and oldInWork are both older than 7 days.
+        phone.time += 8 * dayMs
+        val revBeforePrune = phoneLib.revision
+        phoneLib.pruneHistory()
+
+        // No rev bump and no stamped deletes sent to PC!
+        assertEquals(revBeforePrune, phoneLib.revision)
+        assertNull(phoneLib.item(recentAllOnly), "All-only item removed locally")
+        val keptWork = phoneLib.item(oldInWork)!!
+        assertFalse(keptWork.inAll, "Hidden from All locally")
+        assertEquals(listOf(work), keptWork.effectiveCategories, "Kept in Work")
+
+        // Sync phone -> PC: PC keeps all its older items untouched!
+        phoneLib.changesFor(pc.id)?.let { pc.library.apply(phone.id, wire(it.page), remember = false) }
+        assertEquals(listOf("old clip", "old work", "recent clip"), pc.allTexts())
+    }
+
+    // ==================== Section 2: First sign-in combines with stricter `cloud` ====================
+
+    @Test fun sameNameCollectionsJoiningWithDifferentCloudGetOffStampedAtJoinTime() {
+        // Case 1: local has cloud=false (older), account/Drive has cloud=true (newer) -> joined gets off, stamped at join time.
+        run {
+            val local = CloudPhone(1, cloud, root)
+            val remote = CloudPhone(2, cloud, root)
+            val localIdeas = local.library.createCollection("Ideas")
+            local.device.time += 1000
+            local.library.setCloud(localIdeas, false)
+            local.library.addText(localIdeas, "text", "local private-from-drive", "Phone")
+
+            remote.device.time += 5000
+            val remoteIdeas = remote.library.createCollection("ideas")
+            remote.library.addText(remoteIdeas, "text", "remote note", "PC")
+            remote.sync()
+
+            // First sign-in on local combines with Drive.
+            local.device.time += 10_000
+            local.sync()
+            val joined = local.library.viewSince(0).collections.single { it.name.equals("Ideas", ignoreCase = true) }
+            assertFalse(joined.cloud, "Stricter cloud (off) must win")
+            assertTrue(driveRecords().none { it.item?.content?.v?.text == "local private-from-drive" }, "Nothing kept out of Drive ends up in Drive")
+
+            // The join-time stamp propagates so remote also sees cloud=false.
+            remote.sync()
+            val remoteJoined = remote.library.viewSince(0).collections.single()
+            assertFalse(remoteJoined.cloud)
+            assertEquals(joined.id, remoteJoined.id)
+        }
+
+        // Case 2: local has cloud=true (default), incoming has cloud=false (older than local's explicit cloud=true) -> off still wins!
+        run {
+            val a = TestDevice(10)
+            val b = TestDevice(11)
+            val aCol = a.library.createCollection("Notes")
+            a.time += 5000
+            a.library.setCloud(aCol, false)
+            a.time += 1000
+            a.library.setCloud(aCol, true) // explicit cloud=true at t+6000
+            val bCol = b.library.createCollection("Notes")
+            b.time += 1000
+            b.library.setCloud(bCol, false) // older cloud=false at t+1000
+            transfer(b, a)
+            transfer(a, b)
+            assertFalse(a.library.viewSince(0).collections.single().cloud)
+            assertFalse(b.library.viewSince(0).collections.single().cloud)
+        }
+
+        // Private collections stay on device and never join by name.
+        run {
+            val a = TestDevice(12)
+            val b = TestDevice(13)
+            a.library.createCollection("Secret", private = true)
+            b.library.createCollection("Secret", private = false)
+            transfer(b, a)
+            transfer(a, b)
+            assertEquals(2, a.library.viewSince(0).collections.size)
+            assertEquals(1, b.library.viewSince(0).collections.size)
+        }
+    }
+
+    // ==================== Section 3: Portable ZIP archive export & restore ====================
+
+    @Test fun archiveExportsAllCollectionsIncludingPrivateAndLocalFilesAndRestoresCleanly() {
+        val source = TestDevice(1)
+        val sharedCol = source.library.createCollection("Work", "#1A2B45")
+        val privateCol = source.library.createCollection("Private", "#3E1D24", private = true)
+        source.library.setCloud(sharedCol, false)
+        source.library.setAllCloud(true)
+
+        val workText = source.library.addText(sharedCol, "text", "shared note", "Phone")
+        source.library.setTitle(workText, "Important")
+        source.library.setFavorite(workText, true)
+        source.library.addText(privateCol, "text", "private note", "Phone")
+        source.library.addText(SharedLibrary.ALL_UID, "text", "all only note", "PC")
+
+        val pdfBytes = ByteArray(2048) { (it * 7).toByte() }
+        val pdfFile = File(root, "report.pdf").apply { writeBytes(pdfBytes) }
+        val pdfStaged = Digests.of(pdfFile)
+        source.library.addFile(sharedCol, false, "report.pdf", "application/pdf", pdfFile.path, pdfStaged, "Phone")
+
+        val zipBytes = ByteArrayOutputStream().use { out ->
+            val summary = LibraryArchive.export(source.db, mapOf(pdfStaged.sha256 to pdfFile), out, source.time)
+            assertEquals(2, summary.collections)
+            assertEquals(4, summary.items)
+            assertEquals(1, summary.files)
+            out.toByteArray()
+        }
+
+        // Verify ZIP contains manifest.json and files/<sha256>.
+        val entries = HashSet<String>()
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zip ->
+            while (true) entries += (zip.nextEntry ?: break).name
+        }
+        assertTrue(LibraryArchive.MANIFEST_ENTRY in entries)
+        assertTrue("${LibraryArchive.FILES_PREFIX}${pdfStaged.sha256}" in entries)
+
+        // Restore onto a second device that previously held unrelated data -> replaces it completely.
+        val dest = TestDevice(2)
+        dest.library.createCollection("OldStuff")
+        val restored = LibraryArchive.restore(
+            dest.db, dest.files, dest.id, ByteArrayInputStream(zipBytes), File(root, "tmp"), dest.time,
+        )
+        assertEquals(2, restored.collections)
+        assertEquals(4, restored.items)
+        assertEquals(1, restored.files)
+
+        val view = dest.library.viewSince(0)
+        assertEquals(listOf("Private", "Work"), view.collections.map { it.name }.sorted())
+        assertTrue(view.allShared)
+        assertTrue(view.allCloud)
+        val restoredWork = view.collections.single { it.name == "Work" }
+        val restoredPrivate = view.collections.single { it.name == "Private" }
+        assertTrue(restoredWork.shared)
+        assertFalse(restoredWork.cloud)
+        assertFalse(restoredPrivate.shared)
+
+        val restoredWorkItem = dest.item("shared note")
+        assertEquals("Important", restoredWorkItem.custom_title)
+        assertTrue(restoredWorkItem.favorite)
+        assertTrue(restoredWorkItem.inAll)
+        assertEquals(listOf(restoredWork.id), restoredWorkItem.effectiveCategories)
+
+        assertEquals(listOf("all only note", "shared note"), dest.allTexts())
+        assertEquals(listOf(restoredPrivate.id), dest.item("private note").effectiveCategories)
+        assertFalse(dest.item("private note").inAll)
+
+        val restoredOriginal = dest.library.original(pdfStaged.sha256)
+        assertNotNull(restoredOriginal)
+        assertContentEquals(pdfBytes, dest.files.contents.getValue(restoredOriginal.path))
+    }
+
+    // ==================== Section 4: Turning backup off (Keep vs Remove from Drive) ====================
+
+    @Test fun turningBackupOffWithRemoveDeletesCollectionAndOnlyItemsFromDriveButKeepsEverythingOnDevices() {
+        val a = CloudPhone(1, cloud, root)
+        val b = CloudPhone(2, cloud, root)
+        val ideas = a.library.createCollection("Ideas")
+        val work = a.library.createCollection("Work")
+        val onlyIdeas = a.library.addText(ideas, "text", "only ideas", "Phone")
+        val mixed = a.library.addText(ideas, "text", "in both", "Phone")
+        a.library.addToCollection(mixed, work)
+        val pdf = a.add(ideas, "doc.pdf", ByteArray(1024) { 3 })
+        a.sync(); a.files()
+        b.sync()
+        assertNotNull(cloud.blob(pdf.sha256))
+        assertTrue(driveRecords().any { it.collection?.uid == ideas })
+        assertTrue(driveRecords().any { it.item?.uid == onlyIdeas })
+
+        // Turn backup off for Ideas with "Remove it from Drive".
+        a.device.time += 1000
+        a.library.setCloud(ideas, false, removeFromDrive = true)
+        a.sync()
+
+        // Drive state no longer contains Ideas record, onlyIdeas item, or Ideas membership on mixed.
+        val afterDrive = driveRecords()
+        assertTrue(afterDrive.none { it.collection?.uid == ideas }, "Collection record removed from Drive state")
+        assertTrue(afterDrive.none { it.item?.uid == onlyIdeas }, "Items only in Ideas removed from Drive state")
+        val driveMixed = afterDrive.mapNotNull { it.item }.single { it.uid == mixed }
+        assertEquals(setOf(work), driveMixed.memberships.keys)
+        // Blob stays for the 30-day unused-file rule.
+        assertNotNull(cloud.blob(pdf.sha256))
+
+        // Nothing is deleted on either device!
+        b.sync()
+        assertEquals(listOf("in both", "only ideas"), a.device.texts())
+        assertEquals(listOf("in both", "only ideas"), b.device.texts())
+        assertEquals(listOf("Ideas", "Work"), a.device.names())
+        assertEquals(listOf("Ideas", "Work"), b.device.names())
+    }
+
+    @Test fun turningAllBackupOffWithRemoveClearsAllFromDriveWhileKeepingLocalAll() {
+        val a = CloudPhone(1, cloud, root)
+        a.library.setAllCloud(true)
+        val clip = a.library.addText(SharedLibrary.ALL_UID, "text", "all clip", "PC")
+        a.sync()
+        a.device.time += CloudEngine.ALL_BATCH_MS
+        a.sync()
+        assertTrue(driveRecords().any { it.collection?.uid == SharedLibrary.ALL_UID })
+        assertTrue(driveRecords().any { it.item?.uid == clip })
+
+        // Turn All backup off with "Remove it from Drive".
+        a.device.time += 1000
+        a.library.setAllCloud(false, removeFromDrive = true)
+        a.sync()
+        val after = driveRecords()
+        assertTrue(after.none { it.collection?.uid == SharedLibrary.ALL_UID })
+        assertTrue(after.none { it.item?.uid == clip })
+        // Local All still has the clip!
+        assertEquals(listOf("all clip"), a.device.allTexts())
+    }
+}

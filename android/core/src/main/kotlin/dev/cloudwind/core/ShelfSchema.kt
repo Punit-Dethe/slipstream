@@ -6,9 +6,10 @@ package dev.cloudwind.core
  * display tables are a projection once this phone belongs to the user's devices. Version 7 adds what
  * the phone knows about the user's cloud, so that none of it has to stay in memory. Version 9 adds the
  * collection switches: which collections stay on this phone, and which cloud rows stay as they were.
+ * Version 10 adds the built-in All collection, Drive removal tracking, All batching, and local history hiding.
  */
 object ShelfSchema {
-    const val VERSION = 9
+    const val VERSION = 10
 
     private val DISPLAY = listOf(
         "CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)",
@@ -122,6 +123,20 @@ object ShelfSchema {
         "ALTER TABLE cloud_local ADD COLUMN held INTEGER NOT NULL DEFAULT 0",
     )
 
+    private val ALL_AND_ACCOUNTS = listOf(
+        // Whether the item is shown in the built-in All folder on this device.
+        "ALTER TABLE items ADD COLUMN in_all INTEGER NOT NULL DEFAULT 0",
+        // Items hidden from All locally by retention without stamping a removal for other devices.
+        "CREATE TABLE library_local_hidden (uid TEXT PRIMARY KEY) WITHOUT ROWID",
+        // 1: item's only cloud-backed membership is `all`, so Drive writes batch at most once per 5 min.
+        "ALTER TABLE cloud_local ADD COLUMN all_only INTEGER NOT NULL DEFAULT 0",
+        // Last Drive write that included an All-only item, and the scheduled time for the next All batch.
+        "ALTER TABLE cloud_state ADD COLUMN all_written_at INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE cloud_state ADD COLUMN all_batch_due INTEGER",
+        // Collections (or `all`) whose user chose "Remove it from Drive" when turning backup off.
+        "CREATE TABLE cloud_removed (uid TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID",
+    )
+
     private const val HUB ="""CREATE TABLE cloud_hub (id INTEGER PRIMARY KEY CHECK (id = 1), file TEXT NOT NULL,
         sha256 TEXT NOT NULL, body TEXT NOT NULL)"""
 
@@ -131,6 +146,7 @@ object ShelfSchema {
         CLOUD.forEach { db.run(it) }
         db.run(HUB)
         SWITCHES.forEach { db.run(it) }
+        ALL_AND_ACCOUNTS.forEach { db.run(it) }
     }
 
     fun upgrade(db: SqlDb, from: Int) {
@@ -171,6 +187,29 @@ object ShelfSchema {
         if (from < 7) CLOUD.forEach { db.run(it) }
         if (from < 8) db.run(HUB)
         if (from < 9) SWITCHES.forEach { db.run(it) }
+        if (from < 10) {
+            ALL_AND_ACCOUNTS.forEach { db.run(it) }
+            // Keep existing non-excluded items visible in All without bumping rev or overriding newer remote stamps.
+            val device = db.first("SELECT device FROM library_state WHERE active = 1") { it.string(0) }?.takeIf { it.isNotEmpty() }
+            if (device != null) {
+                val oldest = Stamps.format(ClockState(1), device)
+                db.run(
+                    """INSERT OR IGNORE INTO library_fields(kind, uid, field, value, stamp)
+                       SELECT 1, i.id, 'all', 'true', ? FROM items i
+                       WHERE EXISTS (
+                           SELECT 1 FROM item_categories ic JOIN categories c ON c.id = ic.category_id
+                           WHERE ic.item_id = i.id AND c.exclude_from_all = 0 AND lower(trim(c.name)) != 'grain'
+                             AND c.id NOT IN (SELECT uid FROM library_private)
+                       )""",
+                    oldest,
+                )
+                db.run(
+                    """UPDATE items SET in_all = 1 WHERE id IN (
+                           SELECT uid FROM library_fields WHERE kind = 1 AND field = 'all' AND value = 'true'
+                       )""",
+                )
+            }
+        }
     }
 
     /** Empties everything, as after a first start. The next library is a new participant. */
@@ -183,18 +222,18 @@ object ShelfSchema {
     /** Forgets everything about the cloud, for another account or when signing out. */
     fun clearCloud(db: SqlDb) {
         for (table in CLOUD_CONTENTS) db.run("DELETE FROM $table")
-        db.run("UPDATE cloud_state SET account = '', writer = '', token = NULL, joined = '', since = 1")
+        db.run("UPDATE cloud_state SET account = '', writer = '', token = NULL, joined = '', since = 1, all_written_at = 0, all_batch_due = NULL")
     }
 
     private val CLOUD_CONTENTS = listOf(
         "cloud_objects", "cloud_links", "cloud_rows", "cloud_local", "cloud_dirty", "cloud_writes", "cloud_owned", "cloud_texts",
-        "cloud_uploads", "cloud_introductions", "cloud_devices", "cloud_hub",
+        "cloud_uploads", "cloud_introductions", "cloud_devices", "cloud_hub", "cloud_removed",
     )
 
     private val CONTENTS = listOf(
         "sync_meta", "categories", "items", "item_categories", "items_fts", "pending_ops", "recent_categories", "view_removed",
         "library_objects", "library_fields", "library_aliases", "library_keys", "library_peers", "library_files",
-        "library_previews", "library_mirror_names", "library_mirror_edits", "library_private",
+        "library_previews", "library_mirror_names", "library_mirror_edits", "library_private", "library_local_hidden",
     )
 
     internal const val SEARCH_TEXT = """coalesce(custom_title || ' ', '') || coalesce(text || ' ', '') ||

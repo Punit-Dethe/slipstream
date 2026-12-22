@@ -153,5 +153,36 @@ class Settings(context: Context) {
         get() = sp.getBoolean("instant_receive_enabled", false)
         set(v) = sp.edit().putBoolean("instant_receive_enabled", v).apply()
 
+    /** Local retention window in days for All history (0 = keep forever). Default 30 days. */
+    var allRetentionDays: Int
+        get() = sp.getInt("all_retention_days", DEFAULT_RETENTION_DAYS)
+        set(v) = sp.edit().putInt("all_retention_days", v.coerceAtLeast(0)).apply()
+
+    /**
+     * Clears pairing/connection state for an account switch while preserving non-data settings
+     * (device name, appearance, retention, notification preferences) per docs/ACCOUNT_AND_ALL.md §3.
+     */
+    fun clearConnectionState() {
+        sp.edit()
+            .remove("clock_offset")
+            .remove("last_lan_host")
+            .remove("last_lan_hosts")
+            .remove("lan_scan_net")
+            .remove("lan_scan_misses")
+            .remove("lan_scan_at_ms")
+            .remove("pc_on_network")
+            .remove("pc_multi_category")
+            .remove("pc_name")
+            .remove("revoked_by_pc")
+            .remove("revoked_pc_name")
+            .remove("earlier_computer")
+            .remove("send_targets")
+            .apply()
+    }
+
     fun clear() = sp.edit().clear().apply()
+
+    companion object {
+        const val DEFAULT_RETENTION_DAYS = 30
+    }
 }

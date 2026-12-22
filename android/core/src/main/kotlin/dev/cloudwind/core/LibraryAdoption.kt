@@ -72,6 +72,10 @@ internal class LibraryAdoption(
                 change.put(ITEM, uid, collection, "true", stamp)
                 matchKey(collection, content)?.let { change.addKey(it, uid) }
             }
+            if (row.effectiveCategories.any { !db.excludedFromAll(it) }) {
+                change.put(ITEM, uid, SharedLibrary.ALL_UID, "true", stamp)
+                db.run("UPDATE items SET in_all = 1 WHERE id = ?", id)
+            }
             if (uid != id) {
                 db.run("UPDATE items SET id = ? WHERE id = ?", uid, id)
                 db.run("UPDATE item_categories SET item_id = ? WHERE item_id = ?", uid, id)

@@ -83,7 +83,17 @@ class SecureStore(context: Context) {
     fun hasCloud(): Boolean = sp.contains("cloud_account")
     internal fun loadCloud(): Pair<String, String>? = get("cloud_account")?.toString(Charsets.UTF_8)?.split('\n')?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
     internal fun saveCloud(account: Pair<String, String>?): Boolean =
-        sp.edit().apply { putOptional("cloud_account", account?.let { "${it.first}\n${it.second}" }) }.commit()
+        sp.edit().apply {
+            putOptional("cloud_account", account?.let { "${it.first}\n${it.second}" })
+            if (account != null) putEncrypted("last_cloud_account", "${account.first}\n${account.second}".toByteArray())
+        }.commit()
+
+    /** The Google account this device last signed in to (kept across sign-out so a different account triggers a switch). */
+    internal fun lastCloud(): Pair<String, String>? =
+        loadCloud() ?: get("last_cloud_account")?.toString(Charsets.UTF_8)?.split('\n')?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
+
+    internal fun saveLastCloud(account: Pair<String, String>?): Boolean =
+        sp.edit().apply { putOptional("last_cloud_account", account?.let { "${it.first}\n${it.second}" }) }.commit()
 
     internal fun clearLegacyPairing() {
         sp.edit().remove("lan_fp").remove("lan_port").remove("pair_token").remove("lan_token")
@@ -112,12 +122,14 @@ class SecureStore(context: Context) {
 
     internal fun lastRemoval(): Long = sp.getLong("own_removal", 0)
 
-    fun clear() = clearAfterRemoval(0)
+    fun clear() = clearAfterRemoval(0, keepLastCloud = false)
 
-    internal fun clearAfterRemoval(millis: Long) {
+    internal fun clearAfterRemoval(millis: Long, keepLastCloud: Boolean = true) {
         val removal = maxOf(lastRemoval(), millis)
+        val preservedCloud = if (keepLastCloud) sp.getString("last_cloud_account", null) else null
         sp.edit().clear().apply {
             if (removal > 0) putLong("own_removal", removal)
+            if (preservedCloud != null) putString("last_cloud_account", preservedCloud)
         }.apply()
     }
 

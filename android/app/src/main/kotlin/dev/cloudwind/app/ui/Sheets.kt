@@ -38,8 +38,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import dev.cloudwind.app.DeviceRow
 import dev.cloudwind.app.HomeActions
+import dev.cloudwind.app.PendingAccountSwitch
 import dev.cloudwind.app.SendTarget
 import dev.cloudwind.app.UiState
 import dev.cloudwind.core.ConnectionState
@@ -69,6 +75,151 @@ fun DeviceSheet(device: DeviceRow, cloud: Boolean, onDismiss: () -> Unit, onRemo
 @Composable
 internal fun SendTargetSheet(computers: List<SendTarget>, onPick: (SendTarget) -> Unit, onDismiss: () -> Unit) = BottomSheet(onDismiss) {
     SendTargetList(computers, onPick)
+}
+
+/** Warning before switching to a different Google account (docs/ACCOUNT_AND_ALL.md §3). */
+@Composable
+fun AccountSwitchSheet(
+    pending: PendingAccountSwitch,
+    busy: Boolean,
+    onConfirm: (saveCopy: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) = BottomSheet(onDismiss) {
+    var saveCopy by remember(pending.toAccountId) { mutableStateOf(true) }
+    AccountSwitchWarningContent(
+        pending = pending,
+        saveCopy = saveCopy,
+        onSaveCopyChange = { saveCopy = it },
+        busy = busy,
+        onConfirm = { onConfirm(saveCopy) },
+        onCancel = onDismiss,
+    )
+}
+
+/** Standalone composable so both [AccountSwitchSheet] and Paparazzi screenshots render the exact same layout. */
+@Composable
+internal fun AccountSwitchWarningContent(
+    pending: PendingAccountSwitch,
+    saveCopy: Boolean,
+    onSaveCopyChange: (Boolean) -> Unit,
+    busy: Boolean,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val col = CwTheme.colors
+    CenteredSheetHeader(
+        title = "Switch Google account?",
+        subtitle = "Signing in as ${pending.toEmail} instead of ${pending.fromEmail}.",
+        icon = { SheetIconBadge(col.redTint) { CloudIcon(col.red, Modifier.size(30.dp)) } },
+    )
+    InsetCard(containerColor = col.sheetSurface) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Everything on this phone will be removed: All, every collection including private ones, and their files.",
+                fontSize = 14.5.sp,
+                lineHeight = 20.sp,
+                color = col.ink1,
+            )
+            if (pending.deviceNames.isNotEmpty()) {
+                Text(
+                    text = "This phone will leave your devices: ${pending.deviceNames.joinToString(", ")}.",
+                    fontSize = 14.sp,
+                    lineHeight = 19.5.sp,
+                    color = col.ink2,
+                )
+            }
+            val changeWord = if (pending.unsentCount == 1) "change hasn't" else "changes haven't"
+            Text(
+                text = "${pending.unsentCount} $changeWord reached another device yet.",
+                fontSize = 14.sp,
+                lineHeight = 19.5.sp,
+                color = if (pending.unsentCount > 0) col.amber else col.ink2,
+            )
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        InsetCard(containerColor = col.sheetSurface) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Switch
+                        toggleableState = ToggleableState(saveCopy)
+                    }
+                    .clickable(enabled = !busy) { onSaveCopyChange(!saveCopy) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Save a copy first", fontSize = 16.sp, color = col.ink1, modifier = Modifier.weight(1f))
+                AppleSwitch(checked = saveCopy, onCheckedChange = { if (!busy) onSaveCopyChange(it) })
+            }
+        }
+        SectionFootnote("Saves All, every collection, and files currently on this phone to Downloads. You can restore it later from Settings.")
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SheetFullButton(
+            text = when {
+                busy -> "Switching…"
+                saveCopy -> "Save Copy and Switch"
+                else -> "Erase and Switch"
+            },
+            enabled = !busy,
+            bg = col.redTint,
+            fg = col.red,
+            onClick = onConfirm,
+        )
+        SheetFullButton(
+            text = "Cancel",
+            enabled = !busy,
+            bg = col.fillSecondary,
+            fg = col.ink1,
+            onClick = onCancel,
+        )
+    }
+}
+
+/** Signing out asks whether to keep the backup in Google Drive or delete it (docs/ACCOUNT_AND_ALL.md §4). */
+@Composable
+fun SignOutChoiceSheet(
+    email: String,
+    busy: Boolean,
+    onKeepBackup: () -> Unit,
+    onDeleteBackup: () -> Unit,
+    onDismiss: () -> Unit,
+) = BottomSheet(onDismiss) {
+    val col = CwTheme.colors
+    CenteredSheetHeader(
+        title = "Sign out of Google Drive?",
+        subtitle = email,
+    )
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SheetFullButton(
+            text = "Sign Out and Keep Backup",
+            enabled = !busy,
+            onClick = onKeepBackup,
+        )
+        SheetFullButton(
+            text = "Delete Backup from Drive and Sign Out",
+            enabled = !busy,
+            bg = col.redTint,
+            fg = col.red,
+            onClick = onDeleteBackup,
+        )
+        SheetFullButton(
+            text = "Cancel",
+            enabled = !busy,
+            bg = col.fillSecondary,
+            fg = col.ink1,
+            onClick = onDismiss,
+        )
+    }
 }
 
 @Composable

@@ -26,8 +26,8 @@ class CloudEngineTest {
     private fun CloudPhone.texts() = library.viewSince(0).items.mapNotNull { it.text }.sorted()
     private fun CloudPhone.item(text: String) = library.viewSince(0).items.single { it.text == text }
     private fun CloudPhone.collection(name: String) = library.viewSince(0).collections.single { it.name == name }.id
-    /** Everything but hints, which may differ between devices that agree. */
-    private fun CloudPhone.state() = library.snapshot().run {
+    /** Everything backed up to the cloud, except hints which may differ between devices that agree. */
+    private fun CloudPhone.state() = library.snapshot(cloud = true).run {
         collections.associate { it.uid to it.copy(keys = emptyList(), sources = emptyMap()) } to items.associate { it.uid to it.copy(keys = emptyList()) }
     }
     private fun reason(block: () -> Unit) = assertFailsWith<CloudException> { block() }.reason

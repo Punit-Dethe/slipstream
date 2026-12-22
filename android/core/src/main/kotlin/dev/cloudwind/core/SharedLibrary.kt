@@ -4,6 +4,8 @@ package dev.cloudwind.core
 interface LibraryFiles {
     /** Keeps [bytes] as a local original and returns its path. */
     fun save(sha256: String, bytes: ByteArray): String
+    /** Keeps the contents of [source] as a local original without holding it all in memory. */
+    fun saveFile(sha256: String, source: java.io.File): String = save(sha256, source.readBytes())
     /** Null when the file cannot be read any more. */
     fun inspect(path: String): StagedFile?
     fun delete(path: String)
@@ -27,6 +29,8 @@ data class LibraryView(
     val items: List<ShelfItem> = emptyList(),
     val removedCollections: Map<String, String?> = emptyMap(),
     val removedItems: Map<String, String?> = emptyMap(),
+    val allShared: Boolean = true,
+    val allCloud: Boolean = false,
 )
 
 /**
@@ -43,6 +47,8 @@ class SharedLibrary(
     private val now: () -> Long = System::currentTimeMillis,
     /** Called after a transaction that changed the lists, or that made something to tell the others. */
     private val onChange: (shown: Boolean, local: Boolean) -> Unit = { _, _ -> },
+    /** Local retention window in milliseconds for All history (0 = keep forever). */
+    private val retentionMs: () -> Long = { 0L },
 ) {
     /** False while the phone still follows one computer with the older protocol, or none. */
     val active: Boolean get() = db.exists("SELECT 1 FROM library_state WHERE active = 1")
@@ -55,7 +61,7 @@ class SharedLibrary(
                 LibraryState(it.long(0), it.long(1), ClockState(it.long(2), it.long(3).toInt()), it.string(4), it.string(5), it.text(6))
             }!!
             val before = state.rev
-            val change = LibraryChange(db, files, now, state, cloud)
+            val change = LibraryChange(db, files, now, state, cloud, retentionMs())
             val result = change.block()
             change.finish()
             db.run(
@@ -77,25 +83,33 @@ class SharedLibrary(
         write { createCollection(name, color, at, private) }
     /** "Sync with your devices", for this phone only. */
     fun setShared(id: String, shared: Boolean, at: Long? = null) = write { setPrivate(id, !shared, at) }
-    /** "Back up to Google Drive", for all devices. */
-    fun setCloud(id: String, on: Boolean, at: Long? = null) = write { setCloud(id, on, at) }
+    /** "Back up to Google Drive", for all devices. With [removeFromDrive], removes it from Drive state. */
+    fun setCloud(id: String, on: Boolean, at: Long? = null, removeFromDrive: Boolean = false) =
+        write { setCloud(id, on, at, removeFromDrive) }
+    fun allShared(): Boolean = !db.private(ALL_UID)
+    fun allCloud(): Boolean = !db.cloudOff(ALL_UID)
+    fun setAllShared(shared: Boolean, at: Long? = null) = write { setPrivate(ALL_UID, !shared, at) }
+    fun setAllCloud(on: Boolean, at: Long? = null, removeFromDrive: Boolean = false) =
+        write { setCloud(ALL_UID, on, at, removeFromDrive) }
     fun updateCollection(id: String, name: String? = null, color: String? = null, at: Long? = null) = write { updateCollection(id, name, color, at) }
     fun deleteCollection(id: String, at: Long? = null) = write { deleteCollection(id, at) }
 
     /** Text, link or color. Long text is kept like a file, as it also travels. */
-    fun addText(collection: String, kind: String, text: String, origin: String, at: Long? = null): String {
+    fun addText(collection: String, kind: String, text: String, origin: String, at: Long? = null, includeInAll: Boolean? = null): String {
         val content = textContent(kind, text)
         return write {
             val path = content.sha256?.let { hash ->
                 db.savePreview(hash, text)
                 files.save(hash, text.toByteArray())
             }
-            addItem(collection, content, path, origin, at)
+            addItem(collection, content, path, origin, at, includeInAll)
         }
     }
 
-    fun addFile(collection: String, image: Boolean, name: String, mime: String, path: String, file: StagedFile, origin: String, at: Long? = null): String =
-        write { addItem(collection, fileContent(image, name, mime, file), path, origin, at) }
+    fun addFile(
+        collection: String, image: Boolean, name: String, mime: String, path: String, file: StagedFile, origin: String,
+        at: Long? = null, includeInAll: Boolean? = null,
+    ): String = write { addItem(collection, fileContent(image, name, mime, file), path, origin, at, includeInAll) }
 
     fun setFavorite(id: String, favorite: Boolean, at: Long? = null) = write { editItem(id, at) { mapOf("favorite" to favorite.toString()) } }
     fun setTitle(id: String, title: String?, at: Long? = null) = write { editItem(id, at) { mapOf("title" to quote(title)) } }
@@ -106,8 +120,16 @@ class SharedLibrary(
     }
     fun addToCollection(id: String, collection: String, at: Long? = null) = write { addToCollection(id, collection, at) }
     fun removeFromCollection(id: String, collection: String, at: Long? = null) = write { removeFromCollection(id, collection, at) }
+    fun removeFromAll(id: String, at: Long? = null) = write { removeFromCollection(id, ALL_UID, at) }
     fun moveItem(id: String, collection: String, at: Long? = null) = write { moveItem(id, collection, at) }
     fun deleteItem(id: String, at: Long? = null) = write { deleteItem(id, at) }
+    fun restoreItem(id: String, places: Collection<String>, at: Long? = null) = write { restoreItem(id, places, at) }
+
+    /** Clears old All history locally according to [retentionMs] without stamping deletes for other devices. */
+    fun pruneHistory() {
+        if (retentionMs() <= 0L) return
+        write(local = false) { pruneRetention() }
+    }
 
     // ==================== Exchange with one computer ====================
 
@@ -290,8 +312,10 @@ class SharedLibrary(
     /** Only what changed since [since]; 0 reads everything. */
     fun viewSince(since: Long): LibraryView = db.transaction {
         val rev = db.first("SELECT view_rev FROM library_state") { it.long(0) } ?: 0
+        val allShared = !db.private(ALL_UID)
+        val allCloud = !db.cloudOff(ALL_UID)
         val full = since <= 0 || since > rev
-        if (since == rev) return@transaction LibraryView(rev, false)
+        if (since == rev) return@transaction LibraryView(rev, false, allShared = allShared, allCloud = allCloud)
         val from = if (full) -1 else since
         val removed = if (full) emptyList() else db.query("SELECT kind, id, replaced_by FROM view_removed WHERE view_rev > ?", from) {
             Triple(it.long(0).toInt(), it.string(1), it.text(2))
@@ -313,6 +337,8 @@ class SharedLibrary(
             db.query("$ITEM_COLUMNS FROM items WHERE view_rev > ?", from) { shelfItem(it, memberships) },
             removed.filter { it.first == CATEGORY }.associate { it.second to it.third },
             removed.filter { it.first == ITEM }.associate { it.second to it.third },
+            allShared = allShared,
+            allCloud = allCloud,
         )
     }
 
@@ -323,10 +349,10 @@ class SharedLibrary(
     }
 
     /** The complete state as others would receive it, sorted by id. */
-    fun snapshot(): LibraryPage = db.transaction {
+    fun snapshot(cloud: Boolean = false): LibraryPage = db.transaction {
         LibraryPage(
             collections = db.query("SELECT uid FROM library_objects WHERE kind = 0 ORDER BY uid") { it.string(0) }.mapNotNull(db::readCollection),
-            items = db.query("SELECT uid FROM library_objects WHERE kind = 1 ORDER BY uid") { it.string(0) }.mapNotNull(db::readItem),
+            items = db.query("SELECT uid FROM library_objects WHERE kind = 1 ORDER BY uid") { it.string(0) }.mapNotNull { db.readItem(it, cloud = cloud) },
         )
     }
 
@@ -371,6 +397,8 @@ class SharedLibrary(
     }
 
     companion object {
+        /** Fixed uid of the built-in All collection (docs/ACCOUNT_AND_ALL.md §1). */
+        const val ALL_UID = "all"
         const val MAX_TEXT_BYTES = 1024 * 1024
         /** Stands for the cloud where a change remembers which device told it. */
         internal const val CLOUD = "cloud"

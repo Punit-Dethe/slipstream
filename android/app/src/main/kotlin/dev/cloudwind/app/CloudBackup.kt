@@ -35,8 +35,12 @@ import dev.cloudwind.core.DriveAccount
 import dev.cloudwind.core.DriveStore
 import dev.cloudwind.core.GoogleHttp
 import dev.cloudwind.core.LanRevoked
+import dev.cloudwind.core.LibraryArchive
+import dev.cloudwind.core.Stamps
+import dev.cloudwind.core.exchangeMembers
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +67,15 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** Warning shown before switching to a different Google account (docs/ACCOUNT_AND_ALL.md §3). */
+data class PendingAccountSwitch(
+    val fromEmail: String,
+    val toEmail: String,
+    val toAccountId: String,
+    val deviceNames: List<String>,
+    val unsentCount: Int,
+)
+
 /** The cloud backup as the screen shows it. */
 data class CloudState(
     /** Why this phone cannot use it. */
@@ -78,6 +91,8 @@ data class CloudState(
     val everywhere: Boolean = false,
     /** Moves when other files or pictures are in the cloud. */
     val files: Long = 0,
+    /** Non-null when the user signed in to a different Google account and must confirm or cancel. */
+    val pendingSwitch: PendingAccountSwitch? = null,
 )
 
 /**
@@ -112,6 +127,8 @@ internal class CloudBackup(
     val state: StateFlow<CloudState> = _state
     private val _joined = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val joined = _joined
+    private class PendingAuth(val account: DriveAccount, val token: String)
+    @Volatile private var pendingAuth: PendingAuth? = null
 
     val signedIn: Boolean get() = session != null || secure.hasCloud()
 
@@ -183,7 +200,8 @@ internal class CloudBackup(
     suspend fun check() = withContext(Dispatchers.IO) { google.missing.let { missing -> _state.update { it.copy(missing = missing) } } }
 
     /** Returns the screen of Google that the user has to see, if any; its outcome goes to [answer]. */
-    suspend fun signIn(): PendingIntent? = signIn { google.authorize(_state.value.email) }
+    suspend fun signIn(switchAccount: Boolean = false): PendingIntent? =
+        signIn { google.authorize(if (switchAccount) null else _state.value.email) }
 
     suspend fun answer(data: Intent?) { signIn { google.answer(data) } }
 
@@ -210,6 +228,30 @@ internal class CloudBackup(
         val access = Access(null, token)
         val probe = drive(access)
         val account = try { probe.account() } finally { probe.close() }
+        val last = secure.lastCloud()
+        if (last != null && last.first != account.id) {
+            // Section 3: different Google account -> show warning first, change nothing until confirmed.
+            val currentGroup = YourDevices.current(ctx)
+            val otherDevices = currentGroup?.devices.orEmpty().filter { it.id != currentGroup?.own }.map { it.name.v }
+            pendingAuth = PendingAuth(account, token)
+            _state.update {
+                it.copy(
+                    busy = false,
+                    pendingSwitch = PendingAccountSwitch(
+                        fromEmail = last.second,
+                        toEmail = account.email,
+                        toAccountId = account.id,
+                        deviceNames = otherDevices,
+                        unsentCount = ShelfDb(ctx).unsentCount,
+                    ),
+                )
+            }
+            return
+        }
+        startAccount(account, token)
+    }
+
+    private fun startAccount(account: DriveAccount, token: String) {
         joinedAt = SystemClock.elapsedRealtime()
         YourDevices.begin(ctx)
         end()
@@ -223,11 +265,131 @@ internal class CloudBackup(
         ask()
     }
 
-    /** The backup stays in Drive. */
-    suspend fun signOut() = changing.withLock {
+    /** Cancels a pending account switch without changing anything (docs/ACCOUNT_AND_ALL.md §3). */
+    suspend fun cancelAccountSwitch() = changing.withLock {
+        withContext(Dispatchers.IO) {
+            pendingAuth?.let { google.forget(it.token) }
+            pendingAuth = null
+            _state.update { it.copy(pendingSwitch = null) }
+        }
+    }
+
+    /**
+     * Completes a confirmed account switch (docs/ACCOUNT_AND_ALL.md §3):
+     * 1. Stop in-flight transfers.
+     * 2. Optionally save a backup copy first (aborting without wiping on failure).
+     * 3. Leave the old device group (publish signed removal to old Drive & LAN, clear old Google access).
+     * 4. Wipe library, files, thumbnails, Drive bookkeeping, hub state, device-group records (preserving non-data settings).
+     * 5. Join the new account fresh.
+     *
+     * Returns the saved backup file name (if [saveCopy] was true), or null.
+     */
+    suspend fun confirmAccountSwitch(
+        saveCopy: Boolean,
+        exportStream: (() -> OutputStream)? = null,
+    ): String? = changing.withLock {
+        withContext(Dispatchers.IO) {
+            val pending = pendingAuth ?: return@withContext null
+            _state.update { it.copy(busy = true, status = "Switching account…") }
+            val oldSession = session()
+            // 1. Stop transfers before saving the copy and wiping.
+            oldSession?.ended = true
+            oldSession?.hub?.disconnect()
+            cancelWork(ctx)
+            OutboxScheduler.cancel(ctx)
+            SendScheduler.cancel(ctx)
+            InstantReceiveService.stop(ctx)
+            SlipstreamWakeService.stop(ctx)
+
+            // 2. Save a copy first (if checked). Abort without wiping if saving fails.
+            var savedName: String? = null
+            if (saveCopy) {
+                try {
+                    if (exportStream != null) {
+                        exportStream().use { out ->
+                            LibraryArchive.export(ShelfDb(ctx), ShelfCache.localFilesForArchive(ctx), out)
+                        }
+                        savedName = "slipstream-backup.zip"
+                    } else {
+                        savedName = ShelfCache.exportBackupCopyToDownloads(ctx).first
+                    }
+                } catch (e: Exception) {
+                    _state.update { it.copy(busy = false, status = e.message ?: "Couldn't save a backup copy.") }
+                    throw if (e is IOException) e else IOException(e.message ?: "Couldn't save a backup copy", e)
+                }
+            }
+
+            // 3. Leave the old group (publish signed removal to old Drive & LAN while access remains).
+            val oldGroup = YourDevices.current(ctx)
+            val farewell = oldGroup?.let { YourDevices.remove(ctx, it.own) }
+            val removalMillis = farewell?.ownRecord?.removed?.let { Stamps.clock(it.t)?.millis } ?: 0L
+            if (farewell != null) {
+                // Use a fresh Drive handle on old credentials because oldSession was stopped above.
+                if (oldSession != null) {
+                    val leaveDrive = drive(oldSession.access)
+                    try {
+                        CloudDevices(ShelfDb(ctx), leaveDrive, secrets, YourDevices.keeper(ctx), dir, HubClock::now).leave(farewell)
+                    } catch (e: IOException) {
+                        Log.d(TAG, "leave old drive: ${e.javaClass.simpleName}")
+                    } finally {
+                        leaveDrive.close()
+                    }
+                }
+                try {
+                    DeviceLinks.eachReachable(ctx) { lan ->
+                        try {
+                            lan.exchangeMembers(farewell.records)
+                        } catch (_: LanRevoked) {
+                            // Computer already knows.
+                        } catch (_: IOException) {
+                            // Others will relay.
+                        }
+                        true
+                    }
+                } catch (_: LanRevoked) {
+                    // Already removed.
+                }
+            }
+            oldSession?.drive?.close()
+            oldSession?.hub?.forget()
+            oldSession?.access?.forget()
+            session = null
+
+            // 4. Wipe library, files, thumbnails, Drive bookkeeping, hub state, device-group records.
+            DeviceLinks.reset()
+            LanSession.reset()
+            YourDevices.clear(ctx, removalMillis)
+            secure.clearAfterRemoval(removalMillis, keepLastCloud = false)
+            synchronized(rotation) { secure.hubRotation(null) }
+            SlipstreamPush.onUnpaired(ctx)
+            SendQueue.clearAll(ctx)
+            OutboxStore(ctx).clearAll(ctx)
+            ShelfDb(ctx).clearAll()
+            ShelfCache.clearAll(ctx)
+            dir.listFiles()?.forEach { it.delete() }
+            HubClock.keep(ctx, 0)
+            Settings(ctx).clearConnectionState()
+
+            // 5. Join the new account fresh.
+            pendingAuth = null
+            startAccount(pending.account, pending.token)
+            savedName
+        }
+    }
+
+    /** Signs out. With [deleteBackup], removes all Slipstream files from Google Drive first (docs/ACCOUNT_AND_ALL.md §4). */
+    suspend fun signOut(deleteBackup: Boolean = false) = changing.withLock {
         withContext(Dispatchers.IO) {
             val last = session()
             _state.update { it.copy(busy = true) }
+            if (deleteBackup && last != null) {
+                try {
+                    last.engine.deleteAllFromDrive()
+                } catch (e: IOException) {
+                    _state.update { it.copy(busy = false, status = message(e)) }
+                    throw e
+                }
+            }
             secure.saveCloud(null)
             session = null
             last?.ended = true
@@ -235,7 +397,9 @@ internal class CloudBackup(
             synchronized(rotation) { secure.hubRotation(null) }
             cancelWork(ctx)
             // Without a connection the last introduction stays there.
-            try { last?.devices?.withdraw() } catch (e: IOException) { Log.d(TAG, "not withdrawn: ${e.javaClass.simpleName}") }
+            if (!deleteBackup) {
+                try { last?.devices?.withdraw() } catch (e: IOException) { Log.d(TAG, "not withdrawn: ${e.javaClass.simpleName}") }
+            }
             last?.drive?.close()
             last?.hub?.forget()
             last?.access?.forget()

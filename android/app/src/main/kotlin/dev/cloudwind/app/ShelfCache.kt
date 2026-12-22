@@ -13,6 +13,7 @@ import android.util.Size
 import dev.cloudwind.core.Crypto
 import dev.cloudwind.core.LanClient
 import dev.cloudwind.core.LanRevoked
+import dev.cloudwind.core.LibraryArchive
 import dev.cloudwind.core.LibraryFiles
 import dev.cloudwind.core.LocalOriginal
 import dev.cloudwind.core.Outbox
@@ -463,6 +464,38 @@ object ShelfCache {
         return deleted
     }
 
+    /** All local files currently on this device (originals + cached files) by SHA-256. */
+    fun localFilesForArchive(ctx: Context): Map<String, File> =
+        contents(ctx) + ShelfDb(ctx).library.originals().associate { it.sha256 to File(it.path) }.filterValues(File::isFile)
+
+    /** Writes a backup ZIP of All, every collection (including private ones), and local files to Downloads. */
+    fun exportBackupCopyToDownloads(ctx: Context): Pair<String, LibraryArchive.Summary> {
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        val rawName = "slipstream-backup-$stamp.zip"
+        val writer = DownloadsWriter(ctx)
+        val uri = writer.createPending(rawName, "application/zip")
+        try {
+            val summary = writer.open(uri, append = false, offset = 0L).use { out ->
+                LibraryArchive.export(ShelfDb(ctx), localFilesForArchive(ctx), out)
+            }
+            val finalName = writer.publish(uri) ?: rawName
+            return finalName to summary
+        } catch (e: Exception) {
+            writer.delete(uri)
+            throw e
+        }
+    }
+
+    /** Restores a backup ZIP, replacing this device's library data while signed out or before syncing starts. */
+    fun restoreBackupCopy(ctx: Context, input: java.io.InputStream): LibraryArchive.Summary {
+        val db = ShelfDb(ctx)
+        clearAll(ctx)
+        val deviceId = dev.cloudwind.core.GroupIdentity.id(dev.cloudwind.core.GroupIdentity.decode(YourDevices.publicKey()))
+        val summary = LibraryArchive.restore(db, ShelfFiles(ctx), deviceId, input, File(ctx.cacheDir, "restore_tmp"))
+        DataChangeBus.notifyShelfChanged()
+        return summary
+    }
+
     internal fun pruneDir(dir: File, maxBytes: Long, keep: File? = null, nowMs: Long = System.currentTimeMillis()) {
         val all = dir.listFiles() ?: return
         // Clean up stale abandoned partial files (>24h old).
@@ -495,6 +528,19 @@ internal class ShelfFiles(private val ctx: Context) : LibraryFiles {
             val tmp = File(file.parentFile, "${file.name}.${System.nanoTime()}.tmp")
             tmp.writeBytes(bytes)
             if (!tmp.renameTo(file)) throw IOException("Couldn't keep the text on this phone")
+        }
+        return file.absolutePath
+    }
+
+    override fun saveFile(sha256: String, source: File): String {
+        val file = File(ShelfCache.stageDir(ctx), "file-$sha256")
+        if (file.length() != source.length()) {
+            val tmp = File(file.parentFile, "${file.name}.${System.nanoTime()}.tmp")
+            source.inputStream().use { input -> tmp.outputStream().use { output -> input.copyTo(output, 64 * 1024) } }
+            if (!tmp.renameTo(file)) {
+                tmp.delete()
+                throw IOException("Couldn't keep the file on this phone")
+            }
         }
         return file.absolutePath
     }

@@ -468,6 +468,129 @@ class ScreenshotTest {
     @Test
     fun cloud_settings_signed_out_with_devices_dark() = cloudSettings(sampleShelfState().copy(devices = devices, cloud = CloudState()))
 
+    // ==================== All tab, All switches, Delete everywhere, Account switch warning ====================
+
+    @Test
+    fun all_tab_dark() = paparazzi.snapshot {
+        CloudwindTheme(dark = true, dynamic = false) {
+            Surface(Modifier.fillMaxSize()) {
+                val base = sampleShelfState()
+                val nowMs = now * 1000L
+                val allItems = listOf(
+                    dev.cloudwind.core.ShelfItem(
+                        id = "all-1", category = "", kind = "text",
+                        text = "Copied on Studio PC — synced straight to All over your Wi-Fi.",
+                        size = 64, favorite = false, source = "Studio PC", created = nowMs - 30_000L, updated = nowMs - 30_000L,
+                        inAll = true,
+                    ),
+                    dev.cloudwind.core.ShelfItem(
+                        id = "all-2", category = "", kind = "file",
+                        name = "architecture-notes.pdf", mime = "application/pdf", size = 2_400_000,
+                        favorite = false, source = "Studio PC", created = nowMs - 90_000L, updated = nowMs - 90_000L,
+                        has_file = true, sha256 = "all-2", inAll = true,
+                    ),
+                ) + base.shelfItems.map { it.copy(inAll = true) }
+                dev.cloudwind.app.ui.ClipsGridScreen(
+                    ui = base.copy(
+                        sharedCollections = true,
+                        allSwitches = CollectionSwitches(shared = true, cloud = false),
+                        shelfItems = allItems,
+                        onlyInCloud = setOf("all-2"),
+                    ),
+                    filter = dev.cloudwind.app.ui.ClipsFilter.All,
+                    homeActions = HomeActions(),
+                    onBack = {},
+                    onSelectClip = {},
+                    onRequestThumb = {},
+                    onEditAll = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun all_switches_dark() = paparazzi.snapshot {
+        CloudwindTheme(dark = true, dynamic = false) {
+            Surface(Modifier.fillMaxSize(), color = dev.cloudwind.app.ui.CwTheme.colors.sheetBg) {
+                dev.cloudwind.app.ui.AllSwitchesBody(
+                    switches = CollectionSwitches(shared = true, cloud = false),
+                    onSave = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun delete_everywhere_menu_dark() = paparazzi.snapshot {
+        val state = sampleShelfState()
+        val item = state.shelfItems[4].copy(inAll = true)
+        CloudwindTheme(dark = true, dynamic = false) {
+            Surface(Modifier.fillMaxSize(), color = dev.cloudwind.app.ui.CwTheme.colors.sheetBg) {
+                dev.cloudwind.app.ui.ClipDetailContent(
+                    item = item,
+                    categories = state.shelfCategories,
+                    thumbPath = null,
+                    onDismiss = {},
+                    onMoveCategory = {},
+                    onAddCategory = {},
+                    onRemoveCategory = {},
+                    multiCategory = true,
+                    onToggleFavorite = {},
+                    currentPlace = dev.cloudwind.core.SharedLibrary.ALL_UID,
+                    onDeleteFromPlace = {},
+                    onDeleteEverywhere = {},
+                    onCopy = {},
+                    onOpen = {},
+                    onShare = {},
+                    previewMoreMenu = true,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun account_switch_warning_dark() = paparazzi.snapshot {
+        CloudwindTheme(dark = true, dynamic = false) {
+            Surface(Modifier.fillMaxSize(), color = dev.cloudwind.app.ui.CwTheme.colors.sheetBg) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    dev.cloudwind.app.ui.AccountSwitchWarningContent(
+                        pending = PendingAccountSwitch(
+                            fromEmail = "alex.work@example.com",
+                            toEmail = "alex.personal@example.com",
+                            toAccountId = "acct-2",
+                            deviceNames = listOf("Studio PC", "Travel Laptop"),
+                            unsentCount = 3,
+                        ),
+                        saveCopy = true,
+                        onSaveCopyChange = {},
+                        busy = false,
+                        onConfirm = {},
+                        onCancel = {},
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun backup_off_choice_dark() = paparazzi.snapshot {
+        CloudwindTheme(dark = true, dynamic = false) {
+            Surface(Modifier.fillMaxSize(), color = dev.cloudwind.app.ui.CwTheme.colors.sheetBg) {
+                dev.cloudwind.app.ui.BackupOffChoiceBody(
+                    targetName = "Ideas",
+                    onKeepInDrive = {},
+                    onRemoveFromDrive = {},
+                    onCancel = {},
+                )
+            }
+        }
+    }
+
     @Test
     fun brand_adaptive_icons() = paparazzi.snapshot {
         val squircle = GenericShape { size, _ ->
