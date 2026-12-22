@@ -289,7 +289,7 @@ class InstantReceiveService : Service() {
     companion object {
         private const val TAG = "InstantReceive"
         const val CHANNEL_ID = "instant_receive"
-        private const val NOTIFICATION_ID = 5
+        internal const val NOTIFICATION_ID = 5
         private const val ACTION_STOP = "dev.cloudwind.app.INSTANT_RECEIVE_STOP"
         private const val EVENT_WAIT_SECS = 50
         private const val OFF_NETWORK_WAIT_MS = 60_000L

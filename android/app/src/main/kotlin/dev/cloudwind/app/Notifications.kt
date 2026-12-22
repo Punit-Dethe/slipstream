@@ -48,7 +48,7 @@ object Notifications {
     /** Foreground notification while sending to the PC (SendWorker). */
     const val SEND_FG_ID = 4
     /** Foreground notification while uploads to the cloud are finished (CloudWorker). */
-    const val CLOUD_FG_ID = 5
+    const val CLOUD_FG_ID = 6
 
     fun ensureChannel(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
