@@ -214,7 +214,7 @@ fn wipe_removes_the_library_files_and_what_others_saw_but_keeps_settings() {
     let epoch = a.library_tip().unwrap();
     let events = a.subscribe();
 
-    a.clear_for_new_account(&["cloud_backup_preferences"])
+    a.clear_for_new_account(&[("cloud_backup_preferences", "{\"enabled\":false}")])
         .unwrap();
 
     assert!(all(&a).is_empty());
@@ -232,7 +232,10 @@ fn wipe_removes_the_library_files_and_what_others_saw_but_keeps_settings() {
     assert_eq!(a.try_meta("cloud_account").unwrap(), None);
     assert_eq!(a.try_meta("cloud_hub_rotation_x").unwrap(), None);
     assert_eq!(a.try_meta("library_clock_offset").unwrap(), None);
-    assert!(a.try_meta("cloud_backup_preferences").unwrap().is_some());
+    assert_eq!(
+        a.try_meta("cloud_backup_preferences").unwrap().as_deref(),
+        Some("{\"enabled\":false}")
+    );
     assert_eq!(
         a.try_meta("shortcut_hint").unwrap().as_deref(),
         Some("kept")
@@ -413,4 +416,35 @@ fn restore_that_runs_out_of_database_space_keeps_the_library_and_discards_new_fi
     );
     assert_eq!(all(&b)[0].payload.as_text(), Some("keep me"));
     assert_eq!(b.stored_entries(None).unwrap(), before);
+}
+
+#[test]
+fn failing_to_record_the_new_account_rolls_back_the_wipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = open(dir.path(), 1);
+    let saved = cat(&a, "Saved");
+    let clip = file(&a, &saved, "attachment.bin", b"keep these bytes");
+    let Payload::File { path, .. } = clip.payload else {
+        panic!("file item");
+    };
+    a.set_meta("cloud_backup_preferences", "old-account")
+        .unwrap();
+    let tip = a.library_tip().unwrap();
+    a.lock()
+        .execute_batch(
+            "CREATE TRIGGER fail_switch BEFORE INSERT ON meta
+         WHEN new.key = 'cloud_backup_preferences' AND new.value = 'new-account'
+         BEGIN SELECT RAISE(ABORT, 'could not write new preferences'); END;",
+        )
+        .unwrap();
+    assert!(a
+        .clear_for_new_account(&[("cloud_backup_preferences", "new-account")])
+        .is_err());
+    assert_eq!(
+        a.try_meta("cloud_backup_preferences").unwrap().as_deref(),
+        Some("old-account")
+    );
+    assert_eq!(a.library_tip().unwrap(), tip);
+    assert!(a.get(&clip.id).is_some());
+    assert_eq!(fs::read(&path).unwrap(), b"keep these bytes");
 }

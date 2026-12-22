@@ -124,15 +124,22 @@ impl SqliteStore {
 
     /// Remove everything this device holds for an account: All, every collection including
     /// private ones, their files and thumbnails, and what it knows about other devices, Drive and
-    /// the hub. Settings that are not data stay, and so does `keep` in `meta`.
-    pub fn clear_for_new_account(&self, keep: &[&str]) -> Result<()> {
+    /// the hub. Store the new account's settings in the same transaction as the wipe.
+    pub fn clear_for_new_account(&self, account_meta: &[(&str, &str)]) -> Result<()> {
         let mut conn = self.lock();
+        let old = self.stored_entries(None)?;
         let removed = item_ids(&conn)?;
         let tx = conn.transaction().db()?;
-        clear_library(&tx, keep)?;
+        clear_library(&tx, &[])?;
         restart_sync(&tx)?;
+        for (key, value) in account_meta {
+            tx.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
+                params![key, value],
+            )
+            .db()?;
+        }
         tx.commit().db()?;
-        let old = self.stored_entries(None)?;
         drop(conn);
         remove_entries(old);
         let _ = fs::create_dir_all(self.shelf_dir.join(THUMBS_DIR_NAME));

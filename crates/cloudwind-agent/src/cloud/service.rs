@@ -755,7 +755,16 @@ impl<A: Login> Service<A> {
             .runtime
             .upgrade()
             .map_or_else(String::new, |rt| rt.device_name());
+        let prefs = Prefs {
+            enabled: true,
+            limits: self.state.lock().unwrap().prefs.limits,
+            account: Some(scope.clone()),
+            pending_introduction: Some((scope, devices::wall_ms())),
+            ..Prefs::default()
+        };
         let result: Result<(), &'static str> = (|| {
+            let saved = serde_json::to_string(&prefs)
+                .map_err(|_| "Could not save the new Google account.")?;
             if let Some(path) = &copy {
                 self.shelf
                     .write_copy(Path::new(path), &device)
@@ -787,7 +796,7 @@ impl<A: Login> Service<A> {
                 forget_device_caches(peers.members.state_dir());
             }
             self.shelf
-                .clear_for_new_account(&[PREFS])
+                .clear_for_new_account(&[(PREFS, saved.as_str())])
                 .map_err(|_| "Could not remove everything from this computer. Try again.")?;
             Ok(())
         })();
@@ -796,20 +805,10 @@ impl<A: Login> Service<A> {
         state.snapshot.activity = Activity::Paused;
         match result {
             Ok(()) => {
-                let prefs = Prefs {
-                    enabled: true,
-                    limits: state.prefs.limits,
-                    account: Some(scope.clone()),
-                    ..Prefs::default()
-                };
-                if self.save(&mut state, prefs).is_err() {
-                    state.snapshot.message = Some("Could not save the new Google account.");
-                } else {
-                    self.introduce(&mut state, scope);
-                    state.fast_on_start = true;
-                    state.blocked = false;
-                    state.snapshot.message = None;
-                }
+                state.prefs = prefs;
+                state.fast_on_start = true;
+                state.blocked = false;
+                state.snapshot.message = None;
             }
             Err(message) => state.snapshot.message = Some(message),
         }
