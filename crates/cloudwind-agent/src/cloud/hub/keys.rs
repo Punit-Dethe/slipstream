@@ -21,7 +21,7 @@ use crate::cloud::{wire::hex, ObjectStore, Upload};
 pub(in crate::cloud) const PREFIX: &str = "slipstream/v1/hub/";
 const MAX_KEY_BYTES: u64 = 4096;
 
-pub(in crate::cloud) struct Room {
+pub(crate) struct Room {
     key: hmac::Key,
     pub secret: Zeroizing<String>,
     seal: aead::LessSafeKey,
@@ -29,7 +29,7 @@ pub(in crate::cloud) struct Room {
 }
 
 impl Room {
-    pub(super) fn new(raw: &[u8; 32], device: &str) -> Self {
+    pub(crate) fn new(raw: &[u8; 32], device: &str) -> Self {
         let key = hmac::Key::new(hmac::HMAC_SHA256, raw);
         let secret = Zeroizing::new(
             URL_SAFE_NO_PAD.encode(hmac::sign(&key, b"slipstream-hub/1 room").as_ref()),
@@ -62,10 +62,10 @@ impl Room {
         format!("slipstream-hub/1\n{from}\n{}", to.unwrap_or("*"))
     }
 
-    pub fn seal(&self, plain: &[u8]) -> Option<String> {
+    pub fn seal(&self, plain: &[u8], to: Option<&str>) -> Option<String> {
         let mut nonce = [0; 12];
         SystemRandom::new().fill(&mut nonce).ok()?;
-        self.seal_with_nonce(plain, &self.address, None, nonce)
+        self.seal_with_nonce(plain, &self.address, to, nonce)
     }
 
     fn seal_with_nonce(
@@ -217,6 +217,7 @@ impl KeySync {
         }
     }
 
+    #[cfg(test)]
     pub fn request_rotation(shelf: &SqliteStore, scope: &str) -> anyhow::Result<()> {
         let key = Self::new(scope).request;
         Ok(shelf.set_meta(&key, &format!("{:032x}", rand::random::<u128>()))?)
@@ -224,6 +225,35 @@ impl KeySync {
 
     pub fn rotation_requested(&self, shelf: &SqliteStore) -> anyhow::Result<bool> {
         Ok(shelf.try_meta(&self.request)?.unwrap_or_default() != self.completed)
+    }
+
+    pub fn forget(shelf: &SqliteStore, scope: &str) -> anyhow::Result<()> {
+        let sync = Self::new(scope);
+        shelf.set_meta(&sync.request, "")?;
+        shelf.set_meta(&sync.journal, &serde_json::to_string(&Rotation::default())?)?;
+        Ok(())
+    }
+
+    pub fn selected_name(&self) -> Option<&str> {
+        self.current
+            .as_ref()?
+            .0
+            .strip_prefix(PREFIX)?
+            .strip_suffix(".json")
+    }
+
+    pub fn selected_key(&self, shelf: &SqliteStore) -> Option<crate::peer::members::GroupKey> {
+        let current = self.journal(shelf).ok()?.current?;
+        let name = current
+            .path
+            .strip_prefix(PREFIX)?
+            .strip_suffix(".json")?
+            .to_string();
+        let raw = current.open(shelf)?;
+        Some(crate::peer::members::GroupKey {
+            name,
+            key: Zeroizing::new(STANDARD.encode(&*raw)),
+        })
     }
 
     pub fn needs_cleanup(&self) -> bool {
@@ -238,24 +268,27 @@ impl KeySync {
             .unwrap_or_default())
     }
 
-    pub fn cached(&mut self, shelf: &SqliteStore, device: &str) -> Option<Arc<Room>> {
-        let journal = self.journal(shelf).ok()?;
-        self.completed = journal.completed;
-        let current = journal.current?;
-        let key = current.open(shelf)?;
-        let room = Arc::new(Room::new(&key, device));
-        self.current = Some((current.path, room.clone()));
-        Some(room)
-    }
-
     /// The journal stores the intended path before putting it. On an ambiguous put we read the
     /// same object back, including after a restart. Local key material is sealed by the OS.
+    #[cfg(test)]
     pub(in crate::cloud) fn refresh(
         &mut self,
         store: &impl ObjectStore,
         shelf: &SqliteStore,
         device: &str,
         rotate: bool,
+        publish: impl Fn(&str),
+    ) -> anyhow::Result<Arc<Room>> {
+        self.refresh_with_local(store, shelf, device, rotate, None, publish)
+    }
+
+    pub(in crate::cloud) fn refresh_with_local(
+        &mut self,
+        store: &impl ObjectStore,
+        shelf: &SqliteStore,
+        device: &str,
+        rotate: bool,
+        local: Option<crate::peer::members::GroupKey>,
         publish: impl Fn(&str),
     ) -> anyhow::Result<Arc<Room>> {
         let mut rotation = self.journal(shelf)?;
@@ -279,6 +312,18 @@ impl KeySync {
                 }
                 chosen = Some((path.clone(), Arc::new(room)));
                 break;
+            }
+        }
+        if let Some(local) = local {
+            let path = format!("{PREFIX}{}.json", local.name);
+            if chosen.as_ref().is_none_or(|(current, _)| current < &path) {
+                let raw = local
+                    .open()
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+                let key = create(store, &path, &*raw)?;
+                publish(&path);
+                protect = Some(ProtectedKey::new(shelf, path.clone(), &*key)?);
+                chosen = Some((path, Arc::new(Room::new(&key, device))));
             }
         }
         let requested = shelf.try_meta(&self.request)?.unwrap_or_default();
@@ -385,6 +430,18 @@ mod tests {
             assert!(room.open(from, Some(&wrong), sealed).is_none());
             assert!(Room::new(&[0; 32], id).open(from, to, sealed).is_none());
         }
+        let members = &fixture["members"];
+        let from = members["from"].as_str().unwrap();
+        let sealed = members["b"].as_str().unwrap();
+        let plain = room.open(from, None, sealed).unwrap();
+        assert!(plain.as_slice() == members["plain"].as_str().unwrap().as_bytes());
+        assert!(matches!(
+            serde_json::from_slice::<super::super::Payload>(&plain).unwrap(),
+            super::super::Payload::Members { backup: false, .. }
+        ));
+        let local: crate::peer::members::GroupKey =
+            serde_json::from_value(fixture["local_key"].clone()).unwrap();
+        assert!(local.open().is_some());
         let dir = tempfile::tempdir().unwrap();
         let shelf = SqliteStore::open_in_memory(dir.path())
             .unwrap()
@@ -409,6 +466,38 @@ mod tests {
             .unwrap();
         assert_eq!(drive.keys(), [winner]);
         assert_eq!(room.address, fixture["devices"][0]["address"]);
+    }
+
+    #[test]
+    fn a_local_key_keeps_its_name_and_competes_with_an_existing_drive_key() {
+        use crate::peer::members::GroupKey;
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = SqliteStore::open_in_memory(dir.path())
+            .unwrap()
+            .with_sealer(Arc::new(cloudwind_shelf_core::TestSealer::default()));
+        let drive = Fake::default();
+        let mut keys = KeySync::new("account");
+        keys.refresh(&drive, &shelf, "first", false, |_| {})
+            .unwrap();
+        let competing = GroupKey::fresh(2);
+        let expected = format!("{PREFIX}{}.json", competing.name);
+        let from_local = keys
+            .refresh_with_local(&drive, &shelf, "second", false, Some(competing), |_| {})
+            .unwrap();
+        assert_eq!(drive.keys(), [expected]);
+        let mut another = KeySync::new("account");
+        let from_drive = another
+            .refresh_with_local(
+                &drive,
+                &shelf,
+                "second",
+                false,
+                Some(GroupKey::fresh(1)),
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(from_local.address, from_drive.address);
+        assert_eq!(keys.selected_name(), another.selected_name());
     }
 
     #[test]

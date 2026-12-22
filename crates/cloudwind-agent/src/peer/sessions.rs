@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::{
-    members::{session_input, Member, Members, Stamp},
+    members::{session_input, Accounts, GroupKey, Member, Members, Stamp},
     pairing::{valid_hex, Failure},
     store::hash,
 };
@@ -45,11 +45,27 @@ pub(super) struct Lease {
     pub token: Zeroizing<String>,
     pub expires_in: u64,
     pub members: String,
+    pub accounts: Option<String>,
+    pub hub: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct MemberList {
+pub(crate) struct MemberList {
     pub members: Vec<Member>,
+    #[serde(default, skip_serializing_if = "Accounts::is_empty")]
+    pub accounts: Accounts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hub: Option<GroupKey>,
+}
+
+impl MemberList {
+    pub(super) fn for_device(members: &Members, id: &str, records: Vec<Member>) -> Self {
+        Self {
+            members: records,
+            accounts: members.accounts(),
+            hub: members.hub_for(id),
+        }
+    }
 }
 
 struct Nonce {
@@ -207,6 +223,8 @@ impl Sessions {
                 token,
                 expires_in: LEASE.as_secs(),
                 members: members.digest(),
+                accounts: Some(members.accounts_digest()),
+                hub: members.hub_name(),
             },
             member,
             admitted,

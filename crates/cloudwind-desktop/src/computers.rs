@@ -1184,7 +1184,9 @@ fn device_view(p: &PeerDevice, now: u64) -> DeviceView {
     let os = os_name(&p.os);
     let connected = p.state == "connected" || p.state == "online";
     let (status, tone, detail) = match p.state.as_str() {
-        "connected" | "online" => ("Connected", "green", os.to_owned()),
+        "connected" => ("Connected", "green", os.to_owned()),
+        "online" => ("Online", "green", os.to_owned()),
+        "account_conflict" => ("Uses another Google account", "neutral", os.to_owned()),
         "connecting" => ("Connecting…", "neutral", os.to_owned()),
         "needs_pairing" => ("Pair again", "red", os.to_owned()),
         "incompatible" => (
@@ -1324,6 +1326,10 @@ fn code_error(error: &CallError, name: &str) -> CodeError {
         CallError::Failed => None,
     };
     match (error_code(error), left) {
+        ("account_conflict", _) => CodeError::Ended(
+            "These devices use different Google accounts. Sign in with the same one on both."
+                .into(),
+        ),
         ("wrong_code", Some(0)) => CodeError::Ended("Wrong code. No tries left.".into()),
         ("wrong_code", Some(1)) => CodeError::Wrong("Wrong code. 1 try left.".into()),
         ("wrong_code", Some(n)) => CodeError::Wrong(format!("Wrong code. {n} tries left.")),

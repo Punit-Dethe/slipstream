@@ -281,6 +281,11 @@ impl SignIn {
         }
     }
 
+    pub(crate) fn group_account(&self) -> io::Result<String> {
+        let (_, permission_id) = self.binding()?;
+        Ok(crate::peer::members::account_id(&permission_id))
+    }
+
     pub(crate) fn account_scope(&self) -> io::Result<String> {
         use sha2::Digest;
         let (_, account) = self.binding()?;

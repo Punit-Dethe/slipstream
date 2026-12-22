@@ -43,6 +43,8 @@ struct Snapshot {
 struct Switch {
     devices: Vec<String>,
     unsent: u64,
+    #[serde(default)]
+    group_conflict: bool,
 }
 
 #[derive(Deserialize)]
@@ -312,10 +314,12 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
         // The next warning starts with a copy again.
         settings.set_cloud_save_copy(true);
     }
-    let (devices, unsent) = snapshot
-        .switch
-        .map_or((String::new(), 0), |s| (s.devices.join(", "), s.unsent));
+    let (devices, unsent, group_conflict) =
+        snapshot.switch.map_or((String::new(), 0, false), |s| {
+            (s.devices.join(", "), s.unsent, s.group_conflict)
+        });
     settings.set_cloud_switching(switching);
+    settings.set_cloud_switch_group_conflict(group_conflict);
     settings.set_cloud_switch_devices(devices.into());
     settings.set_cloud_switch_unsent(changes_not_reached(unsent).into());
     settings.set_cloud_replacing(matches!(

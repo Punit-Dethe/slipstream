@@ -80,6 +80,218 @@ impl Login for FakeLogin {
     }
 }
 
+fn local_group_device(
+    url: &url::Url,
+    auth: FakeLogin,
+) -> (
+    tempfile::TempDir,
+    Arc<Runtime>,
+    Arc<Service<FakeLogin>>,
+    Arc<crate::peer::PeerManager>,
+) {
+    let (dir, runtime, mut service) = setup(Some(auth));
+    let identity = crate::lan::load_or_create_identity(dir.path()).unwrap();
+    Arc::get_mut(&mut service).unwrap().device = identity.fingerprint.clone();
+    service.hub_url.set(url.clone()).unwrap();
+    let peers = crate::peer::PeerManager::new(
+        dir.path(),
+        &identity,
+        "Test computer".into(),
+        49731,
+        Default::default(),
+        Arc::new(crate::peer::NoopFeed),
+        false,
+        Box::new(Vec::new),
+    )
+    .unwrap();
+    let weak = Arc::downgrade(&service);
+    peers.set_changed_hook(move || {
+        if let Some(service) = weak.upgrade() {
+            service.reconcile();
+        }
+    });
+    let weak = Arc::downgrade(&service);
+    peers.set_cloud_hooks(
+        move || {
+            if let Some(service) = weak.upgrade() {
+                service.rotate_hub();
+            }
+        },
+        || {},
+    );
+    assert!(runtime.peers.set(peers.clone()).is_ok());
+    service.reconcile();
+    (dir, runtime, service, peers)
+}
+
+#[test]
+fn signed_out_groups_converge_keep_their_key_at_sign_in_and_send_no_library_to_signed_out_devices()
+{
+    let server = hub::tests::FakeHub::start();
+    let auth = FakeLogin::new(Account::SignedOut);
+    let (_a_dir, _a_rt, a, a_peers) = local_group_device(&server.url, auth.clone());
+    let (_b_dir, _b_rt, b, b_peers) =
+        local_group_device(&server.url, FakeLogin::new(Account::SignedOut));
+    let (_c_dir, _c_rt, c, c_peers) =
+        local_group_device(&server.url, FakeLogin::new(Account::SignedOut));
+    let join = |ours: &Arc<crate::peer::PeerManager>, theirs: &Arc<crate::peer::PeerManager>| {
+        ours.members
+            .join_computer(
+                &theirs.members.own(),
+                &theirs.members.list(),
+                std::net::Ipv4Addr::LOCALHOST,
+                49731,
+            )
+            .unwrap();
+        ours.membership_changed(None).unwrap();
+    };
+    let share = |ours: &Service<FakeLogin>,
+                 ours_peers: &Arc<crate::peer::PeerManager>,
+                 theirs: &Service<FakeLogin>,
+                 theirs_peers: &Arc<crate::peer::PeerManager>| {
+        ours_peers
+            .members
+            .merge(&theirs.device, &theirs_peers.members.list())
+            .unwrap();
+        ours_peers
+            .members
+            .merge_accounts(theirs_peers.members.accounts())
+            .unwrap();
+        ours_peers
+            .members
+            .accept_hub(&theirs.device, theirs_peers.members.hub_for(&ours.device))
+            .unwrap();
+        ours_peers.membership_changed(None).unwrap();
+    };
+
+    join(&a_peers, &b_peers);
+    join(&b_peers, &a_peers);
+    let first = a_peers.members.hub_name().unwrap();
+    let second = b_peers.members.hub_name().unwrap();
+    assert_ne!(first, second);
+    let winning = first.max(second);
+    share(&a, &a_peers, &b, &b_peers);
+    share(&b, &b_peers, &a, &a_peers);
+    wait_for(|| a.hub_online(&b.device) && b.hub_online(&a.device));
+
+    join(&a_peers, &c_peers);
+    join(&c_peers, &a_peers);
+    share(&a, &a_peers, &c, &c_peers);
+    share(&b, &b_peers, &a, &a_peers);
+    share(&c, &c_peers, &a, &a_peers);
+    share(&a, &a_peers, &b, &b_peers);
+    share(&c, &c_peers, &a, &a_peers);
+    share(&b, &b_peers, &a, &a_peers);
+    wait_for(|| a.hub_online(&c.device) && c.hub_online(&b.device));
+    let final_key = a_peers.members.hub_name().unwrap();
+    assert!(final_key >= winning);
+    assert_eq!(b_peers.members.hub_name().as_ref(), Some(&final_key));
+    assert_eq!(c_peers.members.hub_name().as_ref(), Some(&final_key));
+
+    let room_key = a_peers.members.hub_for(&a.device).unwrap().open().unwrap();
+    let room = hub::Room::new(&room_key, &a.device);
+    let names = [a.device.as_str(), b.device.as_str(), c.device.as_str()];
+    let only_members = || {
+        assert!(!server.frames().is_empty());
+        for frame in server.frames() {
+            let frame: Value = serde_json::from_str(&frame).unwrap();
+            let Some(plain) = names.iter().find_map(|id| {
+                room.open(
+                    &room.address_of(id),
+                    frame["to"].as_str(),
+                    frame["b"].as_str().unwrap(),
+                )
+            }) else {
+                continue; // Simultaneous first keys can leave earlier frames in a room that lost.
+            };
+            let note: Value = serde_json::from_slice(&plain).unwrap();
+            assert_eq!(note["k"], "members");
+            assert!(
+                note.get("items").is_none()
+                    && note.get("collections").is_none()
+                    && note.get("keys").is_none()
+            );
+        }
+    };
+
+    let category = super::super::tests::cat(&a.shelf, "Paired-only collection");
+    super::super::tests::note(&a.shelf, &category, "Paired-only text");
+    wait_for(|| !server.frames().is_empty());
+    only_members();
+    let connections = server.connects();
+    a.action(Action::SignIn).unwrap();
+    let path = format!("{}{final_key}.json", hub::KEY_PREFIX);
+    wait_for(|| auth.store.keys().contains(&path));
+    assert_eq!(server.connects(), connections);
+    only_members();
+    a.action(Action::SignOut).unwrap();
+    wait_for(|| a.snapshot().account == Account::SignedOut);
+    assert_eq!(a_peers.members.hub_name().as_ref(), Some(&final_key));
+    assert_eq!(server.connects(), connections);
+
+    c.hub.get().unwrap().socket().stop();
+    wait_for(|| !a.hub_online(&c.device));
+    a_peers.remove_member(&c.device).unwrap();
+    let rotated = a_peers.members.hub_name().unwrap();
+    assert!(rotated.starts_with("00000002-") && rotated > final_key);
+    assert!(a_peers.members.hub_for(&c.device).is_none());
+    share(&b, &b_peers, &a, &a_peers);
+    wait_for(|| a.hub_online(&b.device) && b.hub_online(&a.device));
+    join(&a_peers, &c_peers);
+    join(&c_peers, &a_peers);
+    share(&c, &c_peers, &a, &a_peers);
+    assert_eq!(c_peers.members.hub_name().as_ref(), Some(&rotated));
+
+    for (service, peers) in [(&a, &a_peers), (&b, &b_peers), (&c, &c_peers)] {
+        service.shutdown();
+        peers.shutdown();
+    }
+}
+
+#[test]
+fn first_sign_in_to_a_conflicting_group_account_waits_for_the_switch_warning() {
+    let server = hub::tests::FakeHub::start();
+    let group_auth = FakeLogin::new(Account::SignedIn);
+    *group_auth.scope.lock().unwrap() = "group account".into();
+    let local_auth = FakeLogin::new(Account::SignedOut);
+    let (_group_dir, _group_rt, group, group_peers) = local_group_device(&server.url, group_auth);
+    let (_local_dir, _local_rt, local, local_peers) =
+        local_group_device(&server.url, local_auth.clone());
+    local_peers
+        .members
+        .join_computer(
+            &group_peers.members.own(),
+            &group_peers.members.list(),
+            std::net::Ipv4Addr::LOCALHOST,
+            49731,
+        )
+        .unwrap();
+    local_peers
+        .members
+        .merge_accounts(group_peers.members.accounts())
+        .unwrap();
+    local_peers.membership_changed(None).unwrap();
+    local.action(Action::SignIn).unwrap();
+    wait_for(|| {
+        local
+            .snapshot()
+            .switch
+            .is_some_and(|warning| warning.group_conflict)
+    });
+    assert!(local_auth.store.keys().is_empty());
+    assert!(local_peers.members.own_account().is_none());
+    local.action(Action::CancelSwitch).unwrap();
+    assert_eq!(local.snapshot().account, Account::SignedOut);
+    assert!(local_peers
+        .members
+        .get(&group.device)
+        .is_some_and(|member| member.live()));
+    local.shutdown();
+    group.shutdown();
+    local_peers.shutdown();
+    group_peers.shutdown();
+}
+
 struct NoLan;
 
 impl LanFiles for NoLan {
@@ -598,18 +810,7 @@ fn signing_out_and_pausing_close_the_hub_and_release_the_worker() {
     service.hub_url.set(server.url.clone()).unwrap();
     service.reconcile();
     wait_for(|| server.count() == 1);
-    let first = Arc::downgrade(
-        service
-            .state
-            .lock()
-            .unwrap()
-            .job
-            .as_ref()
-            .unwrap()
-            .hub
-            .get()
-            .unwrap(),
-    );
+    let first = Arc::downgrade(service.state.lock().unwrap().job.as_ref().unwrap());
     service
         .action(Action::SetEnabled { enabled: false })
         .unwrap();
@@ -619,18 +820,7 @@ fn signing_out_and_pausing_close_the_hub_and_release_the_worker() {
         .action(Action::SetEnabled { enabled: true })
         .unwrap();
     wait_for(|| server.count() == 1);
-    let second = Arc::downgrade(
-        service
-            .state
-            .lock()
-            .unwrap()
-            .job
-            .as_ref()
-            .unwrap()
-            .hub
-            .get()
-            .unwrap(),
-    );
+    let second = Arc::downgrade(service.state.lock().unwrap().job.as_ref().unwrap());
     service.action(Action::SignOut).unwrap();
     wait_for(|| server.count() == 0 && second.upgrade().is_none());
     assert_eq!(service.snapshot().account, Account::SignedOut);
@@ -704,12 +894,15 @@ fn removing_a_device_rotates_the_hub_and_disconnects_the_removed_device() {
                 .is_some_and(|member| member.live())
     });
     a_peers.remove_member(&b.device).unwrap();
-    hub::tests::wait_for(|| b.snapshot().account == Account::SignedOut && server.count() == 1);
-    assert!(a_auth
-        .store
-        .keys()
-        .iter()
-        .any(|key| key.contains("/hub/00000002-")));
+    wait_for(|| {
+        b.snapshot().account == Account::SignedOut
+            && server.count() == 1
+            && a_auth
+                .store
+                .keys()
+                .iter()
+                .any(|key| key.contains("/hub/00000002-"))
+    });
     assert!(!a.hub_online(&b.device));
     a.shutdown();
     b.shutdown();

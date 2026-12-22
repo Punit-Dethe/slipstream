@@ -592,7 +592,13 @@ impl Runtime {
             .filter(|phone| peers.is_none_or(|peers| peers.upgraded_phone(&phone.id).is_none()))
             .map(|phone| phone.id).collect();
         if let Some(peers) = peers {
-            ids.extend(peers.group_phones().into_iter().map(|phone| phone.id));
+            ids.extend(
+                peers
+                    .group_phones()
+                    .into_iter()
+                    .filter(|phone| !peers.members.set_aside(&phone.id))
+                    .map(|phone| phone.id),
+            );
         }
         ids
     }

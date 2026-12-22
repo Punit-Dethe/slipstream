@@ -1,4 +1,4 @@
-//! The hub accelerates the durable Drive route. The socket owns no upload bookkeeping.
+//! Group presence and membership, with optional acceleration of Drive sync.
 mod keys;
 mod net;
 mod network;
@@ -7,11 +7,11 @@ pub(super) mod tests;
 
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io::{self, Write},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
-        Arc, Mutex,
+        Arc, Mutex, Weak,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -26,13 +26,15 @@ use serde::Deserialize;
 use tungstenite::{Message, WebSocket};
 use url::Url;
 
-use self::{
-    keys::Room,
-    net::{blocked, Poller, Stream},
+use crate::peer::{
+    members::{Accounts, Member},
+    PeerManager,
 };
+
+use self::net::{blocked, Poller, Stream};
 use super::{devices, wire};
 
-pub(super) use keys::KeySync;
+pub(super) use keys::{KeySync, Room};
 pub(super) const KEY_PREFIX: &str = keys::PREFIX;
 const MAX_FRAME: usize = 262_144;
 const MAX_RECORDS: usize = 180_000;
@@ -104,11 +106,19 @@ struct State {
     incoming: BTreeSet<String>,
     publications: BTreeSet<String>,
     publish_at: Option<Instant>,
+    members: Vec<u8>,
+    members_at: Option<Instant>,
+    announce: bool,
+    eligible: BTreeMap<String, String>,
 }
 
 pub(super) struct Socket {
     state: Mutex<State>,
     stop: AtomicBool,
+    cloud: AtomicBool,
+    collections: AtomicBool,
+    group: Weak<PeerManager>,
+    test_room: bool,
     network: Arc<AtomicU64>,
     waker: Arc<Waker>,
     changed: Box<dyn Fn() + Send + Sync>,
@@ -120,10 +130,34 @@ pub(super) struct Hub {
 }
 
 impl Hub {
+    #[cfg(test)]
     pub fn start(
         url: Url,
         shelf: Arc<SqliteStore>,
         collections: bool,
+        changed: impl Fn() + Send + Sync + 'static,
+        clock: impl Fn(i64) + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::start_inner(url, shelf, collections, Weak::new(), true, changed, clock)
+    }
+
+    pub fn start_group(
+        url: Url,
+        shelf: Arc<SqliteStore>,
+        collections: bool,
+        group: Weak<PeerManager>,
+        changed: impl Fn() + Send + Sync + 'static,
+        clock: impl Fn(i64) + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::start_inner(url, shelf, collections, group, false, changed, clock)
+    }
+
+    fn start_inner(
+        url: Url,
+        shelf: Arc<SqliteStore>,
+        collections: bool,
+        group: Weak<PeerManager>,
+        test_room: bool,
         changed: impl Fn() + Send + Sync + 'static,
         clock: impl Fn(i64) + Send + 'static,
     ) -> io::Result<Self> {
@@ -132,6 +166,10 @@ impl Hub {
         let socket = Arc::new(Socket {
             state: Mutex::default(),
             stop: AtomicBool::new(false),
+            cloud: AtomicBool::new(test_room),
+            collections: AtomicBool::new(collections),
+            group,
+            test_room,
             network,
             waker: Arc::new(Waker::new(poller.poll.registry(), Token(0))?),
             changed: Box::new(changed),
@@ -140,7 +178,7 @@ impl Hub {
         let thread = thread::Builder::new()
             .name("cloud-hub".into())
             .stack_size(256 * 1024)
-            .spawn(move || shared.run(url, shelf, collections, poller, clock))?;
+            .spawn(move || shared.run(url, shelf, poller, clock))?;
         Ok(Self {
             socket,
             thread: Some(thread),
@@ -188,6 +226,49 @@ impl Socket {
         }
     }
 
+    pub fn clear_room(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.room.take().is_some() {
+            self.wake();
+        }
+    }
+
+    pub fn set_cloud(&self, cloud: bool, collections: bool) {
+        let previous = self.cloud.swap(cloud, Relaxed);
+        self.collections.store(collections, Relaxed);
+        if previous != cloud {
+            let mut state = self.state.lock().unwrap();
+            state.connect_look = cloud && state.connected;
+            state.incoming.clear();
+            state.publications.clear();
+            state.publish_at = None;
+        }
+        self.wake();
+    }
+
+    pub fn set_members(&self, members: &[Member], accounts: &Accounts) {
+        let Some(plain) = self.members_message(members, accounts) else {
+            return;
+        };
+        let mut state = self.state.lock().unwrap();
+        if state.members != plain {
+            state.members = plain;
+            if !state.online.is_empty() {
+                state
+                    .members_at
+                    .get_or_insert_with(|| Instant::now() + COALESCE);
+                self.wake();
+            }
+        }
+    }
+
+    fn members_message(&self, members: &[Member], accounts: &Accounts) -> Option<Vec<u8>> {
+        let plain = serde_json::to_vec(&serde_json::json!({
+            "k": "members", "members": members, "accounts": accounts, "backup": self.cloud.load(Relaxed),
+        })).ok()?;
+        (plain.len() <= MAX_RECORDS).then_some(plain)
+    }
+
     pub fn online(&self, device: &str) -> bool {
         if self.stop.load(Relaxed) {
             return false;
@@ -203,6 +284,23 @@ impl Socket {
         !self.stop.load(Relaxed) && self.state.lock().unwrap().connected
     }
 
+    pub fn awaiting_member(&self) -> bool {
+        let Some(group) = self.group.upgrade() else {
+            return false;
+        };
+        let state = self.state.lock().unwrap();
+        let Some(room) = state.room.as_ref().filter(|_| state.connected) else {
+            return false;
+        };
+        let known: BTreeSet<_> = group
+            .members
+            .list()
+            .iter()
+            .map(|member| room.address_of(&member.id))
+            .collect();
+        !state.online.is_subset(&known)
+    }
+
     pub fn take_looks(&self) -> (bool, BTreeSet<String>) {
         let mut state = self.state.lock().unwrap();
         (
@@ -213,7 +311,7 @@ impl Socket {
 
     pub fn published(&self, key: &str) {
         let mut state = self.state.lock().unwrap();
-        if self.stop.load(Relaxed) || state.online.is_empty() {
+        if self.stop.load(Relaxed) || !self.cloud.load(Relaxed) || state.online.is_empty() {
             return;
         }
         if state.publications.len() >= MAX_KEYS {
@@ -238,6 +336,9 @@ impl Socket {
     fn disconnected(&self) {
         let mut state = self.state.lock().unwrap();
         state.online.clear();
+        state.eligible.clear();
+        state.members_at = None;
+        state.announce = false;
         state.publications.clear();
         state.publish_at = None;
         let changed = std::mem::take(&mut state.connected);
@@ -251,7 +352,6 @@ impl Socket {
         self: &Arc<Self>,
         url: Url,
         shelf: Arc<SqliteStore>,
-        collections: bool,
         mut poller: Poller,
         clock: impl Fn(i64),
     ) {
@@ -292,7 +392,6 @@ impl Socket {
                     transport: socket,
                     requested,
                     shelf: &shelf,
-                    collections,
                     clock: &clock,
                     changed: &|| events.try_iter().count() != 0 || overflow.swap(false, Relaxed),
                     cancelled: &cancelled,
@@ -303,9 +402,7 @@ impl Socket {
                     failed = 0;
                 }
                 self.disconnected();
-                if collections {
-                    let _ = shelf.hub_capture(false);
-                }
+                let _ = shelf.hub_capture(false);
             }
             retry = Some(Instant::now() + backoff(failed, rand::thread_rng().gen_range(80..=120)));
             failed = failed.saturating_add(1);
@@ -360,19 +457,37 @@ impl Socket {
             }) {
                 return End::Failed;
             }
-            let (others, publish_at, switching) = {
+            let cloud = self.cloud.load(Relaxed);
+            let (others, publish_at, members_at, switching, destinations) = {
                 let state = self.state.lock().unwrap();
                 (
                     !state.online.is_empty(),
                     state.publish_at,
+                    state.members_at,
                     state
                         .room
                         .as_ref()
-                        .is_some_and(|room| room.address != connection.room.address),
+                        .is_none_or(|room| room.address != connection.room.address),
+                    if self.test_room {
+                        vec![None]
+                    } else {
+                        state
+                            .eligible
+                            .iter()
+                            .filter(|(_, id)| {
+                                self.group
+                                    .upgrade()
+                                    .is_some_and(|group| group.members.cloud_with(id))
+                            })
+                            .map(|(address, _)| Some(address.clone()))
+                            .collect()
+                    },
                 )
             };
-            if connection.collections && others != capture {
-                capture = others && connection.shelf.hub_capture(true).is_ok();
+            let should_capture =
+                others && cloud && self.collections.load(Relaxed) && !destinations.is_empty();
+            if should_capture != capture {
+                capture = should_capture && connection.shelf.hub_capture(true).is_ok();
                 if !capture {
                     let _ = connection.shelf.hub_capture(false);
                     batch = None;
@@ -386,23 +501,55 @@ impl Socket {
                 let first = *first.get_or_insert(now);
                 batch = Some((now + Duration::from_millis(300)).min(first + COALESCE));
             }
-            if !others {
+            if !others || !cloud {
                 sending.clear();
             }
             if now >= ping && pong.is_none() {
-                sending.push_front(Message::Ping(b"slipstream".as_slice().into()));
+                sending.push_front(Outgoing::Frame(Message::Ping(
+                    b"slipstream".as_slice().into(),
+                )));
                 ping = now + PING;
                 pong = Some(now + PONG);
             }
             if sending.is_empty() && others {
-                if publish_at.is_some_and(|deadline| now >= deadline) {
+                if members_at.is_some_and(|deadline| now >= deadline)
+                    || (switching && members_at.is_some())
+                {
+                    let mut state = self.state.lock().unwrap();
+                    state.members_at = None;
+                    let announce = std::mem::take(&mut state.announce);
+                    if announce {
+                        if let Some(group) = self.group.upgrade() {
+                            let members = group.members.hub_records(true);
+                            if let Some(plain) =
+                                self.members_message(&members, &group.members.accounts())
+                            {
+                                sending.extend(
+                                    sealed_message(connection.room, &plain, None)
+                                        .map(Outgoing::Frame),
+                                );
+                            }
+                        }
+                    }
+                    if !state.members.is_empty() {
+                        sending.extend(
+                            sealed_message(connection.room, &state.members, None)
+                                .map(Outgoing::Frame),
+                        );
+                    }
+                }
+                if cloud && publish_at.is_some_and(|deadline| now >= deadline) {
                     let mut state = self.state.lock().unwrap();
                     state.publish_at = None;
-                    let keys = std::mem::take(&mut state.publications);
+                    let keys = if destinations.is_empty() {
+                        BTreeSet::new()
+                    } else {
+                        std::mem::take(&mut state.publications)
+                    };
                     if let Ok(plain) =
                         serde_json::to_vec(&serde_json::json!({"k":"look", "keys":keys}))
                     {
-                        sending.extend(sealed_message(connection.room, &plain));
+                        queue_cloud(&mut sending, plain, &destinations);
                     }
                 }
                 if batch.is_some_and(|deadline| now >= deadline) {
@@ -412,12 +559,9 @@ impl Socket {
                     let _ = connection
                         .shelf
                         .hub_take_records(|record| records.push(record));
-                    sending.extend(
-                        records
-                            .finish()
-                            .into_iter()
-                            .filter_map(|plain| sealed_message(connection.room, &plain)),
-                    );
+                    for plain in records.finish() {
+                        queue_cloud(&mut sending, plain, &destinations);
+                    }
                 }
             }
             while !sending.is_empty()
@@ -427,7 +571,21 @@ impl Socket {
                 let result = if write_pending || connection.transport.get_ref().wants_write() {
                     connection.transport.flush()
                 } else {
-                    connection.transport.send(sending.pop_front().unwrap())
+                    let message = match sending.pop_front().unwrap() {
+                        Outgoing::Frame(message) => Some(message),
+                        Outgoing::Cloud { plain, to }
+                            if !switching
+                                && self.cloud.load(Relaxed)
+                                && to.as_ref().is_none_or(|address| self.eligible(address)) =>
+                        {
+                            sealed_message(connection.room, &plain, to.as_deref())
+                        }
+                        _ => None,
+                    };
+                    let Some(message) = message else {
+                        continue;
+                    };
+                    connection.transport.send(message)
                 };
                 match result {
                     Ok(()) => write_pending = false,
@@ -456,6 +614,7 @@ impl Socket {
                     pong,
                     ready.and(batch),
                     ready.and(publish_at),
+                    ready.and(members_at),
                 ]
                 .into_iter()
                 .flatten()
@@ -463,6 +622,19 @@ impl Socket {
             );
         }
         End::Failed
+    }
+
+    fn eligible(&self, address: &str) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .eligible
+            .get(address)
+            .is_some_and(|id| {
+                self.group
+                    .upgrade()
+                    .is_some_and(|group| group.members.cloud_with(id))
+            })
     }
 
     fn receive(&self, connection: &Connection<'_>, text: &str, first: bool) -> bool {
@@ -487,8 +659,15 @@ impl Socket {
                     .filter(|id| wire::hex(id, 32))
                     .collect();
                 state.online.remove(&connection.room.address);
+                if self.test_room && self.collections.load(Relaxed) && !state.online.is_empty() {
+                    let _ = connection.shelf.hub_capture(true);
+                }
                 state.connected = true;
-                state.connect_look = true;
+                state.connect_look = self.cloud.load(Relaxed);
+                if !state.members.is_empty() && !state.online.is_empty() {
+                    state.announce = true;
+                    state.members_at = Some(Instant::now());
+                }
                 drop(state);
                 (self.changed)();
                 true
@@ -497,6 +676,14 @@ impl Socket {
             Frame::On { id } if id != connection.room.address && wire::hex(&id, 32) => {
                 let mut state = self.state.lock().unwrap();
                 if state.online.len() < 64 && state.online.insert(id) {
+                    if self.test_room && self.collections.load(Relaxed) {
+                        let _ = connection.shelf.hub_capture(true);
+                    }
+                    state.connect_look |= self.cloud.load(Relaxed) && self.group.strong_count() > 0;
+                    if !state.members.is_empty() {
+                        state.announce = true;
+                        state.members_at = Some(Instant::now());
+                    }
                     drop(state);
                     (self.changed)();
                 }
@@ -504,7 +691,11 @@ impl Socket {
             }
             Frame::Off { id } => {
                 let mut state = self.state.lock().unwrap();
+                state.eligible.remove(&id);
                 if state.online.remove(&id) {
+                    if state.online.is_empty() {
+                        state.members_at = None;
+                    }
                     if state.online.is_empty() {
                         state.publications.clear();
                         state.publish_at = None;
@@ -524,8 +715,19 @@ impl Socket {
                 if plain.len() > MAX_RECORDS {
                     return false;
                 }
+                let cloud = self.cloud.load(Relaxed);
+                let allowed = cloud && (self.test_room || (to.is_some() && self.eligible(&from)));
                 match serde_json::from_slice::<Payload>(&plain) {
-                    Ok(Payload::Look { keys }) => {
+                    Ok(Payload::Look { keys })
+                        if cloud
+                            && (allowed
+                                || to.is_some()
+                                    && self.group.upgrade().is_some_and(|group| {
+                                        !group.members.list().iter().any(|member| {
+                                            connection.room.address_of(&member.id) == from
+                                        })
+                                    })) =>
+                    {
                         let mut state = self.state.lock().unwrap();
                         for key in keys.into_iter().take(MAX_KEYS).filter(|key| valid_key(key)) {
                             if state.incoming.len() >= 4 * MAX_KEYS {
@@ -536,7 +738,46 @@ impl Socket {
                         drop(state);
                         (self.changed)();
                     }
-                    Ok(Payload::Records { collections, items }) if connection.collections => {
+                    Ok(Payload::Members {
+                        members,
+                        accounts,
+                        backup,
+                    }) => {
+                        if let Some(group) = self.group.upgrade() {
+                            let sender = group.members.list().into_iter().find(|member| {
+                                member.live() && connection.room.address_of(&member.id) == from
+                            });
+                            if let Some(sender) = sender {
+                                let updated = group
+                                    .members
+                                    .merge(&sender.id, &members)
+                                    .is_ok_and(|changed| !changed.is_empty());
+                                let accounts_changed =
+                                    group.members.merge_accounts(accounts).unwrap_or(false);
+                                let mut state = self.state.lock().unwrap();
+                                if backup
+                                    && group.members.cloud_with(&sender.id)
+                                    && state.online.contains(&from)
+                                {
+                                    state.eligible.insert(from.clone(), sender.id.clone());
+                                    if !state.publications.is_empty() {
+                                        state
+                                            .publish_at
+                                            .get_or_insert_with(|| Instant::now() + COALESCE);
+                                    }
+                                } else {
+                                    state.eligible.remove(&from);
+                                }
+                                drop(state);
+                                if updated || accounts_changed {
+                                    let _ = group.membership_changed(Some(&sender.id));
+                                }
+                            }
+                        }
+                    }
+                    Ok(Payload::Records { collections, items })
+                        if allowed && self.collections.load(Relaxed) =>
+                    {
                         let _ = apply_records(connection.shelf, collections, items);
                     }
                     _ => {}
@@ -548,12 +789,27 @@ impl Socket {
     }
 }
 
+enum Outgoing {
+    Frame(Message),
+    Cloud {
+        plain: Arc<[u8]>,
+        to: Option<String>,
+    },
+}
+
+fn queue_cloud(sending: &mut VecDeque<Outgoing>, plain: Vec<u8>, destinations: &[Option<String>]) {
+    let plain: Arc<[u8]> = plain.into();
+    sending.extend(destinations.iter().map(|to| Outgoing::Cloud {
+        plain: plain.clone(),
+        to: to.clone(),
+    }));
+}
+
 struct Connection<'a> {
     room: &'a Room,
     transport: WebSocket<Stream>,
     requested: Instant,
     shelf: &'a SqliteStore,
-    collections: bool,
     clock: &'a dyn Fn(i64),
     changed: &'a dyn Fn() -> bool,
     cancelled: &'a dyn Fn() -> bool,
@@ -581,11 +837,13 @@ fn valid_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.'))
 }
 
-fn sealed_message(room: &Room, plain: &[u8]) -> Option<Message> {
-    let b = room.seal(plain)?;
-    Some(Message::Text(
-        serde_json::json!({"t":"msg","b":b}).to_string().into(),
-    ))
+fn sealed_message(room: &Room, plain: &[u8], to: Option<&str>) -> Option<Message> {
+    let b = room.seal(plain, to)?;
+    let mut frame = serde_json::json!({"t":"msg","b":b});
+    if let Some(to) = to {
+        frame["to"] = to.into();
+    }
+    Some(Message::Text(frame.to_string().into()))
 }
 
 fn apply_records(
@@ -633,6 +891,13 @@ enum Frame<'a> {
 #[derive(Deserialize)]
 #[serde(tag = "k", rename_all = "lowercase")]
 enum Payload {
+    Members {
+        members: Vec<Member>,
+        #[serde(default)]
+        accounts: Accounts,
+        #[serde(default)]
+        backup: bool,
+    },
     Look {
         keys: Vec<String>,
     },

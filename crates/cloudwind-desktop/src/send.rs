@@ -729,7 +729,10 @@ fn refresh_with_cache(weak: Weak<MainWindow>, api: Api, drops_cache: Arc<Mutex<C
 fn build_send_targets(devices: &DevicesPayload, peers: &[PeerRecord]) -> Vec<SendTarget> {
     let mut targets = Vec::new();
     for p in peers {
-        if p.id.is_empty() || !p.kind.as_deref().is_none_or(|k| k == "computer") {
+        if p.id.is_empty()
+            || p.state == "account_conflict"
+            || !p.kind.as_deref().is_none_or(|k| k == "computer")
+        {
             continue;
         }
         let online = p.state == "connected";
