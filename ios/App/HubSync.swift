@@ -49,7 +49,7 @@ final class HubSync {
             let allowed = devices == nil || (directed && cloudSender(from))
             switch message.k {
             case "look":
-                let known = client.key.map { key in devices?()?.wire.contains { key.address($0.id) == from } == true } ?? true
+                let known = client.key.map { key in self.devices?()?.wire.contains { key.address($0.id) == from } == true } ?? true
                 if allowed || (directed && !known), let keys = message.keys, !keys.isEmpty { look(Set(keys)) }
             case "records": if allowed { await merge?(message) }
             default: break

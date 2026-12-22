@@ -32,7 +32,7 @@ actor DriveStore {
 
     struct Account: Codable, CustomReflectable {
         let id, email, refresh: String
-        var customMirror: Mirror { Mirror(self, unlabelledChildren: [String]()) }
+        var customMirror: Mirror { Mirror(self, unlabeledChildren: [String]()) }
     }
 
     private struct Tokens: Decodable {

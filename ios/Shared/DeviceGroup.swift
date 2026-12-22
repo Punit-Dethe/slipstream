@@ -485,7 +485,7 @@ struct DeviceAccount: Codable, Equatable, CustomReflectable {
             t.hasSuffix(String(id.prefix(16))) && (v.map { matches($0, #"^[0-9a-f]{64}$"#) } ?? true)
     }
 
-    var customMirror: Mirror { Mirror(self, unlabelledChildren: [t]) }
+    var customMirror: Mirror { Mirror(self, unlabeledChildren: [t]) }
 }
 
 struct GroupHubKey: Codable, Equatable, CustomReflectable {
@@ -507,7 +507,7 @@ struct GroupHubKey: Codable, Equatable, CustomReflectable {
                            key: bytes.base64EncodedString())
     }
 
-    var customMirror: Mirror { Mirror(self, unlabelledChildren: [String]()) }
+    var customMirror: Mirror { Mirror(self, unlabeledChildren: [String]()) }
 }
 
 struct DeviceList: Codable, Equatable {
@@ -773,7 +773,7 @@ struct SessionReply: Decodable, CustomReflectable {
     var accounts: String? = nil
     var hub: String? = nil
 
-    var customMirror: Mirror { Mirror(self, unlabelledChildren: [String]()) }
+    var customMirror: Mirror { Mirror(self, unlabeledChildren: [String]()) }
 }
 
 actor ComputerSession {
