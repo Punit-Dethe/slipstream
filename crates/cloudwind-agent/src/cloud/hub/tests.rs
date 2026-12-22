@@ -310,3 +310,32 @@ fn record_batches_are_bounded_and_ordered() {
         assert_eq!(items.len(), 1);
     }
 }
+
+#[test]
+fn paired_only_hub_keeps_member_frames_and_waits_for_them_before_room_switch() {
+    let mut sending = VecDeque::from([
+        Outgoing::Frame(Message::Text("members".into())),
+        Outgoing::Cloud {
+            plain: Arc::from(*b"cloud"),
+            to: Some("0".repeat(32)),
+        },
+    ]);
+    prune_outgoing(&mut sending, true, false);
+    assert_eq!(sending.len(), 1);
+    assert!(matches!(sending.front(), Some(Outgoing::Frame(_))));
+
+    prune_outgoing(&mut sending, false, false);
+    assert!(sending.is_empty());
+
+    assert!(!ready_to_switch(
+        false, true, false, true, false, true, false
+    ));
+    assert!(!ready_to_switch(
+        false, true, false, true, true, false, false
+    ));
+    assert!(ready_to_switch(false, true, false, true, true, true, false));
+    assert!(ready_to_switch(
+        false, false, false, false, false, true, false
+    ));
+    assert!(ready_to_switch(true, true, true, false, false, false, true));
+}

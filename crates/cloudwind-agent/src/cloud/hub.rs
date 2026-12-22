@@ -501,9 +501,7 @@ impl Socket {
                 let first = *first.get_or_insert(now);
                 batch = Some((now + Duration::from_millis(300)).min(first + COALESCE));
             }
-            if !others || !cloud {
-                sending.clear();
-            }
+            prune_outgoing(&mut sending, others, cloud);
             if now >= ping && pong.is_none() {
                 sending.push_front(Outgoing::Frame(Message::Ping(
                     b"slipstream".as_slice().into(),
@@ -596,8 +594,21 @@ impl Socket {
                     Err(_) => return End::Failed,
                 }
             }
-            let publish_at = self.state.lock().unwrap().publish_at;
-            if switching && (publish_at.is_none() && !write_pending || hello.is_some()) {
+            let (publish_at, members_at) = {
+                let state = self.state.lock().unwrap();
+                (state.publish_at, state.members_at)
+            };
+            if switching
+                && ready_to_switch(
+                    hello.is_some(),
+                    others,
+                    cloud,
+                    publish_at.is_none(),
+                    members_at.is_none(),
+                    sending.is_empty(),
+                    write_pending,
+                )
+            {
                 return End::Failed;
             }
             if poller
@@ -795,6 +806,29 @@ enum Outgoing {
         plain: Arc<[u8]>,
         to: Option<String>,
     },
+}
+
+fn prune_outgoing(sending: &mut VecDeque<Outgoing>, others: bool, cloud: bool) {
+    if !others {
+        sending.clear();
+    } else if !cloud {
+        sending.retain(|item| matches!(item, Outgoing::Frame(_)));
+    }
+}
+
+fn ready_to_switch(
+    hello_pending: bool,
+    others: bool,
+    cloud: bool,
+    publish_done: bool,
+    members_done: bool,
+    sending_empty: bool,
+    write_pending: bool,
+) -> bool {
+    hello_pending
+        || (!others || ((!cloud || publish_done) && members_done))
+            && sending_empty
+            && !write_pending
 }
 
 fn queue_cloud(sending: &mut VecDeque<Outgoing>, plain: Vec<u8>, destinations: &[Option<String>]) {
