@@ -1537,3 +1537,22 @@ fn cross_platform_all_only_page_vectors_agree_and_reject_all_match_keys() {
     .unwrap();
     assert!(store.apply_library_push("phone", &bad).is_err());
 }
+
+#[test]
+fn cloud_withheld_collections_includes_all_while_its_backup_is_default_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = make(dir.path(), 1);
+    let all = CategoryId("all".into());
+    assert!(
+        store.cloud_withheld_collections().unwrap().contains("all"),
+        "All defaults to backup-off and must be withheld in cloud coverage checks"
+    );
+    store.set_category_cloud(&all, true).unwrap();
+    assert!(!store.cloud_withheld_collections().unwrap().contains("all"));
+    store.set_category_shared(&all, false).unwrap();
+    assert!(store.cloud_withheld_collections().unwrap().contains("all"));
+    store.set_category_shared(&all, true).unwrap();
+    assert!(!store.cloud_withheld_collections().unwrap().contains("all"));
+    store.set_category_cloud(&all, false).unwrap();
+    assert!(store.cloud_withheld_collections().unwrap().contains("all"));
+}

@@ -2220,6 +2220,11 @@ impl SqliteStore {
                  SELECT sync_uid FROM categories WHERE shared = 0 AND sync_uid IS NOT NULL
                  UNION
                  SELECT 'all' FROM meta WHERE key = 'library_all_private'
+                 UNION
+                 SELECT 'all' WHERE NOT EXISTS (
+                     SELECT 1 FROM library_fields
+                     WHERE kind = 0 AND uid = 'all' AND field = 'cloud' AND value = 'true'
+                 )
              )
              SELECT uid FROM withheld
              UNION
