@@ -1701,7 +1701,8 @@ impl<A: Login> Service<A> {
                             activity
                         };
                         if job.collections && activity == Activity::UpToDate {
-                            snapshot.last_sync = Some(now);
+                            // The engine reads the clock itself, later than `now`.
+                            snapshot.last_sync = Some((self.clock)());
                         }
                         if usage.is_some() || snapshot.backed_up != status.backed_up {
                             snapshot.bytes_used = self.shelf.cloud_backup_bytes()?;
