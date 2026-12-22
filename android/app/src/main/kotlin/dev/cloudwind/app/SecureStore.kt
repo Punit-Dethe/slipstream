@@ -130,7 +130,7 @@ class SecureStore(context: Context) {
         sp.edit().clear().apply {
             if (removal > 0) putLong("own_removal", removal)
             if (preservedCloud != null) putString("last_cloud_account", preservedCloud)
-        }.apply()
+        }.commit()
     }
 
     private companion object { const val ALIAS = "cloudwind_wrap_v1" }

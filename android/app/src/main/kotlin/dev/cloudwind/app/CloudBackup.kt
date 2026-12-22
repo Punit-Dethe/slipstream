@@ -314,6 +314,8 @@ internal class CloudBackup(
                         savedName = ShelfCache.exportBackupCopyToDownloads(ctx).first
                     }
                 } catch (e: Exception) {
+                    oldSession?.ended = false
+                    ask()
                     _state.update { it.copy(busy = false, status = e.message ?: "Couldn't save a backup copy.") }
                     throw if (e is IOException) e else IOException(e.message ?: "Couldn't save a backup copy", e)
                 }
@@ -356,10 +358,11 @@ internal class CloudBackup(
             session = null
 
             // 4. Wipe library, files, thumbnails, Drive bookkeeping, hub state, device-group records.
+            // Keep last_cloud_account until all local data is wiped, so a crash mid-wipe still triggers
+            // the switch flow rather than combining Account A's leftover data into Account B.
             DeviceLinks.reset()
             LanSession.reset()
             YourDevices.clear(ctx, removalMillis)
-            secure.clearAfterRemoval(removalMillis, keepLastCloud = false)
             synchronized(rotation) { secure.hubRotation(null) }
             SlipstreamPush.onUnpaired(ctx)
             SendQueue.clearAll(ctx)
@@ -369,6 +372,7 @@ internal class CloudBackup(
             dir.listFiles()?.forEach { it.delete() }
             HubClock.keep(ctx, 0)
             Settings(ctx).clearConnectionState()
+            secure.saveLastCloud(null)
 
             // 5. Join the new account fresh.
             pendingAuth = null
@@ -383,9 +387,14 @@ internal class CloudBackup(
             val last = session()
             _state.update { it.copy(busy = true) }
             if (deleteBackup && last != null) {
+                last.ended = true
+                last.hub?.disconnect()
+                cancelWork(ctx)
                 try {
                     last.engine.deleteAllFromDrive()
                 } catch (e: IOException) {
+                    last.ended = false
+                    ask()
                     _state.update { it.copy(busy = false, status = message(e)) }
                     throw e
                 }

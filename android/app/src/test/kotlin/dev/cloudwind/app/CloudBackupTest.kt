@@ -593,4 +593,32 @@ class CloudBackupTest {
         assertTrue("Cached file must not be deleted on failed restore", cached.isFile)
         assertNotNull(library.original(sha))
     }
+
+    @Test fun failedSaveCopyDuringAccountSwitchKeepsExistingAccountSyncing() = runBlocking {
+        drive.accountId = "acct-a"
+        drive.accountEmail = "alice@example.invalid"
+        cloud.signIn()
+        val ideas = library.createCollection("Ideas")
+        library.addText(ideas, "text", "alice note", "Phone")
+        assertNull(finish())
+
+        drive.accountId = "acct-b"
+        drive.accountEmail = "bob@example.invalid"
+        cloud.signIn(switchAccount = true)
+        assertNotNull(state.pendingSwitch)
+
+        // Saving the copy fails (e.g. disk full) -> must abort without wiping and leave Alice's session working!
+        val err = kotlin.runCatching {
+            cloud.confirmAccountSwitch(saveCopy = true) { throw IOException("Disk full") }
+        }.exceptionOrNull()
+        assertNotNull(err)
+        cloud.cancelAccountSwitch()
+
+        // Alice's session must still be alive and able to sync new changes (not permanently stuck with ended=true).
+        drive.accountId = "acct-a"
+        drive.accountEmail = "alice@example.invalid"
+        library.addText(ideas, "text", "after failed switch", "Phone")
+        assertNull(finish())
+        assertEquals("Up to date", state.status)
+    }
 }
