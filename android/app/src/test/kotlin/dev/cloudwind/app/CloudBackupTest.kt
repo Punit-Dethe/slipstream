@@ -573,4 +573,24 @@ class CloudBackupTest {
         assertTrue(drive.keys.isEmpty())
         assertEquals(listOf("stay local"), library.viewSince(0).items.mapNotNull { it.text })
     }
+
+    @Test fun failedRestoreFromNonBackupFilePreservesExistingLocalFilesAndThumbnails() = runBlocking {
+        cloud.signIn()
+        val col = library.createCollection("Docs")
+        val sha = add(ByteArray(2048) { 5 }, col)
+        val originalPath = library.original(sha)!!.path
+        val thumb = ShelfCache.thumbFile(ctx, "existing-item").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val cached = File(ShelfCache.fileDir(ctx), "${"a".repeat(64)}-cached.bin").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+        cloud.signOut()
+
+        // Selecting a random non-ZIP file must fail without deleting any local originals, cached files, or thumbnails.
+        val err = kotlin.runCatching {
+            ShelfCache.restoreBackupCopy(ctx, "not a backup copy".byteInputStream())
+        }.exceptionOrNull()
+        assertNotNull(err)
+        assertTrue("Local original must not be deleted on failed restore", File(originalPath).isFile)
+        assertTrue("Thumbnail must not be deleted on failed restore", thumb.isFile)
+        assertTrue("Cached file must not be deleted on failed restore", cached.isFile)
+        assertNotNull(library.original(sha))
+    }
 }

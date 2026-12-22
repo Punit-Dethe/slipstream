@@ -489,9 +489,17 @@ object ShelfCache {
     /** Restores a backup ZIP, replacing this device's library data while signed out or before syncing starts. */
     fun restoreBackupCopy(ctx: Context, input: java.io.InputStream): LibraryArchive.Summary {
         val db = ShelfDb(ctx)
-        clearAll(ctx)
         val deviceId = dev.cloudwind.core.GroupIdentity.id(dev.cloudwind.core.GroupIdentity.decode(YourDevices.publicKey()))
+        // Validate and commit the restored database BEFORE removing old cached files/originals,
+        // so selecting a non-backup or corrupt file never destroys existing local data.
         val summary = LibraryArchive.restore(db, ShelfFiles(ctx), deviceId, input, File(ctx.cacheDir, "restore_tmp"))
+        thumbDir(ctx).deleteRecursively()
+        fileDir(ctx).deleteRecursively()
+        File(ctx.filesDir, "cloud").deleteRecursively()
+        val keep = db.library.originals().mapTo(HashSet()) { File(it.path).absolutePath }
+        stageDir(ctx).listFiles()?.forEach { f ->
+            if (f.absolutePath !in keep) f.deleteRecursively()
+        }
         DataChangeBus.notifyShelfChanged()
         return summary
     }
