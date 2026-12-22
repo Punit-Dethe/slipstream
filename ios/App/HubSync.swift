@@ -13,6 +13,7 @@ final class HubSync {
     var receiveDevices: ((HubMessage, String) -> DeviceList?)?
     var own: String?
     private var memberUpdate: Task<Void, Never>?
+    private var fullMembers = false
     private var eligible: [String: String] = [:]
 
     private var looking: Task<Void, Never>?
@@ -64,12 +65,16 @@ final class HubSync {
     }
 
     func membershipChanged(full: Bool = false) {
-        guard devices != nil, client.connected, !client.online.isEmpty, memberUpdate == nil else { return }
+        guard devices != nil, client.connected, !client.online.isEmpty else { return }
+        fullMembers = fullMembers || full
+        guard memberUpdate == nil else { return }
         memberUpdate = Task { [weak self] in
             guard let self else { return }
             do { try await sleep(.seconds(1)) } catch { return }
+            let sendFull = fullMembers
+            fullMembers = false
             memberUpdate = nil
-            await sendMembers(full: full)
+            await sendMembers(full: sendFull)
         }
     }
 
@@ -176,6 +181,7 @@ final class HubSync {
     private func clear() {
         memberUpdate?.cancel()
         memberUpdate = nil
+        fullMembers = false
         looking?.cancel()
         looking = nil
         waiting.removeAll()

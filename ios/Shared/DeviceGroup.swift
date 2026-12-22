@@ -537,6 +537,8 @@ struct DeviceList: Codable, Equatable {
         return hex(SHA256.hash(data: Data(lines.utf8)))
     }
 
+    var metadataRevision: String { "\(digest)/\(accountDigest)/\(hub?.name ?? "")" }
+
     var groupAccount: String? {
         (accounts ?? [:]).filter { id, account in
             records[id]?.live == true && account.v != nil && account.valid(for: id)

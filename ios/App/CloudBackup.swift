@@ -337,7 +337,10 @@ final class CloudBackup {
             catch { state.status = error.localizedDescription; state.needsSignIn = true; return }
             account = nil
             root = nil
-            if let own = groupLibrary?.writer { try? groupStore?.change { $0.setAccount(nil, own: own) } }
+            if let store = groupStore, let own = groupLibrary?.writer,
+               let updated = try? store.change({ $0.setAccount(nil, own: own) }) {
+                devicesChanged?(updated)
+            }
             // Nothing would correct it any more, also when the user sets the clock.
             SharedConfig.clockOffset = 0
             state = ViewState(signingIn: true)

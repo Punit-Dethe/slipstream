@@ -203,6 +203,10 @@ final class DeviceGroupTests: XCTestCase {
         XCTAssertTrue(list.accountDigest == example.accounts_digest)
         list.accounts?[String(repeating: "0", count: 64)] = example.exchange.accounts?.values.first
         XCTAssertTrue(list.accountDigest == example.accounts_digest)
+        let revisionBefore = list.metadataRevision
+        list.hub = try GroupHubKey.next(after: list.hub)
+        XCTAssertNotEqual(list.metadataRevision, revisionBefore)
+        list.hub = example.exchange.hub
         XCTAssertEqual(list.hub?.bytes?.count, 32)
         XCTAssertNil(example.old_exchange.accounts)
         XCTAssertNil(example.old_exchange.hub)

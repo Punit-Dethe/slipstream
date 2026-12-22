@@ -1008,20 +1008,20 @@ final class ShelfModel: ObservableObject {
                 attempt = 0
                 // Take an initial /events snapshot before syncing so no outbox or collection update slips between pull and wait.
                 var event = try? JSONDecoder().decode(LANEvent.self, from: await lan.data("events", query: ["wait": "0"]))
-                var exchangedDigest: String?
+                var exchangedRevision: String?
                 var lastExchange = Date.distantPast
                 while !Task.isCancelled {
                     var current = try group.load()
                     guard let own = pairing.deviceID, current.records[own]?.live == true else {
                         throw LANError(status: 401, code: "removed")
                     }
-                    if exchangedDigest != current.digest || Date().timeIntervalSince(lastExchange) >= 15 {
-                        let sentDigest = current.digest
-                        current = try await lan.exchangeDevices(group, force: exchangedDigest != nil)
+                    if exchangedRevision != current.metadataRevision || Date().timeIntervalSince(lastExchange) >= 15 {
+                        let sentRevision = current.metadataRevision
+                        current = try await lan.exchangeDevices(group, force: exchangedRevision != nil)
                         try Task.checkCancellation()
                         // If a local edit landed while the exchange was in flight, send it on the next pass.
-                        let latestDigest = (try? group.load().digest) ?? current.digest
-                        exchangedDigest = latestDigest == current.digest ? current.digest : sentDigest
+                        let latestRevision = (try? group.load().metadataRevision) ?? current.metadataRevision
+                        exchangedRevision = latestRevision == current.metadataRevision ? current.metadataRevision : sentRevision
                         lastExchange = Date()
                         if current != devices {
                             devices = current
