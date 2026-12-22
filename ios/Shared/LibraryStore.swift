@@ -159,21 +159,25 @@ struct LibraryStore {
         var hiddenHistory: Set<String>? = nil
         var privateCollections: Set<String>? = nil
         var cloudRemerge: Int64? = nil
+        /// Collections whose backup was turned off with "Remove it from Drive", with the stamp of that choice.
+        var driveRemoved: [String: String]? = nil
     }
 
     private final class Engine {
         let lock = NSLock()
         let url: URL
         let replica: String
+        let writer: String
         var db: LibraryDatabase?
         var dataVersion: Int64 = -1
         var state: LibraryState?
         var meta: Metadata?
         var shelf: Shelf?
 
-        init(url: URL, replica: String) {
+        init(url: URL, replica: String, writer: String) {
             self.url = url
             self.replica = replica
+            self.writer = writer
         }
 
         func database() throws -> LibraryDatabase {
@@ -198,7 +202,7 @@ struct LibraryStore {
                 .map { try decoder.decode(Metadata.self, from: $0) } ?? Metadata()
             let collections = try db.rows(LibraryStore.collection).map { try decoder.decode(LibraryCollection.self, from: $0) }
             let items = try db.rows(LibraryStore.item).map { try decoder.decode(LibraryItem.self, from: $0) }
-            var loadedState = LibraryState(replica: replica, clock: loadedMeta.clock,
+            var loadedState = LibraryState(replica: replica, writer: writer, clock: loadedMeta.clock,
                 collections: Dictionary(uniqueKeysWithValues: collections.map { ($0.uid, $0) }),
                 items: Dictionary(uniqueKeysWithValues: items.map { ($0.uid, $0) }))
             loadedState.index()
@@ -227,7 +231,7 @@ struct LibraryStore {
             ? raw
             : String(hex(SHA256.hash(data: Data(disk.root.path.utf8))).prefix(32))
         self.replica = replicaID
-        self.engine = Engine(url: disk.root.appendingPathComponent("library.sqlite"), replica: replicaID)
+        self.engine = Engine(url: disk.root.appendingPathComponent("library.sqlite"), replica: replicaID, writer: writer)
     }
 
     private func metadata(_ db: LibraryDatabase) throws -> Metadata {
@@ -307,22 +311,20 @@ struct LibraryStore {
         }
     }
 
+    /// Items hidden from All here before being in All was a stamped membership.
+    private static func hidden(_ state: LibraryState, meta: Metadata) -> Set<String> {
+        Set((meta.hiddenHistory ?? []).map(state.itemIndex.resolve))
+    }
+
     private static func project(_ state: LibraryState, meta: Metadata) -> Shelf {
-        var shelf = state.shelf(collectionIDs: localIDs(meta.legacyCollections, index: state.collectionIndex),
-                                itemIDs: localIDs(meta.legacyItems, index: state.itemIndex))
-        if let rawHidden = meta.hiddenHistory, !rawHidden.isEmpty {
-            let hidden = Set(rawHidden.map(state.itemIndex.resolve))
-            shelf.items = shelf.items.filter { _, clip in
-                !clip.effectiveCategories.isEmpty || !hidden.contains(clip.syncUID ?? clip.id)
-            }
-        }
-        return shelf
+        state.shelf(collectionIDs: localIDs(meta.legacyCollections, index: state.collectionIndex),
+                    itemIDs: localIDs(meta.legacyItems, index: state.itemIndex), hidden: Self.hidden(state, meta: meta))
     }
 
     private static func applyItemDelta(_ delta: LibraryDelta, state: LibraryState, meta: Metadata, shelf: inout Shelf) {
         let colIDs = localIDs(meta.legacyCollections, index: state.collectionIndex)
         let itemIDs = localIDs(meta.legacyItems, index: state.itemIndex)
-        let hidden = Set((meta.hiddenHistory ?? []).map(state.itemIndex.resolve))
+        let hiddenItems = Self.hidden(state, meta: meta)
         for removed in delta.itemsRemoved {
             shelf.items[itemIDs[removed] ?? removed] = nil
         }
@@ -333,9 +335,8 @@ struct LibraryStore {
                     let aliasLocal = itemIDs[alias] ?? alias
                     if aliasLocal != localID { shelf.items[aliasLocal] = nil }
                 }
-                if let (id, clip) = state.projectClip(row, categories: shelf.categories,
-                                                      collectionIDs: colIDs, itemIDs: itemIDs),
-                   !clip.effectiveCategories.isEmpty || !hidden.contains(uid) {
+                if let (id, clip) = state.projectClip(row, categories: shelf.categories, collectionIDs: colIDs,
+                                                      itemIDs: itemIDs, hidden: hiddenItems.contains(uid)) {
                     shelf.items[id] = clip
                 } else {
                     shelf.items[localID] = nil
@@ -373,7 +374,8 @@ struct LibraryStore {
             guard let state = engine.state else { return { $0 } }
             let aliases = state.collectionIndex.aliases
             let privateSet = state.privateCollections
-            let cloudOff = Set(state.collections.values.filter { $0.cloud?.v == false }.map(\.uid))
+            var cloudOff = Set(state.collections.values.filter { $0.cloud?.v == false }.map(\.uid))
+            if !state.backedUp(LibraryState.allUID) { cloudOff.insert(LibraryState.allUID) }
             return { uid in
                 let canonical = aliases[uid] ?? uid
                 return privateSet.contains(canonical) || cloudOff.contains(canonical) ? nil : canonical
@@ -459,7 +461,7 @@ struct LibraryStore {
         }
     }
 
-    func visitCloudRows(collections: Bool, ids: [String]? = nil, after revision: Int64? = nil,
+    func visitCloudRows(collections: Bool, ids: [String]? = nil, after revision: Int64? = nil, route: SyncRoute = .drive,
                         collection: (LibraryCollection) throws -> Void,
                         item: (LibraryItem) throws -> Void) throws {
         engine.lock.lock()
@@ -478,10 +480,62 @@ struct LibraryStore {
             } else {
                 let selected = try ids ?? revision.map { try db.ids(Self.item, after: $0) } ?? state.items.keys.sorted()
                 for uid in selected {
-                    guard let stored = state.items[uid], let row = state.outgoing(stored, cloud: true) else { continue }
+                    guard let stored = state.items[uid], let row = state.outgoing(stored, route: route) else { continue }
                     if !row.stamps.isEmpty, row.membership?.isEmpty == false || row.suppressed { try item(row) }
                 }
             }
+        }
+    }
+
+    /// Collection uids, aliases included, whose backup was turned off here with "Remove it from Drive". A later change
+    /// of that switch by anyone ends it.
+    func driveRemovals() throws -> Set<String> {
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
+        return try db.transaction(writing: false) {
+            try engine.ensureLoaded(db: db)
+            guard let state = engine.state, let removed = engine.meta?.driveRemoved else { return [] }
+            var result: Set<String> = []
+            for (uid, stamp) in removed {
+                guard let row = state.collections[state.collectionIndex.resolve(uid)],
+                      row.cloud?.v == false, row.cloud?.t == stamp else { continue }
+                result.insert(row.uid)
+                result.formUnion(row.aliases ?? [])
+            }
+            return result
+        }
+    }
+
+    /// How many changes made here no other device is known to have: newer than everything any computer took over the
+    /// local network and, when given, than the last revision written to Drive completely.
+    func unsyncedChanges(driveRevision: Int64? = nil) throws -> Int {
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
+        return try db.transaction(writing: false) {
+            try engine.ensureLoaded(db: db)
+            guard let state = engine.state else { return 0 }
+            let decoder = JSONDecoder()
+            let taken = try db.rows(Self.progress).map { try decoder.decode(ComputerProgress.self, from: $0).progress.pushed }
+                .max() ?? 0
+            let afterDrive = try driveRevision.map { revision in
+                (Set(try db.ids(Self.collection, after: revision)), Set(try db.ids(Self.item, after: revision)))
+            }
+            let own = String(writer.prefix(16))
+            var count = 0
+            for uid in try db.ids(Self.collection, after: taken) {
+                guard let row = state.collections[uid], !state.isPrivate(uid), row.stamps.max()?.hasSuffix(own) == true,
+                      afterDrive?.0.contains(uid) != false else { continue }
+                count += 1
+            }
+            for uid in try db.ids(Self.item, after: taken) {
+                guard let row = state.items[uid], state.outgoing(row, route: .lan) != nil,
+                      row.stamps.max()?.hasSuffix(own) == true else { continue }
+                if let afterDrive, !afterDrive.1.contains(uid), state.outgoing(row, route: .drive) != nil { continue }
+                count += 1
+            }
+            return count
         }
     }
 
@@ -589,6 +643,75 @@ struct LibraryStore {
 
     func blob(_ hash: String) -> URL { disk.root.appendingPathComponent("blobs").appendingPathComponent(hash) }
     func awaiting(_ hash: String) -> URL { disk.root.appendingPathComponent("unsent").appendingPathComponent(hash) }
+
+    /// This device's copy of a file, if it has one.
+    func localFile(_ hash: String) -> URL? {
+        [awaiting(hash), blob(hash)].first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// Everything a saved copy holds: every record, private collections included, and which collections are private.
+    struct CopyContents: Codable, Equatable {
+        var collections: [LibraryCollection]
+        var items: [LibraryItem]
+        var privateCollections: [String]
+    }
+
+    func copyContents() throws -> CopyContents {
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
+        return try db.transaction(writing: false) {
+            try engine.ensureLoaded(db: db)
+            guard let state = engine.state else { return CopyContents(collections: [], items: [], privateCollections: []) }
+            return CopyContents(collections: state.collections.values.sorted { $0.uid < $1.uid },
+                                items: state.items.values.sorted { $0.uid < $1.uid },
+                                privateCollections: state.privateCollections.sorted())
+        }
+    }
+
+    /// Replaces this device's library with a saved copy. `file` writes the copy's file for a hash to the given place,
+    /// and says whether it held a good one. Restored files wait to be offered to your devices.
+    func restore(_ contents: CopyContents, file: (_ hash: String, _ target: URL) throws -> Bool) throws {
+        let files = FileManager.default
+        for name in ["blobs", "unsent", "cache"] {
+            try? files.removeItem(at: disk.root.appendingPathComponent(name))
+        }
+        for hash in Set(contents.items.compactMap { $0.content?.v.hash }).sorted() {
+            let target = awaiting(hash)
+            try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let staging = target.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+            defer { try? files.removeItem(at: staging) }
+            if try file(hash, staging) { try files.moveItem(at: staging, to: target) }
+        }
+        try update { state, meta, db in
+            let now = LibraryClock.wallTime()
+            var next = LibraryState(replica: replica, writer: writer, clock: state.clock)
+            for row in contents.collections {
+                for stamp in row.stamps { next.clock.observe(stamp, now: now) }
+                next.collections[row.uid] = row
+            }
+            for row in contents.items {
+                for stamp in row.stamps { next.clock.observe(stamp, now: now) }
+                next.items[row.uid] = row
+            }
+            next.index()
+            next.privateCollections = Set(contents.privateCollections.map(next.collectionIndex.resolve))
+            var delta = LibraryDelta()
+            delta.collectionsChanged = Set(next.collections.keys)
+            delta.collectionsRemoved = Set(state.collections.keys).subtracting(delta.collectionsChanged)
+            delta.itemsChanged = Set(next.items.keys)
+            delta.itemsRemoved = Set(state.items.keys).subtracting(delta.itemsChanged)
+            state = next
+            meta.migrated = true
+            meta.privateCollections = next.privateCollections.isEmpty ? nil : next.privateCollections
+            meta.hiddenHistory = nil
+            meta.legacyCollections = [:]
+            meta.legacyItems = [:]
+            meta.driveRemoved = nil
+            try db.exec("DELETE FROM records WHERE kind=4")
+            return ((), delta)
+        }
+    }
 
     /// Items whose file no computer is known to have yet.
     func unsent() throws -> [LibraryItem] {
@@ -765,6 +888,11 @@ struct LibraryStore {
         }
         guard !job.items.isEmpty, let category else { return delta }
         let id = state.collectionIndex.resolve(meta.legacyCollections[category] ?? category)
+        // Every item is also in All, unless its collection keeps its items out of All (Grain).
+        var places = [id: Field(v: true, t: stamp)]
+        if !LibraryState.excludesFromAll(state.collections[id]?.name?.v) {
+            places[LibraryState.allUID] = Field(v: true, t: stamp)
+        }
         let rows = try job.items.map { item -> LibraryItem in
             let normalized = item.text.map(normalizedShare)
             let kind = normalized.map { $0.kind == "code" ? "text" : $0.kind }
@@ -776,7 +904,7 @@ struct LibraryStore {
             return LibraryItem(uid: item.id.replacingOccurrences(of: "-", with: ""),
                 content: Field(v: content, t: stamp), title: Field(v: nil, t: stamp),
                 favorite: Field(v: false, t: stamp), deleted: Field(v: false, t: stamp),
-                membership: [id: Field(v: true, t: stamp)], origin: SharedConfig.deviceName, meta_t: stamp, created: time)
+                membership: places, origin: SharedConfig.deviceName, meta_t: stamp, created: time)
         }
         let d = state.applyTracking(LibraryPage(cursor: "", full: false, more: false, collections: [], items: rows),
                                     observeClock: historicalCounter != nil, local: true)
@@ -825,6 +953,11 @@ struct LibraryStore {
         case "categories":
             let id = state.collectionIndex.resolve(meta.legacyCollections[raw] ?? raw)
             let current = state.collections[id]
+            let isAll = id == LibraryState.allUID
+            // All has only its two switches: it is never renamed, recoloured, reordered or deleted.
+            if isAll && (deleting || body["name"] != nil || body["color"] != nil || body["order"] != nil) {
+                return (nil, LibraryDelta())
+            }
             var reshared = false
             if let shared = body["shared"] as? Bool {
                 let wasPrivate = state.isPrivate(id)
@@ -844,7 +977,7 @@ struct LibraryStore {
                     meta.privateCollections = set.isEmpty ? nil : set
                     let prior = state.collections
                     extraDelta.collectionsChanged.formUnion(state.refreshCollectionKeys(comparedTo: prior))
-                    if current != nil {
+                    if current != nil || isAll {
                         reshared = true
                         extraDelta.collectionsChanged.insert(id)
                         for item in state.items.values where item.membership?[id] != nil {
@@ -873,11 +1006,18 @@ struct LibraryStore {
             } else if reshared, let current, current.visible {
                 row.order = Field(v: max(0, current.order?.v ?? 0), t: stamp)
             }
-            if let cloud = body["cloud"] as? Bool, historical || (current?.cloud?.v ?? true) != cloud {
+            if let cloud = body["cloud"] as? Bool, historical || state.backedUp(id) != cloud {
                 row.cloud = Field(v: cloud, t: stamp)
             }
+            // ACCOUNT_AND_ALL.md section 4: what is in Drive stays unless the user chose to remove it.
+            if let cloud = row.cloud {
+                var removed = meta.driveRemoved ?? [:]
+                let remove = !cloud.v && (body["drive"] as? String) == "remove"
+                removed[id] = remove ? cloud.t : nil
+                meta.driveRemoved = removed.isEmpty ? nil : removed
+            }
             if !row.stamps.isEmpty { page.collections = [row] }
-            if reshared, let current, current.visible {
+            if reshared, isAll || current?.visible == true {
                 for item in state.items.values.sorted(by: { $0.uid < $1.uid })
                 where item.membership?[id]?.v == true && !item.suppressed {
                     let itemStamp = historical ? actionStamp
@@ -890,16 +1030,25 @@ struct LibraryStore {
             let current = state.items[id]
             let stamp = historical ? actionStamp : LibraryClock.advancing(actionStamp, beyond: current?.stamps.max(), writer: writer)
             var row = LibraryItem(uid: id)
+            let all = LibraryState.allUID
+            let hidden = meta.hiddenHistory?.contains { state.itemIndex.resolve($0) == id } ?? false
+            let wasInAll = current.map { state.inAll($0, hidden: hidden) } ?? false
+            func destination(_ raw: String) -> String { state.collectionIndex.resolve(meta.legacyCollections[raw] ?? raw) }
+            var memberships: [String: Field<Bool>] = [:]
+            func setMembership(_ target: String, present: Bool) {
+                let now = target == all ? wasInAll : current?.membership?[target]?.v ?? false
+                if historical || now != present {
+                    memberships[target] = Field(v: present, t: stamp)
+                }
+            }
             if deleting {
-                let inLibrary = (current?.membership ?? [:]).contains { uid, field in
-                    field.v && state.collections[uid]?.visible == true
+                if !historical, current != nil, let place = body["place"] as? String {
+                    // ACCOUNT_AND_ALL.md section 0: a delete changes only the place it is made in.
+                    setMembership(destination(place), present: false)
+                } else {
+                    // Delete everywhere: the file is deleted, with a stamp that syncs.
+                    row.deleted = Field(v: true, t: stamp)
                 }
-                if !historical && !inLibrary {
-                    if meta.hiddenHistory == nil { meta.hiddenHistory = [] }
-                    meta.hiddenHistory?.insert(id)
-                    return (nil, LibraryDelta())
-                }
-                row.deleted = Field(v: true, t: stamp)
             }
             if let favorite = body["favorite"] as? Bool, historical || current?.favorite?.v != favorite {
                 row.favorite = Field(v: favorite, t: stamp)
@@ -909,20 +1058,29 @@ struct LibraryStore {
             if title != nil, historical || current?.title?.v != titleText {
                 row.title = Field(v: titleText, t: stamp)
             }
-            func destination(_ raw: String) -> String { state.collectionIndex.resolve(meta.legacyCollections[raw] ?? raw) }
-            var memberships: [String: Field<Bool>] = [:]
-            func setMembership(_ target: String, present: Bool) {
-                if historical || (current?.membership?[target]?.v ?? false) != present {
-                    memberships[target] = Field(v: present, t: stamp)
-                }
-            }
             if let move = body["category"] as? String {
                 let target = destination(move)
-                for (id, field) in current?.membership ?? [:] where field.v && id != target { setMembership(id, present: false) }
+                for (id, field) in current?.membership ?? [:] where field.v && id != target && id != all {
+                    setMembership(id, present: false)
+                }
                 setMembership(target, present: true)
             }
             if let add = body["add_category"] as? String { setMembership(destination(add), present: true) }
             if let remove = body["remove_category"] as? String { setMembership(destination(remove), present: false) }
+            if !historical, let current, !memberships.isEmpty {
+                var after = current
+                after.membership = (current.membership ?? [:]).merging(memberships) { $1 }
+                // Being in All stays as it was unless that is what changed, also for items from before it was stamped.
+                if memberships[all] == nil, current.membership?[all] == nil, state.inAll(after, hidden: hidden) != wasInAll {
+                    memberships[all] = Field(v: wasInAll, t: stamp)
+                    after.membership?[all] = memberships[all]
+                }
+                // A file that is in no place any more is deleted.
+                if row.deleted == nil, !state.places(of: current, hidden: hidden).isEmpty,
+                   state.places(of: after, hidden: hidden).isEmpty {
+                    row.deleted = Field(v: true, t: stamp)
+                }
+            }
             if !memberships.isEmpty { row.membership = memberships }
             if !row.stamps.isEmpty { page.items = [row] }
         default: return (nil, LibraryDelta())

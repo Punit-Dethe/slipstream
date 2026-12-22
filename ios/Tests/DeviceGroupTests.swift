@@ -1166,6 +1166,9 @@ final class DeviceGroupTests: XCTestCase {
         let remote = String(repeating: "b", count: 64)
         let store = LibraryStore(disk: disk, writer: writer)
         try store.migrate()
+        // Items made here are in All too, and All syncs on its own (ACCOUNT_AND_ALL.md section 1). Keep All on this
+        // device so this test sees only the collections' rules.
+        _ = try store.edit(Mutation(path: "shelf/categories/all/update", body: Data(#"{"shared":false}"#.utf8)))
 
         // 1. A collection created private never leaves on LAN (collections, items, or unsent files).
         let createdPrivate = try store.edit(Mutation(path: "shelf/categories",

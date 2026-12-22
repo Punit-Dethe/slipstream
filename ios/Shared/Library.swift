@@ -327,8 +327,23 @@ struct LibraryIndex {
     }
 }
 
+/// The ways a record leaves this device.
+enum SyncRoute {
+    case lan, drive, hub
+
+    /// ACCOUNT_AND_ALL.md section 6: the hub follows "Back up to Google Drive", for All and for collections. This is
+    /// the only place that decides it. Return `self == .drive` here to make the hub follow "Sync with your devices"
+    /// instead (records only; files still need Drive or the local network).
+    var followsBackup: Bool { self == .drive || self == .hub }
+}
+
 struct LibraryState {
+    /// All is a built-in collection with the same uid on every device. It has no name and is never a category.
+    static let allUID = "all"
+
     var replica: String
+    /// Stamps made on this device end with it. The replica stands in for it, as in the merge fixtures.
+    var writer: String? = nil
     var clock = LibraryClock()
     var collections: [String: LibraryCollection] = [:]
     var items: [String: LibraryItem] = [:]
@@ -342,13 +357,53 @@ struct LibraryState {
 
     func isPrivate(_ uid: String) -> Bool { privateCollections.contains(collectionIndex.resolve(uid)) }
 
+    /// A collection is backed up unless someone turned it off. All is backed up only once someone turned it on.
+    func backedUp(_ uid: String) -> Bool {
+        let id = collectionIndex.resolve(uid)
+        if id == Self.allUID { return collections[id]?.cloud?.v == true }
+        return collections[id]?.cloud?.v != false
+    }
+
+    static func excludesFromAll(_ name: String?) -> Bool {
+        name?.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Grain") == .orderedSame
+    }
+
+    /// The visible collections an item is in, by canonical uid. All is not one of them.
+    func categories(of item: LibraryItem) -> [String] {
+        (item.membership ?? [:]).compactMap { uid, field in
+            let id = collectionIndex.resolve(uid)
+            guard field.v, id != Self.allUID, collections[id]?.visible == true else { return nil }
+            return id
+        }.sorted()
+    }
+
+    /// Being in All is a stamped membership. An item from before that is in All unless it was hidden here or is only
+    /// in collections that keep their items out of All (Grain).
+    func inAll(_ item: LibraryItem, hidden: Bool = false) -> Bool {
+        if let field = item.membership?[Self.allUID] { return field.v }
+        if hidden { return false }
+        let places = categories(of: item)
+        return places.isEmpty || !places.allSatisfy { Self.excludesFromAll(collections[$0]?.name?.v) }
+    }
+
+    /// The places (All and visible collections) an item is in.
+    func places(of item: LibraryItem, hidden: Bool = false) -> [String] {
+        (inAll(item, hidden: hidden) ? [Self.allUID] : []) + categories(of: item)
+    }
+
+    func outgoing(_ item: LibraryItem, route: SyncRoute) -> LibraryItem? {
+        outgoing(item, cloud: route.followsBackup)
+    }
+
     func outgoing(_ item: LibraryItem, cloud: Bool) -> LibraryItem? {
         let row = item.filteringMemberships { uid in
-            !isPrivate(uid) && (!cloud || collections[collectionIndex.resolve(uid)]?.cloud?.v != false)
+            !isPrivate(uid) && (!cloud || backedUp(uid))
         }
         let memberships = row.membership ?? [:]
         let hasLiveMembership = memberships.contains { uid, field in
-            field.v && (!cloud || collections[collectionIndex.resolve(uid)]?.visible != false)
+            guard field.v, cloud else { return field.v }
+            let id = collectionIndex.resolve(uid)
+            return id == Self.allUID || collections[id]?.visible != false
         }
         if memberships.isEmpty, item.membership?.isEmpty == false {
             return cloud && item.suppressed ? row.withoutPayload : nil
@@ -405,7 +460,8 @@ struct LibraryState {
             if observeClock { for stamp in row.stamps { clock.observe(stamp, now: now) } }
             let previous = collectionIndex.resolve(row.uid)
             let known = collections[previous]
-            let key = row.name.map { Self.nameKey($0.v) }
+            let key = row.uid == Self.allUID ? nil : row.name.map { Self.nameKey($0.v) }
+            var joinedOff: Field<Bool>?
             var matches = collectionIndex.candidates(row.uid, aliases: row.aliases, keys: nil)
             // Another device has joined the aliases. Refusing that here would leave the devices apart for good,
             // so only a match by name looks at what was kept side by side. Without a key the sender saw several
@@ -423,6 +479,14 @@ struct LibraryState {
                     sources.contains { replica, uid in other.sources?[replica].map { $0 != uid } ?? false }
                 }) {
                     matches.insert(other.uid)
+                    // ACCOUNT_AND_ALL.md section 2: joined by name with a different backup switch, the collection
+                    // stays out of Drive. A stamp of this moment makes that win everywhere.
+                    if (other.cloud?.v ?? true) != (row.cloud?.v ?? true) {
+                        let newest = (other.stamps + row.stamps).max()
+                        let author = writer ?? replica
+                        joinedOff = Field(v: false, t: LibraryClock.advancing(clock.stamp(writer: author, now: now),
+                                                                              beyond: newest, writer: author))
+                    }
                 }
             }
             var incoming = row
@@ -440,8 +504,9 @@ struct LibraryState {
                 }
             }
             result.merge(incoming)
+            if let joinedOff { result.cloud = joinedOff }
             result.aliases = joined(result.aliases, Array(matches) + [row.uid], excluding: uid)
-            if result.sources?[replica] == nil {
+            if uid != Self.allUID, result.sources?[replica] == nil {
                 if result.sources == nil { result.sources = [:] }
                 result.sources?[replica] = uid
             }
@@ -505,7 +570,9 @@ struct LibraryState {
                 return collectionIndex.resolve(String(key[..<slash])) + key[slash...]
             }).sorted()
         } else if let identity = incoming.content?.v.identity {
-            let keys = (incoming.membership ?? [:]).filter { $0.value.v }.keys.map { "\($0)/\(identity)" }.sorted()
+            // The same text copied separately on two devices stays two items in All.
+            let keys = (incoming.membership ?? [:]).filter { $0.value.v && $0.key != Self.allUID }.keys
+                .map { "\($0)/\(identity)" }.sorted()
             if !keys.isEmpty { incoming.keys = keys }
         }
         // Keys also remember earlier content. Only what both items hold now counts, or saving a text again
@@ -544,12 +611,16 @@ struct LibraryState {
     }
 
     func projectClip(_ row: LibraryItem, categories: [String: Category],
-                     collectionIDs: [String: String] = [:], itemIDs: [String: String] = [:]) -> (String, Clip)? {
+                     collectionIDs: [String: String] = [:], itemIDs: [String: String] = [:],
+                     hidden: Bool = false) -> (String, Clip)? {
         guard !row.suppressed, let content = row.content?.v else { return nil }
         let memberships = (row.membership ?? [:]).filter { $0.value.v }.keys.compactMap { uid -> String? in
             let id = collectionIDs[uid] ?? collections[uid]?.sources?[replica] ?? uid
             return categories[id] == nil ? nil : id
         }.sorted()
+        let isInAll = inAll(row, hidden: hidden)
+        // A file that is in no place is not shown.
+        guard isInAll || !memberships.isEmpty else { return nil }
         let size = max(0, content.size ?? Int64(content.text?.utf8.count ?? 0))
         let id = itemIDs[row.uid] ?? row.uid
         let html = content.html
@@ -559,12 +630,16 @@ struct LibraryState {
             source: row.origin ?? row.app, rich_html: html, size: size, created: row.created ?? 0,
             updated: stampMillis(row.content?.t), favorite: row.favorite?.v ?? false,
             has_file: content.hash != nil || ["file", "image"].contains(content.kind),
-            has_thumb: false, has_rich: html != nil, categories: memberships, blobHash: content.hash, syncUID: row.uid)
+            has_thumb: false, has_rich: html != nil, categories: memberships, blobHash: content.hash, syncUID: row.uid,
+            inAll: isInAll)
         return (id, clip)
     }
 
-    func shelf(collectionIDs: [String: String] = [:], itemIDs: [String: String] = [:]) -> Shelf {
+    func shelf(collectionIDs: [String: String] = [:], itemIDs: [String: String] = [:],
+               hidden: Set<String> = []) -> Shelf {
         var view = Shelf()
+        view.allShared = !isPrivate(Self.allUID)
+        view.allCloud = backedUp(Self.allUID)
         for row in collections.values where row.visible {
             guard let name = row.name else { continue }
             let id = collectionIDs[row.uid] ?? row.sources?[replica] ?? row.uid
@@ -574,8 +649,8 @@ struct LibraryState {
         }
         view.items.reserveCapacity(items.count)
         for row in items.values {
-            if let (id, clip) = projectClip(row, categories: view.categories,
-                                            collectionIDs: collectionIDs, itemIDs: itemIDs) {
+            if let (id, clip) = projectClip(row, categories: view.categories, collectionIDs: collectionIDs,
+                                            itemIDs: itemIDs, hidden: hidden.contains(row.uid)) {
                 view.items[id] = clip
             }
         }
