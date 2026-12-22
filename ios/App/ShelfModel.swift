@@ -359,24 +359,41 @@ final class ShelfModel: ObservableObject {
     }
 
     func pair(_ code: String) async {
-        guard pairing == nil, !pairingInProgress else { return }
+        guard (pairing == nil || usesGroup), !pairingInProgress else { return }
         guard var offer = Pairing.parse(code) else {
             message = "Scan the pairing QR code shown on the PC."
             return
         }
-        if let retained = SharedConfig.retainedLibrary { offer.storageID = retained }
+        let alreadyInGroup = usesGroup
+        let priorState = connectionState
+        if let existing = pairing?.storageID ?? SharedConfig.retainedLibrary { offer.storageID = existing }
         pairingInProgress = true
-        connectionState = .connecting
+        if !alreadyInGroup { connectionState = .connecting }
         defer { pairingInProgress = false }
         do {
             let (_, paired) = try await discovery.connect(offer, name: phoneName, manual: true)
+            if alreadyInGroup, paired.group != true {
+                message = "Update Slipstream on \(paired.pcName ?? "that computer") first."
+                return
+            }
             try PairingStore.save(paired)
-            open(paired)
-            if cloud.signedIn { try cloud.attach(openLocalLibrary()) }
-            startNetworkMonitor()
-            restart()
+            if alreadyInGroup, let disk {
+                pairing = paired
+                devices = try GroupStore(disk: disk).load()
+                if cloud.signedIn { cloud.membershipChanged() }
+                reconcileGroupLinks()
+                nudgeGroup()
+            } else {
+                open(paired)
+                if cloud.signedIn {
+                    try cloud.attach(openLocalLibrary())
+                    cloud.membershipChanged()
+                }
+                startNetworkMonitor()
+                restart()
+            }
         } catch {
-            connectionState = .needsPairing
+            connectionState = alreadyInGroup ? priorState : .needsPairing
             message = error.localizedDescription
         }
     }

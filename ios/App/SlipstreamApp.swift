@@ -610,8 +610,13 @@ struct SettingsView: View {
                     Button { model.syncNow() } label: {
                         Text("Sync Now").foregroundStyle(Color.blue)
                     }
+                    if model.usesGroup {
+                        Button { scan() } label: {
+                            Text("Scan a Computer's Code").foregroundStyle(Color.blue)
+                        }
+                    }
                     Button("Leave", role: .destructive) { removing = true }
-                } else if model.cloudState.email == nil {
+                } else {
                     Button { scan() } label: {
                         Text("Scan a Computer's Code").foregroundStyle(Color.blue)
                     }

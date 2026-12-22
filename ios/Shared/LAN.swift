@@ -364,7 +364,7 @@ struct Enrollment: Decodable {
         guard let member, let members else { throw LANError(status: 0, code: "invalid_device_list") }
         let disk = try Disk(pairing: pairing)
         try GroupStore(disk: disk).change {
-            if pairing.offer != nil { $0 = DeviceList() }
+            if pairing.offer != nil, $0.records[identity.id]?.live != true { $0 = DeviceList() }
             try $0.acceptPairing(members, selfRecord: member, serverID: pairing.fingerprint, phoneID: identity.id)
         }
         var result = pairing
@@ -569,14 +569,19 @@ final class LAN {
         return hello
     }
 
-    func enroll(identity: PhoneIdentity?) async throws -> Enrollment {
+    func enroll(identity: PhoneIdentity?, members: [DeviceMember] = []) async throws -> Enrollment {
         guard let offer = pairing.offer else { throw LANError(status: 0, code: "offline") }
         var fields: [String: Any] = ["pair_token": offer, "device_name": deviceName]
         if let identity {
             fields["key"] = identity.publicKey.base64EncodedString()
             fields["kind"] = "phone"
             fields["os"] = "ios"
-            fields["members"] = [Any]()
+            if members.isEmpty {
+                fields["members"] = [Any]()
+            } else {
+                let encoded = try JSONEncoder().encode(members)
+                fields["members"] = try JSONSerialization.jsonObject(with: encoded)
+            }
         }
         return try JSONDecoder().decode(Enrollment.self, from: await data("pair", method: "POST",
             json: fields, authenticated: false))
@@ -1211,7 +1216,15 @@ actor Discovery {
         if pairing.offer != nil {
             let probe = LAN(host: match.host, pairing: pairing, name: name)
             let identity = enrollForGroup ? try PhoneIdentity.load() : nil
-            let reply = try await probe.enroll(identity: identity)
+            let existingMembers: [DeviceMember]
+            if let identity, let disk = try? Disk(pairing: pairing),
+               let current = try? GroupStore(disk: disk).load(),
+               current.records[identity.id]?.live == true {
+                existingMembers = current.wire
+            } else {
+                existingMembers = []
+            }
+            let reply = try await probe.enroll(identity: identity, members: existingMembers)
             if let identity, let joined = try reply.installGroup(pairing, identity: identity) {
                 pairing = joined
             } else {
