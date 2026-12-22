@@ -687,6 +687,15 @@ impl Members {
         self.get(&self.key.id).expect("local membership")
     }
 
+    pub fn has_live_phone(&self) -> bool {
+        self.data
+            .lock()
+            .unwrap()
+            .records
+            .values()
+            .any(|member| member.kind == Kind::Phone && member.live())
+    }
+
     pub fn joined(&self) -> bool {
         self.data.lock().unwrap().records[&self.key.id].live()
     }

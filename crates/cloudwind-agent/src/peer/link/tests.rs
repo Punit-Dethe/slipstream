@@ -839,6 +839,42 @@ fn post(client: &Client, path: &str, token: Option<&str>, body: Value) -> (u16, 
 }
 
 #[test]
+fn phone_only_group_refreshes_its_address_without_opening_devices() {
+    let dir = TempDir::new().unwrap();
+    let identity = lan::load_or_create_identity(dir.path()).unwrap();
+    let addresses = Arc::new(Mutex::new(vec![Ipv4Addr::new(192, 168, 1, 2)]));
+    let manager = PeerManager::new(
+        dir.path(),
+        &identity,
+        "Computer".into(),
+        47615,
+        DeviceSyncSettings::default(),
+        Arc::new(NoopFeed),
+        false,
+        Box::new({
+            let addresses = addresses.clone();
+            move || addresses.lock().unwrap().clone()
+        }),
+    )
+    .unwrap();
+    let phone = Phone::new();
+    manager
+        .mesh_phone_join(phone.key, "ios".into(), "Phone".into(), None, &[], None)
+        .unwrap();
+    assert!(!manager.browsing());
+
+    let new_ip = Ipv4Addr::new(192, 168, 2, 3);
+    *addresses.lock().unwrap() = vec![new_ip];
+    let deadline = Instant::now() + NETWORK_TICK * 2;
+    while manager.members.own().addrs != [new_ip] && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let advertised = manager.members.own().addrs;
+    manager.shutdown();
+    assert_eq!(advertised, [new_ip]);
+}
+
+#[test]
 fn three_computers_and_two_phones_join_through_different_devices_and_converge() {
     let a = Agent::new("First", false);
     let b = Agent::new("Second", false);
