@@ -722,7 +722,7 @@ struct LibraryState {
                      collectionIDs: [String: String] = [:], itemIDs: [String: String] = [:],
                      hidden: Bool = false) -> (String, Clip)? {
         guard !row.suppressed, let content = row.content?.v else { return nil }
-        let memberships = categories(of: row).compactMap { uid -> String? in
+        let memberships = self.categories(of: row).compactMap { uid -> String? in
             let id = collectionIDs[uid] ?? collections[uid]?.sources?[replica] ?? uid
             return categories[id] == nil ? nil : id
         }.sorted()
