@@ -143,9 +143,9 @@ internal fun SqlDb.inAll(fields: Fields): Boolean {
     if (liveCollections(fields).isNotEmpty()) return false
     return fields.any { (place, field) ->
         if (place == SharedLibrary.ALL_UID || !isMember(place)) return@any false
-        if (field.v != "true") return@any all == null
+        if (field.v != "true") return@any all == null && !private(SharedLibrary.ALL_UID)
         val deletion = fields(CATEGORY, place).takeIf(::deletedCollection)?.get("deleted")
-        deletion != null && (all == null || deletion.t > all.t)
+        deletion != null && (all == null || deletion.t > all.t) && (!private(SharedLibrary.ALL_UID) || private(place))
     }
 }
 

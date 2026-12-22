@@ -182,6 +182,23 @@ class AllAndAccountsTest {
         assertEquals(true to emptyList<String>(), a.item("saved").let { it.inAll to it.effectiveCategories })
     }
 
+    @Test fun leavingSharedCollectionOverDriveDoesNotEnterPrivateAll() {
+        val a = CloudPhone(1, cloud, root)
+        val b = CloudPhone(2, cloud, root)
+        b.library.setAllShared(false)
+        val work = a.library.createCollection("Work")
+        val note = a.library.addText(work, "text", "work note", "Phone")
+        a.sync(); b.sync()
+        assertEquals(false to listOf(work), b.library.item(note)!!.let { it.inAll to it.effectiveCategories })
+
+        // A removes the item from Work while keeping it in A's All; Drive sends Work = false with All absent.
+        a.device.time += 1000
+        a.library.removeFromCollection(note, work)
+        a.sync(); b.sync()
+        assertEquals(true to emptyList<String>(), a.library.item(note)!!.let { it.inAll to it.effectiveCategories })
+        assertNull(b.library.item(note))
+    }
+
     @Test fun removingFromTheLastPlaceStampsDeletedAndDeleteEverywhereRemovesAllPlaces() {
         val a = CloudPhone(1, cloud, root)
         val b = CloudPhone(2, cloud, root)

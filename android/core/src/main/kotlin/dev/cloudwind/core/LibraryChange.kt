@@ -754,7 +754,7 @@ internal class LibraryChange(
             WHERE a.category_id = ? AND i.in_all = 0 AND NOT EXISTS
             (SELECT 1 FROM item_categories b WHERE b.item_id = a.item_id AND b.category_id != a.category_id)"""
         // Items this was the last place of are in All again, see inAll.
-        if (deleted != null) db.run(
+        if (deleted != null && (!db.private(SharedLibrary.ALL_UID) || db.private(uid))) db.run(
             """UPDATE items SET in_all = 1 WHERE id IN ($only) AND NOT EXISTS (SELECT 1 FROM library_local_hidden h WHERE h.uid = items.id)
                AND NOT EXISTS (SELECT 1 FROM library_fields f WHERE f.kind = 1 AND f.uid = items.id AND f.field = 'all' AND f.stamp >= ?)""",
             uid, deleted,

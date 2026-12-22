@@ -2243,3 +2243,21 @@ fn leaving_the_last_collection_after_another_collection_was_deleted_returns_to_a
     assert_eq!(in_place(&b, "saved"), Some((true, 0)));
     assert_eq!(in_place(&a, "saved"), Some((true, 0)));
 }
+
+#[test]
+fn leaving_a_shared_collection_over_drive_does_not_enter_private_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    b.set_category_shared(&CategoryId("all".into()), false)
+        .unwrap();
+    let work = cat(&a, "Work");
+    let note = text(&a, &work, "work note");
+    over_drive(&a, &b);
+    assert_eq!(in_place(&b, "work note"), Some((false, 1)));
+
+    // A removes the item from Work while keeping it in A's All; Drive sends Work = false only.
+    a.remove_category(&note.id, &work).unwrap();
+    over_drive(&a, &b);
+    assert_eq!(in_place(&a, "work note"), Some((true, 0)));
+    assert_eq!(in_place(&b, "work note"), None);
+}

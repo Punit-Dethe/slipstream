@@ -1458,7 +1458,7 @@ fn project_item(
                 .is_some_and(|(cutoff, created)| created.v <= cutoff);
     }
     let in_no_place = !in_all && cats.is_empty();
-    if in_no_place && all_membership.is_some() && !waiting_category {
+    if in_no_place && (all_membership.is_some() || all_private) && !waiting_category {
         if let Some(item) = old {
             conn.execute("DELETE FROM items WHERE id = ?1", [&item.id.0])
                 .db()?;
