@@ -52,6 +52,19 @@ internal fun deleted(fields: Fields): Boolean {
     return fields.all { (name, field) -> name in NOT_REVIVING || field.t <= deletion.t }
 }
 
+/**
+ * A delete on another device does not reach a collection that stays on this phone. A deleted item is still in the private
+ * places whose membership was given the time of that delete when it arrived (see [LibraryChange.mergeItem]).
+ */
+internal fun SqlDb.holds(fields: Fields, place: String): Boolean {
+    val member = fields[place]?.takeIf { it.v == "true" } ?: return false
+    return !deleted(fields) || member.t == fields["deleted"]?.t && private(place)
+}
+
+/** Deleted, and in no private place here either. */
+internal fun SqlDb.deletedHere(fields: Fields) =
+    deleted(fields) && (withdrawn(fields) || fields.keys.none { isMember(it) && holds(fields, it) })
+
 internal fun deletedCollection(fields: Fields): Boolean {
     val deletion = fields["deleted"]?.takeIf { it.v == "true" } ?: return false
     return fields["name"].orEarliest() <= deletion.t && fields["color"].orEarliest() <= deletion.t
@@ -124,6 +137,7 @@ internal fun SqlDb.inAllLive(uid: String, fields: Fields): Boolean = inAll(field
  * also because the collection was deleted, puts an item in All unless it was taken out of All later.
  */
 internal fun SqlDb.inAll(fields: Fields): Boolean {
+    if (deleted(fields)) return holds(fields, SharedLibrary.ALL_UID)
     val all = fields[SharedLibrary.ALL_UID]
     if (all?.v == "true") return true
     if (liveCollections(fields).isNotEmpty()) return false
@@ -150,7 +164,7 @@ internal fun SqlDb.liveCollections(fields: Fields): List<String> = fields.entrie
     .filter { it.key != SharedLibrary.ALL_UID && isMember(it.key) && it.value.v == "true" }
     .sortedWith(compareBy({ it.value.t }, { it.key }))
     .map { it.key }
-    .filter { shows(CATEGORY, it) }
+    .filter { shows(CATEGORY, it) && holds(fields, it) }
 
 /** All places (user collections and built-in All) that currently hold the item. */
 internal fun SqlDb.liveMemberships(fields: Fields, uid: String? = null): List<String> {

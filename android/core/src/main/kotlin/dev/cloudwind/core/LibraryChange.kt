@@ -75,7 +75,7 @@ internal class LibraryChange(
             mark(kind, uid, uid != SharedLibrary.ALL_UID && deletedCollection(current))
         } else {
             showItem(uid, current)
-            mark(kind, uid, deleted(current))
+            mark(kind, uid, db.deletedHere(current))
         }
         showQueued()
     }
@@ -143,11 +143,13 @@ internal class LibraryChange(
             for (item in db.query("SELECT uid FROM library_fields WHERE kind = 1 AND field = ?", uid) { it.string(0) }) {
                 val fields = db.fields(ITEM, item)
                 // A new time would bring a deleted item back or undo a removal made while private.
-                val live = fields[uid]?.v == "true" && !deleted(fields) && !withdrawn(fields) && (!isAll || !db.localHiddenFromAll(item))
+                val keptHere = fields[uid]?.t == fields["deleted"]?.t
+                val live = fields[uid]?.v == "true" && (!deleted(fields) || keptHere) && !withdrawn(fields) &&
+                    (!isAll || !db.localHiddenFromAll(item))
                 if (live) {
                     edit(ITEM, item, fields, mapOf(uid to "true"), at, always = true)
                 } else {
-                    mark(ITEM, item, deleted(fields))
+                    mark(ITEM, item, db.deletedHere(fields))
                 }
             }
         }
@@ -300,6 +302,7 @@ internal class LibraryChange(
      */
     fun removeFromCollection(id: String, collection: String, at: Long?) {
         val target = if (collection == SharedLibrary.ALL_UID) SharedLibrary.ALL_UID else db.shown(CATEGORY, collection)
+        if (changeKept(db.shown(ITEM, id), listOf(target), present = false)) return
         editItem(id, at) { current ->
             val isAll = target == SharedLibrary.ALL_UID
             if (current[target]?.v != "true" && !(isAll && db.inAll(current))) return@editItem emptyMap()
@@ -311,6 +314,23 @@ internal class LibraryChange(
                 mapOf(target to "false")
             }
         }
+    }
+
+    /**
+     * For an item that another device deleted and only private [places] still hold here. They change without a new
+     * time, which would bring the item back everywhere. False for every other item.
+     */
+    private fun changeKept(uid: String, places: List<String>, present: Boolean): Boolean {
+        val current = db.fields(ITEM, uid)
+        val t = current["deleted"]?.t ?: return false
+        if (!deleted(current) || withdrawn(current) || t.endsWith(state.device)) return false
+        if (places.isEmpty() || places.any { current[it]?.v != (!present).toString() || current[it]?.t != t || !db.private(it) }) return false
+        for (place in places) {
+            put(ITEM, uid, place, present.toString(), t)
+            current[place] = Field(present.toString(), t)
+        }
+        refresh(ITEM, uid, current)
+        return true
     }
 
     /** The item is in [collection] and in no other user collection afterwards (its All membership stays). */
@@ -333,6 +353,7 @@ internal class LibraryChange(
         if (current.isEmpty() || withdrawn(current)) return
         val targets = places.map { if (it == SharedLibrary.ALL_UID) SharedLibrary.ALL_UID else db.shown(CATEGORY, it) }
         if (SharedLibrary.ALL_UID in targets) db.run("DELETE FROM library_local_hidden WHERE uid = ?", uid)
+        if (changeKept(uid, targets, present = true)) return
         val values = LinkedHashMap<String, String>()
         if (deleted(current)) values["deleted"] = "false"
         for (place in targets) values[place] = "true"
@@ -501,7 +522,14 @@ internal class LibraryChange(
         }
         val (uid, joined) = joinItem(entry.uid, entry.aliases, keys, content(if (newerContent(incoming, known)) incoming else known))
         val current = db.fields(ITEM, uid)
+        val held = current.keys.filter { isMember(it) && db.private(it) && db.holds(current, it) }
         if (mergeInto(ITEM, uid, current, incoming) || joined) {
+            // The delete does not reach what stays on this phone.
+            if (held.isNotEmpty() && deleted(current)) for (place in held) {
+                val kept = Field("true", current.getValue("deleted").t)
+                put(ITEM, uid, place, kept.v, kept.t)
+                current[place] = kept
+            }
             if (withdrawn(current)) {
                 current.keys.removeAll(PAYLOAD)
                 for (field in PAYLOAD) db.run("DELETE FROM library_fields WHERE kind = 1 AND uid = ? AND field = ?", uid, field)
@@ -509,7 +537,7 @@ internal class LibraryChange(
             }
             val complete = uid == entry.uid && current.all { (name, field) -> incoming[name] == field } &&
                 db.aliases(ITEM, uid).all(entry.aliases::contains) && db.itemKeys(uid).all(entry.keys::contains)
-            mark(ITEM, uid, deleted(current), peer.takeIf { complete }, merged = true)
+            mark(ITEM, uid, db.deletedHere(current), peer.takeIf { complete }, merged = true)
             showItem(uid, current)
         }
         return uid
@@ -745,7 +773,7 @@ internal class LibraryChange(
     fun showItem(uid: String, current: Fields) {
         queue -= uid
         val content = content(current)
-        val live = content != null && !deleted(current) && !withdrawn(current)
+        val live = content != null && !withdrawn(current)
         val collections = if (live) db.liveCollections(current) else emptyList()
         val inAll = live && db.inAllLive(uid, current)
         if (!live || (collections.isEmpty() && !inAll)) {
@@ -891,7 +919,7 @@ internal class LibraryChange(
         val held = db.query("SELECT kind, uid FROM library_objects WHERE $condition ORDER BY kind, uid") { it.long(0).toInt() to it.string(1) }
         for ((kind, uid) in held) {
             val current = db.fields(kind, uid)
-            mark(kind, uid, if (kind == CATEGORY) deletedCollection(current) else deleted(current), merged = true)
+            mark(kind, uid, if (kind == CATEGORY) deletedCollection(current) else db.deletedHere(current), merged = true)
         }
     }
 }
