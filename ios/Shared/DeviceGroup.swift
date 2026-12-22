@@ -45,7 +45,7 @@ struct PhoneIdentity {
         let identity = Self(privateKey: P256.Signing.PrivateKey())
         var entry = query
         entry[kSecValueData as String] = identity.privateKey.rawRepresentation
-        entry[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        entry[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(entry as CFDictionary, nil)
         if status == errSecDuplicateItem, let winner = try existing() { return winner }
         guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }

@@ -1,4 +1,5 @@
 import CryptoKit
+import Security
 import XCTest
 @testable import Slipstream
 
@@ -313,5 +314,13 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(removed2, ["i-shared"])
         XCTAssertNil(shelf.items["i-shared"])
         XCTAssertEqual(shelf.items["i-mixed"]?.effectiveCategories, ["grain"])
+    }
+
+    func testPairingStoreQueryRespectsAccessGroupFlag() {
+        let fallback = PairingStore.query(account: "phone-signing-key", includeAccessGroup: false)
+        XCTAssertEqual(fallback[kSecAttrAccount as String] as? String, "phone-signing-key")
+        XCTAssertNil(fallback[kSecAttrAccessGroup as String])
+        let grouped = PairingStore.query(includeAccessGroup: true)
+        XCTAssertEqual(grouped[kSecAttrAccessGroup as String] as? String, SharedConfig.keychainGroup)
     }
 }
