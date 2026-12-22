@@ -663,4 +663,57 @@ class CloudEngineTest {
         b.sync()
         assertEquals(1, cloud.objects.values.count { it.key == DriveStore.FOLDER })
     }
+
+    @Test fun deletingACollectionStripsPayloadsOfItsOnlyMembersOnDriveAndHub() {
+        val a = phone(1)
+        val b = phone(2)
+        val work = a.library.createCollection("Work")
+        val itemId = a.library.addText(work, "text", "secret work note", "Phone")
+        a.library.setTitle(itemId, "Work title")
+        a.sync()
+        b.sync()
+        assertEquals("secret work note", cloud.states(a.writer).flatMap { cloud.records(it) }.single().content?.v?.text)
+
+        // Phone B deletes Work; both sync. Phone A must strip the payload from its Drive shard
+        // (matching Rust and iOS) and neither phone may keep or re-upload the payload.
+        b.device.time += 1000
+        b.library.deleteCollection(b.collection("Work"))
+        b.sync()
+        a.sync()
+        b.sync()
+
+        val driveItems = cloud.states().flatMap { cloud.records(it) }.filter { it.uid == itemId }
+        assertTrue(driveItems.isNotEmpty())
+        for (record in driveItems) {
+            assertNull(record.content, "Drive record must strip content once its only backed-up collection is deleted")
+            assertNull(record.title)
+            assertNull(record.favorite)
+            assertTrue(record.keys.isEmpty(), "Drive record must clear match keys when payload is hidden")
+        }
+
+        // Hub record for an edit to an item whose only backed-up collection is deleted also strips payload.
+        val beforeHub = a.library.revision
+        a.device.time += 1000
+        a.library.setFavorite(itemId, true)
+        val hubItems = a.engine.hubRecords(beforeHub, a.library.revision).mapNotNull { it.item }
+        assertEquals(1, hubItems.size)
+        assertNull(hubItems.single().content)
+        assertTrue(hubItems.single().keys.isEmpty())
+
+        // Local delete of a collection on the writer itself also strips payloads on Drive, while
+        // keeping payloads of items that are still live in backed-up All.
+        val c = phone(3)
+        c.library.setAllCloud(true)
+        val temp = c.library.createCollection("Temp")
+        val onlyTemp = c.library.addText(temp, "text", "only temp", "Phone", includeInAll = false)
+        val alsoAll = c.library.addText(temp, "text", "in all too", "Phone", includeInAll = true)
+        c.sync()
+        c.device.time += 1000
+        c.library.deleteCollection(temp)
+        c.sync()
+        val cItems = cloud.states(c.writer).flatMap { cloud.records(it) }.associateBy { it.uid }
+        assertNull(cItems.getValue(onlyTemp).content)
+        assertTrue(cItems.getValue(onlyTemp).keys.isEmpty())
+        assertEquals("in all too", cItems.getValue(alsoAll).content?.v?.text)
+    }
 }

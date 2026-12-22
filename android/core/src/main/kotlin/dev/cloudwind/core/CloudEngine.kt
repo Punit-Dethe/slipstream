@@ -373,12 +373,15 @@ class CloudEngine(
             val target = if (id == SharedLibrary.ALL_UID) SharedLibrary.ALL_UID else db.canonical(CATEGORY, id)
             db.private(target) || db.cloudOff(target)
         }
+        val liveCollection: (String) -> Boolean = { id ->
+            id == SharedLibrary.ALL_UID || !deletedCollection(db.fields(CATEGORY, db.canonical(CATEGORY, id)))
+        }
         fun arrive(uid: String, merged: Merged) {
             if (withdrawn(merged.fields)) merged.fields.keys.removeAll(PAYLOAD)
             val aliases = items.aliases(uid)
             val raw = itemRecord(uid, merged.fields, aliases) { merged.keys.toList() } ?: return
-            // Coverage ignores withheld memberships so old backup-off memberships do not trigger relays.
-            val covered = itemRecord(uid, merged.fields, aliases, withheld, bareRedacted = true) { emptyList() }
+            // Coverage ignores withheld memberships and deleted collections so old rows do not trigger relays.
+            val covered = itemRecord(uid, merged.fields, aliases, withheld, bareRedacted = true, cloud = true, liveCollection = liveCollection) { emptyList() }
             arrivals.add(CloudRecord(item = raw), CloudRecord(item = covered ?: raw).fingerprint())
         }
         for (bucket in dirty + shards.values.flatten().map(CloudWire::bucket)) {
@@ -538,7 +541,7 @@ class CloudEngine(
             CloudRecord(if (db.removedFromDrive(uid)) col.copy(name = null, color = null, order = null, keys = emptyList()) else col)
         } else {
             val item = if (hub) {
-                db.readItem(uid, withheld = { HubRoutePolicy.withheld(db, it) }, bareRedacted = inCloud(uid) || sentOnHub(uid))
+                db.readItem(uid, cloud = HubRoutePolicy.FOLLOWS_BACKUP, withheld = { HubRoutePolicy.withheld(db, it) }, bareRedacted = inCloud(uid) || sentOnHub(uid))
             } else {
                 db.readItem(uid, cloud = true, bareRedacted = inCloud(uid))
             } ?: return null
