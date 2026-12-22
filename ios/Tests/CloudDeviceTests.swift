@@ -96,6 +96,47 @@ final class CloudDeviceTests: XCTestCase {
         XCTAssertTrue(remaining.isEmpty)
     }
 
+    func testFailedLeaveKeepsDeviceLiveInGroupStore() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fake = try FakeDrive(root: root)
+        let disk = try Disk(root: root.appendingPathComponent("phone"))
+        let identity = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let devices = try CloudDevices(drive: fake.store(), directory: disk.root, disk: disk, identity: identity)
+        _ = try await devices.signIn(name: "My iPhone", now: 100)
+        _ = try await devices.sync([:], now: 100)
+
+        // 1. Expired Google sign-in fails before upload without marking the device removed locally.
+        fake.revoked = true
+        let expired = try CloudDevices(drive: fake.store(), directory: disk.root, disk: disk, identity: identity)
+        do {
+            _ = try await expired.leave(now: 200)
+            XCTFail("Expected leave to fail when Google sign-in is expired")
+        } catch CloudError.signInAgain {}
+        XCTAssertEqual(try GroupStore(disk: disk).load().records[identity.id]?.live, true)
+
+        // 2. Upload verification failure after writing journal.pending also rolls back cleanly.
+        fake.revoked = false
+        fake.wrongUploadChecksum = true
+        do {
+            _ = try await expired.leave(now: 205)
+            XCTFail("Expected leave to fail on upload verification error")
+        } catch CloudError.invalid {}
+        XCTAssertEqual(try GroupStore(disk: disk).load().records[identity.id]?.live, true)
+
+        fake.wrongUploadChecksum = false
+        let reopened = try CloudDevices(drive: fake.store(), directory: disk.root, disk: disk, identity: identity)
+        let afterRecovery = try await reopened.sync([:], now: 210)
+        XCTAssertFalse(afterRecovery.removed)
+        XCTAssertNil(afterRecovery.published)
+        XCTAssertEqual(try GroupStore(disk: disk).load().records[identity.id]?.live, true)
+
+        let leftKey = try await reopened.leave(now: 300)
+        XCTAssertNotNil(leftKey)
+        XCTAssertEqual(try GroupStore(disk: disk).load().records[identity.id]?.live, false)
+    }
+
     private func introduction(_ list: DeviceList, identity: PhoneIdentity, since: Int64, at: Int64) throws -> CloudIntroduction {
         let body = try XCTUnwrap(CloudIntroduction.encode(list.wire, identity: identity, since: since, at: at))
         let key = CloudIntroduction.prefix + identity.id + "/" + CloudWire.id() + ".json"

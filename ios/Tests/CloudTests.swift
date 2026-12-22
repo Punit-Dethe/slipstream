@@ -1100,6 +1100,63 @@ final class CloudTests: XCTestCase {
         XCTAssertEqual(resharedCol.cloud, cloudBefore)
         XCTAssertGreaterThanOrEqual(stampMillis(resharedCol.name?.t), LibraryClock.adjustedTime(tReshare2))
     }
+
+    func testResumableUploadBoundsPersistentTransientErrorsAndRecoversStaleReservation() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+
+        // 1. Persistent 503 on resumable chunk PUTs must back off and fail instead of looping forever.
+        let large = root.appendingPathComponent("large-transient")
+        try Data(repeating: 11, count: Int(DriveStore.smallUpload) + 1024).write(to: large)
+        let largeDigest = try fileDigest(large)
+        fake.resumableChunkStatus = 503
+        do {
+            _ = try await fake.store(retryScale: 0.001).put(
+                CloudWire.blob + largeDigest.sha, file: large, size: largeDigest.size,
+                sha: largeDigest.sha, directory: root
+            )
+            XCTFail("Expected persistent 503 during resumable upload to fail")
+        } catch {
+            XCTAssertEqual(error as? CloudError, .unavailable)
+        }
+        XCTAssertEqual(fake.probes, 3)
+
+        // 2. A stale upload reservation with a different SHA (e.g. re-encoded thumbnail) is replaced cleanly.
+        fake.resumableChunkStatus = nil
+        let thumbKey = CloudWire.thumb + largeDigest.sha
+        let thumbFile = root.appendingPathComponent("thumb.jpg")
+        try Data([1, 2, 3, 4]).write(to: thumbFile)
+        let firstDigest = try fileDigest(thumbFile)
+        fake.wrongUploadChecksum = true
+        do {
+            _ = try await fake.store(retryScale: 0.001).put(
+                thumbKey, file: thumbFile, size: firstDigest.size, sha: firstDigest.sha, directory: root
+            )
+            XCTFail("Expected mismatched upload checksum to fail")
+        } catch CloudError.invalid {}
+
+        fake.wrongUploadChecksum = false
+        try Data([5, 6, 7, 8, 9]).write(to: thumbFile)
+        let secondDigest = try fileDigest(thumbFile)
+        let uploaded = try await fake.store(retryScale: 0.001).put(
+            thumbKey, file: thumbFile, size: secondDigest.size, sha: secondDigest.sha, directory: root
+        )
+        XCTAssertEqual(uploaded.sha256Checksum, secondDigest.sha)
+    }
+
+    func testDownloadRefreshesTokenAfterTransientError() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let bytes = Data([42, 43, 44, 45])
+        let key = CloudWire.blob + hex(SHA256.hash(data: bytes))
+        try fake.seed(key, bytes)
+        let drive = fake.store(retryScale: 0.001)
+        let object = try XCTUnwrap(try await drive.list(key: key).first)
+        fake.mediaStatuses = [503, 401]
+        let target = root.appendingPathComponent("downloaded")
+        try await drive.download(object, to: target, maximum: 1024)
+        XCTAssertEqual(try Data(contentsOf: target), bytes)
+    }
 }
 
 final class FakeDrive {
@@ -1115,8 +1172,10 @@ final class FakeDrive {
     var holdChanges = false
     var expireCheckpoint = false
     var cutUpload = false
+    var resumableChunkStatus: Int?
     var cutDownloadAt: Int64?
     var mediaError: String?
+    var mediaStatuses: [Int] = []
     var mediaFailures = 0
     var filesError: (status: Int, reason: String?)?
     var aboutError: (status: Int, reason: String?, remaining: Int)?
@@ -1145,6 +1204,8 @@ final class FakeDrive {
     private var events: [[String: Any]] = []
     private var sessions: [String: String] = [:]
     private let sessionLock = NSLock()
+    private var storedAccounts: [DriveStore.Account] = []
+    var savedAccounts: [DriveStore.Account] { sessionLock.withLock { storedAccounts } }
 
     init(root: URL) throws {
         self.root = root
@@ -1162,7 +1223,9 @@ final class FakeDrive {
             remove: { [self] id in sessionLock.withLock { sessions[id] = nil } }
         )
         return DriveStore(client: "test-client", account: signedIn ? .init(id: "account", email: "test@example.invalid", refresh: "test-refresh") : nil,
-                          configuration: config, uploadSessions: storage, saveCredentials: { _ in }, retryScale: retryScale)
+                          configuration: config, uploadSessions: storage,
+                          saveCredentials: { [self] account in sessionLock.withLock { storedAccounts.append(account) } },
+                          retryScale: retryScale)
     }
 
     private func id() -> String { next += 1; return "test-\(next)" }
@@ -1322,6 +1385,7 @@ final class FakeDrive {
             let total = Int64(range.split(separator: "/").last ?? "") ?? 0
             if range.hasPrefix("bytes */") { probes += 1 }
             else {
+                if let status = resumableChunkStatus { return try json([:], status: status) }
                 let chunk = try body(request)
                 largestChunk = max(largestChunk, chunk.count)
                 let writer = try FileHandle(forWritingTo: entry.path)
@@ -1341,6 +1405,10 @@ final class FakeDrive {
             return (204, [:], Data())
         }
         if query["alt"] != "media" { return try json(entry.metadata) }
+        if !mediaStatuses.isEmpty {
+            let status = mediaStatuses.removeFirst()
+            return try json([:], status: status)
+        }
         if let mediaError {
             mediaFailures += 1
             return try json(["error": ["errors": [["reason": mediaError]]]], status: 403)

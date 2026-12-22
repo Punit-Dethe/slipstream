@@ -105,7 +105,7 @@ actor DriveStore {
         try CloudKeychain.read(credential).map { try JSONDecoder().decode(Account.self, from: $0) }
     }
 
-    func completeSignIn(_ authorization: GoogleAuthorization, code: String) async throws -> Account {
+    func completeSignIn(_ authorization: GoogleAuthorization, code: String, persist: Bool = true) async throws -> Account {
         let signedInGeneration = generation
         let tokens = try await exchange([
             "grant_type": "authorization_code", "code": code, "code_verifier": authorization.verifier,
@@ -121,11 +121,16 @@ actor DriveStore {
         else { throw CloudError.invalid }
         try Task.checkCancellation()
         let signedIn = Account(id: user.permissionId, email: user.emailAddress, refresh: refreshToken)
-        try saveCredentials(signedIn)
+        if persist { try saveCredentials(signedIn) }
         account = signedIn
         access = (tokens.access_token, Date().addingTimeInterval(tokens.expires_in))
         cachedFolder = nil
         return signedIn
+    }
+
+    func persistAccount() throws {
+        guard let account else { throw CloudError.signInAgain }
+        try saveCredentials(account)
     }
 
     func invalidate() {
@@ -510,21 +515,27 @@ actor DriveStore {
                         size: Int64, sha: String, directory: URL, wifiOnly: Bool) async throws -> DriveObject {
         let journal = directory.appendingPathComponent("upload-" + CloudWire.hash(key))
         var upload: Upload
-        if let saved = try? Data(contentsOf: journal) {
-            upload = try JSONDecoder().decode(Upload.self, from: saved)
-            guard upload.sha == sha else { throw CloudError.invalid }
-            if upload.started {
-                do {
-                    let existing = try await metadata(upload.id)
-                    if existing.live, existing.sha256Checksum == sha || CloudStateKey(key) != nil
-                        || Self.isSmallControlObject(key) {
-                        try verify(existing, key: key, size: size, sha: sha)
-                        return existing
-                    }
-                    try uploadSessions.remove(upload.id)
-                    upload = Upload(id: try await newID(), sha: sha)
-                    try JSONEncoder().encode(upload).write(to: journal, options: .atomic)
-                } catch CloudError.missing {}
+        if let saved = try? Data(contentsOf: journal),
+           let decoded = try? JSONDecoder().decode(Upload.self, from: saved) {
+            if decoded.sha != sha {
+                try? uploadSessions.remove(decoded.id)
+                upload = Upload(id: try await newID(), sha: sha)
+                try JSONEncoder().encode(upload).write(to: journal, options: .atomic)
+            } else {
+                upload = decoded
+                if upload.started {
+                    do {
+                        let existing = try await metadata(upload.id)
+                        if existing.live, existing.sha256Checksum == sha || CloudStateKey(key) != nil
+                            || Self.isSmallControlObject(key) {
+                            try verify(existing, key: key, size: size, sha: sha)
+                            return existing
+                        }
+                        try uploadSessions.remove(upload.id)
+                        upload = Upload(id: try await newID(), sha: sha)
+                        try JSONEncoder().encode(upload).write(to: journal, options: .atomic)
+                    } catch CloudError.missing {}
+                }
             }
         } else {
             upload = Upload(id: try await newID(), sha: sha)
@@ -642,8 +653,10 @@ actor DriveStore {
                 let data: Data, http: HTTPURLResponse
                 do { (data, http) = try await response(request, extra: [308, 404, 410], retry: probe) }
                 catch let error where !probe && Self.isTransient(error) {
+                    retries += 1
+                    guard retries < 4 else { throw Self.exhausted(error) }
                     probe = true
-                    try await Task.sleep(for: .seconds(backoffDelay(attempt: 0, response: nil)))
+                    try await Task.sleep(for: .seconds(backoffDelay(attempt: retries - 1, response: nil)))
                     continue
                 }
                 try Task.checkCancellation()
@@ -711,6 +724,7 @@ actor DriveStore {
             if ranged { request.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range") }
             let epoch = generation
             var bearer = try await token()
+            var refreshed = false
             var accepted = false
             let maxAttempts = 4
             for attempt in 0..<maxAttempts {
@@ -720,8 +734,9 @@ actor DriveStore {
                 let (temporary, response) = try await session.download(for: request)
                 defer { try? files.removeItem(at: temporary) }
                 guard generation == epoch, let http = response as? HTTPURLResponse else { throw CancellationError() }
-                if http.statusCode == 401 && attempt == 0 {
+                if http.statusCode == 401 && !refreshed {
                     bearer = try await token(rejected: bearer)
+                    refreshed = true
                     continue
                 }
                 let errorBody: Data

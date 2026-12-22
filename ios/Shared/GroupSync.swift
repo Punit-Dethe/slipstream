@@ -206,7 +206,7 @@ enum GroupSync {
                 do { try files.moveItem(at: partial, to: target) }
                 catch { if !files.fileExists(atPath: target.path) { throw error } }
                 return target
-            } catch let error as LANError where error.code == "removed" { throw error }
+            } catch let error as LANError where error.code == "removed" || error.code == "storage" { throw error }
             catch { try Task.checkCancellation() }
         }
         throw LANError(status: 0, code: "offline")

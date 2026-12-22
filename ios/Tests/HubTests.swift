@@ -250,6 +250,59 @@ final class HubTests: XCTestCase {
         XCTAssertEqual(try b.shelf().categories[onID]?.name, "On")
     }
 
+    func testFastDeviceClockIsPulledBackWhenHubReportsOffset() throws {
+        let priorOffset = SharedConfig.clockOffset
+        defer { SharedConfig.clockOffset = priorOffset }
+        SharedConfig.clockOffset = 0
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fast = LibraryStore(disk: try Disk(root: root.appendingPathComponent("fast")),
+                                writer: String(repeating: "a", count: 64))
+        let other = LibraryStore(disk: try Disk(root: root.appendingPathComponent("other")),
+                                 writer: String(repeating: "b", count: 64))
+        try fast.migrate()
+        try other.migrate()
+
+        let realTime = Date(timeIntervalSince1970: 1_750_000_000)
+        let fastNow = realTime.addingTimeInterval(7_200)
+        let s1 = try other.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Work"}"#.utf8)), now: realTime)
+        let work = try XCTUnwrap(s1.ordered.first?.id)
+        let s2 = try other.add([.text("Shared note")], category: work, now: realTime)
+        let note = try XCTUnwrap(s2.items.values.first?.id)
+
+        var outOther = try other.outgoing(after: 0)
+        let (cols, items) = try other.nextPage(&outOther, limit: .max, maxBytes: .max / 2)
+        _ = try fast.apply(LibraryPage(cursor: "1", full: true, more: false, collections: cols, items: items),
+                           from: "other", since: nil)
+
+        // While offline with a clock two hours ahead, an edit advances the stored clock to realTime + 2h.
+        _ = try fast.add([.text("Offline note")], category: work, now: fastNow)
+
+        // Hub reports that the local clock is two hours ahead.
+        try fast.applyClockOffset(-7_200_000, now: fastNow)
+        _ = try fast.edit(Mutation(path: "shelf/items/\(note)/update", body: Data(#"{"title":"From fast"}"#.utf8)),
+                          now: fastNow)
+
+        // Ten seconds later in real time, the other device edits the same note and must win.
+        SharedConfig.clockOffset = 0
+        _ = try other.edit(Mutation(path: "shelf/items/\(note)/update", body: Data(#"{"title":"Later on other"}"#.utf8)),
+                           now: realTime.addingTimeInterval(10))
+
+        var outFast = try fast.outgoing(after: 0)
+        let (fastCols, fastItems) = try fast.nextPage(&outFast, limit: .max, maxBytes: .max / 2)
+        _ = try other.apply(LibraryPage(cursor: "1", full: true, more: false, collections: fastCols, items: fastItems),
+                            from: "fast", since: nil)
+        var outOther2 = try other.outgoing(after: 0)
+        let (otherCols2, otherItems2) = try other.nextPage(&outOther2, limit: .max, maxBytes: .max / 2)
+        _ = try fast.apply(LibraryPage(cursor: "2", full: true, more: false, collections: otherCols2, items: otherItems2),
+                           from: "other", since: "1")
+
+        XCTAssertEqual(try other.shelf().items[note]?.custom_title, "Later on other")
+        XCTAssertEqual(try fast.shelf().items[note]?.custom_title, "Later on other")
+    }
+
     @MainActor
     private func waitFor(_ condition: () throws -> Bool) async throws {
         for _ in 0..<200 {

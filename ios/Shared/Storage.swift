@@ -262,43 +262,72 @@ enum SharedConfig {
 }
 
 enum PairingStore {
-    static func query(account: String = "paired-pc") -> [String: Any] {
+    static func query(account: String = "paired-pc", includeAccessGroup: Bool = true) -> [String: Any] {
         var result: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "app.slipstream.ios.pairing",
             kSecAttrAccount as String: account
         ]
-        if let group = SharedConfig.keychainGroup, !group.isEmpty {
+        if includeAccessGroup, let group = SharedConfig.keychainGroup, !group.isEmpty {
             result[kSecAttrAccessGroup as String] = group
         }
         return result
     }
 
     static func load() -> Pairing? {
-        var q = query()
+        let first = loadStatus(includeAccessGroup: true)
+        if let pairing = first.pairing { return pairing }
+        if first.status == errSecMissingEntitlement {
+            return loadStatus(includeAccessGroup: false).pairing
+        }
+        return nil
+    }
+
+    private static func loadStatus(includeAccessGroup: Bool) -> (pairing: Pairing?, status: OSStatus) {
+        var q = query(includeAccessGroup: includeAccessGroup)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return try? JSONDecoder().decode(Pairing.self, from: data)
+        let status = SecItemCopyMatching(q as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else { return (nil, status) }
+        return (try? JSONDecoder().decode(Pairing.self, from: data), status)
     }
 
     static func save(_ pairing: Pairing) throws {
-        let query = query()
+        do {
+            try save(pairing, includeAccessGroup: true)
+        } catch let error as NSError where error.domain == NSOSStatusErrorDomain
+            && error.code == Int(errSecMissingEntitlement) {
+            try save(pairing, includeAccessGroup: false)
+        }
+    }
+
+    private static func save(_ pairing: Pairing, includeAccessGroup: Bool) throws {
+        let query = query(includeAccessGroup: includeAccessGroup)
         let data = try JSONEncoder().encode(pairing)
-        let update = [kSecValueData as String: data]
+        let update: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
         var status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
         if status == errSecItemNotFound {
-            var entry = query.merging(update) { _, new in new }
-            entry[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            let entry = query.merging(update) { _, new in new }
             status = SecItemAdd(entry as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
     }
 
     static func clear() throws {
-        let status = SecItemDelete(query() as CFDictionary)
+        do {
+            try clear(includeAccessGroup: true)
+        } catch let error as NSError where error.domain == NSOSStatusErrorDomain
+            && error.code == Int(errSecMissingEntitlement) {
+            try clear(includeAccessGroup: false)
+        }
+    }
+
+    private static func clear(includeAccessGroup: Bool) throws {
+        let status = SecItemDelete(query(includeAccessGroup: includeAccessGroup) as CFDictionary)
         guard [errSecSuccess, errSecItemNotFound].contains(status) else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }

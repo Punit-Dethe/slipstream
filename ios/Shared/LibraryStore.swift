@@ -354,6 +354,18 @@ struct LibraryStore {
         return try metadata(db).revision
     }
 
+    /// Pulls a fast stored library clock back to the hub-corrected time (matching Rust `set_library_clock_offset`).
+    func applyClockOffset(_ offset: Int64, now: Date = Date()) throws {
+        if SharedConfig.clockOffset != offset { SharedConfig.clockOffset = offset }
+        let corrected = Int64(now.timeIntervalSince1970 * 1_000) + offset
+        let _: Void = try update { state, _, _ in
+            if state.clock.millis > corrected + 2_000 {
+                state.clock = LibraryClock(millis: max(0, corrected), counter: 0)
+            }
+            return ((), LibraryDelta())
+        }
+    }
+
     func cloudRemergeGeneration() throws -> Int64 {
         engine.lock.lock()
         defer { engine.lock.unlock() }
@@ -372,11 +384,15 @@ struct LibraryStore {
             guard let state = engine.state else { return { $0 } }
             let aliases = state.collectionIndex.aliases
             let privateSet = state.privateCollections
-            var cloudOff = Set(state.collections.values.filter { $0.cloud?.v == false }.map(\.uid))
-            if !state.backedUp(LibraryState.allUID) { cloudOff.insert(LibraryState.allUID) }
+            var allowed = Set(state.collections.values
+                .filter { $0.name != nil && $0.cloud?.v != false && !privateSet.contains($0.uid) }
+                .map(\.uid))
+            if state.backedUp(LibraryState.allUID) && !privateSet.contains(LibraryState.allUID) {
+                allowed.insert(LibraryState.allUID)
+            }
             return { uid in
                 let canonical = aliases[uid] ?? uid
-                return privateSet.contains(canonical) || cloudOff.contains(canonical) ? nil : canonical
+                return allowed.contains(canonical) ? canonical : nil
             }
         }
     }
@@ -669,15 +685,18 @@ struct LibraryStore {
     /// and says whether it held a good one. Restored files wait to be offered to your devices.
     func restore(_ contents: CopyContents, file: (_ hash: String, _ target: URL) throws -> Bool) throws {
         let files = FileManager.default
-        for name in ["blobs", "unsent", "cache"] {
-            try? files.removeItem(at: disk.root.appendingPathComponent(name))
-        }
+        let stagingRoot = disk.root.appendingPathComponent(".restore-\(UUID().uuidString)", isDirectory: true)
+        try files.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: stagingRoot) }
+        var hasFiles = false
         for hash in Set(contents.items.compactMap { $0.content?.v.hash }).sorted() {
-            let target = awaiting(hash)
-            try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let staging = target.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+            let target = stagingRoot.appendingPathComponent(hash)
+            let staging = stagingRoot.appendingPathComponent(".tmp-\(UUID().uuidString)")
             defer { try? files.removeItem(at: staging) }
-            if try file(hash, staging) { try files.moveItem(at: staging, to: target) }
+            if try file(hash, staging) {
+                try files.moveItem(at: staging, to: target)
+                hasFiles = true
+            }
         }
         try update { state, meta, db in
             let now = LibraryClock.wallTime()
@@ -705,6 +724,13 @@ struct LibraryStore {
             meta.legacyItems = [:]
             try db.exec("DELETE FROM records WHERE kind=4")
             return ((), delta)
+        }
+        for name in ["blobs", "unsent", "cache"] {
+            try? files.removeItem(at: disk.root.appendingPathComponent(name))
+        }
+        try files.createDirectory(at: disk.root.appendingPathComponent("cache"), withIntermediateDirectories: true)
+        if hasFiles {
+            try files.moveItem(at: stagingRoot, to: disk.root.appendingPathComponent("unsent"))
         }
     }
 

@@ -208,15 +208,24 @@ final class ShelfModel: ObservableObject {
             forgetGroup(LANError(status: 401, code: "removed").localizedDescription)
             return
         }
+        let previousRevision = displayedRevision
         if let library, pairing == nil {
             do { try library.migrate() }
             catch { message = error.localizedDescription }
             refreshLocalLibrary()
         }
         cloud.onForeground()
-        guard pairing != nil else { return }
+        if pairing == nil {
+            if let previousRevision, previousRevision != displayedRevision {
+                cloud.localChange(after: previousRevision)
+            }
+            return
+        }
         if usesGroup {
             refreshLocalLibrary()
+            if let previousRevision, previousRevision != displayedRevision {
+                cloud.localChange(after: previousRevision)
+            }
             nudgeGroup()
             return
         }
@@ -546,7 +555,7 @@ final class ShelfModel: ObservableObject {
                 let computers = computersForSending.compactMap { groupLAN[$0.id] }
                 let task = Task {
                     do { return try await GroupSync.download(clip, hash: hash, store: library, computers: computers) }
-                    catch let error as LANError where error.code == "removed" { throw error }
+                    catch let error as LANError where error.code == "removed" || error.code == "storage" { throw error }
                     catch {
                         try Task.checkCancellation()
                         if !cloud.signedIn { throw error }
@@ -579,6 +588,8 @@ final class ShelfModel: ObservableObject {
                 return target
             } catch let error as LANError where error.code == "removed" {
                 forgetGroup(error.localizedDescription)
+                throw error
+            } catch let error as LANError where error.code == "storage" {
                 throw error
             } catch { try Task.checkCancellation() }
         }
@@ -1120,13 +1131,25 @@ final class ShelfModel: ObservableObject {
     }
 
     func leaveDevices() async {
-        if cloud.signedIn {
+        if cloud.signedIn && !cloudState.needsSignIn {
             do {
                 try await cloud.leave()
+                if usesGroup, let disk {
+                    let group = GroupStore(disk: disk)
+                    if let leaving = try? group.load() {
+                        for lan in Array(groupLAN.values) {
+                            do {
+                                _ = try await lan.sendDevices(leaving, store: group, leaving: true)
+                                break
+                            } catch { continue }
+                        }
+                    }
+                }
                 forgetGroup(retainDevices: true)
             } catch { message = error.localizedDescription }
             return
         }
+        if cloud.signedIn { cloud.signOut(withdraw: false) }
         guard usesGroup else { unpair(); return }
         guard let disk, let own = pairing?.deviceID else { return }
         let group = GroupStore(disk: disk)
@@ -1295,7 +1318,9 @@ final class ShelfModel: ObservableObject {
             } catch {}
         }
         let running = Array(links.values) + [loop].compactMap { $0 }
+        let downloads = Array(downloadTasks.values)
         stopGroupLinks()
+        downloadTasks.removeAll()
         loop?.cancel()
         loop = nil
         wakeWait?()
@@ -1303,6 +1328,7 @@ final class ShelfModel: ObservableObject {
         lan?.session.invalidateAndCancel()
         lan = nil
         for task in running { await task.value }
+        for task in downloads { _ = try? await task.value }
         try? PairingStore.clear()
         let oldRoot = disk?.root
         disk = nil
@@ -1335,6 +1361,8 @@ final class ShelfModel: ObservableObject {
     func restoreCopy(from url: URL) async {
         guard canRestoreCopy else { return }
         do {
+            _ = try await Task.detached(priority: .userInitiated) { try CopyArchive.manifest(url) }.value
+            guard canRestoreCopy else { return }
             let library = try openLocalLibrary()
             try await Task.detached(priority: .userInitiated) { try CopyArchive.restore(url, into: library) }.value
             displayedRevision = nil
