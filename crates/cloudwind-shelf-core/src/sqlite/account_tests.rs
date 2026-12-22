@@ -448,3 +448,24 @@ fn failing_to_record_the_new_account_rolls_back_the_wipe() {
     assert!(a.get(&clip.id).is_some());
     assert_eq!(fs::read(&path).unwrap(), b"keep these bytes");
 }
+
+#[test]
+fn restoring_on_another_computer_preserves_the_privacy_of_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = open(dir.path(), 1);
+    let b = open(dir.path(), 2);
+    let all = CategoryId("all".into());
+    a.set_category_cloud(&all, true).unwrap();
+    a.set_category_shared(&all, false).unwrap();
+    let note = text(&a, None, "private All item");
+    let uid = item_uid(&a, &note);
+    let copy = dir.path().join("private.tar");
+    a.write_copy(&copy, "Desk").unwrap();
+
+    b.restore_copy(&copy, &[]).unwrap();
+
+    assert!(b.get(&note.id).is_some());
+    assert_eq!(b.category_shared(&all), Some(false));
+    assert!(page(&b).items.is_empty());
+    assert!(b.cloud_record(ITEM, &uid).unwrap().is_none());
+}

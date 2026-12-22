@@ -483,10 +483,11 @@ fn copy_library(tx: &Transaction<'_>, moved: &[(String, String)]) -> Result<Copy
             .db()?;
         }
     }
+    // Keep All private if either the saved library or this computer set it to private.
     // New local changes must still pass every stamp and revision the copy brought.
     tx.execute_batch(
         "INSERT OR REPLACE INTO main.meta(key, value)
-             SELECT key, value FROM copy.meta WHERE key = 'grain_category';
+             SELECT key, value FROM copy.meta WHERE key IN ('grain_category', 'library_all_private');
          UPDATE main.library_state SET
              millis = max(millis, (SELECT millis FROM copy.library_state)) + 1, counter = 0,
              rev = max(rev, (SELECT rev FROM copy.library_state)) + 1, applying = 0;
