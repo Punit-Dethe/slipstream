@@ -59,7 +59,7 @@ final class HubSync {
 
     func onlineChanged() {
         eligible = eligible.filter { client.online.contains($0.key) }
-        if cloudEnabled?() ?? true { look([]) }
+        if cloudEnabled?() ?? true, awaitingDevices() { look([]) }
         membershipChanged(full: true)
     }
 
@@ -147,6 +147,12 @@ final class HubSync {
         }
     }
 
+    private func awaitingDevices() -> Bool {
+        guard let list = devices?(), let key = client.key else { return false }
+        let known = Set(list.wire.map { key.address($0.id) })
+        return !client.online.isSubset(of: known)
+    }
+
     private func look(_ keys: Set<String>) {
         waiting.formUnion(keys)
         if waiting.count > 256 { waiting = Set(waiting.sorted().prefix(256)) }
@@ -160,7 +166,7 @@ final class HubSync {
                 let missing = await checkDrive?(waiting) ?? []
                 guard !Task.isCancelled else { return }
                 waiting = missing
-                if waiting.isEmpty { break }
+                if waiting.isEmpty && !awaitingDevices() { break }
             }
             waiting.removeAll()
             looking = nil

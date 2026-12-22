@@ -177,6 +177,7 @@ class CloudHub private constructor(
         val members = Channel<Unit>(Channel.CONFLATED)
         private val eligible = java.util.concurrent.ConcurrentHashMap<String, String>()
         private val publications = Channel<Unit>(Channel.CONFLATED)
+        private val discoveries = Channel<Unit>(Channel.CONFLATED)
         private val keys = LinkedHashSet<String>()
         private val lookLock = Any()
 
@@ -217,7 +218,18 @@ class CloudHub private constructor(
                 showOnline(hello.online.take(64).filter { isHex(it, 32) }.toSet() - address)
                 connected()
                 if (cloudActive()) look(emptyList())
+                if (unknownDevices()) discoveries.trySend(Unit)
                 tellDevices(full = true)
+                launch(Dispatchers.IO) {
+                    while (isActive) {
+                        discoveries.receive()
+                        for (wait in listOf(2_000L, 2_000L, 4_000L)) {
+                            if (!cloudActive() || !unknownDevices()) break
+                            delay(wait)
+                            if (cloudActive() && unknownDevices()) look(emptyList())
+                        }
+                    }
+                }
                 launch(Dispatchers.IO) {
                     while (isActive) {
                         members.receive()
@@ -259,6 +271,12 @@ class CloudHub private constructor(
             }
         }
 
+        private fun unknownDevices(): Boolean {
+            val list = group?.invoke() ?: return false
+            val known = list.records.mapTo(HashSet()) { key.address(it.id) }
+            return online.any { it !in known }
+        }
+
         private fun showOnline(addresses: Set<String>) {
             online = addresses
             _presence.value = Presence(key, addresses)
@@ -269,7 +287,10 @@ class CloudHub private constructor(
             when (packet.t) {
                 "on" -> packet.id?.takeIf { isHex(it, 32) && it != address && online.size < 64 }?.let {
                     showOnline(online + it)
-                    if (group != null && cloudActive()) look(emptyList())
+                    if (cloudActive() && unknownDevices()) {
+                        look(emptyList())
+                        discoveries.trySend(Unit)
+                    }
                     tellDevices(full = true)
                 }
                 "off" -> if (packet.id in online) { val id = packet.id ?: return; eligible.remove(id); showOnline(online - id) }

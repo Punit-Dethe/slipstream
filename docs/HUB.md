@@ -102,7 +102,7 @@ The sealed text is JSON with `k`. Ignore an unknown `k`.
   The receiver ignores the message unless the sender's address belongs to a live member, then merges by the rules of DEVICE_GROUP.md: the hub gives no trust of its own. A computer whose address changed is dialled at once.
 - A `members` message also carries `accounts` and the sender's `backup` flag. Missing `backup` means off. `records` and `look` go only to an online address that advertised `backup: true` and uses the same group account. Send them with `to` and use them only while this device is signed in with cloud backup on. A change of this setting is announced in `members`. A directed `look` from an address whose device introduction has not arrived yet may wake the Drive reader. Drive authenticates and validates the actual introduction and state.
 
-Nothing is confirmed or repeated. **A device that was not connected misses messages, so it looks at Drive after each connect.** That, and the slow regular look, make the hub an accelerator and never the only way.
+Nothing is confirmed or repeated. **A device that was not connected misses messages, so it looks at Drive after each connect.** While an online address has no known device introduction, a device with cloud backup on also looks after 2, 4 and 8 seconds. That, and the slow regular look, make the hub an accelerator and never the only way.
 
 ## When a device is connected
 
