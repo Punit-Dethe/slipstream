@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    fs::{self, File},
+    fs,
     io::{self, Read, Seek, SeekFrom, Write},
     sync::{
         atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},

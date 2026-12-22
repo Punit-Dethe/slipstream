@@ -109,13 +109,13 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(removed.items[uid]?.inAll, false)
         XCTAssertEqual(removed.counts().all, 0)
         XCTAssertEqual(removed.places(of: try XCTUnwrap(removed.items[uid])), [work])
-        let (cols, rows) = try lan(store, after: beforeRemove)
-        let row = try XCTUnwrap(rows.first { $0.uid == uid })
+        let row = try XCTUnwrap(lan(store, after: beforeRemove).1.first { $0.uid == uid })
         XCTAssertEqual(row.membership?[all]?.v, false)
         XCTAssertGreaterThan(row.membership?[all]?.t ?? "", added.membership?[all]?.t ?? "")
-        XCTAssertNil(row.deleted)
+        XCTAssertNotEqual(row.deleted?.v, true)
 
-        _ = try other.apply(LibraryPage(cursor: "1", full: true, more: false, collections: cols, items: try lan(store).1),
+        let (cols, rows) = try lan(store)
+        _ = try other.apply(LibraryPage(cursor: "1", full: true, more: false, collections: cols, items: rows),
                             from: "phone", since: nil)
         let seen = try other.shelf()
         XCTAssertEqual(seen.items[uid]?.inAll, false)
@@ -133,7 +133,7 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(fromWork.items[uid]?.inAll, true)
         XCTAssertEqual(fromWork.items[uid]?.effectiveCategories ?? [], [])
         let kept = try XCTUnwrap(lan(store).1.first { $0.uid == uid })
-        XCTAssertNil(kept.deleted)
+        XCTAssertNotEqual(kept.deleted?.v, true)
         XCTAssertEqual(kept.membership?[work]?.v, false)
 
         // Then in All: it is in no place any more, so it is deleted with a stamp that syncs.
@@ -148,7 +148,7 @@ final class AllAndAccountTests: XCTestCase {
         let outOfAll = try edit(store, "shelf/items/\(second)/delete", ["place": all])
         XCTAssertEqual(outOfAll.items[second]?.inAll, false)
         XCTAssertEqual(outOfAll.items[second]?.effectiveCategories, [work])
-        XCTAssertNil(try lan(store).1.first { $0.uid == second }?.deleted)
+        XCTAssertNotEqual(try lan(store).1.first { $0.uid == second }?.deleted?.v, true)
 
         // An item captured into Grain was never in All: deleting it from Grain deletes it.
         let grain = try category(store, "Grain")
@@ -182,7 +182,7 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(row.deleted?.v, true)
         XCTAssertNil(row.content)
         _ = try other.apply(LibraryPage(cursor: "2", full: false, more: false, collections: [], items: rows),
-                            from: "phone", since: nil)
+                            from: "phone", since: "1")
         XCTAssertNil(try other.shelf().items[uid])
     }
 

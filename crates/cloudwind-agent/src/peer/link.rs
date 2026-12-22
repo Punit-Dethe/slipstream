@@ -161,8 +161,6 @@ pub(super) struct Hello {
     pub sends: bool,
     #[serde(default)]
     pub collections: bool,
-    #[serde(default)]
-    pub library_all: bool,
     pub feed_cursor: Option<String>,
     #[serde(default)]
     pub members: Option<String>,
@@ -174,7 +172,6 @@ impl Hello {
             accepts: self.accepts,
             sends: self.sends,
             collections: self.collections,
-            library_all: self.library_all,
             feed_cursor: self.feed_cursor.clone(),
         }
     }
@@ -747,7 +744,6 @@ impl PeerManager {
             accepts: settings.enabled && peer.allow_receive,
             sends: settings.enabled && peer.allow_send,
             collections: settings.collections && peer.sync_collections,
-            library_all: true,
             feed_cursor: self.feed.cursor_for(&peer.id),
             members: Some(self.members.digest()),
         }
@@ -803,17 +799,12 @@ impl PeerManager {
         let mut remote_changed = false;
         if let Some(hello) = hello {
             let remote = hello.status();
-            remote_changed = (
-                remote.accepts,
-                remote.sends,
-                remote.collections,
-                remote.library_all,
-            ) != (
-                entry.remote.accepts,
-                entry.remote.sends,
-                entry.remote.collections,
-                entry.remote.library_all,
-            );
+            remote_changed = (remote.accepts, remote.sends, remote.collections)
+                != (
+                    entry.remote.accepts,
+                    entry.remote.sends,
+                    entry.remote.collections,
+                );
             entry.remote = remote;
             if incoming || hello.accepts || hello.sends || hello.collections {
                 entry.bye = false;

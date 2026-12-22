@@ -82,25 +82,6 @@ fn query_value<'a>(query: &'a str, key: &str) -> Option<&'a str> {
         .find_map(|(k, v)| (k == key).then_some(v))
 }
 
-fn strip_all(page: &mut LibraryPage) {
-    page.collections
-        .retain(|collection| collection.uid != "all");
-    page.items.retain_mut(|item| {
-        let had_all = item.memberships.remove("all").is_some();
-        if had_all && item.memberships.values().all(|member| !member.v) {
-            item.content = None;
-            item.title = None;
-            item.favorite = None;
-            item.origin = None;
-            item.app = None;
-            item.created = None;
-            item.meta_t = None;
-            item.keys.clear();
-        }
-        !had_all || !item.memberships.is_empty()
-    });
-}
-
 fn read_page(body: &mut dyn Read) -> Option<LibraryPage> {
     let mut bytes = Vec::new();
     body.take((PAGE_BYTES + 1) as u64)
@@ -229,10 +210,7 @@ impl LibrarySync {
             }
             ("GET", None) => {
                 let since = query_value(&req.query, "since");
-                if let Ok(mut page) = self.store.library_changes(since, LIBRARY_PAGE_LIMIT) {
-                    if query_value(&req.query, "all") != Some("1") {
-                        strip_all(&mut page);
-                    }
+                if let Ok(page) = self.store.library_changes(since, LIBRARY_PAGE_LIMIT) {
                     if let Ok(body) = serde_json::to_string(&page) {
                         req.respond_json(200, &body);
                     } else {
@@ -296,8 +274,8 @@ impl LibrarySync {
                     return Ok(());
                 }
                 let path = cursor.as_ref().map_or_else(
-                    || "peer/library?all=1".into(),
-                    |since| format!("peer/library?all=1&since={since}"),
+                    || "peer/library".into(),
+                    |since| format!("peer/library?since={since}"),
                 );
                 let mut reply = conn.request("GET", &path, PeerBody::Empty, IDLE)?;
                 if reply.status != 200 {
@@ -352,13 +330,10 @@ impl LibrarySync {
         if since.is_some() && since == self.tip() {
             return Ok(());
         }
-        let mut page = self
+        let page = self
             .store
             .library_changes(since.as_deref(), LIBRARY_PAGE_LIMIT)
             .map_err(storage)?;
-        if !conn.remote().library_all {
-            strip_all(&mut page);
-        }
         // Revisions hidden by a local private toggle still advance the cursor.
         if !page.collections.is_empty() || !page.items.is_empty() || page.full {
             #[derive(serde::Deserialize)]

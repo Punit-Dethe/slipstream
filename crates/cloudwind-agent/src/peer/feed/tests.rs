@@ -332,7 +332,6 @@ impl PeerConn for Connection {
             accepts: true,
             sends: true,
             collections: true,
-            library_all: true,
             feed_cursor: None,
         }
     }
