@@ -716,4 +716,39 @@ class CloudEngineTest {
         assertTrue(cItems.getValue(onlyTemp).keys.isEmpty())
         assertEquals("in all too", cItems.getValue(alsoAll).content?.v?.text)
     }
+
+    @Test fun relayedFileSchedulesWakeUpAndReportsMeteredStatusAfterDelay() {
+        val a = phone(1)
+        val b = phone(2)
+        val col = a.library.createCollection("Ideas")
+        val smallBytes = ByteArray(256) { 3 }
+        val largeBytes = Random(9).nextBytes(10_500_000)
+        val small = a.add(col, "small.pdf", smallBytes)
+        val large = a.add(col, "large.mp4", largeBytes, "video/mp4")
+        a.sync()
+        b.sync()
+        b.cache[small.sha256] = File(root, "cached-small").apply { writeBytes(smallBytes) }
+        b.cache[large.sha256] = File(root, "cached-large").apply { writeBytes(largeBytes) }
+
+        val first = b.files()
+        assertEquals(0, first.waiting)
+        assertEquals(b.device.time + CloudEngine.RELAY_MS, first.wakeAt)
+        assertNull(cloud.blob(small.sha256))
+        assertNull(cloud.blob(large.sha256))
+
+        b.device.time += CloudEngine.RELAY_MS
+        b.unmetered = false
+        val metered = b.files()
+        assertNotNull(cloud.blob(small.sha256))
+        assertNull(cloud.blob(large.sha256))
+        assertEquals(1, metered.waiting)
+        assertTrue(metered.metered)
+
+        b.unmetered = true
+        val done = b.files()
+        assertNotNull(cloud.blob(large.sha256))
+        assertEquals(0, done.waiting)
+        assertFalse(done.metered)
+        assertNull(done.wakeAt)
+    }
 }

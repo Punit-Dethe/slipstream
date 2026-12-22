@@ -78,6 +78,10 @@ class CloudEngine(
             db.run("UPDATE cloud_state SET account = ?, writer = ?", id, randomId())
         }
         hubSent.clear()
+        missingSince.clear()
+        retry.clear()
+        settledAt = -1
+        overLimit = 0
         dir.listFiles()?.forEach { it.delete() }
     }
 
@@ -114,15 +118,26 @@ class CloudEngine(
 
     fun status(): CloudStatus {
         val here = files.here().keys
-        val missing = db.query(
-            "SELECT DISTINCT l.sha256, l.size FROM cloud_local l WHERE l.sha256 IS NOT NULL AND ${mine("l")} AND NOT ${stored("l")}",
-        ) { it.string(0) to it.long(1) }.filter { it.first in here }
+        val at = now()
+        val unstored = db.query(
+            "SELECT l.sha256, max(l.size), max(${mine("l")}) FROM cloud_local l WHERE l.sha256 IS NOT NULL AND NOT ${stored("l")} GROUP BY l.sha256",
+        ) { Triple(it.string(0), it.long(1), it.long(2) == 1L) }.filter { it.first in here }
+        val missing = unstored.filter { (sha256, _, mine) ->
+            mine || missingSince[sha256]?.let { at - it >= RELAY_MS } == true
+        }
+        val relayWake = unstored.mapNotNull { (sha256, _, mine) ->
+            if (mine) null else missingSince[sha256]?.let { since -> (since + RELAY_MS).takeIf { it > at } }
+        }.minOrNull()
         return CloudStatus(
             waiting = (db.first("SELECT count(*) FROM cloud_local l WHERE l.digest IS NOT NULL AND ${uncovered("l")}") { it.long(0) } ?: 0).toInt() +
                 (missing.size - overLimit).coerceAtLeast(0),
             overLimit = overLimit,
             unreadable = db.exists("SELECT 1 FROM cloud_objects WHERE read = 2 AND bucket IS NOT NULL"),
-            wakeAt = listOfNotNull(db.first("SELECT min(due) FROM cloud_local") { it.text(0)?.toLong() }, retry.values.minOfOrNull { it.first }).minOrNull(),
+            wakeAt = listOfNotNull(
+                db.first("SELECT min(due) FROM cloud_local") { it.text(0)?.toLong() },
+                retry.values.minOfOrNull { it.first },
+                relayWake,
+            ).minOrNull(),
             metered = missing.any { it.second in METERED_LIMIT + 1..FILE_LIMIT },
         )
     }
@@ -829,13 +844,19 @@ class CloudEngine(
     fun sendFiles(unmetered: () -> Boolean, stop: () -> Boolean = DriveStore.NEVER): CloudStatus = synchronized(uploads) {
         val here = files.here()
         overLimit = 0
-        if (here.isEmpty()) return status()
+        if (here.isEmpty()) {
+            missingSince.clear()
+            return status()
+        }
         val originals = library.originals().mapTo(HashSet()) { it.sha256 }
         val at = now()
-        val rows = db.query(
+        val allRows = db.query(
             """SELECT l.sha256, max(l.size), max(l.mime), max(${mine("l")}), max(${stored("l")}) FROM cloud_local l
                WHERE l.sha256 IS NOT NULL AND NOT ${uncovered("l")} GROUP BY l.sha256 ORDER BY 2, 1""",
-        ) { FileRow(it.string(0), it.long(1), it.text(2), it.long(3) == 1L, it.long(4) == 1L) }.filter { row ->
+        ) { FileRow(it.string(0), it.long(1), it.text(2), it.long(3) == 1L, it.long(4) == 1L) }
+        val relayCandidates = allRows.filter { !it.stored && !it.mine && it.sha256 in here }.mapTo(HashSet()) { it.sha256 }
+        missingSince.keys.retainAll(relayCandidates)
+        val rows = allRows.filter { row ->
             if (row.sha256 !in here) false else if (row.stored || row.mine) true
             // The device it was added on is probably about to upload it.
             else at - (missingSince.putIfAbsent(row.sha256, at) ?: at) >= RELAY_MS
@@ -903,6 +924,7 @@ class CloudEngine(
         if (content != StagedFile(row.sha256, row.size)) return
         val made = drive.put(key, content, stop) { file.inputStream() }
         db.transaction { seen(made, pass()) }
+        missingSince.remove(row.sha256)
         drive.finished(key)
         if (original && files.releases) files.confirmed(row.sha256)
     }
@@ -984,6 +1006,10 @@ class CloudEngine(
         results.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
         db.transaction { ShelfSchema.clearCloud(db) }
         hubSent.clear()
+        missingSince.clear()
+        retry.clear()
+        settledAt = -1
+        overLimit = 0
         dir.listFiles()?.forEach { it.delete() }
     }
 
