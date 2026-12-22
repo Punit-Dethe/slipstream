@@ -11,6 +11,8 @@ pub(super) const ITEM: i64 = 1;
 /// A collection whose "Sync with your devices" was turned back on and that still waits for the
 /// other devices to be read again before it is restamped. Local only (empty stamp).
 pub(super) const RESHARE: &str = "local:reshare";
+/// An All item created while All was private and never made eligible through All.
+pub(super) const PRIVATE_ALL_CAPTURE: &str = "local:private_all_capture";
 /// Restamp anyway after this long, so an unreachable device cannot hold a re-share back.
 const RESHARE_WAIT_MS: i64 = 120_000;
 
@@ -491,7 +493,23 @@ pub(super) fn migrate_category_switches(conn: &mut Connection) -> Result<()> {
         super::schema::set_meta(&tx, ALL, "1").db()?;
         tx.commit().db()?;
     }
-    Ok(())
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER IF NOT EXISTS library_all_first_private AFTER INSERT ON library_fields
+         WHEN {LOCAL} AND new.kind = 1 AND new.field = 'all' AND new.value = 'true'
+              AND EXISTS (SELECT 1 FROM meta WHERE key = 'library_all_private')
+         BEGIN
+             INSERT OR IGNORE INTO library_fields(kind, uid, field, value, stamp)
+                 VALUES (1, new.uid, '{PRIVATE_ALL_CAPTURE}', 'true', '');
+         END;
+         CREATE TRIGGER IF NOT EXISTS library_all_now_shared AFTER UPDATE ON library_fields
+         WHEN {LOCAL} AND new.kind = 1 AND new.field = 'all' AND new.value = 'true'
+              AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'library_all_private')
+         BEGIN
+             DELETE FROM library_fields WHERE kind = 1 AND uid = new.uid
+                 AND field = '{PRIVATE_ALL_CAPTURE}';
+         END;"
+    ))
+    .db()
 }
 
 fn migrate_category_switches_v1(conn: &mut Connection, migration: &str) -> Result<()> {

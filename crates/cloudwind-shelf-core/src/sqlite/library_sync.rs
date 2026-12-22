@@ -1592,6 +1592,9 @@ fn read_item(
         }
     }
     let redacted = withdrawn(&f) || deleted(&f);
+    if only_all && f.contains_key(super::library_sync_schema::PRIVATE_ALL_CAPTURE) {
+        return Ok(None);
+    }
     if only_all && memberships.is_empty() {
         let was_backed_up = cloud && fields(conn, CATEGORY, "all")?.contains_key("cloud");
         if !redacted || !was_backed_up {

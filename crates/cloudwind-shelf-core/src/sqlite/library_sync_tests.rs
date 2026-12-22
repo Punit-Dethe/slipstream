@@ -1785,3 +1785,48 @@ fn a_shortcut_capture_while_paused_stays_local_even_in_a_shared_category() {
     assert!(inserted && later.id != local.id);
     assert_eq!(snap(&a).items[0].uid, later.id.0);
 }
+
+#[test]
+fn deleting_an_item_that_was_always_private_in_all_sends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = make(dir.path(), 1);
+    let all = CategoryId("all".into());
+    a.set_category_cloud(&all, true).unwrap();
+    let capture = |text| {
+        a.insert_with_status(
+            NewItem::from_text(Lane::Clipboard, text, Origin::pc(None), crate::now_secs()),
+            false,
+        )
+        .unwrap()
+        .0
+    };
+    let earlier = capture("can be backed up");
+    let earlier_uid = uid_of(&a, "items", &earlier.id.0);
+    assert!(a.cloud_record(ITEM, &earlier_uid).unwrap().is_some());
+
+    a.set_category_shared(&all, false).unwrap();
+    a.hub_capture(true).unwrap();
+    let private = capture("always private");
+    let private_uid = uid_of(&a, "items", &private.id.0);
+    a.delete(&private.id).unwrap();
+    a.delete(&earlier.id).unwrap();
+
+    assert!(snap(&a).items.is_empty());
+    assert!(a.cloud_record(ITEM, &private_uid).unwrap().is_none());
+    assert!(a.cloud_record(ITEM, &earlier_uid).unwrap().is_some());
+    let mut sent = Vec::new();
+    a.hub_take_records(|record| {
+        sent.push(record.uid().to_owned());
+        true
+    })
+    .unwrap();
+    assert_eq!(sent, [earlier_uid]);
+
+    let becomes_public = capture("later shared");
+    let public_uid = uid_of(&a, "items", &becomes_public.id.0);
+    a.set_category_shared(&all, true).unwrap();
+    assert!(a.cloud_record(ITEM, &public_uid).unwrap().is_some());
+    a.set_category_shared(&all, false).unwrap();
+    a.delete(&becomes_public.id).unwrap();
+    assert!(a.cloud_record(ITEM, &public_uid).unwrap().is_some());
+}
