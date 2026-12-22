@@ -469,3 +469,45 @@ fn restoring_on_another_computer_preserves_the_privacy_of_all() {
     assert!(page(&b).items.is_empty());
     assert!(b.cloud_record(ITEM, &uid).unwrap().is_none());
 }
+
+#[test]
+fn restoring_a_missing_attachment_never_opens_the_original_path() {
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = open(dir.path(), 1);
+    let b = open(dir.path(), 2);
+    let saved = cat(&a, "Saved");
+    let original = dir.path().join("attachment.bin");
+    let bytes = b"original";
+    fs::write(&original, bytes).unwrap();
+    let sha256 = format!("{:x}", Sha256::digest(bytes));
+    let clip = a
+        .insert(
+            NewItem::from_file(
+                Lane::Clipboard,
+                &original,
+                bytes.len() as u64,
+                "application/octet-stream",
+                Some(sha256.clone()),
+                Origin::pc(None),
+                crate::now_secs(),
+            )
+            .in_category(Some(saved)),
+        )
+        .unwrap();
+    fs::remove_file(&original).unwrap();
+    let copy = dir.path().join("copy.tar");
+    assert_eq!(a.write_copy(&copy, "Desk").unwrap().files, 0);
+    // An unrelated file occupies the old path by the time another library restores the copy.
+    fs::write(&original, b"unwanted").unwrap();
+    b.restore_copy(&copy, &[]).unwrap();
+
+    let item = b.get(&clip.id).unwrap();
+    assert!(
+        matches!(item.payload, Payload::PendingFile { sha256: ref hash, .. } if hash == &sha256),
+        "restored item should look for its original bytes on a peer"
+    );
+    let uid = item_uid(&b, &item);
+    assert!(b.cloud_pending_item(&uid).unwrap().is_some());
+}

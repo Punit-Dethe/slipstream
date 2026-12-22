@@ -474,15 +474,36 @@ fn copy_library(tx: &Transaction<'_>, moved: &[(String, String)]) -> Result<Copy
         ))
         .db()?;
     }
-    for (old, new) in moved {
-        for column in ["file_path", "thumb", "link_image", "link_favicon"] {
-            tx.execute(
-                &format!("UPDATE main.items SET {column} = ?2 WHERE {column} = ?1"),
-                params![old, new],
-            )
+    tx.execute_batch(
+        "CREATE TEMP TABLE restore_paths (
+             original TEXT PRIMARY KEY, restored TEXT NOT NULL
+         ) WITHOUT ROWID;",
+    )
+    .db()?;
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO temp.restore_paths VALUES (?1, ?2)")
             .db()?;
+        for (original, restored) in moved {
+            insert.execute(params![original, restored]).db()?;
         }
     }
+    // Only use paths whose bytes were in the archive. A missing attachment with a known
+    // digest can be fetched on the next sync, even if the old path now holds another file.
+    tx.execute_batch(
+        "UPDATE main.items SET
+             ptype = CASE WHEN ptype = 'file' AND secret_concealed = 0
+                               AND sha256 IS NOT NULL AND file_size IS NOT NULL
+                               AND mime IS NOT NULL AND file_name IS NOT NULL
+                               AND NOT EXISTS (SELECT 1 FROM temp.restore_paths WHERE original = file_path)
+                          THEN 'pending_file' ELSE ptype END,
+             file_path = (SELECT restored FROM temp.restore_paths WHERE original = file_path),
+             thumb = (SELECT restored FROM temp.restore_paths WHERE original = thumb),
+             link_image = (SELECT restored FROM temp.restore_paths WHERE original = link_image),
+             link_favicon = (SELECT restored FROM temp.restore_paths WHERE original = link_favicon);
+         DROP TABLE temp.restore_paths;",
+    )
+    .db()?;
     // Keep All private if either the saved library or this computer set it to private.
     // New local changes must still pass every stamp and revision the copy brought.
     tx.execute_batch(
