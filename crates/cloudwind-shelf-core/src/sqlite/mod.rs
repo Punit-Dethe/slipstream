@@ -2384,6 +2384,14 @@ fn insert_or_refresh(
     hidden_from_history: bool,
 ) -> Result<(Item, bool, bool)> {
     check_category(tx, &item.category)?;
+    let hidden_from_history = hidden_from_history
+        || item.category.as_ref().is_some_and(|cid| {
+            tx.query_row("SELECT shared FROM categories WHERE id = ?1", [&cid.0], |r| {
+                r.get::<_, i64>(0)
+            })
+            .ok()
+                == Some(0)
+        });
     if !item.secret_concealed {
         if let Some(key) = dedupe_key(&item.payload) {
             let name = match &item.payload {

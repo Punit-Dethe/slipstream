@@ -221,6 +221,25 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertTrue(try store.shelf().items.isEmpty)
     }
 
+    func testAddingDirectlyToPrivateCollectionKeepsItemOutOfAllAndPrivate() throws {
+        let store = try makeStore()
+        let personal = try category(store, "Personal", ["shared": false])
+        let uid = try add(store, "Secret note", to: personal)
+        let shelf = try store.shelf()
+        XCTAssertEqual(shelf.items[uid]?.inAll, false)
+        XCTAssertEqual(shelf.items[uid]?.effectiveCategories, [personal])
+        let (cols, rows) = try lan(store)
+        XCTAssertTrue(cols.isEmpty)
+        XCTAssertTrue(rows.isEmpty)
+
+        // Removing the item from its only private collection deletes it locally without leaking All.
+        let afterRemove = try edit(store, "shelf/items/\(uid)/delete", ["place": personal])
+        XCTAssertNil(afterRemove.items[uid])
+        let (colsAfter, rowsAfter) = try lan(store)
+        XCTAssertTrue(colsAfter.isEmpty)
+        XCTAssertTrue(rowsAfter.isEmpty)
+    }
+
     func testDeleteEverywhereStampsADeleteThatReachesYourOtherDevices() throws {
         let (store, other) = try twoStores()
         let work = try category(store, "Work")

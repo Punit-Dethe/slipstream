@@ -420,7 +420,7 @@ struct LibraryState {
             }
         }
         if hidden { return false }
-        return places.isEmpty || !places.allSatisfy { Self.excludesFromAll(collections[$0]?.name?.v) }
+        return places.isEmpty || !places.allSatisfy { isPrivate($0) || Self.excludesFromAll(collections[$0]?.name?.v) }
     }
 
     /// The places (All and visible collections) an item is in.

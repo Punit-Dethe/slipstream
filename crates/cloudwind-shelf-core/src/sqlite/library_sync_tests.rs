@@ -2166,3 +2166,28 @@ fn an_item_deleted_everywhere_does_not_enter_all_from_a_private_collection() {
     b.remove_category(&received.id, &personal).unwrap();
     assert_eq!(in_place(&b, "note"), None);
 }
+
+#[test]
+fn creating_an_item_in_a_private_collection_keeps_it_out_of_all_and_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let personal = cat(&a, "Personal");
+    a.set_category_shared(&personal, false).unwrap();
+    a.set_category_backup(&CategoryId("all".into()), true, false)
+        .unwrap();
+
+    let created = text(&a, &personal, "private note");
+    assert!(created.hidden_from_history);
+    assert_eq!(in_place(&a, "private note"), Some((false, 1)));
+
+    transfer(&a, &b, "a", 500);
+    over_drive(&a, &b);
+    assert_eq!(in_place(&b, "private note"), None);
+    let wire = serde_json::to_string(&a.library_changes(None, 500).unwrap()).unwrap();
+    assert!(!wire.contains("private note"));
+    let drive = serde_json::to_string(&drive_snapshot(&a)).unwrap();
+    assert!(!drive.contains("private note"));
+
+    a.remove_category(&created.id, &personal).unwrap();
+    assert_eq!(in_place(&a, "private note"), None);
+}

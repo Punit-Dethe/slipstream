@@ -699,6 +699,10 @@ impl ShelfApi for AgentShelfApi {
         if text.trim().is_empty() {
             return Err(ShelfError::InvalidInput("Clip text cannot be empty".into()));
         }
+        let hidden = category.as_ref().is_some_and(|cid| {
+            self.runtime
+                .with_shelf_settings(|s| s.collection_keeps_out_of_all(cid))
+        });
         let item = cloudwind_shelf_core::NewItem::from_text(
             Lane::Clipboard,
             text,
@@ -707,7 +711,10 @@ impl ShelfApi for AgentShelfApi {
         )
         .in_category(category)
         .with_custom_title(custom_title);
-        self.bridge.store().insert(item)
+        self.bridge
+            .store()
+            .insert_for_capture(item, hidden, false)
+            .map(|(item, _)| item)
     }
 
     fn category_cloud(&self, id: &CategoryId) -> Option<bool> {
