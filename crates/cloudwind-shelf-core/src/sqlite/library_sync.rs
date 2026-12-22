@@ -2286,6 +2286,11 @@ impl SqliteStore {
                  SELECT sync_uid FROM categories WHERE shared = 0 AND sync_uid IS NOT NULL
                  UNION
                  SELECT 'all' FROM meta WHERE key = 'library_all_private'
+                 UNION
+                 SELECT 'all' WHERE NOT EXISTS (
+                     SELECT 1 FROM library_fields
+                     WHERE kind = 0 AND uid = 'all' AND field = 'cloud' AND value = 'true'
+                 )
              )
              SELECT uid FROM withheld
              UNION
@@ -2590,9 +2595,8 @@ impl SqliteStore {
             } else {
                 c
             };
-            let join_backup = if cloud
+            let join_backup = if c.uid != "all"
                 && !uid_only_match
-                && c.uid != "all"
                 && local_id(&tx, CATEGORY, &canonical(&tx, CATEGORY, &c.uid)?)?.is_none()
             {
                 if let Some(name) = &c.name {

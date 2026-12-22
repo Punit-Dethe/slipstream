@@ -655,6 +655,9 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertNoThrow(try CloudRecord.item(Slipstream.LibraryItem(uid: item, membership: [all: Field(v: true, t: time)])).validate())
         XCTAssertThrowsError(try CloudRecord.item(Slipstream.LibraryItem(uid: item,
             membership: ["everything": Field(v: true, t: time)])).validate())
+        XCTAssertThrowsError(try CloudRecord.item(Slipstream.LibraryItem(uid: item,
+            membership: [all: Field(v: true, t: time)],
+            keys: ["all/text:" + String(repeating: "a", count: 64)])).validate())
         XCTAssertThrowsError(try CloudRecord.collection(LibraryCollection(uid: "everything")).validate())
     }
 

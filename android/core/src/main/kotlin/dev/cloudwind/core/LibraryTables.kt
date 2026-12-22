@@ -19,7 +19,7 @@ private val random = SecureRandom()
 
 internal fun randomId(): String = hexOf(ByteArray(16).also(random::nextBytes))
 internal fun isMember(field: String) = field == SharedLibrary.ALL_UID || isHex(field, 32)
-internal fun keyCollection(key: String): String? = key.indexOf('/').takeIf { it > 0 }?.let { key.substring(0, it) }?.takeIf(::isMember)
+internal fun keyCollection(key: String): String? = key.indexOf('/').takeIf { it > 0 }?.let { key.substring(0, it) }?.takeIf { isHex(it, 32) }
 internal fun quote(value: String?): String = if (value == null) "null" else JsonPrimitive(value).toString()
 internal fun unquote(value: String): String? =
     (libraryJson.parseToJsonElement(value) as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content
@@ -212,7 +212,15 @@ internal fun SqlDb.readItem(
     bareRedacted: Boolean = false,
     withheld: ((String) -> Boolean)? = null,
 ): LibraryItem? =
-    itemRecord(uid, fields(ITEM, uid), aliases(ITEM, uid), withheld ?: { private(it) || cloud && cloudOff(it) }, bareRedacted) { itemKeys(uid) }
+    itemRecord(
+        uid,
+        fields(ITEM, uid),
+        aliases(ITEM, uid),
+        withheld ?: { private(it) || cloud && cloudOff(it) },
+        bareRedacted,
+        cloud = cloud,
+        liveCollection = if (cloud) { { it == SharedLibrary.ALL_UID || !deletedCollection(fields(CATEGORY, it)) } } else { { true } },
+    ) { itemKeys(uid) }
 
 /**
  * Memberships of [withheld] collections are left out. An item with no remaining membership is withheld
@@ -220,15 +228,17 @@ internal fun SqlDb.readItem(
  */
 internal fun itemRecord(
     uid: String, fields: Fields, aliases: List<String>,
-    withheld: (String) -> Boolean = { false }, bareRedacted: Boolean = false, keys: () -> List<String>,
+    withheld: (String) -> Boolean = { false }, bareRedacted: Boolean = false,
+    cloud: Boolean = false, liveCollection: (String) -> Boolean = { true },
+    keys: () -> List<String>,
 ): LibraryItem? {
     val all = fields.filterKeys(::isMember)
     val redacted = withdrawn(fields) || deleted(fields)
     val memberships = all.filterKeys { !withheld(it) }.mapValuesTo(sortedMapOf()) { Field(it.value.v == "true", it.value.t) }
     if (memberships.isEmpty() && all.isNotEmpty() && !(bareRedacted && redacted)) return null
     if (memberships.isEmpty() && !redacted) return null
-    // An item that has left all collections tells the others no more than where it was removed.
-    val hidden = redacted || memberships.values.none { it.v }
+    // An item that has left all live collections tells the others no more than where it was removed.
+    val hidden = redacted || memberships.none { (col, field) -> field.v && liveCollection(col) }
     val content = if (hidden) null else content(fields)
     if (content != null && content.text == null && content.sha256 == null) return null
     fun boolean(name: String) = fields[name]?.let { Field(it.v == "true", it.t) }
@@ -242,7 +252,7 @@ internal fun itemRecord(
         created = if (hidden) null else fields["created"]?.v?.toLongOrNull(),
         metaStamp = if (hidden) null else fields["origin"]?.t,
         aliases = aliases,
-        keys = if (redacted) emptyList() else keys().filter { keyCollection(it) in memberships },
+        keys = if (redacted || (cloud && hidden)) emptyList() else keys().filter { keyCollection(it) in memberships },
     )
 }
 

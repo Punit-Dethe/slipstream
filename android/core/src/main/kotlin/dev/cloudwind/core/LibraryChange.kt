@@ -188,16 +188,22 @@ internal class LibraryChange(
             db.run("UPDATE cloud_local SET rev = -1 WHERE kind = 0 AND uid = ?", uid)
             db.run("UPDATE cloud_local SET rev = -1 WHERE kind = 1 AND uid IN (SELECT uid FROM library_fields WHERE kind = 1 AND field = ?)", uid)
         }
-        val items = db.query("SELECT uid FROM library_fields WHERE kind = 1 AND field = ?", uid) { it.string(0) }
-        val buckets = HashSet<Int>()
-        buckets += CloudWire.COLLECTIONS
-        for (item in items) {
-            buckets += CloudWire.bucket(item)
-            for (alias in db.aliases(ITEM, item)) buckets += CloudWire.bucket(alias)
-        }
-        for (bucket in buckets) {
-            if (db.exists("SELECT 1 FROM cloud_objects WHERE read = 1 AND bucket = ?", bucket)) {
-                db.run("INSERT OR IGNORE INTO cloud_dirty(bucket) VALUES (?)", bucket)
+        val readBuckets = db.query("SELECT DISTINCT bucket FROM cloud_objects WHERE read = 1") { it.long(0).toInt() }
+        if (readBuckets.isNotEmpty()) {
+            val ids = db.query(
+                """SELECT uid FROM library_fields WHERE kind = 1 AND field = ?
+                   UNION
+                   SELECT a.alias FROM library_aliases a
+                   JOIN library_fields f ON f.kind = 1 AND f.uid = a.uid AND f.field = ?
+                   WHERE a.kind = 1""",
+                uid, uid,
+            ) { it.string(0) }
+            val buckets = HashSet<Int>()
+            buckets += CloudWire.COLLECTIONS
+            for (item in ids) buckets += CloudWire.bucket(item)
+            val dirty = readBuckets.filter { it in buckets }
+            if (dirty.isNotEmpty()) {
+                db.run("INSERT OR IGNORE INTO cloud_dirty(bucket) VALUES " + dirty.joinToString(",") { "($it)" })
             }
         }
         val rev = changedView()
@@ -208,7 +214,10 @@ internal class LibraryChange(
         if (id == SharedLibrary.ALL_UID) return
         val uid = db.shown(CATEGORY, id)
         val current = db.fields(CATEGORY, uid)
-        if (current.isNotEmpty()) edit(CATEGORY, uid, current, mapOf("deleted" to "true"), at, always = true)
+        if (current.isNotEmpty()) {
+            edit(CATEGORY, uid, current, mapOf("deleted" to "true"), at, always = true)
+            switched(uid)
+        }
     }
 
     fun addItem(collection: String, content: LibraryContent, path: String?, origin: String, at: Long?, includeInAll: Boolean? = null): String {
@@ -272,7 +281,7 @@ internal class LibraryChange(
         val wanted = change(current)
         val content = content(current)
         // What changes nothing is not told to the others either, so it must not leave a key here.
-        for ((category, present) in wanted) if (present && current[category]?.v != "true") {
+        for ((category, present) in wanted) if (present && current[category]?.v != "true" && category != SharedLibrary.ALL_UID) {
             useCollection(category)
             content?.let { matchKey(category, it) }?.let { addKey(it, db.shown(ITEM, id)) }
         }
@@ -409,6 +418,7 @@ internal class LibraryChange(
         val current = db.fields(CATEGORY, uid)
         val cloudBefore = current["cloud"]?.v
         val removedBefore = removedFromDrive(current)
+        val deletedBefore = deletedCollection(current)
         var changed = mergeInto(CATEGORY, uid, current, incoming) || joined
         if (cloudMismatch) {
             // Section 2: joining same-name collections with different `cloud` gets off, stamped at join time.
@@ -420,7 +430,7 @@ internal class LibraryChange(
         if (changed) {
             showCollection(uid, current)
             val dropHeld = removedFromDrive(current) && !removedBefore
-            if (current["cloud"]?.v != cloudBefore || dropHeld) switched(uid, dropHeld)
+            if (current["cloud"]?.v != cloudBefore || dropHeld || deletedCollection(current) != deletedBefore) switched(uid, dropHeld)
             // The sender need not be told what it has just said itself.
             val complete = !cloudMismatch && uid == entry.uid && db.aliases(CATEGORY, uid).all(entry.aliases::contains) &&
                 db.owners(uid) == entry.sources && current.all { (name, field) -> name.startsWith(OWNER) || incoming[name] == field }
@@ -441,7 +451,8 @@ internal class LibraryChange(
             }
         } else {
             entry.memberships.filterValues { it.v }.keys.mapNotNullTo(LinkedHashSet()) { category ->
-                val target = if (category == SharedLibrary.ALL_UID) SharedLibrary.ALL_UID else db.canonical(CATEGORY, category)
+                if (category == SharedLibrary.ALL_UID) return@mapNotNullTo null
+                val target = db.canonical(CATEGORY, category)
                 entry.content?.let { matchKey(target, it.v) }
             }
         }
