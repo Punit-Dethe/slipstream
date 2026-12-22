@@ -448,6 +448,61 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertFalse(network.contains { $0.deleted?.v == true || $0.membership?[all] != nil })
     }
 
+    func testLeavingSharedCollectionOverDriveDoesNotEnterPrivateAll() throws {
+        let (store, other) = try twoStores()
+        _ = try edit(store, "shelf/categories/all/update", ["shared": false])
+        let work = try category(other, "Work")
+        let leaving = try add(other, "leaves work", to: work)
+        let localLeave = try add(other, "removed here", to: work)
+        let deletedCol = try category(other, "Gone")
+        let inDeletedCol = try add(other, "gone collection", to: deletedCol)
+
+        func sendDrive(_ from: LibraryStore, to target: LibraryStore) throws {
+            let (cols, rows) = try lan(from)
+            let stripped = rows.map { row -> Slipstream.LibraryItem in
+                var row = row
+                row.membership?[all] = nil
+                return row
+            }
+            try target.applyCloud(collections: cols.filter { $0.uid != all }, items: stripped,
+                                  identities: Set(cols.map(\.uid)))
+        }
+
+        try sendDrive(other, to: store)
+        XCTAssertEqual(try store.shelf().items[leaving]?.inAll, false)
+        XCTAssertEqual(try store.shelf().items[leaving]?.effectiveCategories, [work])
+
+        // 1. Other device removes `leaving` from Work (keeping it in All there): Drive sends Work = false without All.
+        _ = try other.edit(Mutation(path: "shelf/items/\(leaving)/delete",
+                                    body: try JSONSerialization.data(withJSONObject: ["place": work])),
+                           now: Date().addingTimeInterval(5))
+        try sendDrive(other, to: store)
+        XCTAssertEqual(try other.shelf().items[leaving]?.inAll, true)
+        XCTAssertNil(try store.shelf().items[leaving])
+
+        // 2. Other device deletes shared Gone: does not push `inDeletedCol` into private All here.
+        _ = try other.edit(Mutation(path: "shelf/categories/\(deletedCol)/delete", body: nil),
+                           now: Date().addingTimeInterval(6))
+        try sendDrive(other, to: store)
+        XCTAssertEqual(try other.shelf().items[inDeletedCol]?.inAll, true)
+        XCTAssertNil(try store.shelf().items[inDeletedCol])
+
+        // 3. Removing another device's Drive item from its last collection here while All is private hides it locally
+        //    without stamping deleted = true (so the other device keeps it in All).
+        _ = try edit(store, "shelf/items/\(localLeave)/delete", ["place": work])
+        XCTAssertNil(try store.shelf().items[localLeave])
+        try sendDrive(store, to: other)
+        XCTAssertEqual(try other.shelf().items[localLeave]?.inAll, true)
+        XCTAssertTrue(try other.shelf().items[localLeave]?.effectiveCategories.isEmpty == true)
+
+        // 4. Deleting a local private collection still returns its own item to local private All.
+        let personal = try category(store, "Personal", ["shared": false])
+        let localSecret = try add(store, "stays local", to: personal)
+        _ = try edit(store, "shelf/categories/\(personal)/delete")
+        XCTAssertEqual(try store.shelf().items[localSecret]?.inAll, true)
+        XCTAssertTrue(try store.shelf().items[localSecret]?.effectiveCategories.isEmpty == true)
+    }
+
     func testDeleteEverywhereStampsADeleteThatReachesYourOtherDevices() throws {
         let (store, other) = try twoStores()
         let work = try category(store, "Work")

@@ -405,15 +405,27 @@ struct LibraryState {
     func inAll(_ item: LibraryItem, hidden: Bool = false) -> Bool {
         if item.suppressed { return false }
         let places = categories(of: item)
+        let allPrivate = isPrivate(Self.allUID)
         if let field = item.membership?[Self.allUID] {
             return field.v || places.isEmpty && (item.membership ?? [:]).contains { uid, membership in
-                guard membership.v, uid != Self.allUID,
+                guard membership.v, uid != Self.allUID, !allPrivate || isPrivate(uid),
                       let gone = collections[collectionIndex.resolve(uid)], !gone.visible,
                       let deleted = gone.deleted, deleted.v else { return false }
                 return deleted.t > field.t
             }
         }
         if hidden { return false }
+        if allPrivate {
+            guard places.isEmpty else { return false }
+            let members = item.membership ?? [:]
+            if members.isEmpty { return true }
+            return members.contains { uid, membership in
+                guard membership.v, uid != Self.allUID, isPrivate(uid),
+                      let gone = collections[collectionIndex.resolve(uid)], !gone.visible,
+                      let deleted = gone.deleted, deleted.v else { return false }
+                return true
+            }
+        }
         return places.isEmpty || !places.allSatisfy { isPrivate($0) || Self.excludesFromAll(collections[$0]?.name?.v) }
     }
 

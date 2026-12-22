@@ -1111,8 +1111,10 @@ struct LibraryStore {
                         after.membership?[all] = memberships[all]
                     }
                 }
-                // A file that is in no place any more is deleted.
-                if row.deleted == nil, !state.places(of: current, hidden: hidden).isEmpty,
+                // A file that is in no place any more is deleted, unless another device may still hold it in All.
+                let knownOutOfAll = memberships[all]?.v == false || current.membership?[all] != nil
+                    || state.neverInAll(current, writer: writer)
+                if row.deleted == nil, knownOutOfAll, !state.places(of: current, hidden: hidden).isEmpty,
                    state.places(of: after, hidden: hidden).isEmpty {
                     row.deleted = Field(v: true, t: stamp)
                 }
