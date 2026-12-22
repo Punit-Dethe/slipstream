@@ -893,6 +893,7 @@ struct TimelineItem {
     title: Option<String>,
     favorite: bool,
     deleted: bool,
+    ever_deleted: bool,
     within: BTreeMap<String, bool>,
 }
 
@@ -960,7 +961,8 @@ fn shown(s: &SqliteStore) -> Shown {
     let mut q = conn
         .prepare(
             "SELECT i.sync_uid, i.text, i.custom_title, i.favorite, c.sync_uid FROM items i
-             JOIN item_categories ic ON ic.item_id = i.id JOIN categories c ON c.id = ic.category_id",
+             JOIN item_categories ic ON ic.item_id = i.id JOIN categories c ON c.id = ic.category_id
+             WHERE c.shared = 1",
         )
         .unwrap();
     let mut items = BTreeMap::new();
@@ -1018,7 +1020,9 @@ fn act(s: &SqliteStore, ideal: &mut Timeline, dice: &mut Dice, step: usize) {
             .insert(uid_of(s, "categories", &id.0), (name, false));
         return;
     }
-    let collection = dice.pick(collections.keys().cloned()).unwrap();
+    let mut collection_ids: Vec<_> = collections.keys().cloned().collect();
+    collection_ids.sort_by(|a, b| collections[a].cmp(&collections[b]));
+    let collection = dice.pick(collection_ids).unwrap();
     let cat_id = CategoryId(local(s, "categories", &collection));
     if items.is_empty() || choice < 4 {
         let body = format!("text {step}");
@@ -1044,7 +1048,9 @@ fn act(s: &SqliteStore, ideal: &mut Timeline, dice: &mut Dice, step: usize) {
         ideal.collections.insert(collection, (name, false));
         return;
     }
-    let uid = dice.pick(items.keys().cloned()).unwrap();
+    let mut item_ids: Vec<_> = items.keys().cloned().collect();
+    item_ids.sort_by(|a, b| items[a].0.cmp(&items[b].0));
+    let uid = dice.pick(item_ids).unwrap();
     let id = ItemId(local(s, "items", &uid));
     let (_, _, favorite, within) = &items[&uid];
     let target = ideal.items.get_mut(&uid).unwrap();
@@ -1053,6 +1059,7 @@ fn act(s: &SqliteStore, ideal: &mut Timeline, dice: &mut Dice, step: usize) {
         6 | 7 => {
             s.delete(&id).unwrap();
             target.deleted = true;
+            target.ever_deleted = true;
         }
         8 | 9 => {
             let title = format!("title {step}");
@@ -1073,7 +1080,11 @@ fn act(s: &SqliteStore, ideal: &mut Timeline, dice: &mut Dice, step: usize) {
             if present {
                 s.add_category(&id, &cat_id).unwrap();
             } else {
+                let item = s.get(&id).unwrap();
                 s.remove_category(&id, &cat_id).unwrap();
+                // A replica may know only one place, even if another route has a second.
+                target.deleted = item.hidden_from_history && item.all_categories().len() == 1;
+                target.ever_deleted |= target.deleted;
             }
             target.within.insert(collection, present);
         }
@@ -1152,6 +1163,274 @@ fn offline_devices_end_up_as_if_all_had_been_online_on_one_timeline() {
         }
         settled();
     }
+}
+
+
+fn drive_snapshot(store: &SqliteStore) -> Vec<CloudRecord> {
+    let mut snapshot = Vec::new();
+    for kind in [CATEGORY, ITEM] {
+        let mut after = String::new();
+        while let Some(row) = store.cloud_next_record(kind, &after).unwrap() {
+            after = row.uid;
+            if let Some(record) = row.record {
+                snapshot.push(record);
+            }
+        }
+    }
+    snapshot
+}
+
+#[test]
+fn mixed_routes_converge_after_switch_changes_and_restores() {
+    for seed in [17, 31, 59, 97] {
+        let dir = tempfile::tempdir().unwrap();
+        let devices: Vec<_> = (1..=4).map(|n| make(dir.path(), n)).collect();
+        let mut dice = Dice(seed);
+        let mut ideal = Timeline::default();
+        let mut in_flight = Vec::new();
+        let mut private_items = Vec::new();
+        let mut private_categories = Vec::new();
+        let mut hub_deliveries = 0;
+        let mut drive_deliveries = 0;
+
+        for (n, device) in devices.iter().enumerate() {
+            device.hub_capture(true).unwrap();
+            let private = cat(device, &format!("private folder {n}"));
+            device.set_category_shared(&private, false).unwrap();
+            private_categories.push(uid_of(device, "categories", &private.0));
+            let private_clip = NewItem::from_text(
+                Lane::Clipboard,
+                &format!("private clip {n}"),
+                Origin::pc(None),
+                crate::now_secs(),
+            )
+            .in_category(Some(private));
+            let (item, _) = device
+                .insert_for_capture(private_clip, true, false)
+                .unwrap();
+            private_items.push(uid_of(device, "items", &item.id.0));
+        }
+        let privacy = |collection: bool, uid: &str| {
+            let private = if collection {
+                &private_categories
+            } else {
+                &private_items
+            };
+            assert!(
+                !private.iter().any(|p| p == uid),
+                "seed {seed}: private uid {uid} left its device"
+            );
+        };
+        let start = now_ms_db() + 60 * 60 * 1000;
+        let copy = dir.path().join("last-saved-copy.tar");
+        let all = CategoryId("all".into());
+
+        for step in 0..95 {
+            let from = dice.roll(devices.len());
+            let source = &devices[from];
+            source
+                .lock()
+                .execute(
+                    "UPDATE library_state SET millis = ?1, counter = 0",
+                    [start + step as i64 * 1000],
+                )
+                .unwrap();
+            match dice.roll(12) {
+                0 => {
+                    source.write_copy(&copy, "test replica").unwrap();
+                    source.restore_copy(&copy, &[]).unwrap();
+                }
+                1 => {
+                    let categories = source.sync_categories();
+                    if let Some(category) = dice.pick(categories.into_iter().filter(|c| c.shared)) {
+                        source
+                            .set_category_cloud(&category.id, !category.cloud)
+                            .unwrap();
+                    }
+                }
+                2 => {
+                    let shared = source.category_shared(&all).unwrap();
+                    source.set_category_shared(&all, !shared).unwrap();
+                }
+                _ => act(source, &mut ideal, &mut dice, step),
+            }
+            let to = (from + 1 + dice.roll(devices.len() - 1)) % devices.len();
+            match dice.roll(3) {
+                0 => {
+                    let page = source.library_changes(None, 500).unwrap();
+                    assert!(!page.more);
+                    for collection in &page.collections {
+                        privacy(true, &collection.uid);
+                    }
+                    for item in &page.items {
+                        privacy(false, &item.uid);
+                        for uid in item.memberships.keys() {
+                            privacy(true, uid);
+                        }
+                    }
+                    devices[to]
+                        .apply_library_push(&format!("device {from}"), &page)
+                        .unwrap();
+                }
+                1 => {
+                    let mut records = Vec::new();
+                    source
+                        .hub_take_records(|record| {
+                            records.push(record);
+                            true
+                        })
+                        .unwrap();
+                    hub_deliveries += usize::from(!records.is_empty());
+                    in_flight.push((to, records));
+                }
+                _ => {
+                    let records = drive_snapshot(source);
+                    drive_deliveries += usize::from(!records.is_empty());
+                    in_flight.push((to, records));
+                }
+            }
+            if !in_flight.is_empty() && dice.roll(2) == 0 {
+                let (to, records) = &in_flight[dice.roll(in_flight.len())];
+                devices[*to]
+                    .cloud_apply(records.iter().cloned(), false)
+                    .unwrap();
+            }
+        }
+
+        assert!(hub_deliveries > 0 && drive_deliveries > 0, "seed {seed}");
+        for (to, records) in in_flight {
+            for record in &records {
+                match record {
+                    CloudRecord::Collection(c) => privacy(true, &c.uid),
+                    CloudRecord::Item(i) => {
+                        privacy(false, &i.uid);
+                        for uid in i.memberships.keys() {
+                            privacy(true, uid);
+                        }
+                    }
+                }
+            }
+            // Snapshots and hub messages may arrive late, after a later LAN change.
+            devices[to].cloud_apply(records, false).unwrap();
+        }
+
+        for device in &devices {
+            if device.category_shared(&all) == Some(false) {
+                device.set_category_shared(&all, true).unwrap();
+            }
+        }
+        let exchange_all = || {
+            for (from, source) in devices.iter().enumerate() {
+                for (to, target) in devices.iter().enumerate() {
+                    if from != to {
+                        transfer(source, target, &format!("device {from}"), 500);
+                    }
+                }
+            }
+        };
+        for _ in 0..3 {
+            exchange_all();
+        }
+        let expected = shown(&devices[0]);
+        let converged = snap(&devices[0]);
+        for (n, device) in devices.iter().enumerate() {
+            assert_eq!(
+                snap(device),
+                converged,
+                "seed {seed}, device {n}: stamped state"
+            );
+            assert_eq!(
+                shown(device),
+                expected,
+                "seed {seed}, device {n}: visible collections"
+            );
+            let conn = device.lock();
+            for (uid, item) in &ideal.items {
+                let record = converged.items.iter().find(|record| record.uid == *uid);
+                let deleted = record.is_some_and(|record| {
+                    record.deleted.as_ref().is_some_and(|d| d.v) && record.content.is_none()
+                });
+                let visible: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM items WHERE sync_uid = ?1)",
+                        [uid],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    visible, !deleted,
+                    "seed {seed}, device {n}, uid {uid}: {record:?}"
+                );
+                assert!(
+                    visible || item.ever_deleted,
+                    "seed {seed}, device {n}: {item:?} vanished"
+                );
+            }
+            for (owner, uid) in private_items.iter().enumerate() {
+                let visible: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM items WHERE sync_uid = ?1)",
+                        [uid],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    visible,
+                    n == owner,
+                    "seed {seed}, device {n}: private capture"
+                );
+            }
+        }
+        let tips: Vec<_> = devices.iter().map(|d| d.library_tip().unwrap()).collect();
+        exchange_all();
+        assert_eq!(
+            tips,
+            devices
+                .iter()
+                .map(|d| d.library_tip().unwrap())
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn syncing_an_older_saved_copy_keeps_remote_edits_and_deletes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let work = cat(&a, "Work");
+    let removed = text(&a, &work, "removed");
+    let edited = text(&a, &work, "editable");
+    transfer(&a, &b, "a", 500);
+    let old = b.library_cursor("a").unwrap().unwrap();
+    let copy = dir.path().join("old.tar");
+    a.write_copy(&copy, "Desk").unwrap();
+
+    let edited_uid = uid_of(&a, "items", &edited.id.0);
+    let removed_uid = uid_of(&a, "items", &removed.id.0);
+    let remote_note = ItemId(local(&b, "items", &edited_uid));
+    b.update_item(&remote_note, None, Some(Some("new title".into())))
+        .unwrap();
+    b.delete(&ItemId(local(&b, "items", &removed_uid))).unwrap();
+    transfer(&b, &a, "b", 500);
+    assert!(a.get(&removed.id).is_none());
+    assert_eq!(
+        a.get(&edited.id).unwrap().custom_title.as_deref(),
+        Some("new title")
+    );
+
+    a.restore_copy(&copy, &[]).unwrap();
+    assert!(a.get(&removed.id).is_some());
+    assert!(a.library_changes(Some(&old), 500).unwrap().full);
+    transfer(&a, &b, "a", 500);
+    transfer(&b, &a, "b", 500);
+
+    assert!(a.get(&removed.id).is_none());
+    assert!(b.get(&ItemId(local(&b, "items", &edited_uid))).is_some());
+    assert_eq!(
+        a.get(&edited.id).unwrap().custom_title.as_deref(),
+        Some("new title")
+    );
+    assert_eq!(snap(&a), snap(&b));
 }
 
 #[test]
