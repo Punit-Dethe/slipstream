@@ -840,6 +840,33 @@ class AllAndAccountsTest {
         assertEquals(listOf("Ideas"), a.device.names())
     }
 
+    @Test fun removingACollectionFromDriveDropsAnItemThatLeftItWhilePrivateOrBackupOff() {
+        val a = CloudPhone(1, cloud, root)
+        val b = CloudPhone(2, cloud, root)
+        val ideas = a.library.createCollection("Ideas")
+        val item = a.library.addText(ideas, "text", "moved out while private", "Phone")
+        a.sync(); b.sync()
+        assertTrue(driveRecords().any { it.item?.uid == item })
+
+        // Phone A makes Ideas private and removes the item from Ideas (keeping it in backup-off All).
+        a.library.setShared(ideas, false)
+        a.device.time += 1000
+        a.library.removeFromCollection(item, ideas)
+        a.sync()
+        assertTrue(driveRecords().any { it.item?.uid == item })
+
+        // Phone B turns Ideas backup off with "Remove it from Drive".
+        b.device.time += 2000
+        b.library.setCloud(ideas, false, removeFromDrive = true)
+        b.sync()
+        a.device.time += 3000
+        a.sync()
+        b.sync()
+
+        assertTrue(driveRecords().none { it.item?.uid == item }, "Held Drive row from removed collection must be dropped")
+        assertEquals(listOf("moved out while private"), a.device.allTexts())
+    }
+
     @Test fun turningAllBackupOffWithRemoveClearsAllFromDriveWhileKeepingLocalAll() {
         val a = CloudPhone(1, cloud, root)
         a.library.setAllCloud(true)
