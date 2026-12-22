@@ -16,6 +16,8 @@ internal class LibraryChange(
      * collection or item before the change that made room for it.
      */
     private val cloud: Set<String>? = null,
+    /** Items in the current cloud batch, so two cloud items never join by content within one batch. */
+    private val cloudItems: Set<String> = emptySet(),
 ) {
     private val view = state.view + 1
     private val queue = LinkedHashSet<String>()
@@ -568,19 +570,33 @@ internal class LibraryChange(
         ) { it.string(0) }.mapTo(HashSet()) { db.canonical(CATEGORY, it) }.filterTo(HashSet()) { !db.private(it) }
     }
 
+    private fun itemInCloud(uid: String): Boolean {
+        if (uid in cloudItems || db.aliases(ITEM, uid).any(cloudItems::contains)) return true
+        return db.exists(
+            """SELECT 1 FROM cloud_rows WHERE kind = 1 AND (uid = ? OR uid IN (SELECT alias FROM library_aliases WHERE kind = 1 AND uid = ?))
+               UNION ALL
+               SELECT 1 FROM cloud_owned WHERE kind = 1 AND (uid = ? OR uid IN (SELECT alias FROM library_aliases WHERE kind = 1 AND uid = ?))""",
+            uid, uid, uid, uid,
+        )
+    }
+
     /**
      * [keys] also remember earlier content. Only what both items hold now counts, or saving a text again
      * would replace the item that was made from it and edited.
      */
     private fun joinItem(id: String, aliases: List<String>, keys: Set<String>, now: LibraryContent?): Pair<String, Boolean> {
-        val group = sortedSetOf(db.canonical(ITEM, id))
+        val original = db.canonical(ITEM, id)
+        val group = sortedSetOf(original)
         aliases.mapTo(group) { db.canonical(ITEM, it) }
-        if (cloud == null) for (key in keys) for (uid in db.query("SELECT uid FROM library_keys WHERE kind = 1 AND key = ?", key) { it.string(0) }) {
-            val col = keyCollection(key) ?: continue
-            if (uid in group || now == null || matchKey(col, now) != key) continue
-            val other = db.fields(ITEM, uid)
-            if (content(other)?.let { matchKey(col, it) } != key) continue
-            if (!withdrawn(other) && (!deleted(other) || deletedInMirror(uid))) group += uid
+        if (cloud == null || !db.shows(ITEM, original)) {
+            for (key in keys) for (uid in db.query("SELECT uid FROM library_keys WHERE kind = 1 AND key = ?", key) { it.string(0) }) {
+                val col = keyCollection(key) ?: continue
+                if (uid in group || now == null || matchKey(col, now) != key) continue
+                if (cloud != null && itemInCloud(uid)) continue
+                val other = db.fields(ITEM, uid)
+                if (content(other)?.let { matchKey(col, it) } != key) continue
+                if (!withdrawn(other) && (!deleted(other) || deletedInMirror(uid))) group += uid
+            }
         }
         val uid = group.first()
         var changed = unite(ITEM, uid, group)

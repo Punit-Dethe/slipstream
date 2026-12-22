@@ -51,7 +51,12 @@ class SharedLibrary(
     /** False while the phone still follows one computer with the older protocol, or none. */
     val active: Boolean get() = db.exists("SELECT 1 FROM library_state WHERE active = 1")
 
-    private fun <T> write(local: Boolean = true, cloud: Set<String>? = null, block: LibraryChange.() -> T): T {
+    private fun <T> write(
+        local: Boolean = true,
+        cloud: Set<String>? = null,
+        cloudItems: Set<String> = emptySet(),
+        block: LibraryChange.() -> T,
+    ): T {
         var shown = false
         var changed = false
         val result = db.transaction {
@@ -59,7 +64,7 @@ class SharedLibrary(
                 LibraryState(it.long(0), it.long(1), ClockState(it.long(2), it.long(3).toInt()), it.string(4), it.string(5), it.text(6))
             }!!
             val before = state.rev
-            val change = LibraryChange(db, files, now, state, cloud)
+            val change = LibraryChange(db, files, now, state, cloud, cloudItems)
             val result = change.block()
             change.finish()
             db.run(
@@ -149,7 +154,7 @@ class SharedLibrary(
      * have. Long texts are inline there; here they are kept like a file, as those from a computer.
      */
     internal fun applyCloud(collections: List<LibraryCollection>, items: List<LibraryItem>, identities: Set<String>) =
-        write(local = false, cloud = identities) {
+        write(local = false, cloud = identities, cloudItems = items.flatMapTo(HashSet(items.size)) { listOf(it.uid) + it.aliases }) {
             collections.forEach { mergeCollection(CLOUD, it) }
             for (item in items) mergeItem(CLOUD, item.content?.let { field ->
                 val text = field.v.text ?: return@let null

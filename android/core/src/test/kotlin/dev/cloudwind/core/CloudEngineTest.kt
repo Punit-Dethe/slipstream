@@ -751,4 +751,40 @@ class CloudEngineTest {
         assertFalse(done.metered)
         assertNull(done.wakeAt)
     }
+
+    @Test fun firstSignInJoinsMatchingItemsAlreadyInDrive() {
+        val outside = phone(1)
+        val outsideWork = outside.library.createCollection("Work")
+        outside.library.addText(outsideWork, "text", "shared note", "PC")
+        val pdfBytes = ByteArray(2000) { it.toByte() }
+        val outsideFile = outside.add(outsideWork, "guide.pdf", pdfBytes)
+        outside.sync()
+        outside.files()
+
+        val local = phone(2)
+        val localWork = local.library.createCollection("Work")
+        local.library.addText(localWork, "text", "shared note", "Phone")
+        local.add(localWork, "guide.pdf", pdfBytes)
+
+        // First sign-in into an account that already has the same collection, text, and file.
+        local.sync()
+        local.files()
+        outside.sync()
+        assertEquals(listOf("Work"), local.names())
+        assertEquals(listOf("shared note"), local.texts())
+        assertEquals(2, local.library.viewSince(0).items.size)
+        assertEquals(outside.state(), local.state())
+        assertEquals(1, cloud.objects.values.count { it.key == CloudWire.BLOB + outsideFile.sha256 })
+
+        // Two items that Drive already tells apart remain distinct on a fresh phone.
+        outside.device.time += 1000
+        val second = outside.library.addText(outside.collection("Work"), "text", "temporary", "PC")
+        outside.sync()
+        outside.device.time += 1000
+        outside.library.setText(second, "shared note")
+        outside.sync()
+        val fresh = phone(3)
+        fresh.sync()
+        assertEquals(listOf("shared note", "shared note"), fresh.texts())
+    }
 }
