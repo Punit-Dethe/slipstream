@@ -32,7 +32,8 @@ Phases: **1** changes, devices, online, clock. **2** Quick Send as a stream betw
 - One random 32-byte key `K` per group. Its **name** is `<generation, 8 lowercase hex>-<32 random lowercase hex>`. The greatest name as text counts, wherever it was seen. Every device keeps the current one
   in protected storage, whether signed in or not.
 - **On the local network** it travels only between accepted members, inside the authenticated session of DEVICE_GROUP.md: `"hub":{"name":"…","key":"<standard base64 of K>"}` in the request and the reply of
-  `/mesh/members`, `/peer/pair/join` and `/pair` (when a phone joins the group). The reply of `/mesh/session` carries `"hub":"<name>"` alone, so a device calls `/mesh/members` also when only the names differ.
+  `/mesh/members`. The successful enrollment reply of `/peer/pair/join` or `/pair` may carry the acceptor's key after admitting the caller. The caller offers its key on the first authenticated `/mesh/members` exchange, after both sides have accepted each other.
+  The reply of `/mesh/session` carries `"hub":"<name>"` alone, so a device calls `/mesh/members` also when only the names differ.
   Absent means "has none" and changes nothing. The key never goes to a removed or not yet accepted device, one that is set aside (ACCOUNT_AND_ALL.md section 3a), a log or a diagnostic.
 - **A computer** in a group with at least one other live device and no key creates generation 1. Two that do so at once end up with the greater one. A phone creates one only through Drive or by removing a device.
 - **In Drive**, for signed-in devices: `slipstream/v1/hub/<generation, 8 lowercase hex>-<32 random lowercase hex>.json` with `{"v":1,"key":"<standard base64 of K>"}`, at most 4 KiB.
@@ -99,9 +100,9 @@ The sealed text is JSON with `k`. Ignore an unknown `k`.
 - `{"k":"members","members":[…]}`: signed member records exactly as in `/mesh/members`, at most 180,000 bytes. Sent by every connected device, signed in or not: its own record and the removals it knows, to all after
   connecting and to a device that comes online; and the changed records when its list, name or addresses change (combine what happens within a second). A record learned from the hub is not sent on through it.
   The receiver ignores the message unless the sender's address belongs to a live member, then merges by the rules of DEVICE_GROUP.md: the hub gives no trust of its own. A computer whose address changed is dialled at once.
-- `records` and `look` are sent and used only while this device is signed in with cloud backup on. Anyone else ignores them.
+- A `members` message also carries `accounts` and the sender's `backup` flag. Missing `backup` means off. `records` and `look` go only to an online address that advertised `backup: true` and uses the same group account. Send them with `to` and use them only while this device is signed in with cloud backup on. A change of this setting is announced in `members`. A directed `look` from an address whose device introduction has not arrived yet may wake the Drive reader. Drive authenticates and validates the actual introduction and state.
 
-Nothing is confirmed or repeated. **A device that was not connected misses messages, so it looks at Drive after each connect.** That, and the slow regular look, make the hub an accelerator and never the only way.
+Nothing is confirmed or repeated. **A device that was not connected misses messages, so it looks at Drive after each connect.** While an online address has no known device introduction, a device with cloud backup on also looks after 2, 4 and 8 seconds. That, and the slow regular look, make the hub an accelerator and never the only way.
 
 ## When a device is connected
 
@@ -114,7 +115,7 @@ Nothing is confirmed or repeated. **A device that was not connected misses messa
 - **Clock:** compare `now` in `hello`, plus half the time since the request, with the local clock. A difference over 2 s is remembered and added to the local time for new stamps, sign-in times and
   introductions, until the next `hello`. Smaller differences count as 0.
 - **Online** in Your devices means: linked on the local network, or here. It says nothing about whether the local network reaches it.
-- One connection, no thread or timer beyond it, and no work while nothing arrives. Memory first.
+- One connection, no polling for group metadata, and no work while nothing arrives. Memory first.
 
 ## Setup
 

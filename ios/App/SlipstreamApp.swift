@@ -438,6 +438,7 @@ struct AccountSwitchSheet: View {
             Form {
                 Section {
                     Text("Everything on this iPhone will be removed: All, every category, including the ones kept only on this device, and their files. Then it gets what \(request.email) has.")
+                    if request.groupConflict { Text("Your other devices use a different Google account.") }
                     if !request.devices.isEmpty {
                         Text("This iPhone leaves your devices: \(ListFormatter.localizedString(byJoining: request.devices)).")
                     }
@@ -551,7 +552,8 @@ struct SettingsView: View {
             }
             Section("Your Devices") {
                 LabeledContent {
-                    Text("This iPhone")
+                    Text(model.pairing?.deviceID.map { model.devices.setAside($0, own: $0) } == true
+                         ? "Uses another Google account" : "This iPhone")
                         .foregroundStyle(.secondary)
                 } label: {
                     Label {
@@ -565,9 +567,10 @@ struct SettingsView: View {
                 if let pairing = model.pairing {
                     if model.usesGroup {
                         ForEach(model.devices.wire.filter { $0.live && $0.id != pairing.deviceID }) { device in
-                            let online = model.deviceOnline(device.id)
+                            let conflict = model.devices.setAside(device.id, own: pairing.deviceID)
+                            let online = !conflict && model.deviceOnline(device.id)
                             LabeledContent {
-                                Text(online ? "Online" : "Offline")
+                                Text(conflict ? "Uses another Google account" : (online ? "Online" : "Offline"))
                                     .foregroundStyle(online ? Color.green : Color.secondary)
                             } label: {
                                 Label {

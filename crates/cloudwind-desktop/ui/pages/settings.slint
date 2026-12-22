@@ -132,6 +132,7 @@ export global SettingsState {
     in property <bool> cloud-switching;
     in property <string> cloud-switch-devices;
     in property <string> cloud-switch-unsent;
+    in property <bool> cloud-switch-group-conflict;
     in-out property <bool> cloud-save-copy: true;
     // A switch or a restore is replacing this computer's data.
     in property <bool> cloud-replacing;
@@ -1082,6 +1083,7 @@ component CloudBackupSection inherits VerticalLayout {
                     if SettingsState.cloud-switch-devices != "": CloudNote {
                         text: "This computer will leave your devices: " + SettingsState.cloud-switch-devices + ".";
                     }
+                    if SettingsState.cloud-switch-group-conflict: CloudErrorNote { text: "Your other devices use a different Google account."; }
                     if SettingsState.cloud-switch-unsent != "": CloudErrorNote { text: SettingsState.cloud-switch-unsent; }
                     if SettingsState.cloud-message != "": CloudErrorNote { text: SettingsState.cloud-message; }
 

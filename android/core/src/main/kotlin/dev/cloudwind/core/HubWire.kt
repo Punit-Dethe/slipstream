@@ -60,6 +60,9 @@ internal object HubWire {
         val collections: List<LibraryCollection> = emptyList(),
         val items: List<LibraryItem> = emptyList(),
         val keys: List<String> = emptyList(),
+        val members: List<DeviceMember> = emptyList(),
+        val accounts: Map<String, Field<String?>> = emptyMap(),
+        val backup: Boolean = false,
     ) {
         fun encode() = libraryJson.encodeToString(serializer(), this)
     }
@@ -67,7 +70,11 @@ internal object HubWire {
     fun packet(text: String) = runCatching { libraryJson.decodeFromString(Packet.serializer(), text) }.getOrNull()
     fun note(text: String) = runCatching { libraryJson.decodeFromString(Note.serializer(), text) }.getOrNull()
 
-    fun message(sealed: String) = JsonObject(mapOf("t" to JsonPrimitive("msg"), "b" to JsonPrimitive(sealed))).toString()
+    fun message(sealed: String, to: String? = null) = JsonObject(buildMap {
+        put("t", JsonPrimitive("msg"))
+        put("b", JsonPrimitive(sealed))
+        if (to != null) put("to", JsonPrimitive(to))
+    }).toString()
 
     fun objectKey(key: String): Boolean = StateKey.parse(key) != null || Introduction.writer(key) != null ||
         generation(key) != null || listOf(CloudWire.BLOB, CloudWire.THUMB).any { key.startsWith(it) && isHex(key.removePrefix(it), 64) }

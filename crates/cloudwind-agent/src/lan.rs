@@ -1159,6 +1159,9 @@ impl Lan {
             #[cfg(feature = "shelf")]
             #[serde(default)]
             members: Vec<crate::peer::Member>,
+            #[cfg(feature = "shelf")]
+            #[serde(default)]
+            accounts: crate::peer::members::Accounts,
         }
         let Some(pd) = &self.paired_devices else {
             req.close_after();
@@ -1197,9 +1200,22 @@ impl Lan {
                 let pc_name = self.pc_name();
                 req.set_response_header("X-Cloudwind-Pc-Name", percent_encode_header(&pc_name));
                 #[cfg(feature = "shelf")]
-                if let (Some(peers), Some(key), Some(os)) = (self.peer_manager(), parsed.key, parsed.os) {
-                    let push = parsed.push.as_ref().and_then(|v| push_registration_from_json(v, now));
-                    match peers.mesh_phone_join(key, os, dev.display_name(), push, &parsed.members, None) {
+                if let (Some(peers), Some(key), Some(os)) =
+                    (self.peer_manager(), parsed.key, parsed.os)
+                {
+                    let push = parsed
+                        .push
+                        .as_ref()
+                        .and_then(|v| push_registration_from_json(v, now));
+                    match peers.mesh_phone_join(
+                        key,
+                        os,
+                        dev.display_name(),
+                        push,
+                        &parsed.members,
+                        None,
+                        parsed.accounts,
+                    ) {
                         Ok(mut reply) => {
                             reply["device_id"] = reply["member"]["id"].clone();
                             reply["pc_name"] = pc_name.into();
@@ -1669,8 +1685,20 @@ impl Lan {
         }).ok_or_else(|| MeshFailure::new(401, "unknown_device"))?;
         let input: Upgrade = serde_json::from_reader(req.take(MAX_PAIR_BODY))
             .map_err(|_| MeshFailure::new(400, "bad_request"))?;
-        let name = phone.reported_name.clone().or(input.name).unwrap_or_else(|| phone.display_name());
-        peers.mesh_phone_join(input.key, input.os, name, phone.slipstream_push, &[], Some(&device_id))
+        let name = phone
+            .reported_name
+            .clone()
+            .or(input.name)
+            .unwrap_or_else(|| phone.display_name());
+        peers.mesh_phone_join(
+            input.key,
+            input.os,
+            name,
+            phone.slipstream_push,
+            &[],
+            Some(&device_id),
+            Default::default(),
+        )
     }
 
     /// `PUT /lan/v1/push` stores this phone's push-wake registration; `DELETE` clears it.

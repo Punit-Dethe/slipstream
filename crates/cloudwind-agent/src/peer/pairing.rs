@@ -108,6 +108,8 @@ pub(super) struct Join {
     pub sig: String,
     pub member: Member,
     pub members: Vec<Member>,
+    #[serde(default, skip_serializing_if = "super::members::Accounts::is_empty")]
+    pub accounts: super::members::Accounts,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -529,8 +531,14 @@ impl Pairing {
             return Err(Failure::new(403, "bad_signature"));
         }
         if !receipt.joined {
+            if members.pairing_conflicts(&join.accounts, &join.members, &join.member.id) {
+                return Err(Failure::new(409, "account_conflict"));
+            }
             members
                 .join_computer(&join.member, &join.members, receipt.address, receipt.port)
+                .map_err(|_| unavailable())?;
+            members
+                .merge_accounts(join.accounts)
                 .map_err(|_| unavailable())?;
             receipt.joined = true;
         }
@@ -797,6 +805,7 @@ pub(super) fn finish_join(
                 .map_err(|_| unavailable())?,
             member: members.own(),
             members: members.list(),
+            accounts: members.accounts(),
         },
     )?;
     let remote = response
@@ -813,8 +822,17 @@ pub(super) fn finish_join(
     {
         return Err(expired());
     }
+    if members.pairing_conflicts(&response.accounts, &response.members, &remote.id) {
+        return Err(Failure::new(409, "account_conflict"));
+    }
     members
         .join_computer(remote, &response.members, *address.ip(), address.port())
+        .map_err(|_| unavailable())?;
+    members
+        .merge_accounts(response.accounts)
+        .map_err(|_| unavailable())?;
+    members
+        .accept_hub(&remote.id, response.hub)
         .map_err(|_| unavailable())?;
     clear_outgoing(&mut pairing, &outbound);
     Ok(remote.id.clone())

@@ -205,18 +205,24 @@ fn build_devices_response(runtime: &Runtime) -> DevicesResponse {
     let paired_phones = if let Some(peers) = runtime.peers.get() {
         let mut phones = paired_phones;
         phones.retain(|phone| peers.upgraded_phone(&phone.id).is_none());
-        phones.extend(peers.group_phones().into_iter().map(|phone| {
-            let seen = peers.phone_seen(&phone.id);
-            PairedPhoneRecordView {
-                id: phone.id,
-                name: phone.name.v.clone(),
-                reported_name: Some(phone.name.v),
-                legacy: false,
-                paired_at: 0,
-                last_seen: (seen > 0).then_some(seen),
-                online: now.saturating_sub(seen) < crate::paired_devices::ONLINE_SECS,
-            }
-        }));
+        phones.extend(
+            peers
+                .group_phones()
+                .into_iter()
+                .filter(|phone| !peers.members.set_aside(&phone.id))
+                .map(|phone| {
+                    let seen = peers.phone_seen(&phone.id);
+                    PairedPhoneRecordView {
+                        id: phone.id,
+                        name: phone.name.v.clone(),
+                        reported_name: Some(phone.name.v),
+                        legacy: false,
+                        paired_at: 0,
+                        last_seen: (seen > 0).then_some(seen),
+                        online: now.saturating_sub(seen) < crate::paired_devices::ONLINE_SECS,
+                    }
+                }),
+        );
         phones
     } else {
         paired_phones

@@ -815,7 +815,8 @@ object LanSession {
     private fun enroll(ctx: Context, client: LanClient, pin: String, offer: String, name: String,
         push: dev.cloudwind.core.LanPushRegistration?): dev.cloudwind.core.LanPairReply {
         val key = YourDevices.publicKey()
-        val reply = client.pair(offer, name, push, key, YourDevices.current(ctx)?.records)
+        val group = YourDevices.current(ctx)
+        val reply = client.pair(offer, name, push, key, group?.records, group?.accounts.orEmpty())
         YourDevices.join(ctx, pin, key, reply)
         return reply
     }

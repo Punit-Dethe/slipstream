@@ -286,5 +286,81 @@
       "removed": null
     }
   ],
-  "v": 1
+  "v": 1,
+  "group_exchange": {
+    "permission": "fixture-drive-permission",
+    "account": "cc973ee47f5c66e4bb57c42df7ea28e33ee4076c23d6808d2bed7c764a00d802",
+    "accounts_digest": "b1a5650aed17247373905dfb3a7a26bd501cc73f19a578f486f5d96de070b17c",
+    "exchange": {
+      "members": [
+        {
+          "added": {
+            "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+            "sig": "MEYCIQDiUmi5ydG/4W5Wb8ayVzj0Zu+EEY8oM50dCSrRSShQWAIhAL91s0yFb9cU9CtvaXt2U3DqvblsY4aaCrTYFDDqJoPa",
+            "t": "01a2922f8792-0000-1bed26b0e005f666"
+          },
+          "addrs": [
+            "192.168.1.51"
+          ],
+          "id": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+          "key": "MIIBZDCCAQqgAwIBAgIUZ63e3SAycRykqyDdA+4EFoTKqfowCgYIKoZIzj0EAwIwITEfMB0GA1UEAwwWcmNnZW4gc2VsZiBzaWduZWQgY2VydDAgFw03NTAxMDEwMDAwMDBaGA80MDk2MDEwMTAwMDAwMFowITEfMB0GA1UEAwwWcmNnZW4gc2VsZiBzaWduZWQgY2VydDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDVRTNzpdsmh5M87/XQajrPhvtvpZGU9sHrEqmVZqV6ikXyN+3dafGML7UXdeOu8K7Rvml9BWAFYJNcnIsSWVYCjHjAcMBoGA1UdEQQTMBGCD2Nsb3Vkd2luZC5sb2NhbDAKBggqhkjOPQQDAgNIADBFAiEAhmhWVZm94hHmyKRKrzFUFj4GsOINYHGpOCp5o8NJp1gCIHh6PSgwnjM/QK2LFBLNdMa8FFTc2zTO/WmRZGTMkot/",
+          "kind": "computer",
+          "name": {
+            "t": "01a2922f8792-0001-1bed26b0e005f666",
+            "v": "Fixture computer"
+          },
+          "os": "windows",
+          "port": 47615,
+          "profile": {
+            "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+            "sig": "MEUCIBFuWrfqvn9LclrgGiPaNW+fLHK6nNk92yhzMjzBO8yHAiEAkDzLwHcg/L6s4CxTgNdcdJqCGL2z+fX0RcuzJGp9SvQ=",
+            "t": "01a2922f8792-0001-1bed26b0e005f666"
+          },
+          "push": null,
+          "removed": null
+        },
+        {
+          "added": {
+            "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+            "sig": "MEUCIQC7IYkA7Qdxcl3eHTmESh1lP2th1gQktoA2rM5NgFJ3xAIgOxRAv/Mo7+gB2FIrEkiArz2565mRNwsQYUbG+bUIpU0=",
+            "t": "01a2922f879a-0000-1bed26b0e005f666"
+          },
+          "addrs": [],
+          "id": "0410946b9a231111ebe400812c47bc4f2225290d0e152ef7c88deac305ae9168",
+          "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE8BupRmf1tCSqwr7r4zku1pwDARMdVHUdy61xI1+Wq1rpcxfgDZbc9YExhnFrFKBKAC+pokDMGDxlSnneA/UsNg==",
+          "kind": "phone",
+          "name": {
+            "t": "01a2922f879a-0001-1bed26b0e005f666",
+            "v": "Fixture phone"
+          },
+          "os": "ios",
+          "port": 0,
+          "profile": {
+            "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+            "sig": "MEQCIC7THJZYJL/YY1VIF7d/ljLXOZLPMG67ziBkp6kGwwUYAiBMjuY+Hw6Utbu1zXoLHfAfT4Imi4Cbj1gKHI1wfufD+Q==",
+            "t": "01a2922f879a-0001-1bed26b0e005f666"
+          },
+          "push": null,
+          "removed": null
+        }
+      ],
+      "accounts": {
+        "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c": {
+          "v": "cc973ee47f5c66e4bb57c42df7ea28e33ee4076c23d6808d2bed7c764a00d802",
+          "t": "01a2922f879a-0001-1bed26b0e005f666"
+        },
+        "0410946b9a231111ebe400812c47bc4f2225290d0e152ef7c88deac305ae9168": {
+          "v": null,
+          "t": "01a2922f879a-0002-0410946b9a231111"
+        }
+      },
+      "hub": {
+        "name": "00000001-0123456789abcdef0123456789abcdef",
+        "key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="
+      }
+    },
+    "old_exchange": {
+      "members": []
+    }
+  }
 }

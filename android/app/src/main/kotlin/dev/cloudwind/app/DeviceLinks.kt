@@ -227,11 +227,12 @@ internal object DeviceLinks {
         val client = LanClient(
             endpoint.host, endpoint.port, id, "", CONNECT_MS, deviceName = Settings(ctx).effectiveDeviceName(),
             openSocket = socket, sslFactory = factory, computerId = id, session = session,
+            canTransfer = { YourDevices.current(ctx)?.let { !it.setAside(id) } == true },
         )
         var kept = false
         try {
-            if (client.helloInfo() == null) return null
             YourDevices.exchange(ctx, client)
+            if (client.helloInfo() == null) return null
             synchronized(installing) {
                 // The exchange can have shown that this computer has left meanwhile.
                 val state = YourDevices.current(ctx)?.takeIf { it.own == own }

@@ -38,7 +38,7 @@ fn computer(shelf: Arc<SqliteStore>, cloud: &Fake, device: u64) -> Computer {
     .unwrap()
 }
 
-fn cat(shelf: &SqliteStore, name: &str) -> CategoryId {
+pub(super) fn cat(shelf: &SqliteStore, name: &str) -> CategoryId {
     shelf
         .sync_create_category(&format!("test-{:032x}", random::<u128>()), name, None)
         .unwrap()
@@ -46,7 +46,7 @@ fn cat(shelf: &SqliteStore, name: &str) -> CategoryId {
         .id
 }
 
-fn note(shelf: &SqliteStore, cat: &CategoryId, text: &str) -> Item {
+pub(super) fn note(shelf: &SqliteStore, cat: &CategoryId, text: &str) -> Item {
     shelf
         .insert_with_status(
             NewItem::from_text(

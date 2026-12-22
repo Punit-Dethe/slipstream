@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-struct HubKey: Equatable {
+struct HubKey: Equatable, CustomReflectable {
     static let prefix = "slipstream/v1/hub/"
     let path: String
     let bytes: Data
@@ -22,6 +22,22 @@ struct HubKey: Equatable {
         self.path = path
         self.bytes = bytes
     }
+
+    init?(_ group: GroupHubKey) {
+        guard let bytes = group.bytes else { return nil }
+        self.path = Self.prefix + group.name + ".json"
+        self.bytes = bytes
+    }
+
+    var groupKey: GroupHubKey {
+        GroupHubKey(name: String(path.dropFirst(Self.prefix.count).dropLast(5)), key: bytes.base64EncodedString())
+    }
+
+    func body() throws -> Data {
+        try JSONEncoder().encode(Body(v: 1, key: bytes.base64EncodedString()))
+    }
+
+    var customMirror: Mirror { Mirror(self, unlabelledChildren: [String]()) }
 
     static func new(after generation: UInt32) throws -> (String, Data) {
         guard generation < UInt32.max else { throw CloudError.invalid }
@@ -79,6 +95,9 @@ struct HubMessage: Codable {
     var collections: [LibraryCollection]?
     var items: [LibraryItem]?
     var keys: [String]?
+    var members: [DeviceMember]?
+    var accounts: [String: DeviceAccount]?
+    var backup: Bool?
 
     static let recordLimit = 180_000
 
@@ -162,7 +181,7 @@ actor HubKeys {
         return HubKey(path: saved.path, body: body)
     }
 
-    func sync(_ inventory: [String: DriveObject]) async throws -> (HubKey, DriveObject?) {
+    func sync(_ inventory: [String: DriveObject], local: HubKey? = nil) async throws -> (HubKey, DriveObject?) {
         var candidates = inventory
         // A just-created object can be ahead of the change feed or a complete listing.
         if let current, candidates[current.object.id] == nil {
@@ -191,7 +210,11 @@ actor HubKeys {
         if rotation == "pending" {
             try Data(String(generation).utf8).write(to: rotationURL, options: .atomic)
         }
-        if chosen == nil || rotateAfter.map({ generation <= $0 }) == true {
+        if let local, local.path > (chosen?.key.path ?? ""), rotation == nil {
+            let object = try await drive.publishSmall(local.path, body: local.body(), directory: directory)
+            chosen = (object, local)
+            publication = object
+        } else if chosen == nil || rotateAfter.map({ generation <= $0 }) == true {
             let (path, body) = try HubKey.new(after: max(generation, rotateAfter ?? 0))
             guard let key = HubKey(path: path, body: body) else { throw CloudError.invalid }
             let object = try await drive.publishSmall(path, body: body, directory: directory)

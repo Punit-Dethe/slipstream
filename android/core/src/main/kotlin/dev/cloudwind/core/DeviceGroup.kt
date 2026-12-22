@@ -69,9 +69,40 @@ val groupJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicit
     }
 }
 
-@Serializable data class MemberList(val members: List<DeviceMember>) {
+@Serializable data class MemberList(
+    val members: List<DeviceMember>,
+    val accounts: Map<String, Field<String?>> = emptyMap(),
+    val hub: GroupHubKey? = null,
+) {
     override fun toString() = "MemberList(${members.size})"
 }
+
+@Serializable data class GroupHubKey(val name: String, val key: String) {
+    internal val path get() = HubWire.PREFIX + name + ".json"
+    internal fun bytes(): ByteArray? = runCatching {
+        if ((HubWire.generation(path) ?: 0) == 0L) return null
+        GroupIdentity.decode(key).takeIf { it.size == 32 && GroupIdentity.encode(it) == key }
+    }.getOrNull()
+
+    override fun toString() = "GroupHubKey"
+
+    companion object {
+        fun newAfter(current: GroupHubKey?): GroupHubKey {
+            val generation = (current?.let { HubWire.generation(it.path) } ?: 0) + 1
+            require(generation <= 0xffff_ffffL)
+            val path = HubWire.keyPath(generation)
+            return from(path, ByteArray(32).also(HubWire.random::nextBytes))
+        }
+
+        internal fun from(path: String, bytes: ByteArray) =
+            GroupHubKey(path.removePrefix(HubWire.PREFIX).removeSuffix(".json"), GroupIdentity.encode(bytes))
+    }
+}
+
+fun groupAccountId(permissionId: String): String = sha256Hex("slipstream-account/1\n$permissionId".toByteArray())
+
+private fun validAccount(id: String, field: Field<String?>) =
+    isHex(id, 64) && Stamps.valid(field.t) && field.t.endsWith(id.take(16)) && (field.v == null || isHex(field.v, 64))
 
 /** Keys, fingerprints and the exact bytes that are signed (docs/DEVICE_GROUP.md). */
 object GroupIdentity {
@@ -402,13 +433,55 @@ class DeviceGroup(
     val clock: ClockState = ClockState(),
     val waiting: Set<String> = emptySet(),
     val cloudSince: Map<String, Long> = emptyMap(),
+    val accounts: Map<String, Field<String?>> = emptyMap(),
+    val hub: GroupHubKey? = null,
 ) {
     val ownRecord: DeviceMember? get() = records.firstOrNull { it.id == own }
     val devices: List<DeviceMember> get() = records.filter { it.live || cloudLive(it, cloudSince[it.id]) }
     val computers: List<DeviceMember> get() = devices.filter(DeviceMember::isComputer)
     /** Computers that know this phone, so that it can connect to them. */
-    val reachable: List<DeviceMember> get() = if (ownRecord?.admitted == true) computers.filter { it.id !in waiting } else emptyList()
+    val reachable: List<DeviceMember> get() = if (ownRecord?.admitted == true) computers.filter { it.id !in waiting && !setAside(it.id) } else emptyList()
     val digest: String by lazy { DeviceGroup(records).digest() }
+
+    val accountsDigest: String get() = sha256Hex(accounts.toSortedMap().entries
+        .joinToString("") { (id, field) -> "$id ${field.t}\n" }.toByteArray())
+    val groupAccount: String? get() = accounts.toSortedMap().entries
+        .filter { (id, field) -> field.v != null && validAccount(id, field) && records.any { it.id == id && it.live } }
+        .minByOrNull { it.value.t }?.value?.v
+
+    fun setAside(id: String): Boolean = groupAccount?.let { group ->
+        listOf(own, id).any { accounts[it]?.v?.let { account -> account != group } == true }
+    } ?: false
+
+    fun cloudWith(id: String): Boolean = !setAside(id) && accounts[own]?.v?.let { it == accounts[id]?.v } == true
+
+    fun account(value: String?, now: Long): DeviceList {
+        if (accounts[own]?.v == value) return this
+        val next = Stamps.tick(clock, now)
+        return copy(clock = next, accounts = accounts + (own to Field(value, Stamps.format(next, own))))
+    }
+
+    fun exchange(id: String) = MemberList(records, accounts,
+        hub.takeIf { !setAside(id) && ownRecord?.live == true && records.any { it.id == id && it.live } })
+
+    fun mergeExchange(sender: String, exchange: MemberList, now: Long): DeviceList {
+        val group = group()
+        val merged = if (group.merge(sender, exchange.members, now)) with(group) else this
+        return merged.mergeMetadata(sender, exchange.accounts, exchange.hub, now)
+    }
+
+    fun mergeMetadata(sender: String, incoming: Map<String, Field<String?>>, key: GroupHubKey?, now: Long): DeviceList {
+        val accepted = records.filter { it.live }.mapTo(HashSet()) { it.id }
+        if (sender !in accepted || own !in accepted) return this
+        var nextClock = clock
+        val changed = incoming.filter { (id, field) ->
+            id != own && id in accepted && validAccount(id, field) && field.t > accounts[id]?.t.orEmpty()
+        }
+        changed.values.forEach { nextClock = Stamps.observe(nextClock, it.t, now) }
+        val next = if (changed.isEmpty()) this else copy(clock = nextClock, accounts = accounts + changed)
+        return if (!next.setAside(sender) && key != null && key.name > next.hub?.name.orEmpty() && key.bytes() != null)
+            next.copy(hub = key) else next
+    }
 
     fun computer(id: String?): DeviceMember? = computers.firstOrNull { it.id == id }
     fun encode(): ByteArray = groupJson.encodeToString(serializer(), this).toByteArray()

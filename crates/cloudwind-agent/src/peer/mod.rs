@@ -12,7 +12,7 @@ mod link;
 pub(crate) mod members;
 mod pairing;
 mod routes;
-mod sessions;
+pub(crate) mod sessions;
 mod store;
 
 pub(crate) use link::{NoopFeed, PeerManager};

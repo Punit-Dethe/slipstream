@@ -9,6 +9,8 @@ import dev.cloudwind.core.DeviceKeeper
 import dev.cloudwind.core.DeviceList
 import dev.cloudwind.core.DeviceMember
 import dev.cloudwind.core.GroupIdentity
+import dev.cloudwind.core.GroupHubKey
+import dev.cloudwind.core.MemberList
 import dev.cloudwind.core.LanClient
 import dev.cloudwind.core.LanPairReply
 import dev.cloudwind.core.Stamps
@@ -86,6 +88,7 @@ internal object YourDevices {
             val offered = reply.members.filterNot { it.id == own } + record
             if (!group.join(pin.lowercase(), own, offered, HubClock.now())) throw IOException("Invalid device list")
             val joined = (before ?: DeviceList(own, emptyList())).with(group)
+                .mergeMetadata(pin.lowercase(), reply.accounts, reply.hub, HubClock.now())
             save(ctx, joined.copy(waiting = joined.waiting - pin.lowercase()))
         }
         finishJoining(ctx)
@@ -128,9 +131,21 @@ internal object YourDevices {
     // ==================== The list ====================
 
     /** Merges what [sender] has. Throws when that shows that this phone was removed. */
-    private fun merge(ctx: Context, sender: String, incoming: List<DeviceMember>) {
-        change(ctx) { list -> list.edit { it.merge(sender, incoming, HubClock.now()) } }
+    fun merge(ctx: Context, sender: String, incoming: MemberList) {
+        change(ctx) { it.mergeExchange(sender, incoming, HubClock.now()) }
     }
+
+    fun account(ctx: Context, digest: String?) {
+        change(ctx) { it.account(digest, HubClock.now()) }
+    }
+
+    fun keepKey(ctx: Context, key: GroupHubKey) {
+        change(ctx) { list ->
+            if (key.name > list.hub?.name.orEmpty() && !list.setAside(list.own)) list.copy(hub = key) else list
+        }
+    }
+
+    private fun DeviceList.revision() = "$digest/$accountsDigest/${hub?.name.orEmpty()}"
 
     /** Puts the current name and push registration into the own record. */
     fun refreshOwn(ctx: Context): DeviceList? {
@@ -147,13 +162,14 @@ internal object YourDevices {
     }
 
     /** Removes a device for all of them, or this phone itself. The others learn it from the signed record. */
-    fun remove(ctx: Context, id: String): DeviceList? {
+    fun remove(ctx: Context, id: String, tell: (DeviceList) -> Unit = {}): DeviceList? {
         var removed: DeviceList? = null
         synchronized(lock) {
             val state = current(ctx) ?: return null
             val group = state.group()
             if (!group.remove(id, state.own, HubClock.now(), ::sign)) return null
             removed = state.with(group)
+            tell(removed!!)
             // Leaving is not stored: until the others are told, only the records of this call know it.
             if (id != state.own) save(ctx, removed!!)
         }
@@ -165,13 +181,14 @@ internal object YourDevices {
     fun exchange(ctx: Context, client: LanClient) {
         val id = client.computerId ?: return
         val state = refreshOwn(ctx) ?: return
-        val remote = told[id] ?: client.remoteMembers
-        if (remote != state.digest) merge(ctx, id, client.exchangeMembers(state.records))
-        told[id] = current(ctx)?.digest ?: return
+        val remote = client.remoteMetadata
+        val matching = remote != null && remote.members == state.digest && remote.accounts == state.accountsDigest && remote.hub == state.hub?.name
+        if (told[id] != state.revision() && !matching) merge(ctx, id, client.exchangeMembers(state.exchange(id)))
+        told[id] = current(ctx)?.revision() ?: return
         SlipstreamPush.onDevicesTold(ctx, current(ctx)?.ownRecord?.push)
     }
 
-    fun isTold(id: String, state: DeviceList) = told[id] == state.digest
+    fun isTold(id: String, state: DeviceList) = told[id] == state.revision()
     fun forgetTold(id: String) { told.remove(id) }
 
     /** Ends the membership on this phone. Everything the user has here stays. */
@@ -209,6 +226,7 @@ internal object YourDevices {
             state to next
         }
         forget(ctx, before.computers.mapTo(HashSet()) { it.id } - after.computers.mapTo(HashSet()) { it.id })
+        after.computers.filter { after.setAside(it.id) && !before.setAside(it.id) }.forEach { DeviceLinks.drop(it.id) }
     }
 
     /** These computers are no longer among the devices. */

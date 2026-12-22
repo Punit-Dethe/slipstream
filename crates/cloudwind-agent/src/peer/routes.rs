@@ -110,8 +110,13 @@ impl PeerManager {
     pub(crate) fn mesh_session(&self, req: &Request<'_>) -> Option<Result<Member, Failure>> {
         let token = req.header("Authorization")?.strip_prefix("Bearer ")?;
         sessions::is_session(token).then(|| {
-            self.sessions
-                .authorize(token, Instant::now(), &self.members)
+            let member = self
+                .sessions
+                .authorize(token, Instant::now(), &self.members)?;
+            if self.members.set_aside(&member.id) {
+                return Err(Failure::new(403, "account_conflict"));
+            }
+            Ok(member)
         })
     }
 
@@ -149,9 +154,13 @@ impl PeerManager {
                     Ok(Some(json!(lease)))
                 }
                 "members" => {
+                    let token = req
+                        .header("Authorization")
+                        .and_then(|value| value.strip_prefix("Bearer "))
+                        .ok_or_else(|| Failure::new(401, "session_expired"))?;
                     let member = self
-                        .mesh_session(req)
-                        .unwrap_or_else(|| Err(Failure::new(401, "session_expired")))?;
+                        .sessions
+                        .authorize(token, Instant::now(), &self.members)?;
                     if member.kind == Kind::Phone {
                         lan.finish_mesh_upgrade(self, &member.id)?;
                     }
@@ -163,12 +172,23 @@ impl PeerManager {
                         .members
                         .merge(&member.id, &request.members)
                         .map_err(|_| store_unavailable())?;
-                    let list = self.members.list();
-                    if !changed.is_empty() {
+                    let accounts_changed = self
+                        .members
+                        .merge_accounts(request.accounts)
+                        .map_err(|_| store_unavailable())?;
+                    let key_changed = self
+                        .members
+                        .accept_hub(&member.id, request.hub)
+                        .map_err(|_| store_unavailable())?;
+                    if !changed.is_empty() || accounts_changed || key_changed {
                         self.membership_changed(Some(&member.id))
                             .map_err(|_| store_unavailable())?;
                     }
-                    Ok(Some(json!(MemberList { members: list })))
+                    Ok(Some(json!(MemberList::for_device(
+                        &self.members,
+                        &member.id,
+                        self.members.list()
+                    ))))
                 }
                 "upgrade" => lan.mesh_upgrade(self, req).map(Some),
                 _ => Err(not_found()),
@@ -185,14 +205,26 @@ impl PeerManager {
         push: Option<crate::paired_devices::PushRegistration>,
         list: &[Member],
         legacy: Option<&str>,
+        accounts: super::members::Accounts,
     ) -> Result<Value, Failure> {
+        let id = super::members::key_id(Kind::Phone, &key)
+            .ok_or_else(|| Failure::new(400, "invalid_member"))?;
+        if self.members.pairing_conflicts(&accounts, list, &id) {
+            return Err(Failure::new(409, "account_conflict"));
+        }
         let member = self
             .members
             .join_phone(key, os, name, push, list, legacy)
             .map_err(|_| Failure::new(400, "invalid_member"))?;
+        self.members
+            .merge_accounts(accounts)
+            .map_err(|_| store_unavailable())?;
         self.membership_changed(None)
             .map_err(|_| store_unavailable())?;
-        Ok(json!({ "v": 1, "member": member, "members": self.members.list() }))
+        Ok(
+            json!({ "v": 1, "member": member, "members": self.members.list(),
+            "accounts": self.members.accounts(), "hub": self.members.hub_for(&id) }),
+        )
     }
 
     pub(crate) fn mesh_phone_push(
@@ -418,10 +450,15 @@ impl PeerManager {
             }
             "join" => {
                 let join: Join = bounded_json(req, MAX_LIST_BODY)?;
+                let id = join.member.id.clone();
                 let members = self.pairing.lock().unwrap().join(join, &self.members)?;
                 self.membership_changed(None)
                     .map_err(|_| store_unavailable())?;
-                Ok(Some(json!(MemberList { members })))
+                Ok(Some(json!(MemberList::for_device(
+                    &self.members,
+                    &id,
+                    members
+                ))))
             }
             "cancel" => {
                 let session: Session = lan_json(req)?;
@@ -451,7 +488,9 @@ impl PeerManager {
             .iter()
             .map(|record| {
                 let mut view = json!(self.view(record));
-                if view["state"] != "connected" && hub_online(&record.id) {
+                if self.members.set_aside(&record.id) {
+                    view["state"] = json!("account_conflict");
+                } else if view["state"] != "connected" && hub_online(&record.id) {
                     view["state"] = json!("online");
                 }
                 view
@@ -464,12 +503,20 @@ impl PeerManager {
             .filter(|member| member.kind == Kind::Phone && member.live())
         {
             let seen = self.phone_seen(&member.id);
-            let online = hub_online(&member.id)
-                || crate::paired_devices::now_secs().saturating_sub(seen)
-                    < crate::paired_devices::ONLINE_SECS;
+            let state = if self.members.set_aside(&member.id) {
+                "account_conflict"
+            } else if crate::paired_devices::now_secs().saturating_sub(seen)
+                < crate::paired_devices::ONLINE_SECS
+            {
+                "connected"
+            } else if hub_online(&member.id) {
+                "online"
+            } else {
+                "offline"
+            };
             peers.push(json!({
                 "id": member.id, "name": member.name.v, "kind": member.kind, "os": member.os,
-                "state": if online { "connected" } else { "offline" }, "last_seen": seen, "legacy": false
+                "state": state, "last_seen": seen, "legacy": false
             }));
         }
         if let Some(phones) = runtime.paired_devices() {
