@@ -1310,7 +1310,6 @@ fn project_item(
         }
         return Ok(false);
     }
-    let mut known_membership = false;
     let mut waiting_category = false;
     let mut collection_gone = false;
     for (field, v) in fields {
@@ -1319,14 +1318,12 @@ fn project_item(
             if let Some(id) = local_id(conn, CATEGORY, &category)? {
                 if !private(conn, &category)? {
                     cats.insert(id);
-                    known_membership = true;
                 }
             } else {
                 let tombstone = conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM library_objects WHERE kind = 0 AND uid = ?1 AND removed_at IS NOT NULL)",
                     [&category], |r| r.get::<_, bool>(0),
                 ).db()?;
-                known_membership |= tombstone;
                 waiting_category |= !tombstone;
                 collection_gone |= tombstone
                     && all_membership.is_none_or(|all| {
@@ -1358,12 +1355,8 @@ fn project_item(
                 .zip(created)
                 .is_some_and(|(cutoff, created)| created.v <= cutoff);
     }
-    if !in_all
-        && cats.is_empty()
-        && all_membership.is_some()
-        && !waiting_category
-        && (all_membership.is_some_and(|member| member.v == "false") || !known_membership)
-    {
+    let in_no_place = !in_all && cats.is_empty();
+    if in_no_place && all_membership.is_some() && !waiting_category {
         if let Some(item) = old {
             conn.execute("DELETE FROM items WHERE id = ?1", [&item.id.0])
                 .db()?;
@@ -1379,11 +1372,7 @@ fn project_item(
         }
         return Ok(false);
     }
-    if !in_all
-        && !known_membership
-        && cats.is_empty()
-        && !old.as_ref().is_some_and(|item| item.payload.is_pending())
-    {
+    if in_no_place && !old.as_ref().is_some_and(|item| item.payload.is_pending()) {
         if let Some(item) = old {
             if remove_memberships(conn, &item.id.0, &cats)? {
                 events.push(ShelfEvent::Changed(item.id));

@@ -2096,3 +2096,54 @@ fn items_of_a_deleted_private_collection_stay_in_all_here() {
         .unwrap();
     assert_eq!(in_place(&a, "note"), Some((true, 0)));
 }
+
+#[test]
+fn no_item_is_left_without_a_place_when_its_collection_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let rows = |s: &SqliteStore| {
+        s.lock()
+            .query_row(
+                "SELECT count(*) FROM items WHERE hidden_from_history = 1 AND category IS NULL",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    let work = cat(&a, "Work");
+    a.insert_with_status(
+        NewItem::from_text(
+            Lane::Clipboard,
+            "old",
+            Origin::pc(None),
+            crate::now_secs() - 8 * 86400,
+        )
+        .in_category(Some(work.clone())),
+        false,
+    )
+    .unwrap();
+    transfer(&a, &b, "a", 500);
+    b.try_sweep(
+        crate::now_secs(),
+        &crate::RetentionPolicy {
+            clipboard_max_age_secs: 7 * 86400,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(in_place(&b, "old"), Some((false, 1)));
+    a.delete_category(&work).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert_eq!(rows(&b), 0, "cleaned out of All here");
+    // A device that keeps All private and never saw the collection.
+    let c = make(dir.path(), 3);
+    c.set_category_shared(&CategoryId("all".into()), false)
+        .unwrap();
+    transfer(&a, &c, "a", 500);
+    assert_eq!(rows(&c), 0, "All is private here");
+    let left: i64 = c
+        .lock()
+        .query_row("SELECT count(*) FROM items", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+}
