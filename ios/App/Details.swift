@@ -424,7 +424,7 @@ struct ClipGrid: View {
 
     private var navigationTitle: String {
         switch mode {
-        case .all: return "All Clips"
+        case .all: return "All"
         case .favorites: return "Favorites"
         case .category: return category?.name ?? "Category"
         }
@@ -446,11 +446,8 @@ struct ClipGrid: View {
             let scopeMatch: Bool
             switch mode {
             case .all:
-                if !query.isEmpty {
-                    scopeMatch = true
-                } else {
-                    scopeMatch = !model.shelf.isExcludedFromAll(clip, excluded: excluded)
-                }
+                // A computer's shelf without the All field still searches everything, as before.
+                scopeMatch = (!query.isEmpty && clip.inAll == nil) || model.shelf.isInAll(clip, excluded: excluded)
             case .favorites:
                 scopeMatch = clip.favorite
             case .category(let id):
@@ -506,11 +503,18 @@ struct ClipGrid: View {
                         Button("Delete Category", role: .destructive) { deleting = true }
                     } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("Category Options") }
                 }
+            } else if mode == .all && model.hasLocalLibrary {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("Sync & Backup") { syncSettings = true }
+                    } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("All Options") }
+                }
             }
         }
-        .sheet(item: $selection) { ItemDetail(model: model, clip: $0) }
+        .sheet(item: $selection) { ItemDetail(model: model, clip: $0, place: mode) }
         .sheet(isPresented: $syncSettings) {
-            if let category { CategorySyncSheet(model: model, categoryID: category.id) }
+            if mode == .all { CategorySyncSheet(model: model, categoryID: LibraryState.allUID) }
+            else if let category { CategorySyncSheet(model: model, categoryID: category.id) }
         }
         .alert("Rename Category", isPresented: $renaming) {
             TextField("Name", text: $name)
@@ -536,46 +540,63 @@ struct CategorySyncSheet: View {
     @ObservedObject var model: ShelfModel
     var categoryID: String
     @Environment(\.dismiss) private var dismiss
+    @State private var turningBackupOff = false
 
+    private var isAll: Bool { categoryID == LibraryState.allUID }
     private var category: Category? { model.shelf.categories[categoryID] }
+    private var exists: Bool { isAll || category != nil }
+    private var title: String { isAll ? "All" : category?.name ?? "" }
+    private var shared: Bool { isAll ? model.shelf.isAllShared : category?.isShared ?? true }
+    private var backedUp: Bool { isAll ? model.shelf.isAllCloudBackedUp : category?.isCloudBackedUp ?? true }
 
     var body: some View {
         NavigationStack {
-            if let category {
+            if exists {
                 Form {
                     Section {
                         Toggle("Sync with your devices", isOn: Binding(
-                            get: { category.isShared },
-                            set: { model.setCategoryShared(category.id, $0) }
+                            get: { shared },
+                            set: { model.setCategoryShared(categoryID, $0) }
                         ))
                     } footer: {
-                        if !category.isShared {
+                        if !shared {
                             Text("Only on this device. Your other devices keep what they already have.")
                         }
                     }
                     Section {
                         Toggle("Back up to Google Drive", isOn: Binding(
-                            get: { category.isCloudBackedUp },
-                            set: { model.setCategoryCloud(category.id, $0) }
+                            get: { backedUp },
+                            set: { on in
+                                if on { model.setCategoryCloud(categoryID, true) } else { turningBackupOff = true }
+                            }
                         ))
-                        .disabled(!category.isShared)
+                        .disabled(!shared)
                     } footer: {
-                        if category.isShared && !category.isCloudBackedUp {
+                        if shared && !backedUp {
                             Text("Syncs only over your Wi-Fi. What's already in Google Drive stays there.")
                         }
                     }
                 }
-                .navigationTitle(category.name)
+                .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done") { dismiss() }
                     }
                 }
+                .confirmationDialog("Stop backing up \(title)?", isPresented: $turningBackupOff, titleVisibility: .visible) {
+                    Button("Keep what's in Drive") { model.setCategoryCloud(categoryID, false) }
+                    Button("Remove it from Drive", role: .destructive) {
+                        model.setCategoryCloud(categoryID, false, removeFromDrive: true)
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("New changes stop going to Google Drive. You can keep what's already there or remove it.")
+                }
             }
         }
-        .onChange(of: category == nil) { _, gone in
-            if gone { dismiss() }
+        .onChange(of: exists) { _, still in
+            if !still { dismiss() }
         }
         .presentationDetents([.medium])
     }
@@ -812,6 +833,8 @@ struct ItemDetail: View {
     @ObservedObject var model: ShelfModel
     var clip: Clip?
     var received: Received?
+    /// The place the item was opened from; Delete removes it from there only (ACCOUNT_AND_ALL.md section 0).
+    var place: ClipGridMode? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var loadedURL: URL?
@@ -823,6 +846,7 @@ struct ItemDetail: View {
     @State private var saving = false
     @State private var exporter: URL?
     @State private var deleting = false
+    @State private var deletingEverywhere = false
     @State private var expandedReading = false
     @State private var copiedFeedback = false
 
@@ -871,6 +895,24 @@ struct ItemDetail: View {
     }
     private var currentCategory: Category? {
         currentCategories.first ?? current?.category.flatMap { model.shelf.categories[$0] }
+    }
+    /// Every place the item is in: "all" first, then its categories.
+    private var places: [String] {
+        guard let current, model.hasLocalLibrary else { return [] }
+        return model.shelf.places(of: current)
+    }
+    /// The place Delete removes the item from. From Favorites that is its only place; with several places only
+    /// Delete Everywhere is offered there.
+    private var deletePlace: String? {
+        let places = self.places
+        switch place {
+        case .all: return places.contains(LibraryState.allUID) ? LibraryState.allUID : nil
+        case .category(let id): return places.contains(id) ? id : nil
+        case .favorites, nil: return places.count == 1 ? places[0] : nil
+        }
+    }
+    private func placeName(_ id: String) -> String {
+        id == LibraryState.allUID ? "All" : model.shelf.categories[id]?.name ?? "Category"
     }
     private var currentCategoriesLabel: String {
         if currentCategories.isEmpty { return currentCategory?.name ?? "Unsorted" }
@@ -942,15 +984,26 @@ struct ItemDetail: View {
                 if let current {
                     ToolbarItem(placement: .topBarLeading) {
                         Menu {
+                            if model.hasLocalLibrary {
+                                let inAll = places.contains(LibraryState.allUID)
+                                Button {
+                                    model.toggleAll(for: current)
+                                } label: {
+                                    Label("All", systemImage: inAll ? "checkmark" : "square.grid.2x2")
+                                }
+                                .disabled(inAll && places.count <= 1)
+                            }
                             ForEach(model.shelf.ordered) { category in
+                                let isIn = current.isInCategory(category.id)
                                 Button {
                                     model.toggleCategory(category.id, for: current)
                                 } label: {
                                     Label(
                                         category.name,
-                                        systemImage: current.isInCategory(category.id) ? "checkmark" : (category.isExcludedFromAll ? "mic.fill" : "folder.fill")
+                                        systemImage: isIn ? "checkmark" : (category.isExcludedFromAll ? "mic.fill" : "folder.fill")
                                     )
                                 }
+                                .disabled(isIn && model.hasLocalLibrary && places.count <= 1)
                             }
                         } label: {
                             HStack(spacing: 6) {
@@ -989,7 +1042,12 @@ struct ItemDetail: View {
                                     editingTitle = true
                                 }
                             }
-                            Button("Delete", systemImage: "trash", role: .destructive) { deleting = true }
+                            if !model.hasLocalLibrary || deletePlace != nil {
+                                Button("Delete", systemImage: "trash", role: .destructive) { deleting = true }
+                            }
+                            if model.hasLocalLibrary && (places.count > 1 || deletePlace == nil) {
+                                Button("Delete Everywhere", systemImage: "trash.slash", role: .destructive) { deletingEverywhere = true }
+                            }
                         } label: {
                             Image(systemName: "ellipsis.circle")
                                 .accessibilityLabel("More Options")
@@ -1030,10 +1088,24 @@ struct ItemDetail: View {
                 }
                 Button("Cancel", role: .cancel) {}
             }
-            .confirmationDialog("Delete this item?", isPresented: $deleting, titleVisibility: .visible) {
+            .confirmationDialog(deletePlace.map { "Delete from \(placeName($0))?" } ?? "Delete this item?",
+                                isPresented: $deleting, titleVisibility: .visible) {
                 if let current {
-                    Button("Delete", role: .destructive) { model.edit(path(current, "delete")); dismiss() }
+                    Button("Delete", role: .destructive) { model.delete(current, from: deletePlace); dismiss() }
                 }
+            } message: {
+                if let target = deletePlace {
+                    let others = places.filter { $0 != target }.map(placeName)
+                    Text(others.isEmpty ? "It's in no other place, so it's deleted."
+                         : "It stays in \(ListFormatter.localizedString(byJoining: others)).")
+                }
+            }
+            .confirmationDialog("Delete everywhere?", isPresented: $deletingEverywhere, titleVisibility: .visible) {
+                if let current {
+                    Button("Delete Everywhere", role: .destructive) { model.delete(current, from: nil); dismiss() }
+                }
+            } message: {
+                Text("It's removed from All and every category it's in, on your devices too.")
             }
             .quickLookPreview($preview)
             .sheet(item: Binding(get: { exporter.map(ExportFile.init) }, set: { exporter = $0?.url })) { file in

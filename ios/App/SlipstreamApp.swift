@@ -1,6 +1,7 @@
 import CoreTransferable
 import PhotosUI
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 @main
@@ -51,7 +52,7 @@ struct ShelfHome: View {
     @State private var tooLarge = false
     @State private var received: Received?
     @State private var choosingComputer = false
-    @State private var editingSyncCategory: Category?
+    @State private var editingSync: SyncSheetTarget?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -112,11 +113,23 @@ struct ShelfHome: View {
                         let counts = model.shelf.counts()
                         NavigationLink(value: Route.all) {
                             HStack {
-                                Label("All Clips", systemImage: "square.grid.2x2")
+                                Label("All", systemImage: "square.grid.2x2")
                                 Spacer()
+                                if model.hasLocalLibrary {
+                                    SyncBadge(shared: model.shelf.isAllShared, backedUp: model.shelf.isAllCloudBackedUp)
+                                }
                                 Text("\(counts.all)")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
+                            }
+                        }
+                        .contextMenu {
+                            if model.hasLocalLibrary {
+                                Button {
+                                    editingSync = SyncSheetTarget(id: LibraryState.allUID)
+                                } label: {
+                                    Label("Sync & Backup", systemImage: "arrow.triangle.2.circlepath")
+                                }
                             }
                         }
                         NavigationLink(value: Route.favorites) {
@@ -138,17 +151,7 @@ struct ShelfHome: View {
                                             .foregroundStyle(swatch(category.color) ?? .secondary)
                                     }
                                     Spacer()
-                                    if !category.isShared {
-                                        Image(systemName: "lock.fill")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .accessibilityLabel("Only on this device")
-                                    } else if !category.isCloudBackedUp {
-                                        Image(systemName: "icloud.slash")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .accessibilityLabel("Not backed up to Google Drive")
-                                    }
+                                    SyncBadge(shared: category.isShared, backedUp: category.isCloudBackedUp)
                                     Text("\(counts.byCategory[category.id] ?? 0)")
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
@@ -157,7 +160,7 @@ struct ShelfHome: View {
                             .contextMenu {
                                 if model.hasLocalLibrary {
                                     Button {
-                                        editingSyncCategory = category
+                                        editingSync = SyncSheetTarget(id: category.id)
                                     } label: {
                                         Label("Sync & Backup", systemImage: "arrow.triangle.2.circlepath")
                                     }
@@ -249,8 +252,12 @@ struct ShelfHome: View {
         .sheet(item: $received) { entry in
             ItemDetail(model: model, received: entry)
         }
-        .sheet(item: $editingSyncCategory) { category in
-            CategorySyncSheet(model: model, categoryID: category.id)
+        .sheet(item: $editingSync) { target in
+            CategorySyncSheet(model: model, categoryID: target.id)
+        }
+        .sheet(item: Binding(get: { model.accountSwitch },
+                             set: { if $0 == nil { model.answerAccountSwitch(saveCopy: nil) } })) { request in
+            AccountSwitchSheet(model: model, request: request)
         }
         .fileImporter(isPresented: $importer, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             do {
@@ -395,6 +402,122 @@ struct PickerFile: Transferable {
     }
 }
 
+struct SyncSheetTarget: Identifiable {
+    let id: String
+}
+
+/// A lock when a place stays on this device, a crossed-out cloud when it is not backed up to Google Drive.
+struct SyncBadge: View {
+    var shared: Bool
+    var backedUp: Bool
+
+    var body: some View {
+        if !shared {
+            Image(systemName: "lock.fill")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Only on this device")
+        } else if !backedUp {
+            Image(systemName: "icloud.slash")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Not backed up to Google Drive")
+        }
+    }
+}
+
+/// The warning before this iPhone signs in to another Google account (ACCOUNT_AND_ALL.md section 3).
+struct AccountSwitchSheet: View {
+    @ObservedObject var model: ShelfModel
+    let request: ShelfModel.AccountSwitchRequest
+    @State private var saveCopy = true
+    @State private var answered = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("Everything on this iPhone will be removed: All, every category, including the ones kept only on this device, and their files. Then it gets what \(request.email) has.")
+                    if !request.devices.isEmpty {
+                        Text("This iPhone leaves your devices: \(ListFormatter.localizedString(byJoining: request.devices)).")
+                    }
+                    if request.unsynced > 0 {
+                        Text(request.unsynced == 1 ? "1 change hasn't reached another device yet."
+                             : "\(request.unsynced) changes haven't reached another device yet.")
+                            .foregroundStyle(Color.orange)
+                    }
+                }
+                Section {
+                    Toggle("Save a copy first", isOn: $saveCopy)
+                        .disabled(answered)
+                } footer: {
+                    Text("Saves All, every category and their files as one file in the Files app. Settings can restore it.")
+                }
+                Section {
+                    Button(role: .destructive) {
+                        answered = true
+                        model.answerAccountSwitch(saveCopy: saveCopy)
+                    } label: {
+                        if answered {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text(saveCopy ? "Saving a copy…" : "Switching…").foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text("Remove Everything and Switch")
+                        }
+                    }
+                    .disabled(answered)
+                }
+            }
+            .navigationTitle("Switch Google Account?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { model.answerAccountSwitch(saveCopy: nil) }
+                        .disabled(answered)
+                }
+            }
+        }
+        .interactiveDismissDisabled(answered)
+        .sheet(item: Binding(get: { model.copyToSave.map(SavedCopy.init) }, set: { _ in })) { copy in
+            CopyExporter(url: copy.url) { saved in model.finishSavingCopy(saved) }
+                .interactiveDismissDisabled()
+        }
+    }
+}
+
+private struct SavedCopy: Identifiable {
+    var url: URL
+    var id: URL { url }
+}
+
+/// Lets the user put a saved copy in the Files app and says whether it was saved.
+private struct CopyExporter: UIViewControllerRepresentable {
+    var url: URL
+    var done: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(done: done) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let done: (Bool) -> Void
+
+        init(done: @escaping (Bool) -> Void) { self.done = done }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { done(true) }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { done(false) }
+    }
+}
+
 struct SettingsView: View {
     @Environment(\.openURL) private var openURL
     @ObservedObject var model: ShelfModel
@@ -403,6 +526,9 @@ struct SettingsView: View {
     @State private var name = ""
     @State private var removing = false
     @State private var selectedDevice: DeviceMember?
+    @State private var choosingCopy = false
+    @State private var chosenCopy: URL?
+    @State private var restoring = false
 
     var body: some View {
         Form {
@@ -492,11 +618,51 @@ struct SettingsView: View {
                 }
             }
             CloudBackupSection(model: model)
+            Section {
+                Button {
+                    choosingCopy = true
+                } label: {
+                    if restoring {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Restoring…").foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("Restore from a Copy")
+                            .foregroundStyle(model.canRestoreCopy ? Color.blue : Color.secondary)
+                    }
+                }
+                .disabled(!model.canRestoreCopy || restoring)
+            } footer: {
+                Text(model.canRestoreCopy
+                     ? "Replaces everything on this iPhone with a copy you saved."
+                     : "Replaces everything on this iPhone with a copy you saved. Sign out and leave your devices first.")
+            }
             Section("About") {
                 LabeledContent("Slipstream", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
             }
         }
         .navigationTitle("Settings")
+        .fileImporter(isPresented: $choosingCopy, allowedContentTypes: [.zip]) { result in
+            guard let url = try? result.get(), url.startAccessingSecurityScopedResource() else { return }
+            chosenCopy = url
+        }
+        .confirmationDialog("Replace everything on this iPhone?", isPresented: Binding(
+            get: { chosenCopy != nil }, set: { if !$0 { chosenCopy?.stopAccessingSecurityScopedResource(); chosenCopy = nil } }),
+            titleVisibility: .visible) {
+                Button("Restore", role: .destructive) {
+                    guard let url = chosenCopy else { return }
+                    chosenCopy = nil
+                    restoring = true
+                    Task {
+                        await model.restoreCopy(from: url)
+                        url.stopAccessingSecurityScopedResource()
+                        restoring = false
+                    }
+                }
+        } message: {
+            Text("All and every category on this iPhone are replaced with the copy.")
+        }
         .alert("Device Name", isPresented: $editing) {
             TextField("Name", text: $name)
             Button("Save") { model.phoneName = name; model.rename() }

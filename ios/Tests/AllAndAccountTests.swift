@@ -1,0 +1,568 @@
+import Foundation
+import XCTest
+@testable import Slipstream
+
+/// ACCOUNT_AND_ALL.md: folders, All with your devices, and switching Google accounts.
+final class AllAndAccountTests: XCTestCase {
+    private let writer = String(repeating: "a", count: 64)
+    private let all = LibraryState.allUID
+
+    // MARK: - Section 1: what All-only items send on each route
+
+    func testAllOnlyItemsTravelOnlyOverTheLocalNetworkUntilAllIsBackedUp() throws {
+        XCTAssertFalse(SyncRoute.lan.followsBackup)
+        XCTAssertTrue(SyncRoute.drive.followsBackup)
+        XCTAssertTrue(SyncRoute.hub.followsBackup)
+
+        let author = String(repeating: "c", count: 16)
+        let first = LibraryClock.at(1, 0, author), later = LibraryClock.at(2, 0, author)
+        let uid = String(repeating: "1", count: 32)
+        var state = LibraryState(replica: String(repeating: "b", count: 32))
+        state.apply(LibraryPage(cursor: "1", full: true, more: false, collections: [], items: [
+            Slipstream.LibraryItem(uid: uid, content: Field(v: LibraryContent(kind: "text", text: "Only in All"), t: first),
+                                   membership: [all: Field(v: true, t: first)])
+        ]), now: 10)
+        let row = try XCTUnwrap(state.items[uid])
+
+        // All is not backed up by default: the local network gets it, Drive and the hub get nothing.
+        XCTAssertFalse(state.backedUp(all))
+        XCTAssertEqual(state.outgoing(row, route: .lan)?.content?.v.text, "Only in All")
+        XCTAssertEqual(state.outgoing(row, route: .lan)?.membership?.keys.sorted(), [all])
+        XCTAssertNil(state.outgoing(row, route: .drive))
+        XCTAssertNil(state.outgoing(row, route: .hub))
+        XCTAssertTrue(state.isWithheldForCloud(row))
+
+        // Someone turns All's backup on: Drive and the hub get it too.
+        state.apply(LibraryPage(cursor: "2", full: false, more: false,
+                                collections: [LibraryCollection(uid: all, cloud: Field(v: true, t: later))], items: []), now: 10)
+        XCTAssertTrue(state.backedUp(all))
+        XCTAssertEqual(state.outgoing(row, route: .drive)?.content?.v.text, "Only in All")
+        XCTAssertEqual(state.outgoing(row, route: .hub)?.membership?.keys.sorted(), [all])
+        XCTAssertNil(state.collections[all]?.name)
+        XCTAssertNil(state.collections[all]?.sources)
+
+        // All kept on this device: nothing about All-only items leaves, on any route.
+        state.privateCollections = [all]
+        XCTAssertNil(state.outgoing(row, route: .lan))
+        XCTAssertNil(state.outgoing(row, route: .drive))
+        XCTAssertNil(state.outgoing(row, route: .hub))
+    }
+
+    func testAllOnlyItemsReachDriveAndTheHubOnlyWhenAllIsBackedUp() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")), writer: writer)
+        try store.migrate()
+        let work = try category(store, "Work")
+        let uid = try add(store, "Kept in All", to: work)
+        _ = try edit(store, "shelf/items/\(uid)/update", ["remove_category": work])
+
+        // Removed from its last collection, the item stays in All and goes over the local network with its words.
+        let shelf = try store.shelf()
+        XCTAssertEqual(shelf.items[uid]?.inAll, true)
+        XCTAssertEqual(shelf.items[uid]?.effectiveCategories ?? [], [])
+        let lanRow = try XCTUnwrap(lan(store).1.first { $0.uid == uid })
+        XCTAssertEqual(lanRow.content?.v.text, "Kept in All")
+        XCTAssertEqual(lanRow.membership?[all]?.v, true)
+        XCTAssertEqual(lanRow.membership?[work]?.v, false)
+
+        // Drive and the hub only learn it left Work: no words, no All membership.
+        let engine = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        _ = try await engine.sync()
+        let driveRow = try XCTUnwrap(try driveItems(fake).first { $0.uid == uid })
+        XCTAssertNil(driveRow.content)
+        XCTAssertNil(driveRow.membership?[all])
+        let hubBefore = try await hubItems(engine, after: 0)
+        XCTAssertNil(hubBefore.first { $0.uid == uid }?.content)
+        XCTAssertNil(hubBefore.first { $0.uid == uid }?.membership?[all])
+
+        // Turning All's backup on sends All's record (no name) and the item with its words.
+        let beforeOn = try store.revision()
+        let turnedOn = try edit(store, "shelf/categories/all/update", ["cloud": true])
+        XCTAssertTrue(turnedOn.isAllCloudBackedUp)
+        XCTAssertTrue(turnedOn.isAllShared)
+        XCTAssertNil(turnedOn.categories[all])
+        let allRecord = try XCTUnwrap(lan(store).0.first { $0.uid == all })
+        XCTAssertEqual(allRecord.cloud?.v, true)
+        XCTAssertNil(allRecord.name)
+        _ = try edit(store, "shelf/items/\(uid)/update", ["title": "Backed up"])
+        let hubAfter = try await hubItems(engine, after: beforeOn)
+        XCTAssertEqual(hubAfter.first { $0.uid == uid }?.content?.v.text, "Kept in All")
+        _ = try await engine.sync()
+        let backedUp = try XCTUnwrap(try driveItems(fake).first { $0.uid == uid })
+        XCTAssertEqual(backedUp.content?.v.text, "Kept in All")
+        XCTAssertEqual(backedUp.membership?[all]?.v, true)
+        XCTAssertTrue(try driveCollections(fake).contains { $0.uid == all && $0.cloud?.v == true })
+    }
+
+    // MARK: - Section 0: place actions and Delete everywhere
+
+    func testRemovingFromAllIsStampedAndReachesYourOtherDevices() throws {
+        let (store, other) = try twoStores()
+        let work = try category(store, "Work")
+        let uid = try add(store, "Work note", to: work)
+        let added = try XCTUnwrap(lan(store).1.first { $0.uid == uid })
+        XCTAssertEqual(added.membership?.keys.sorted(), [all, work].sorted())
+
+        let beforeRemove = try store.revision()
+        let removed = try edit(store, "shelf/items/\(uid)/update", ["remove_category": all])
+        XCTAssertEqual(removed.items[uid]?.inAll, false)
+        XCTAssertEqual(removed.counts().all, 0)
+        XCTAssertEqual(removed.places(of: try XCTUnwrap(removed.items[uid])), [work])
+        let (cols, rows) = try lan(store, after: beforeRemove)
+        let row = try XCTUnwrap(rows.first { $0.uid == uid })
+        XCTAssertEqual(row.membership?[all]?.v, false)
+        XCTAssertGreaterThan(row.membership?[all]?.t ?? "", added.membership?[all]?.t ?? "")
+        XCTAssertNil(row.deleted)
+
+        _ = try other.apply(LibraryPage(cursor: "1", full: true, more: false, collections: cols, items: try lan(store).1),
+                            from: "phone", since: nil)
+        let seen = try other.shelf()
+        XCTAssertEqual(seen.items[uid]?.inAll, false)
+        XCTAssertEqual(seen.items[uid]?.effectiveCategories, [work])
+        XCTAssertEqual(seen.counts().all, 0)
+    }
+
+    func testDeleteInAPlaceRemovesItFromThatPlaceOnly() throws {
+        let store = try makeStore()
+        let work = try category(store, "Work")
+        let uid = try add(store, "Work note", to: work)
+
+        // Delete inside the last collection: it stays in All.
+        let fromWork = try edit(store, "shelf/items/\(uid)/delete", ["place": work])
+        XCTAssertEqual(fromWork.items[uid]?.inAll, true)
+        XCTAssertEqual(fromWork.items[uid]?.effectiveCategories ?? [], [])
+        let kept = try XCTUnwrap(lan(store).1.first { $0.uid == uid })
+        XCTAssertNil(kept.deleted)
+        XCTAssertEqual(kept.membership?[work]?.v, false)
+
+        // Then in All: it is in no place any more, so it is deleted with a stamp that syncs.
+        let fromAll = try edit(store, "shelf/items/\(uid)/delete", ["place": all])
+        XCTAssertNil(fromAll.items[uid])
+        let gone = try XCTUnwrap(lan(store).1.first { $0.uid == uid })
+        XCTAssertEqual(gone.deleted?.v, true)
+        XCTAssertNil(gone.content)
+
+        // Delete in All keeps it in its collections.
+        let second = try add(store, "Second note", to: work)
+        let outOfAll = try edit(store, "shelf/items/\(second)/delete", ["place": all])
+        XCTAssertEqual(outOfAll.items[second]?.inAll, false)
+        XCTAssertEqual(outOfAll.items[second]?.effectiveCategories, [work])
+        XCTAssertNil(try lan(store).1.first { $0.uid == second }?.deleted)
+
+        // An item captured into Grain was never in All: deleting it from Grain deletes it.
+        let grain = try category(store, "Grain")
+        let spoken = try add(store, "Spoken words", to: grain)
+        XCTAssertEqual(try store.shelf().items[spoken]?.inAll, false)
+        XCTAssertNil(try lan(store).1.first { $0.uid == spoken }?.membership?[all])
+        let fromGrain = try edit(store, "shelf/items/\(spoken)/delete", ["place": grain])
+        XCTAssertNil(fromGrain.items[spoken])
+        XCTAssertEqual(try lan(store).1.first { $0.uid == spoken }?.deleted?.v, true)
+    }
+
+    func testDeleteEverywhereStampsADeleteThatReachesYourOtherDevices() throws {
+        let (store, other) = try twoStores()
+        let work = try category(store, "Work")
+        let ideas = try category(store, "Ideas")
+        let uid = try add(store, "In three places", to: work)
+        let both = try edit(store, "shelf/items/\(uid)/update", ["add_category": ideas])
+        let places = both.places(of: try XCTUnwrap(both.items[uid]))
+        XCTAssertEqual(places.first, all)
+        XCTAssertEqual(Set(places), [all, work, ideas])
+        let first = try lan(store)
+        _ = try other.apply(LibraryPage(cursor: "1", full: true, more: false, collections: first.0, items: first.1),
+                            from: "phone", since: nil)
+        XCTAssertNotNil(try other.shelf().items[uid])
+
+        let beforeDelete = try store.revision()
+        let deleted = try edit(store, "shelf/items/\(uid)/delete")
+        XCTAssertNil(deleted.items[uid])
+        let (_, rows) = try lan(store, after: beforeDelete)
+        let row = try XCTUnwrap(rows.first { $0.uid == uid })
+        XCTAssertEqual(row.deleted?.v, true)
+        XCTAssertNil(row.content)
+        _ = try other.apply(LibraryPage(cursor: "2", full: false, more: false, collections: [], items: rows),
+                            from: "phone", since: nil)
+        XCTAssertNil(try other.shelf().items[uid])
+    }
+
+    // MARK: - Section 1: All's two switches
+
+    func testAllKeptOnThisDeviceSendsNothingAndIgnoresIncomingAllOnlyItems() throws {
+        let store = try makeStore()
+        let work = try category(store, "Work")
+        let uid = try add(store, "Kept here", to: work)
+        _ = try edit(store, "shelf/items/\(uid)/update", ["remove_category": work])
+
+        let beforePrivate = try store.revision()
+        let turnedOff = try edit(store, "shelf/categories/all/update", ["shared": false])
+        XCTAssertFalse(turnedOff.isAllShared)
+        XCTAssertFalse(turnedOff.isAllCloudBackedUp)
+        XCTAssertEqual(try store.revision(), beforePrivate)
+        // Only the removal from Work leaves; nothing about All, no words.
+        let row = try XCTUnwrap(lan(store).1.first { $0.uid == uid })
+        XCTAssertNil(row.content)
+        XCTAssertNil(row.membership?[all])
+
+        // Incoming All-only items are ignored; items also in a synced collection still arrive through it.
+        let remote = String(repeating: "b", count: 16)
+        let stamp = LibraryClock.at(LibraryClock.wallTime() + 60_000, 0, remote)
+        let allOnly = String(repeating: "7", count: 32), inWork = String(repeating: "8", count: 32)
+        _ = try store.apply(LibraryPage(cursor: "pc.1", full: false, more: false, collections: [], items: [
+            Slipstream.LibraryItem(uid: allOnly, content: Field(v: LibraryContent(kind: "text", text: "All only"), t: stamp),
+                                   membership: [all: Field(v: true, t: stamp)]),
+            Slipstream.LibraryItem(uid: inWork, content: Field(v: LibraryContent(kind: "text", text: "Also in Work"), t: stamp),
+                                   membership: [all: Field(v: true, t: stamp), work: Field(v: true, t: stamp)])
+        ]), from: "pc", since: nil)
+        let shelf = try store.shelf()
+        XCTAssertNil(shelf.items[allOnly])
+        XCTAssertEqual(shelf.items[inWork]?.effectiveCategories, [work])
+
+        // Turning it back on sends what is in All again, freshly stamped.
+        let beforeShare = try store.revision()
+        let shared = try edit(store, "shelf/categories/all/update", ["shared": true])
+        XCTAssertTrue(shared.isAllShared)
+        let reshared = try XCTUnwrap(lan(store, after: beforeShare).1.first { $0.uid == uid })
+        XCTAssertEqual(reshared.membership?[all]?.v, true)
+        XCTAssertEqual(reshared.content?.v.text, "Kept here")
+    }
+
+    func testAllIsNeverRenamedRecolouredOrDeleted() throws {
+        let store = try makeStore()
+        let before = try store.revision()
+        _ = try edit(store, "shelf/categories/all/update", ["name": "Everything", "color": "#111111"])
+        _ = try edit(store, "shelf/categories/all/delete")
+        XCTAssertEqual(try store.revision(), before)
+        XCTAssertNil(try store.shelf().categories[all])
+        XCTAssertTrue(try lan(store).0.isEmpty)
+    }
+
+    // MARK: - Section 2: first sign-in combines
+
+    func testJoiningByNameWithDifferentBackupTurnsBackupOff() throws {
+        let author = String(repeating: "c", count: 16)
+        let time = LibraryClock.at(1, 0, author)
+        let mine = String(repeating: "1", count: 32), theirs = String(repeating: "2", count: 32)
+        func join(mine mineCloud: Bool?, theirs theirCloud: Bool?) -> LibraryCollection? {
+            var state = LibraryState(replica: String(repeating: "b", count: 32))
+            state.apply(LibraryPage(cursor: "1", full: true, more: false, collections: [
+                LibraryCollection(uid: mine, name: Field(v: "Ideas", t: time), cloud: mineCloud.map { Field(v: $0, t: time) })
+            ], items: []), now: 10)
+            state.applyTracking(LibraryPage(cursor: "", full: true, more: false, collections: [
+                LibraryCollection(uid: theirs, name: Field(v: "Ideas", t: time), cloud: theirCloud.map { Field(v: $0, t: time) })
+            ], items: []), now: 10, cloudCollections: [theirs])
+            XCTAssertEqual(state.collections.count, 1)
+            return state.collections[mine]
+        }
+
+        let offThere = try XCTUnwrap(join(mine: nil, theirs: false))
+        XCTAssertEqual(offThere.cloud?.v, false)
+        XCTAssertGreaterThan(offThere.cloud?.t ?? "", time)
+        XCTAssertEqual(offThere.aliases, [theirs])
+
+        let offHere = try XCTUnwrap(join(mine: false, theirs: nil))
+        XCTAssertEqual(offHere.cloud?.v, false)
+        XCTAssertGreaterThan(offHere.cloud?.t ?? "", time)
+
+        // The same switch on both sides stamps nothing.
+        let bothOn = try XCTUnwrap(join(mine: nil, theirs: true))
+        XCTAssertEqual(bothOn.cloud?.v, true)
+        XCTAssertEqual(bothOn.cloud?.t, time)
+        XCTAssertNil(try XCTUnwrap(join(mine: nil, theirs: nil)).cloud)
+        XCTAssertEqual(try XCTUnwrap(join(mine: false, theirs: false)).cloud?.t, time)
+    }
+
+    // MARK: - Section 3: switching Google accounts
+
+    func testOnlyAnotherAccountCountsAsASwitch() {
+        XCTAssertFalse(AccountMemory.isSwitch(last: nil, to: "account-1"))
+        XCTAssertFalse(AccountMemory.isSwitch(last: AccountMemory.digest("account-1"), to: "account-1"))
+        XCTAssertTrue(AccountMemory.isSwitch(last: AccountMemory.digest("account-1"), to: "account-2"))
+        XCTAssertNotEqual(AccountMemory.digest("account-1"), "account-1")
+        XCTAssertEqual(AccountMemory.digest("account-1").count, 64)
+    }
+
+    func testUnsyncedChangesCountWhatNoOtherDeviceHas() throws {
+        let store = try makeStore()
+        let work = try category(store, "Work")
+        _ = try add(store, "One", to: work)
+        _ = try add(store, "Two", to: work)
+        XCTAssertEqual(try store.unsyncedChanges(), 3)
+
+        let taken = try store.revision()
+        try store.changeProgress("pc") { $0.pushed = taken }
+        XCTAssertEqual(try store.unsyncedChanges(), 0)
+
+        _ = try add(store, "Three", to: work)
+        XCTAssertEqual(try store.unsyncedChanges(), 1)
+        // Written to Drive completely, it is with your devices too.
+        XCTAssertEqual(try store.unsyncedChanges(driveRevision: try store.revision()), 0)
+
+        // Changes that came from another device are not this device's to lose.
+        let remote = String(repeating: "b", count: 16)
+        let stamp = LibraryClock.at(LibraryClock.wallTime() + 60_000, 0, remote)
+        _ = try store.apply(LibraryPage(cursor: "pc.1", full: false, more: false, collections: [], items: [
+            Slipstream.LibraryItem(uid: String(repeating: "9", count: 32),
+                                   content: Field(v: LibraryContent(kind: "text", text: "From the computer"), t: stamp),
+                                   membership: [work: Field(v: true, t: stamp)])
+        ]), from: "pc", since: nil)
+        XCTAssertEqual(try store.unsyncedChanges(), 1)
+    }
+
+    func testCopyKeepsEverythingIncludingPrivateCollectionsAndFiles() throws {
+        let root = try directory()
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("old")), writer: writer)
+        try store.migrate()
+        let secret = try category(store, "Secret", ["shared": false])
+        let work = try category(store, "Work", ["cloud": false])
+        _ = try edit(store, "shelf/categories/all/update", ["shared": false])
+        let note = try add(store, "Private words", to: secret)
+        let source = root.appendingPathComponent("photo.bin")
+        let bytes = Data((0..<4_096).map { UInt8($0 % 251) })
+        try bytes.write(to: source)
+        let hash = try fileDigest(source).sha
+        _ = try store.add([.file(source, name: "photo.bin", mime: "application/octet-stream")], category: work)
+        let photo = try XCTUnwrap(try store.shelf().items.values.first { $0.blobHash == hash }?.id)
+
+        let copy = try CopyArchive.write(store, device: "Test iPhone", in: root, now: Date(timeIntervalSince1970: 1_000))
+        XCTAssertEqual(copy.lastPathComponent, CopyArchive.fileName(Date(timeIntervalSince1970: 1_000)))
+        let manifest = try CopyArchive.manifest(copy)
+        XCTAssertEqual(manifest.format, "slipstream-copy")
+        XCTAssertEqual(manifest.v, 1)
+        XCTAssertEqual(manifest.device, "Test iPhone")
+        XCTAssertEqual(manifest.created, 1_000_000)
+        XCTAssertEqual(Set(manifest.privateCollections), [secret, all])
+        XCTAssertEqual(manifest.files, [CopyArchive.Manifest.File(sha256: hash, path: "files/" + hash, size: 4_096)])
+        XCTAssertEqual(Set(manifest.items.map(\.uid)), [note, photo])
+        let archive = try ZipReader(copy)
+        let manifestJSON = try XCTUnwrap(try archive.data(CopyArchive.manifestName, limit: 1 << 20))
+        let fields = try XCTUnwrap(try JSONSerialization.jsonObject(with: manifestJSON) as? [String: Any])
+        XCTAssertNotNil(fields["private"])
+        XCTAssertNil(fields["privateCollections"])
+
+        // Restored on a fresh library: the same collections, switches, items and file.
+        let fresh = LibraryStore(disk: try Disk(root: root.appendingPathComponent("new")),
+                                 writer: String(repeating: "d", count: 64))
+        try fresh.migrate()
+        try CopyArchive.restore(copy, into: fresh)
+        let shelf = try fresh.shelf()
+        XCTAssertEqual(shelf.categories[secret]?.name, "Secret")
+        XCTAssertEqual(shelf.categories[secret]?.isShared, false)
+        XCTAssertEqual(shelf.categories[work]?.isCloudBackedUp, false)
+        XCTAssertFalse(shelf.isAllShared)
+        XCTAssertEqual(shelf.items[note]?.text, "Private words")
+        XCTAssertEqual(shelf.items[photo]?.blobHash, hash)
+        let restoredFile = try XCTUnwrap(fresh.localFile(hash))
+        XCTAssertEqual(try Data(contentsOf: restoredFile), bytes)
+        XCTAssertTrue(try fresh.isPrivateCategory(secret))
+        // Private collections and All-only items stay on this device after the restore too.
+        XCTAssertFalse(try lan(fresh).1.contains { $0.uid == note })
+    }
+
+    func testCopyLeavesOutADamagedFileAndRefusesANewerFormat() throws {
+        let root = try directory()
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("old")), writer: writer)
+        try store.migrate()
+        let work = try category(store, "Work")
+        let source = root.appendingPathComponent("file.bin")
+        try Data(repeating: 7, count: 512).write(to: source)
+        let hash = try fileDigest(source).sha
+        _ = try store.add([.file(source, name: "file.bin", mime: "application/octet-stream")], category: work)
+        let manifest = try CopyArchive.manifest(try CopyArchive.write(store, device: "Test iPhone", in: root))
+
+        let damaged = root.appendingPathComponent("damaged.zip")
+        let writerZip = try ZipWriter(damaged)
+        try writerZip.add(CopyArchive.manifestName, data: try JSONEncoder().encode(manifest))
+        try writerZip.add("files/" + hash, data: Data(repeating: 8, count: 512))
+        try writerZip.finish()
+        let fresh = LibraryStore(disk: try Disk(root: root.appendingPathComponent("new")),
+                                 writer: String(repeating: "d", count: 64))
+        try fresh.migrate()
+        try CopyArchive.restore(damaged, into: fresh)
+        XCTAssertNotNil(try fresh.shelf().items.values.first { $0.blobHash == hash })
+        XCTAssertNil(fresh.localFile(hash))
+
+        let newer = root.appendingPathComponent("newer.zip")
+        let newerZip = try ZipWriter(newer)
+        try newerZip.add(CopyArchive.manifestName, data: Data(#"{"format":"slipstream-copy","v":2}"#.utf8))
+        try newerZip.finish()
+        XCTAssertThrowsError(try CopyArchive.manifest(newer)) { error in
+            XCTAssertEqual(error as? CopyArchive.Failure, .unsupported)
+        }
+        let notACopy = root.appendingPathComponent("not-a-copy.zip")
+        try Data("not a zip".utf8).write(to: notACopy)
+        XCTAssertThrowsError(try CopyArchive.manifest(notACopy)) { error in
+            XCTAssertEqual(error as? CopyArchive.Failure, .unreadable)
+        }
+    }
+
+    func testZipReaderReadsWhatTheWriterWrote() throws {
+        let root = try directory()
+        let source = root.appendingPathComponent("source.bin")
+        let large = Data((0..<200_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        try large.write(to: source)
+        let file = root.appendingPathComponent("test.zip")
+        let zipWriter = try ZipWriter(file)
+        try zipWriter.add("small.txt", data: Data("hello".utf8))
+        try zipWriter.add("folder/large.bin", file: source)
+        try zipWriter.finish()
+
+        let reader = try ZipReader(file)
+        XCTAssertEqual(try reader.data("small.txt", limit: 100), Data("hello".utf8))
+        XCTAssertNil(try reader.data("missing.txt", limit: 100))
+        let target = root.appendingPathComponent("out.bin")
+        XCTAssertTrue(try reader.extract("folder/large.bin", to: target))
+        XCTAssertEqual(try Data(contentsOf: target), large)
+        XCTAssertFalse(try reader.extract("missing.bin", to: root.appendingPathComponent("none.bin")))
+        XCTAssertEqual(ZipCRC.of(Data("123456789".utf8)), 0xCBF43926)
+    }
+
+    // MARK: - Section 4: turning backup off
+
+    func testRemoveFromDriveDropsTheCollectionAndItsItemsFromDriveState() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")), writer: writer)
+        try store.migrate()
+        let work = try category(store, "Work")
+        let ideas = try category(store, "Ideas")
+        let onlyWork = try add(store, "Only in Work", to: work)
+        let both = try add(store, "In Work and Ideas", to: work)
+        _ = try edit(store, "shelf/items/\(both)/update", ["add_category": ideas])
+        let engine = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        _ = try await engine.sync()
+        XCTAssertTrue(try driveItems(fake).contains { $0.uid == onlyWork })
+
+        // "Keep what's in Drive" removes nothing.
+        _ = try edit(store, "shelf/categories/\(work)/update", ["cloud": false])
+        XCTAssertTrue(try store.driveRemovals().isEmpty)
+        _ = try await engine.sync()
+        XCTAssertEqual(try driveItems(fake).first { $0.uid == onlyWork }?.content?.v.text, "Only in Work")
+
+        // "Remove it from Drive": the collection, its memberships and items in no other backed-up place leave Drive.
+        _ = try edit(store, "shelf/categories/\(work)/update", ["cloud": true])
+        _ = try edit(store, "shelf/categories/\(work)/update", ["cloud": false, "drive": "remove"])
+        XCTAssertEqual(try store.driveRemovals(), [work])
+        _ = try await engine.sync()
+        XCTAssertFalse(try driveItems(fake).contains { $0.uid == onlyWork })
+        XCTAssertFalse(try driveCollections(fake).contains { $0.uid == work })
+        let kept = try XCTUnwrap(try driveItems(fake).first { $0.uid == both })
+        XCTAssertEqual(kept.membership?.keys.sorted(), [ideas])
+        // Nothing is deleted on the device, and the local network still has everything.
+        XCTAssertEqual(try store.shelf().items[onlyWork]?.effectiveCategories, [work])
+        XCTAssertTrue(try lan(store).1.contains { $0.uid == onlyWork && $0.content != nil })
+
+        // Turning backup on again ends it.
+        _ = try edit(store, "shelf/categories/\(work)/update", ["cloud": true])
+        XCTAssertTrue(try store.driveRemovals().isEmpty)
+    }
+
+    func testRowsKeptFromThePreviousDriveFileLoseRemovedCollections() {
+        let time = LibraryClock.at(1, 0, String(repeating: "c", count: 16))
+        let removed = String(repeating: "1", count: 32), other = String(repeating: "2", count: 32)
+        let item = String(repeating: "3", count: 32)
+        let content = Field(v: LibraryContent(kind: "text", text: "words"), t: time)
+        let removedSet: Set<String> = [removed]
+
+        XCTAssertNil(CloudEngine.keeping(.collection(LibraryCollection(uid: removed, name: Field(v: "Work", t: time))),
+                                         without: removedSet))
+        if case .collection(let row)? = CloudEngine.keeping(.collection(LibraryCollection(uid: other)), without: removedSet) {
+            XCTAssertEqual(row.uid, other)
+        } else { XCTFail("Another collection is kept") }
+
+        let mixed = Slipstream.LibraryItem(uid: item, content: content,
+                                           membership: [removed: Field(v: true, t: time), other: Field(v: true, t: time)])
+        if case .item(let row)? = CloudEngine.keeping(.item(mixed), without: removedSet) {
+            XCTAssertEqual(row.membership?.keys.sorted(), [other])
+            XCTAssertEqual(row.content?.v.text, "words")
+        } else { XCTFail("An item in another collection is kept") }
+
+        let onlyRemoved = Slipstream.LibraryItem(uid: item, content: content, membership: [removed: Field(v: true, t: time)])
+        XCTAssertNil(CloudEngine.keeping(.item(onlyRemoved), without: removedSet))
+
+        let deleted = Slipstream.LibraryItem(uid: item, deleted: Field(v: true, t: time),
+                                             membership: [removed: Field(v: true, t: time)])
+        if case .item(let row)? = CloudEngine.keeping(.item(deleted), without: removedSet) {
+            XCTAssertNil(row.membership)
+            XCTAssertEqual(row.deleted?.v, true)
+        } else { XCTFail("A delete is kept") }
+    }
+
+    // MARK: - Drive records accept All
+
+    func testDriveRecordsAcceptAllAsAPlace() throws {
+        let time = LibraryClock.at(1, 0, String(repeating: "c", count: 16))
+        let item = String(repeating: "3", count: 32)
+        XCTAssertNoThrow(try CloudRecord.collection(LibraryCollection(uid: all, cloud: Field(v: true, t: time))).validate())
+        XCTAssertNoThrow(try CloudRecord.item(Slipstream.LibraryItem(uid: item, membership: [all: Field(v: true, t: time)])).validate())
+        XCTAssertThrowsError(try CloudRecord.item(Slipstream.LibraryItem(uid: item,
+            membership: ["everything": Field(v: true, t: time)])).validate())
+        XCTAssertThrowsError(try CloudRecord.collection(LibraryCollection(uid: "everything")).validate())
+    }
+
+    // MARK: - Helpers
+
+    private func directory() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return root
+    }
+
+    private func makeStore() throws -> LibraryStore {
+        let store = LibraryStore(disk: try Disk(root: try directory()), writer: writer)
+        try store.migrate()
+        return store
+    }
+
+    private func twoStores() throws -> (LibraryStore, LibraryStore) {
+        let other = LibraryStore(disk: try Disk(root: try directory()), writer: String(repeating: "f", count: 64))
+        try other.migrate()
+        return (try makeStore(), other)
+    }
+
+    private func edit(_ store: LibraryStore, _ path: String, _ body: [String: Any]? = nil) throws -> Shelf {
+        let data = try body.map { try JSONSerialization.data(withJSONObject: $0) }
+        return try store.edit(Mutation(path: path, body: data))
+    }
+
+    private func category(_ store: LibraryStore, _ name: String, _ extra: [String: Any] = [:]) throws -> String {
+        var body = extra
+        body["name"] = name
+        let shelf = try edit(store, "shelf/categories", body)
+        return try XCTUnwrap(shelf.ordered.first { $0.name == name }?.id)
+    }
+
+    private func add(_ store: LibraryStore, _ text: String, to category: String) throws -> String {
+        let shelf = try store.add([.text(text)], category: category)
+        return try XCTUnwrap(shelf.items.values.first { $0.text == text }?.id)
+    }
+
+    private func lan(_ store: LibraryStore, after revision: Int64 = 0) throws -> ([LibraryCollection], [Slipstream.LibraryItem]) {
+        var rest = try store.outgoing(after: revision)
+        return try store.nextPage(&rest, limit: .max, maxBytes: .max / 2)
+    }
+
+    private func hubItems(_ engine: CloudEngine, after revision: Int64) async throws -> [Slipstream.LibraryItem] {
+        let frames = try await engine.liveRecords(after: revision)
+        var items: [Slipstream.LibraryItem] = []
+        for frame in frames {
+            items += try JSONDecoder().decode(HubMessage.self, from: frame).items ?? []
+        }
+        return items
+    }
+
+    private func driveItems(_ fake: FakeDrive) throws -> [Slipstream.LibraryItem] {
+        try fake.ownRecords().compactMap { record in
+            if case .item(let row) = record { return row }
+            return nil
+        }
+    }
+
+    private func driveCollections(_ fake: FakeDrive) throws -> [LibraryCollection] {
+        try fake.ownRecords().compactMap { record in
+            if case .collection(let row) = record { return row }
+            return nil
+        }
+    }
+}
