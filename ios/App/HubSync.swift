@@ -8,6 +8,12 @@ final class HubSync {
     var merge: ((HubMessage) async -> Void)?
     var records: ((Int64) async throws -> [Data])?
     var connectionChanged: ((Bool) -> Void)?
+    var cloudEnabled: (() -> Bool)?
+    var devices: (() -> DeviceList?)?
+    var receiveDevices: ((HubMessage, String) -> DeviceList?)?
+    var own: String?
+    private var memberUpdate: Task<Void, Never>?
+    private var eligible: [String: String] = [:]
 
     private var looking: Task<Void, Never>?
     private var waiting = Set<String>()
@@ -23,21 +29,74 @@ final class HubSync {
         client.connectedChanged = { [weak self] connected in
             guard let self else { return }
             connectionChanged?(connected)
-            if connected { look([]) }
-            else { clear() }
+            if connected { if cloudEnabled?() ?? true { look([]) }; membershipChanged(full: true) }
+            else { clear(); eligible.removeAll() }
         }
-        client.received = { [weak self] message in
+        client.received = { [weak self] message, from, directed in
             guard let self else { return }
+            if message.k == "members" {
+                guard let key = client.key, let own, let sender = devices?()?.wire.first(where: {
+                    $0.live && key.address($0.id) == from
+                }), let list = receiveDevices?(message, sender.id) else { return }
+                if message.backup == true, list.cloudWith(sender.id, own: own) {
+                    eligible[from] = sender.id
+                    if !published.isEmpty { await flushPublications() }
+                }
+                else { eligible.removeValue(forKey: from) }
+                return
+            }
+            guard cloudEnabled?() ?? true else { return }
+            let allowed = devices == nil || (directed && cloudSender(from))
             switch message.k {
-            case "look": if let keys = message.keys, !keys.isEmpty { look(Set(keys)) }
-            case "records": await merge?(message)
+            case "look":
+                let known = client.key.map { key in devices?()?.wire.contains { key.address($0.id) == from } == true } ?? true
+                if allowed || (directed && !known), let keys = message.keys, !keys.isEmpty { look(Set(keys)) }
+            case "records": if allowed { await merge?(message) }
             default: break
             }
         }
     }
 
+    func onlineChanged() {
+        eligible = eligible.filter { client.online.contains($0.key) }
+        if cloudEnabled?() ?? true { look([]) }
+        membershipChanged(full: true)
+    }
+
+    func membershipChanged(full: Bool = false) {
+        guard devices != nil, client.connected, !client.online.isEmpty, memberUpdate == nil else { return }
+        memberUpdate = Task { [weak self] in
+            guard let self else { return }
+            do { try await sleep(.seconds(1)) } catch { return }
+            memberUpdate = nil
+            await sendMembers(full: full)
+        }
+    }
+
+    func sendMembers(_ proposed: DeviceList? = nil, full: Bool = false) async {
+        guard let list = proposed ?? devices?(), let own, !client.online.isEmpty else { return }
+        let records = list.wire.filter { $0.id == own || (!$0.live && (full || $0.removed?.by == own)) }
+        let message = HubMessage(k: "members", members: records, accounts: list.accounts, backup: cloudEnabled?() ?? false)
+        guard let body = try? JSONEncoder().encode(message), body.count <= HubMessage.recordLimit else { return }
+        try? await client.send(body)
+    }
+
+    private func cloudSender(_ address: String) -> Bool {
+        guard let own, let id = eligible[address], let list = devices?() else { return false }
+        return list.records[id]?.live == true && list.cloudWith(id, own: own)
+    }
+
+    private func sendCloud(_ body: Data) async throws {
+        guard cloudEnabled?() ?? true else { return }
+        if devices == nil { try await client.send(body); return }
+        for to in eligible.keys.sorted() where client.online.contains(to) && cloudSender(to) {
+            guard cloudEnabled?() ?? true else { return }
+            try await client.send(body, to: to)
+        }
+    }
+
     func localChange(after revision: Int64) {
-        guard client.connected, !client.online.isEmpty else { return }
+        guard cloudEnabled?() ?? true, client.connected, !client.online.isEmpty else { return }
         let now = ContinuousClock.now
         let first = firstEdit ?? now
         firstEdit = first
@@ -55,14 +114,14 @@ final class HubSync {
             do {
                 for body in try await records?(revision) ?? [] {
                     try Task.checkCancellation()
-                    try await client.send(body)
+                    try await sendCloud(body)
                 }
             } catch {}
         }
     }
 
     func publish(_ keys: Set<String>) {
-        guard client.connected, !client.online.isEmpty, !keys.isEmpty else { return }
+        guard cloudEnabled?() ?? true, client.connected, !client.online.isEmpty, !keys.isEmpty else { return }
         published.formUnion(keys)
         guard publishing == nil else { return }
         publishing = Task { [weak self] in
@@ -78,12 +137,13 @@ final class HubSync {
     func flushPublications() async {
         publishing?.cancel()
         publishing = nil
+        if devices != nil && eligible.isEmpty { return }
         let keys = published.sorted()
         published.removeAll()
         for index in stride(from: 0, to: keys.count, by: 64) {
             let chunk = Array(keys[index..<min(index + 64, keys.count)])
             guard let body = try? JSONEncoder().encode(HubMessage(k: "look", keys: chunk)) else { continue }
-            try? await client.send(body)
+            try? await sendCloud(body)
         }
     }
 
@@ -108,6 +168,8 @@ final class HubSync {
     }
 
     private func clear() {
+        memberUpdate?.cancel()
+        memberUpdate = nil
         looking?.cancel()
         looking = nil
         waiting.removeAll()

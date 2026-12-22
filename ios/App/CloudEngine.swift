@@ -126,6 +126,8 @@ actor CloudEngine {
     private let devices: CloudDevices?
     private(set) var deviceResult: CloudDevices.Result?
     private let hubKeys: HubKeys?
+    private let groupStore: GroupStore?
+    private let own: String?
     private(set) var hubKey: HubKey?
     private var publishedKeys = Set<String>()
     private var hubCollections = Set<String>()
@@ -147,6 +149,8 @@ actor CloudEngine {
         let folder = directory
         devices = try identity.map { try CloudDevices(drive: drive, directory: folder, disk: store.disk, identity: $0) }
         hubKeys = hubEnabled ? HubKeys(drive: drive, directory: directory, account: account) : nil
+        groupStore = identity.map { _ in GroupStore(disk: store.disk) }
+        own = identity?.id
     }
 
     private func save() throws { try JSONEncoder().encode(journal).write(to: journalURL, options: .atomic) }
@@ -222,7 +226,15 @@ actor CloudEngine {
         return try HubMessage.encodeRecords(records)
     }
 
+    private func checkGroupAccount() throws {
+        guard let groupStore, let own else { return }
+        if try groupStore.load().setAside(own, own: own) {
+            throw LANError(status: 403, code: "account_conflict")
+        }
+    }
+
     func sync(now: Date = Date(), deferFetch: Bool = false) async throws -> Result {
+        try checkGroupAccount()
         guard !syncing, !backupRunning else { throw CancellationError() }
         syncing = true
         fileCheckpointFresh = false
@@ -243,9 +255,13 @@ actor CloudEngine {
         deviceResult = try await devices?.sync(inventory.objects, now: LibraryClock.wallTime())
         if let path = deviceResult?.published, hubKeys != nil { publishedKeys.insert(path) }
         if deviceResult?.removed == true { return result() }
+        try checkGroupAccount()
         if let hubKeys {
             do {
-                let (key, publication) = try await hubKeys.sync(inventory.objects)
+                let local = try groupStore?.load().hub.flatMap { HubKey($0) }
+                let (key, publication) = try await hubKeys.sync(inventory.objects, local: local)
+                try Task.checkCancellation()
+                try checkGroupAccount()
                 hubKey = key
                 if let publication {
                     var objects = inventory.objects
@@ -911,6 +927,7 @@ actor CloudEngine {
     }
 
     func backupFiles(wifi: Bool) async throws -> Result {
+        try checkGroupAccount()
         guard !backupRunning, !syncing else { return result() }
         backupRunning = true
         let freshCheckpoint = fileCheckpointFresh
@@ -1157,6 +1174,7 @@ actor CloudEngine {
     }
 
     func fetch(_ media: Media, hash: String, size: Int64, target: URL) async throws -> URL {
+        try checkGroupAccount()
         guard CloudWire.isHex(hash, 64) else { throw CloudError.invalid }
         while transfers >= 4 { try await Task.sleep(for: .milliseconds(100)) }
         transfers += 1

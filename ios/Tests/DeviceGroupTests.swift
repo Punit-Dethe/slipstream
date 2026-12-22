@@ -181,6 +181,32 @@ final class DeviceGroupTests: XCTestCase {
         }
     }
 
+    func testSharedGroupAccountAndKeyExchange() throws {
+        struct Exchange: Decodable {
+            let members: [DeviceMember]
+            let accounts: [String: DeviceAccount]?
+            let hub: GroupHubKey?
+        }
+        struct Example: Decodable {
+            let permission, account, accounts_digest: String
+            let exchange, old_exchange: Exchange
+        }
+        struct Fixture: Decodable { let group_exchange: Example }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "device_group", withExtension: "json"))
+        let example = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url)).group_exchange
+        let account = DeviceAccount.digest(example.permission)
+        XCTAssertTrue(account == example.account)
+        var list = DeviceList(records: Dictionary(uniqueKeysWithValues: example.exchange.members.map { ($0.id, $0) }))
+        list.accounts = example.exchange.accounts
+        list.hub = example.exchange.hub
+        XCTAssertTrue(list.groupAccount == account)
+        XCTAssertTrue(list.accountDigest == example.accounts_digest)
+        XCTAssertEqual(list.hub?.bytes?.count, 32)
+        XCTAssertNil(example.old_exchange.accounts)
+        XCTAssertNil(example.old_exchange.hub)
+        XCTAssertFalse(String(reflecting: list.accounts).contains(account))
+    }
+
     func testDeviceGroupFixtures() throws {
         struct Fixture: Decodable {
             struct Case: Decodable {

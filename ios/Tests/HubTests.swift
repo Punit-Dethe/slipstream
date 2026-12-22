@@ -16,6 +16,8 @@ final class HubTests: XCTestCase {
         let devices: [Device]
         let sealed: [Sealed]
         let keys: Keys
+        let members: Sealed
+        let local_key: GroupHubKey
     }
 
     private func fixture() throws -> (Fixtures, HubKey) {
@@ -47,6 +49,15 @@ final class HubTests: XCTestCase {
             XCTAssertNil(key.open(message.b, from: message.from, to: message.to == nil ? fixture.devices[1].address : nil))
             XCTAssertNil(wrong.open(message.b, from: message.from, to: message.to))
         }
+        let groupKey = try XCTUnwrap(HubKey(fixture.local_key))
+        let groupBody = try XCTUnwrap(groupKey.open(fixture.members.b, from: fixture.members.from, to: nil))
+        XCTAssertEqual(groupBody, Data(fixture.members.plain.utf8))
+        let members = try JSONDecoder().decode(HubMessage.self, from: groupBody)
+        XCTAssertEqual(members.k, "members")
+        XCTAssertEqual(members.backup, false)
+        XCTAssertNil(members.items)
+        XCTAssertNil(members.collections)
+        XCTAssertFalse(String(reflecting: fixture.local_key).contains(fixture.key))
         let bodies = fixture.keys.objects.map { HubKey(path: $0.path, body: Data($0.body.utf8)) != nil }
         XCTAssertEqual(bodies, [true, true, false, false, false])
         XCTAssertNil(HubClient.endpoint(""))

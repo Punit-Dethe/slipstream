@@ -18,19 +18,24 @@ extension LAN {
                          isCurrent: (() -> Bool)? = nil) async throws -> DeviceList {
         let credentials = try await sessionCredentials()
         let list = try store.load()
-        guard force || list.digest != credentials.members else { return list }
+        guard force || list.digest != credentials.members || list.accountDigest != credentials.accounts || list.hub?.name != credentials.hub else { return list }
         return try await sendDevices(list, store: store, isCurrent: isCurrent)
     }
 
     func sendDevices(_ proposed: DeviceList, store: GroupStore, leaving: Bool = false,
                      isCurrent: (() -> Bool)? = nil) async throws -> DeviceList {
         let check = isCurrent ?? { self.pairing.matchesConnection(PairingStore.load()) }
-        let data = try await payload("mesh/members", method: "POST", body: JSONEncoder().encode(DeviceExchange(members: proposed.wire)))
+        let own = try PhoneIdentity.load().id
+        let allowed = proposed.records[pairing.fingerprint]?.live == true && proposed.records[own]?.live == true &&
+            !proposed.setAside(pairing.fingerprint, own: own)
+        let exchange = DeviceExchange(members: proposed.wire, accounts: proposed.accounts, hub: allowed ? proposed.hub : nil)
+        let data = try await payload("mesh/members", method: "POST", body: JSONEncoder().encode(exchange))
         let response = try JSONDecoder().decode(DeviceExchange.self, from: data)
         try Task.checkCancellation()
         let list = try store.change { current in
             guard check() else { throw CancellationError() }
             current.merge(response.members, sender: pairing.fingerprint)
+            current.mergeMetadata(accounts: response.accounts, hub: response.hub, sender: pairing.fingerprint, own: own)
         }
         if !leaving, let own = pairing.deviceID, list.records[own]?.live != true {
             throw LANError(status: 401, code: "removed")
@@ -38,7 +43,11 @@ extension LAN {
         return list
     }
 
-    private struct DeviceExchange: Codable { var members: [DeviceMember] }
+    private struct DeviceExchange: Codable {
+        var members: [DeviceMember]
+        var accounts: [String: DeviceAccount]?
+        var hub: GroupHubKey?
+    }
 }
 
 enum GroupSync {
