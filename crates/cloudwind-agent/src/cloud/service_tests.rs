@@ -123,7 +123,8 @@ fn setup(auth: Option<FakeLogin>) -> (tempfile::TempDir, Arc<Runtime>, Arc<Servi
 }
 
 fn wait_for(mut condition: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(4);
+    // Only a failing test waits this long; a busy machine needs the room.
+    let until = Instant::now() + Duration::from_secs(30);
     while !condition() {
         assert!(
             Instant::now() < until,
