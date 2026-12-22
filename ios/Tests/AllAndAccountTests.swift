@@ -210,35 +210,140 @@ final class AllAndAccountTests: XCTestCase {
             _ = try target.apply(LibraryPage(cursor: "1", full: true, more: false, collections: cols, items: rows),
                                  from: UUID().uuidString, since: nil) // a whole library each time
         }
+        func find(_ inStore: LibraryStore, _ text: String) throws -> Clip? {
+            try inStore.shelf().items.values.first { $0.text == text }
+        }
         let work = try category(other, "Work")
-        let clip = try add(other, "clip", to: work), second = try add(other, "second", to: work)
+        let ideas = try category(other, "Ideas")
+        let names = ["edit_star", "move_out", "add_shared", "reshare_col", "remove_last", "delete_col"]
+        var oldIDs: [String: String] = [:]
+        for name in names { oldIDs[name] = try add(other, name, to: work) }
         try send(other, to: store)
         let personal = try category(store, "Personal", ["shared": false])
-        for uid in [clip, second] { _ = try edit(store, "shelf/items/\(uid)/update", ["add_category": personal]) }
+        let personal2 = try category(store, "Personal2", ["shared": false])
+        for name in ["edit_star", "move_out", "add_shared", "reshare_col", "remove_last"] {
+            let uid = try XCTUnwrap(oldIDs[name])
+            _ = try edit(store, "shelf/items/\(uid)/update", ["add_category": personal])
+        }
+        _ = try edit(store, "shelf/items/\(try XCTUnwrap(oldIDs["delete_col"]))/update", ["add_category": personal2])
 
-        for uid in [clip, second] {
+        for name in names {
+            let uid = try XCTUnwrap(oldIDs[name])
             _ = try other.edit(Mutation(path: "shelf/items/\(uid)/delete", body: nil), now: Date().addingTimeInterval(5))
         }
+        // Deliver the delete twice over LAN and once through cloud merge.
         try send(other, to: store)
         try send(other, to: store)
-        for uid in [clip, second] {
-            XCTAssertEqual(try store.shelf().items[uid]?.effectiveCategories, [personal])
-            XCTAssertEqual(try store.shelf().items[uid]?.inAll, false)
+        let (cloudCols, cloudItems) = try lan(other)
+        try store.applyCloud(collections: cloudCols, items: cloudItems, identities: Set(cloudCols.map(\.uid)))
+
+        var copies: [String: String] = [:]
+        let shelfAfterDelete = try store.shelf()
+        for name in names {
+            let matches = shelfAfterDelete.items.values.filter { $0.text == name }
+            XCTAssertEqual(matches.count, 1)
+            let copy = try XCTUnwrap(matches.first)
+            XCTAssertNotEqual(copy.id, oldIDs[name])
+            XCTAssertEqual(copy.inAll, false)
+            XCTAssertEqual(copy.effectiveCategories, [name == "delete_col" ? personal2 : personal])
+            copies[name] = copy.id
         }
         try send(store, to: other)
         XCTAssertTrue(try other.shelf().items.isEmpty)
 
-        // Leaving that collection ends it, here and everywhere.
-        XCTAssertNil(try edit(store, "shelf/items/\(clip)/delete", ["place": personal]).items[clip])
-        try send(other, to: store)
-        XCTAssertNil(try store.shelf().items[clip])
+        // Edit and star stay private and never revive the deleted item on other.
+        let editCopy = try XCTUnwrap(copies["edit_star"])
+        _ = try edit(store, "shelf/items/\(editCopy)/update", ["title": "Private title", "favorite": true])
+        try send(store, to: other)
+        XCTAssertTrue(try other.shelf().items.isEmpty)
 
-        // Sharing the collection sends what is in it.
+        // Leaving its last private collection ends it locally without touching other.
+        let removeCopy = try XCTUnwrap(copies["remove_last"])
+        XCTAssertNil(try edit(store, "shelf/items/\(removeCopy)/delete", ["place": personal]).items[removeCopy])
+        try send(other, to: store)
+        try send(store, to: other)
+        XCTAssertNil(try find(store, "remove_last"))
+        XCTAssertTrue(try other.shelf().items.isEmpty)
+
+        // Deleting a private collection returns its copy to All locally without reviving anything on other.
+        _ = try edit(store, "shelf/categories/\(personal2)/delete")
+        let afterColDel = try XCTUnwrap(try find(store, "delete_col"))
+        XCTAssertEqual(afterColDel.inAll, true)
+        XCTAssertTrue(afterColDel.effectiveCategories.isEmpty)
+        try send(store, to: other)
+        XCTAssertTrue(try other.shelf().items.isEmpty)
+
+        // Moving to shared Ideas sends only the copy in Ideas (not Work or All).
+        let moveCopy = try XCTUnwrap(copies["move_out"])
+        _ = try edit(store, "shelf/items/\(moveCopy)/update", ["category": ideas])
+        try send(store, to: other)
+        let otherMoved = try XCTUnwrap(try find(other, "move_out"))
+        XCTAssertEqual(otherMoved.id, moveCopy)
+        XCTAssertEqual(otherMoved.effectiveCategories, [ideas])
+        XCTAssertEqual(otherMoved.inAll, false)
+
+        // Adding to shared Ideas sends only the copy in Ideas (not Work or All).
+        let addCopy = try XCTUnwrap(copies["add_shared"])
+        _ = try edit(store, "shelf/items/\(addCopy)/update", ["add_category": ideas])
+        try send(store, to: other)
+        let otherAdded = try XCTUnwrap(try find(other, "add_shared"))
+        XCTAssertEqual(otherAdded.id, addCopy)
+        XCTAssertEqual(otherAdded.effectiveCategories, [ideas])
+        XCTAssertEqual(otherAdded.inAll, false)
+
+        // Sharing Personal sends only the remaining copies in Personal (not Work or All).
         _ = try edit(store, "shelf/categories/\(personal)/update", ["shared": true])
         try send(store, to: other)
-        XCTAssertEqual(try other.shelf().items.keys.sorted(), [second])
-        _ = try edit(store, "shelf/items/\(second)/delete")
-        XCTAssertTrue(try store.shelf().items.isEmpty)
+        let resharedCopy = try XCTUnwrap(copies["reshare_col"])
+        let otherReshared = try XCTUnwrap(try find(other, "reshare_col"))
+        XCTAssertEqual(otherReshared.id, resharedCopy)
+        XCTAssertEqual(otherReshared.effectiveCategories, [personal])
+        XCTAssertEqual(otherReshared.inAll, false)
+        let otherEdited = try XCTUnwrap(try find(other, "edit_star"))
+        XCTAssertEqual(otherEdited.id, editCopy)
+        XCTAssertEqual(otherEdited.custom_title, "Private title")
+        XCTAssertTrue(otherEdited.favorite)
+        XCTAssertEqual(otherEdited.effectiveCategories, [personal])
+        XCTAssertEqual(otherEdited.inAll, false)
+        XCTAssertNil(try find(other, "remove_last"))
+        XCTAssertNil(try find(other, "delete_col"))
+        XCTAssertEqual(try other.shelf().items.values.compactMap(\.text).sorted(),
+                       ["add_shared", "edit_star", "move_out", "reshare_col"])
+    }
+
+    func testADeleteOnAnotherDeviceLeavesTheItemInAPrivateAllHere() throws {
+        let (store, other) = try twoStores()
+        func send(_ from: LibraryStore, to target: LibraryStore) throws {
+            let (cols, rows) = try lan(from)
+            _ = try target.apply(LibraryPage(cursor: "1", full: true, more: false, collections: cols, items: rows),
+                                 from: UUID().uuidString, since: nil)
+        }
+        let work = try category(other, "Work")
+        let clip = try add(other, "all private copy", to: work)
+        try send(other, to: store)
+        _ = try edit(store, "shelf/categories/all/update", ["shared": false])
+
+        _ = try other.edit(Mutation(path: "shelf/items/\(clip)/delete", body: nil), now: Date().addingTimeInterval(5))
+        try send(other, to: store)
+        try send(other, to: store)
+        XCTAssertNil(try store.shelf().items[clip])
+        let copy = try XCTUnwrap(try store.shelf().items.values.first { $0.text == "all private copy" })
+        XCTAssertNotEqual(copy.id, clip)
+        XCTAssertEqual(copy.inAll, true)
+        XCTAssertTrue(copy.effectiveCategories.isEmpty)
+
+        // Starring in private All stays local; sharing All sends only the copy in All (not Work).
+        _ = try edit(store, "shelf/items/\(copy.id)/update", ["favorite": true])
+        try send(store, to: other)
+        XCTAssertTrue(try other.shelf().items.isEmpty)
+
+        _ = try edit(store, "shelf/categories/all/update", ["shared": true])
+        try send(store, to: other)
+        let otherCopy = try XCTUnwrap(try other.shelf().items.values.first { $0.text == "all private copy" })
+        XCTAssertEqual(otherCopy.id, copy.id)
+        XCTAssertEqual(otherCopy.inAll, true)
+        XCTAssertTrue(otherCopy.effectiveCategories.isEmpty)
+        XCTAssertTrue(otherCopy.favorite)
     }
 
     func testAddingDirectlyToPrivateCollectionKeepsItemOutOfAllAndPrivate() throws {
