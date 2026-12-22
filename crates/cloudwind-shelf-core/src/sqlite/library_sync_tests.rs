@@ -1165,7 +1165,6 @@ fn offline_devices_end_up_as_if_all_had_been_online_on_one_timeline() {
     }
 }
 
-
 fn drive_snapshot(store: &SqliteStore) -> Vec<CloudRecord> {
     let mut snapshot = Vec::new();
     for kind in [CATEGORY, ITEM] {
@@ -1829,4 +1828,152 @@ fn deleting_an_item_that_was_always_private_in_all_sends_nothing() {
     a.set_category_shared(&all, false).unwrap();
     a.delete(&becomes_public.id).unwrap();
     assert!(a.cloud_record(ITEM, &public_uid).unwrap().is_some());
+}
+
+/// Drive: only what a device with All not backed up tells another through its state files.
+fn over_drive(a: &SqliteStore, b: &SqliteStore) {
+    b.cloud_apply(drive_snapshot(a), false).unwrap();
+}
+
+fn in_place(s: &SqliteStore, text: &str) -> Option<(bool, usize)> {
+    s.list(&crate::Query::All, 100, 0)
+        .into_iter()
+        .chain(
+            s.categories()
+                .into_iter()
+                .flat_map(|c| s.list(&crate::Query::Category(c.id), 100, 0)),
+        )
+        .find(|item| item.payload.as_text() == Some(text))
+        .map(|item| (!item.hidden_from_history, item.all_categories().len()))
+}
+
+#[test]
+fn leaving_the_only_collection_known_here_keeps_the_item_in_all_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let work = cat(&a, "Work");
+    let note = text(&a, &work, "in All and Work");
+    over_drive(&a, &b);
+    assert_eq!(in_place(&b, "in All and Work"), Some((true, 1)));
+    let received = b.list(&crate::Query::All, 100, 0).pop().unwrap();
+    let b_work = received.all_categories()[0].clone();
+    b.remove_category(&received.id, &b_work).unwrap();
+    assert_eq!(in_place(&b, "in All and Work"), Some((true, 0)));
+    over_drive(&b, &a);
+    assert_eq!(in_place(&a, "in All and Work"), Some((true, 0)));
+    transfer(&b, &a, "b", 500);
+    transfer(&a, &b, "a", 500);
+    assert_eq!(in_place(&a, "in All and Work"), Some((true, 0)));
+    assert!(a.get(&note.id).is_some());
+
+    // The same after this device's own clean-up took the item out of All here.
+    let old = a
+        .insert_with_status(
+            NewItem::from_text(
+                Lane::Clipboard,
+                "old",
+                Origin::pc(None),
+                crate::now_secs() - 8 * 86400,
+            )
+            .in_category(Some(work.clone())),
+            false,
+        )
+        .unwrap()
+        .0;
+    transfer(&a, &b, "a", 500);
+    a.try_sweep(
+        crate::now_secs(),
+        &crate::RetentionPolicy {
+            clipboard_max_age_secs: 7 * 86400,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(in_place(&a, "old"), Some((false, 1)));
+    a.remove_category(&old.id, &work).unwrap();
+    assert!(a.get(&old.id).is_none());
+    transfer(&a, &b, "a", 500);
+    transfer(&b, &a, "b", 500);
+    assert_eq!(in_place(&b, "old"), Some((true, 0)));
+}
+
+#[test]
+fn an_item_that_never_was_in_all_is_deleted_with_its_last_collection_membership() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let work = cat(&a, "Work");
+    let note = a
+        .insert_for_capture(
+            NewItem::from_text(
+                Lane::Clipboard,
+                "only Work",
+                Origin::pc(None),
+                crate::now_secs(),
+            )
+            .in_category(Some(work.clone())),
+            true,
+            false,
+        )
+        .unwrap()
+        .0;
+    transfer(&a, &b, "a", 500);
+    assert_eq!(in_place(&b, "only Work"), Some((false, 1)));
+    // Adding what was received to another collection says nothing about All.
+    let ideas = cat(&b, "Ideas");
+    let received = b
+        .list(&crate::Query::Category(b.categories()[0].id.clone()), 10, 0)
+        .pop()
+        .unwrap();
+    b.add_category(&received.id, &ideas).unwrap();
+    transfer(&b, &a, "b", 500);
+    assert_eq!(in_place(&a, "only Work"), Some((false, 2)));
+    b.remove_category(&received.id, &ideas).unwrap();
+    transfer(&b, &a, "b", 500);
+    a.remove_category(&note.id, &work).unwrap();
+    assert!(a.get(&note.id).is_none());
+    assert!(snap(&a).items[0].deleted.as_ref().unwrap().v);
+    transfer(&a, &b, "a", 500);
+    assert_eq!(in_place(&b, "only Work"), None);
+}
+
+#[test]
+fn deleting_a_collection_returns_its_items_to_all_on_every_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let work = cat(&a, "Work");
+    let note = text(&a, &work, "taken out of All");
+    transfer(&a, &b, "a", 500);
+    a.set_hidden_from_history(&note.id, true).unwrap();
+    transfer(&a, &b, "a", 500);
+    transfer(&b, &a, "b", 500);
+    assert_eq!(in_place(&b, "taken out of All"), Some((false, 1)));
+    a.delete_category(&work).unwrap();
+    assert_eq!(in_place(&a, "taken out of All"), Some((true, 0)));
+    transfer(&a, &b, "a", 500);
+    assert_eq!(in_place(&b, "taken out of All"), Some((true, 0)));
+    // Read everything again, and change the item, on both.
+    b.apply_library_page("again", &a.library_changes(None, 500).unwrap())
+        .unwrap();
+    a.apply_library_page("again", &b.library_changes(None, 500).unwrap())
+        .unwrap();
+    let received = b.list(&crate::Query::All, 100, 0).pop().unwrap();
+    b.set_favorite(&received.id, true).unwrap();
+    transfer(&b, &a, "b", 500);
+    transfer(&a, &b, "a", 500);
+    assert!(a.get(&note.id).unwrap().favorite);
+    assert_eq!(in_place(&a, "taken out of All"), Some((true, 0)));
+    assert_eq!(in_place(&b, "taken out of All"), Some((true, 0)));
+}
+
+#[test]
+fn taking_an_item_out_of_all_is_told_also_when_nobody_said_it_was_in_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let work = cat(&a, "Work");
+    text(&a, &work, "note");
+    over_drive(&a, &b);
+    let received = b.list(&crate::Query::All, 100, 0).pop().unwrap();
+    b.set_hidden_from_history(&received.id, true).unwrap();
+    transfer(&b, &a, "b", 500);
+    assert_eq!(in_place(&a, "note"), Some((false, 1)));
 }

@@ -224,6 +224,18 @@ fn triggers() -> String {
         &format!("NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 0 AND uid = {CAT_UID} AND field = 'deleted')"));
     let new_cat = "(SELECT sync_uid FROM categories WHERE id = new.category_id)";
     let make_member = capture_member(ITEM_UID, "new.item_id", new_cat, "1");
+    // The device an item was captured on knows that it never was in All, and says so. Another device
+    // that is not told keeps the item in All when it leaves its last collection.
+    let never_in_all = field(
+        ITEM,
+        ITEM_UID,
+        "'all'",
+        "'false'",
+        &format!(
+            "EXISTS (SELECT 1 FROM items WHERE id = new.item_id AND lane = 'clipboard' AND hidden_from_history != 0)
+             AND NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = {ITEM_UID} AND field IN ('content', 'all'))"
+        ),
+    );
     let new_content = content("new", &formats("new.id"));
     let content_columns = "kind, ptype, text, file_name, file_size, mime, sha256";
     let content_changed = content_columns
@@ -347,7 +359,9 @@ BEGIN
 END;
 CREATE TRIGGER library_item_all_remove AFTER UPDATE OF hidden_from_history ON items
 WHEN {LOCAL} AND new.hidden_from_history != 0 AND old.hidden_from_history = 0
-AND EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = new.sync_uid AND field = 'all' AND value = 'true')
+AND EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = new.sync_uid AND field = 'content')
+AND NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = new.sync_uid AND field = 'all' AND value = 'false')
+AND NOT {local_capture}
 BEGIN
     {item_tick} {item_touch} {all_remove}
 END;
@@ -386,6 +400,7 @@ AND EXISTS (SELECT 1 FROM items i WHERE i.id = new.item_id AND i.secret_conceale
 BEGIN
     {}
     {}
+    {never_in_all}
     {make_member}
 END;",
             tick(ITEM, ITEM_UID),
@@ -480,7 +495,7 @@ pub(super) fn migrate_category_switches(conn: &mut Connection) -> Result<()> {
         super::schema::set_meta(&tx, TRIGGERS, "1").db()?;
         tx.commit().db()?;
     }
-    const ALL: &str = "library_all_v1";
+    const ALL: &str = "library_all_v2";
     if super::schema::get_meta(conn, ALL).db()?.is_none() {
         let tx = conn.transaction().db()?;
         migrate_clock(&tx)?;

@@ -487,6 +487,52 @@ fn rekey_category(conn: &Connection, uid: &str, old: &str) -> Result<()> {
     Ok(())
 }
 
+/// Grain keeps its items out of All.
+fn only_grain(conn: &Connection, categories: &BTreeSet<String>) -> Result<bool> {
+    let mut q = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?1 AND (lower(trim(name)) = 'grain'
+                 OR id = (SELECT value FROM meta WHERE key = 'grain_category')))",
+        )
+        .db()?;
+    for id in categories {
+        if !q.query_row([id], |r| r.get::<_, bool>(0)).db()? {
+            return Ok(false);
+        }
+    }
+    Ok(!categories.is_empty())
+}
+
+/// What removing an item from the only place this device shows it in does.
+pub(super) enum LastPlace {
+    /// It is in no place any more: a delete that syncs.
+    Delete,
+    /// It can still be in All elsewhere: only the removal syncs, and the item leaves this device.
+    Forget,
+}
+
+pub(super) fn last_place(conn: &Connection, id: &ItemId, category: &str) -> Result<LastPlace> {
+    let uid: Option<String> = conn
+        .query_row("SELECT sync_uid FROM items WHERE id = ?1", [&id.0], |r| {
+            r.get(0)
+        })
+        .db()?;
+    let f = match &uid {
+        Some(uid) => fields(conn, ITEM, uid)?,
+        None => Fields::new(),
+    };
+    Ok(match f.get("all") {
+        // Old history was cleared here only.
+        Some(all) if all.v == "true" => LastPlace::Forget,
+        None if f.contains_key("content")
+            && !only_grain(conn, &BTreeSet::from([category.to_owned()]))? =>
+        {
+            LastPlace::Forget
+        }
+        _ => LastPlace::Delete,
+    })
+}
+
 fn remove_memberships(conn: &Connection, id: &str, kept: &BTreeSet<String>) -> Result<bool> {
     let mut changed = false;
     let current: Vec<String> = {
@@ -1254,6 +1300,7 @@ fn project_item(
     }
     let mut known_membership = false;
     let mut waiting_category = false;
+    let mut collection_gone = false;
     for (field, v) in fields {
         if field != "all" && is_member(field) && v.v == "true" {
             let category = canonical(conn, CATEGORY, field)?;
@@ -1269,8 +1316,24 @@ fn project_item(
                 ).db()?;
                 known_membership |= tombstone;
                 waiting_category |= !tombstone;
+                collection_gone |= tombstone
+                    && all_membership.is_none_or(|all| {
+                        self::fields(conn, CATEGORY, &category)
+                            .is_ok_and(|c| c.get("deleted").is_some_and(|d| d.t > all.t))
+                    });
             }
         }
+    }
+    if !all_private {
+        // Deleting a collection never deletes its items: one it was the last place of is in All
+        // again, on every device by the same rule.
+        in_all |= cats.is_empty() && collection_gone;
+        // Whoever sent the item does not say whether it is in All (Drive does not carry that while
+        // All is not backed up). It is shown there, unless its collection keeps its items out.
+        in_all |= all_membership.is_none()
+            && old.is_none()
+            && !cats.is_empty()
+            && !only_grain(conn, &cats)?;
     }
     if !all_private && all_membership.is_some() {
         let local_cutoff = super::schema::get_meta(conn, "library_all_max_age")
@@ -1289,8 +1352,8 @@ fn project_item(
     if !in_all
         && cats.is_empty()
         && all_membership.is_some()
-        && (all_membership.is_some_and(|member| member.v == "false")
-            || !known_membership && !waiting_category)
+        && !waiting_category
+        && (all_membership.is_some_and(|member| member.v == "false") || !known_membership)
     {
         if let Some(item) = old {
             conn.execute("DELETE FROM items WHERE id = ?1", [&item.id.0])
