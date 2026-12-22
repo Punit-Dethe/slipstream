@@ -1480,7 +1480,6 @@ fn google_first_devices_transfer_files_live_clipboard_and_quick_send_directly_ov
             identity,
             server,
             worker: Some(worker),
-            lost_confirm: Arc::new(Mutex::new(None)),
             phones,
             outbox,
             _dir: dir,
