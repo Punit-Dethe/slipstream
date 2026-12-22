@@ -613,4 +613,55 @@ class AllAndAccountsTest {
         // Local All still has the clip!
         assertEquals(listOf("all clip"), a.device.allTexts())
     }
+
+    @Test fun turningAllSyncOffUpdatesWaitingCountWithoutOtherEditsAndShardWriteDoesNotResetAllBatchDue() {
+        val a = CloudPhone(1, cloud, root)
+        a.library.setAllCloud(true)
+        a.sync()
+        val c1 = a.library.addText(SharedLibrary.ALL_UID, "text", "deferred all clip", "PC")
+        val statusBefore = a.sync()
+        assertEquals(1, statusBefore.waiting)
+
+        // Turning All sync off sets cloud_local.rev = -1 without bumping library.revision;
+        // even when no Drive shards need re-merging, sync must refresh cloud_local so waiting drops to 0.
+        a.library.setAllShared(false)
+        a.device.db.run("DELETE FROM cloud_dirty")
+        val statusAfterOff = a.sync()
+        assertEquals(0, statusAfterOff.waiting)
+
+        // Turn All sync back on and verify writing an unrelated collection item in the same shard
+        // does not falsely reset all_batch_due for a deferred All-only item.
+        a.library.setAllShared(true)
+        a.sync() // schedules c1 for 5 min from now
+        a.device.time += CloudEngine.ALL_BATCH_MS
+        a.sync() // flushes c1
+        a.device.time += 10_000
+        val work = a.library.createCollection("Work")
+        val allClip = a.library.addText(SharedLibrary.ALL_UID, "text", "waiting 5 min", "PC")
+        val targetBucket = CloudWire.bucket(allClip)
+        a.sync()
+        val expectedDue = a.device.time + CloudEngine.ALL_BATCH_MS
+        assertEquals(expectedDue, a.device.db.first("SELECT all_batch_due FROM cloud_state") { it.text(0)?.toLong() })
+
+        // Find a collection item that lands in the same shard as allClip.
+        var sameShardItem: String
+        var n = 0
+        while (true) {
+            val uid = a.library.addText(work, "text", "work-$n", "Phone")
+            if (CloudWire.bucket(uid) == targetBucket) {
+                sameShardItem = uid
+                break
+            }
+            n++
+        }
+        a.device.time += 60_000
+        a.sync()
+        assertTrue(driveRecords().any { it.item?.uid == sameShardItem })
+        assertTrue(driveRecords().none { it.item?.uid == allClip })
+        assertEquals(
+            expectedDue,
+            a.device.db.first("SELECT all_batch_due FROM cloud_state") { it.text(0)?.toLong() },
+            "Writing a collection item in the same shard must not clear all_batch_due",
+        )
+    }
 }
