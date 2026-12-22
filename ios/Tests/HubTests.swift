@@ -323,8 +323,9 @@ final class HubTests: XCTestCase {
                                sleep: { _ in try await Task.sleep(for: .milliseconds(10)) }, jitter: { $0 })
         let sync = HubSync(client: client, sleep: { _ in try await Task.sleep(for: .milliseconds(10)) })
         var checks = 0
-        let rotated = try XCTUnwrap(HubKey(path: HubKey.prefix + "00000002-" + String(repeating: "2", count: 32) + ".json",
-                                           body: try JSONEncoder().encode(["v": 1, "key": Data(repeating: 7, count: 32).base64EncodedString()])))
+        let secret = Data(repeating: 7, count: 32).base64EncodedString()
+        let path = HubKey.prefix + "00000002-" + String(repeating: "2", count: 32) + ".json"
+        let rotated = try XCTUnwrap(HubKey(path: path, body: Data("{\"v\":1,\"key\":\"\(secret)\"}".utf8)))
         sync.checkDrive = { _ in
             checks += 1
             if checks >= 3 {
