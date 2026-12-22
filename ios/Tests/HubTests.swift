@@ -315,6 +315,32 @@ final class HubTests: XCTestCase {
     }
 
     @MainActor
+    func testAwaitKeyRetriesDriveLookUntilRotatedKeyArrives() async throws {
+        let (fixture, key) = try fixture()
+        let fake = FakeHub()
+        let url = try XCTUnwrap(HubClient.endpoint("https://hub.example"))
+        let client = HubClient(url: url, own: fixture.devices[0].id, connect: fake.connect,
+                               sleep: { _ in try await Task.sleep(for: .milliseconds(10)) }, jitter: { $0 })
+        let sync = HubSync(client: client, sleep: { _ in try await Task.sleep(for: .milliseconds(10)) })
+        var checks = 0
+        let rotated = try XCTUnwrap(HubKey(path: HubKey.prefix + "00000002-" + String(repeating: "2", count: 32) + ".json",
+                                           body: try JSONEncoder().encode(["v": 1, "key": Data(repeating: 7, count: 32).base64EncodedString()])))
+        sync.checkDrive = { _ in
+            checks += 1
+            if checks >= 3 {
+                client.update(active: true, key: rotated)
+            }
+            return []
+        }
+        client.update(active: true, key: key)
+        try await waitFor { client.connected && checks == 1 }
+        sync.awaitKey()
+        try await waitFor { client.key == rotated }
+        XCTAssertGreaterThanOrEqual(checks, 3)
+        client.update(active: false, key: nil)
+    }
+
+    @MainActor
     private func waitFor(_ condition: () throws -> Bool) async throws {
         for _ in 0..<200 {
             if try condition() { return }

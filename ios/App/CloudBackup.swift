@@ -165,9 +165,11 @@ final class CloudBackup {
                 return nil
             }
             if list != original {
+                let removedOther = original.wire.contains { $0.live && $0.id != own && list.records[$0.id]?.live != true }
                 if setAside { work?.cancel(); files?.cancel() }
                 updateGroupHub()
                 devicesChanged?(list)
+                if removedOther && cloudEnabled { self.hub?.awaitKey() }
             }
             return list
         }
