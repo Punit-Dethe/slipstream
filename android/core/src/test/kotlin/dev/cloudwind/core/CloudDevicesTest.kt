@@ -370,4 +370,123 @@ class CloudDevicesTest {
         assertEquals(setOf(ownIdBefore, laptop.id, desk.id), phone.list!!.devices.map { it.id }.toSet())
         assertEquals(3, phone.list!!.devices.size)
     }
+
+    @Test fun deviceIdentityPreservedAndRemovedDeviceDoesNotReturnFromOfflinePeerSignIn() {
+        // Case 7: Wi-Fi paired group (laptop + desk + phone1 + offline phone2). Desk is removed while
+        // paired-only. Offline phone2 signs in first with stale list, then laptop signs in with removal:
+        // desk stays removed, identities stay identical, and desk can only come back by its own sign-in.
+        val phone1 = Phone(1)
+        val phone2 = Phone(2)
+        val id1Before = phone1.signer.id
+        val id2Before = phone2.signer.id
+        val founder = laptop.founder("Laptop")
+        val deskMember = laptop.admit(desk, time - 3000, "Desk")
+        val p1Member = laptop.admit(phone1.signer, time - 2000, "Phone 1")
+        val p2Member = laptop.admit(phone2.signer, time - 2000, "Phone 2")
+        val initial = listOf(founder, deskMember, p1Member, p2Member)
+        phone1.list = DeviceList(phone1.signer.id, initial)
+        phone2.list = DeviceList(phone2.signer.id, initial)
+
+        // While paired-only, laptop removes desk; phone1 hears it, offline phone2 does not.
+        val removedAt = time - 1000
+        val deskRemoved = laptop.remove(deskMember, removedAt)
+        phone1.list = DeviceList(phone1.signer.id, listOf(founder, deskRemoved, p1Member, p2Member))
+
+        // Offline phone2 signs in FIRST (carrying stale live desk!), then laptop signs in with removal.
+        phone2.devices.signedIn()
+        phone2.sync()
+        time += 500
+        laptop.tell(listOf(founder, deskRemoved, p1Member, p2Member), since = time, at = time)
+        phone1.devices.signedIn()
+        phone1.sync()
+        phone2.sync()
+
+        assertEquals(id1Before, phone1.list!!.own)
+        assertEquals(id2Before, phone2.list!!.own)
+        assertFalse(phone1.live(desk.id), "Removed device must not come back from offline peer sign-in")
+        assertFalse(phone2.live(desk.id), "Offline peer must adopt removal on sign-in")
+        assertEquals(setOf(laptop.id, id1Before, id2Before), phone1.list!!.devices.map { it.id }.toSet())
+        assertEquals(setOf(laptop.id, id1Before, id2Before), phone2.list!!.devices.map { it.id }.toSet())
+
+        // Desk can come back by its own sign-in after the removal.
+        time += 1000
+        val deskBack = desk.admit(desk, time, "Desk").copy(removed = deskRemoved.removed)
+        desk.tell(listOf(deskBack), since = time, at = time)
+        phone1.sync()
+        phone2.sync()
+        assertTrue(phone1.live(desk.id), "Removed device can come back by its own sign-in")
+        assertTrue(phone2.live(desk.id))
+        assertEquals(4, phone1.list!!.devices.size)
+        assertEquals(4, phone2.list!!.devices.size)
+    }
+
+    @Test fun longAbsentPairedOnlyDeviceMeetsGroupMovedToGoogle() {
+        // Case 10: phone paired over Wi-Fi goes away for 60 days while laptop and desk move to Google
+        // and add a tablet. Phone returns over LAN, then signs in: converges with each device once.
+        val phone = Phone(1)
+        val tablet = Signer.phone()
+        val founder = laptop.founder("Laptop")
+        val deskMember = laptop.admit(desk, time - 4000, "Desk")
+        val phoneMember = laptop.admit(phone.signer, time - 3000, "My phone")
+        phone.list = DeviceList(phone.signer.id, listOf(founder, deskMember, phoneMember))
+
+        // 60 days later, laptop + desk have moved to Google, renamed laptop, and added tablet.
+        time += 60L * 86_400_000L
+        val renamedLaptop = laptop.describe(founder, time, "Laptop Pro")
+        val tabletMember = laptop.admit(tablet, time, "Tablet")
+        val groupAfter = listOf(renamedLaptop, deskMember, phoneMember, tabletMember)
+        laptop.tell(groupAfter, since = time, at = time)
+
+        // Phone returns still paired-only and exchanges members with laptop over LAN.
+        phone.change { list ->
+            val group = list.group()
+            assertTrue(group.merge(laptop.id, groupAfter, time))
+            list.with(group)
+        }
+        assertEquals(setOf(laptop.id, desk.id, phone.signer.id, tablet.id), phone.list!!.devices.map { it.id }.toSet())
+        assertEquals("Laptop Pro", phone.list!!.computer(laptop.id)?.name?.v)
+
+        // Phone then signs in to Google: identity preserved, each device listed once.
+        phone.devices.signedIn()
+        phone.sync()
+        assertEquals(setOf(laptop.id, desk.id, phone.signer.id, tablet.id), phone.list!!.devices.map { it.id }.toSet())
+        assertEquals(4, phone.list!!.devices.size)
+    }
+
+    @Test fun googleFirstSignOutEveryoneContinueWifiAndSignInAgain() {
+        // Case 13: Google-first (never used a code), everyone signs out (including after backup deletion),
+        // continues over Wi-Fi only (adding a new device), then signs in again -> republishes cleanly.
+        val phone = Phone(1)
+        phone.devices.signedIn()
+        val founder = laptop.founder("Laptop")
+        val phoneAdmitted = laptop.admit(phone.signer, time, "My phone")
+        laptop.tell(listOf(founder, phoneAdmitted), since = time, at = time)
+        phone.sync()
+        assertEquals(setOf(laptop.id, phone.signer.id), phone.list!!.devices.map { it.id }.toSet())
+
+        // Both sign out and delete backup from Drive (Drive becomes completely empty).
+        phone.at.engine.deleteAllFromDrive()
+        assertTrue(cloud.objects.isEmpty())
+
+        // Continue over Wi-Fi only: laptop admits desk and exchanges with phone.
+        time += 5000
+        val deskAdmitted = laptop.admit(desk, time, "Desk")
+        val wifiList = listOf(founder, phoneAdmitted, deskAdmitted)
+        phone.change { list ->
+            val group = list.group()
+            assertTrue(group.merge(laptop.id, wifiList, time))
+            list.with(group)
+        }
+        assertEquals(setOf(laptop.id, phone.signer.id, desk.id), phone.list!!.devices.map { it.id }.toSet())
+
+        // Sign in again: phone republishes its own introduction even though Drive was wiped.
+        time += 1000
+        phone.start()
+        phone.devices.signedIn()
+        laptop.tell(wifiList, since = time, at = time)
+        phone.sync()
+        assertEquals(1, phone.told.size)
+        val published = Introduction.decode(phone.told.single().key, phone.told.single().file.readText(), time)!!
+        assertEquals(setOf(laptop.id, phone.signer.id, desk.id), published.members.filter { it.live }.map { it.id }.toSet())
+    }
 }

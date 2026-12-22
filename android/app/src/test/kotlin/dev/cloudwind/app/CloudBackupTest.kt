@@ -761,4 +761,75 @@ class CloudBackupTest {
         vm.refreshShelf(force = true)
         assertEquals(thumbAfter, vm.state.value.shelfThumbPaths[restartedCopy.id])
     }
+
+    @Test fun signOutKeepAndDeleteBackupWifiEditsThenSignInAgainPreservesIdentityAndState() = runBlocking {
+        // Case 8 & Case 13 at CloudBackup app layer.
+        for (deleteBackup in listOf(false, true)) {
+            drive = FakeDrive(File(ctx.cacheDir, "drive-signout-$deleteBackup").apply { deleteRecursively(); mkdirs() })
+            install()
+            cloud.signIn()
+            val ownIdBefore = YourDevices.current(ctx)!!.own
+            val col = library.createCollection("Work")
+            val kept = library.addText(col, "text", "before signout", "Phone")
+            val doomed = library.addText(col, "text", "delete while signed out", "Phone")
+            assertNull(finish())
+
+            cloud.signOut(deleteBackup = deleteBackup)
+            assertNull(state.email)
+            if (deleteBackup) assertTrue(drive.keys.isEmpty()) else assertTrue(drive.states().isNotEmpty())
+            assertEquals(ownIdBefore, YourDevices.current(ctx)!!.own)
+
+            // Edit, delete, and add while signed out (Wi-Fi only mode).
+            Thread.sleep(5)
+            library.setText(kept, "edited while signed out")
+            library.deleteItem(doomed)
+            library.addText(col, "text", "added while signed out", "Phone")
+
+            // Sign in again -> same device identity, newer state wins, nothing deleted returns.
+            cloud.signIn()
+            assertNull(finish())
+            assertEquals("Up to date", state.status)
+            assertEquals(ownIdBefore, YourDevices.current(ctx)!!.own)
+            assertEquals(listOf("added while signed out", "edited while signed out"), library.viewSince(0).items.mapNotNull { it.text }.sorted())
+            assertNull(library.item(doomed))
+        }
+    }
+
+    @Test fun midTransferNetworkChangeResumesPartialFileThroughDriveAndDeduplicatesEdit() {
+        // Case 14: File transfer partially downloaded on LAN (.part file) resumes seamlessly through
+        // Google Drive from exact offset after leaving Wi-Fi, and an edit arriving over both routes
+        // produces a single item.
+        signIn()
+        val col = library.createCollection("Transfers")
+        val bytes = ByteArray(128 * 1024) { ((it * 31) xor (it ushr 8)).toByte() }
+        val sha256 = add(bytes, col)
+        val noteUid = library.addText(col, "text", "edit during switch", "Phone")
+        assertNull(finish())
+        assertNotNull(drive.blob(sha256))
+
+        // Second phone signs in remotely: metadata arrives from Drive, file is not cached yet.
+        install()
+        signIn()
+        assertNull(finish())
+        val item = library.viewSince(0).items.single { it.sha256 == sha256 }
+
+        // Simulate 32 KiB already written to .part by a LAN download that dropped when leaving Wi-Fi.
+        val part = File(ShelfCache.fileDir(ctx), "$sha256.part").apply {
+            parentFile?.mkdirs()
+            writeBytes(bytes.copyOf(32 * 1024))
+        }
+        assertEquals(32 * 1024L, part.length())
+
+        // Continue through Drive -> completes from offset 32 KiB and verifies exact bytes & SHA-256.
+        val result = ShelfCache.fetchFullFileResult(ctx, item.id, item.name, item.size, sha256)
+        val ready = result as? ShelfFileResult.Ready ?: error("Expected Ready, got $result")
+        assertEquals(bytes.toList(), ready.file.readBytes().toList())
+        assertFalse(part.exists())
+
+        // Same edit arriving again over LAN after already arriving via Drive stays a single item.
+        val page = library.snapshot()
+        library.apply("pc-lan", page.copy(cursor = "lan.1"))
+        assertEquals(1, library.viewSince(0).items.count { it.id == noteUid })
+        assertEquals(listOf("edit during switch"), library.viewSince(0).items.mapNotNull { it.text })
+    }
 }

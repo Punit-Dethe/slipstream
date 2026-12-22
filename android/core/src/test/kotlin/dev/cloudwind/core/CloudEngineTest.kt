@@ -787,4 +787,584 @@ class CloudEngineTest {
         fresh.sync()
         assertEquals(listOf("shared note", "shared note"), fresh.texts())
     }
+
+    // ==================== Wi-Fi / Google starting orders & migration (Cases 1–15) ====================
+
+    private fun FakeDrive.dumpStates(): String =
+        states().flatMap { read(it) }.joinToString("\n") { it.encode() }
+
+    private fun lanSync(vararg phones: CloudPhone) {
+        repeat(2) {
+            for (from in phones) for (to in phones) if (from !== to) transfer(from.device, to.device)
+        }
+    }
+
+    @Test fun wifiPairedLibraryMigrationToGoogleConvergesInAllOrders() {
+        // Case 1: 3 paired devices with collections, multi-place items, stars, edits, files, private
+        // collections, protected items, Grain, All backup on & off, pre-sign-in backup-off switch.
+        // Tested across sign-in orders (at once, hours apart, reversed, and while one edits offline).
+        for (allCloudOn in listOf(false, true)) for (orderIdx in 0..2) {
+            val space = File(root, "case1-$allCloudOn-$orderIdx").apply { mkdirs() }
+            val drive = FakeDrive(File(space, "drive").apply { mkdirs() })
+            val a = CloudPhone(1, drive, space)
+            val b = CloudPhone(2, drive, space)
+            val c = CloudPhone(3, drive, space)
+
+            a.library.setAllCloud(allCloudOn)
+            val work = a.library.createCollection("Work")
+            val ideas = a.library.createCollection("Ideas")
+            val grain = a.library.createCollection("Grain")
+            val wifiOnly = a.library.createCollection("LocalOnly")
+            a.library.setCloud(wifiOnly, false)
+            val secretA = a.library.createCollection("PrivateA", private = true)
+
+            val multi = a.library.addText(work, "text", "multi-place note", "PC-A")
+            a.library.addToCollection(multi, ideas)
+            a.library.setTitle(multi, "Important")
+            a.library.setFavorite(multi, true)
+            val grainItem = a.library.addText(grain, "text", "grain note", "PC-A")
+            val wifiOnlyItem = a.library.addText(wifiOnly, "text", "backup off only", "PC-A", includeInAll = false)
+            a.library.addText(secretA, "text", "top secret private", "PC-A")
+            val protectedItem = a.library.addText(work, "text", "password-1234", "PC-A")
+            val pdfBytes = ByteArray(4096) { (it * 13).toByte() }
+            val fileStaged = a.add(work, "spec.pdf", pdfBytes)
+            val deletedItem = a.library.addText(work, "text", "deleted before signin", "PC-A")
+
+            // Sync over Wi-Fi only (no Google sign-in yet).
+            lanSync(a, b, c)
+            assertFalse(a.library.item(grainItem)!!.inAll, "Grain items stay out of All")
+            // Cache the file on b and c as LAN transfer would have done.
+            val cachedFile = File(space, "lan-spec.pdf").apply { writeBytes(pdfBytes) }
+            b.cache[fileStaged.sha256] = cachedFile
+            c.cache[fileStaged.sha256] = cachedFile
+
+            // Edits, delete, and protected withdrawal over Wi-Fi before anyone signs in.
+            b.device.time += 2_000
+            b.library.setText(multi, "multi-place edited")
+            b.library.deleteItem(deletedItem)
+            val withdrawStamp = Stamps.format(ClockState(b.device.time + 500), b.device.id.takeLast(16))
+            b.library.apply("pc", LibraryPage(items = listOf(LibraryItem(protectedItem, withdrawn = Field(true, withdrawStamp)))), remember = false)
+            val secretB = b.library.createCollection("PrivateB", private = true)
+            b.library.addText(secretB, "text", "secret on b", "PC-B")
+            lanSync(a, b, c)
+
+            // Sign in in different orders, including hours apart and while c is offline editing.
+            when (orderIdx) {
+                0 -> { // All at once, same network.
+                    a.sync(); a.files()
+                    b.sync(); b.files()
+                    c.sync(); c.files()
+                }
+                1 -> { // Hours apart, different networks (no LAN during migration).
+                    a.sync(); a.files()
+                    b.device.time += 3 * 3_600_000L
+                    b.sync(); b.files()
+                    c.device.time += 6 * 3_600_000L
+                    c.sync(); c.files()
+                }
+                else -> { // Reversed order while c stays offline and keeps editing.
+                    b.sync(); b.files()
+                    c.device.time += 10_000
+                    c.library.addText(c.collection("Ideas"), "text", "made offline on c", "Phone-C")
+                    c.library.setFavorite(multi, false)
+                    a.device.time += 5_000
+                    a.sync(); a.files()
+                    // c finally signs in later.
+                    c.device.time += 60_000
+                    c.sync(); c.files()
+                }
+            }
+            // Settle through Drive (advance past RELAY_MS and ALL_BATCH_MS) and LAN.
+            repeat(3) {
+                for (p in listOf(a, b, c)) {
+                    p.device.time += CloudEngine.RELAY_MS + 1000
+                    p.sync(); p.files()
+                }
+            }
+            lanSync(a, b, c)
+
+            // End state: identical backed-up state across all 3, private/backup-off-only never in Drive,
+            // deleted never returns, protected payload stripped, file uploaded once.
+            assertEquals(a.state(), b.state(), "allCloud=$allCloudOn order=$orderIdx")
+            assertEquals(a.state(), c.state(), "allCloud=$allCloudOn order=$orderIdx")
+            val driveDump = drive.dumpStates()
+            assertFalse("PrivateA" in driveDump)
+            assertFalse("PrivateB" in driveDump)
+            assertFalse("top secret private" in driveDump)
+            assertFalse("secret on b" in driveDump)
+            assertFalse("password-1234" in driveDump)
+            assertFalse("backup off only" in driveDump, "allCloud=$allCloudOn: backup-off-only item leaked to Drive")
+            assertEquals(1, drive.objects.values.count { it.key == CloudWire.BLOB + fileStaged.sha256 })
+            assertNull(a.library.item(deletedItem))
+            assertNull(b.library.item(deletedItem))
+            assertNull(c.library.item(deletedItem))
+            assertEquals("multi-place edited", a.library.item(multi)?.text)
+            assertEquals("multi-place edited", c.library.item(multi)?.text)
+            assertNotNull(c.library.item(wifiOnlyItem), "Backup-off item still exists on LAN peers")
+        }
+    }
+
+    @Test fun singleSignedInDeviceRelaysUnsignedPairedGroupBothWays() {
+        // Case 2: Only device A signs in; unsigned paired devices B and C send changes & files through A
+        // to Drive, and remote signed-in device D's changes & files reach B and C through A.
+        val a = phone(1).apply { releases = false }
+        val b = phone(2) // Never calls sync() or files() (not signed in)
+        val c = phone(3) // Never calls sync() or files() (not signed in)
+        val d = phone(4) // Remote signed-in device
+
+        val colB = b.library.createCollection("FromPhoneB")
+        b.library.addText(colB, "text", "note from unsigned B", "Phone-B")
+        val fileBytes = ByteArray(3500) { (it * 5).toByte() }
+        val fileB = b.add(colB, "photo.jpg", fileBytes, "image/jpeg")
+        lanSync(a, b, c)
+        // A pulled B's file over LAN into its cache.
+        a.cache[fileB.sha256] = File(root, "a-cached-photo").apply { writeBytes(fileBytes) }
+
+        // A relays B's metadata and file to Drive after RELAY_MS.
+        a.sync(); a.files()
+        a.device.time += CloudEngine.RELAY_MS
+        a.sync(); a.files()
+        assertNotNull(cloud.blob(fileB.sha256), "A must relay unsigned B's cached file to Drive")
+
+        // Remote D reads B's note and file from Drive, then creates its own note + file.
+        d.sync()
+        assertEquals(listOf("note from unsigned B"), d.texts())
+        assertTrue(d.engine.has(fileB.sha256))
+        d.device.time += 2_000
+        d.library.addText(d.collection("FromPhoneB"), "text", "reply from remote D", "PC-D")
+        val remoteBytes = ByteArray(1800) { 42 }
+        val fileD = d.add(d.collection("FromPhoneB"), "reply.pdf", remoteBytes)
+        d.sync(); d.files()
+
+        // A fetches from Drive and syncs over LAN to unsigned B and C.
+        a.sync()
+        lanSync(a, b, c)
+        assertEquals(listOf("note from unsigned B", "reply from remote D"), b.texts())
+        assertEquals(listOf("note from unsigned B", "reply from remote D"), c.texts())
+        assertTrue(b.library.viewSince(0).items.any { it.sha256 == fileD.sha256 })
+        assertTrue(c.library.viewSince(0).items.any { it.sha256 == fileD.sha256 })
+    }
+
+    @Test fun preSignInDeletesPlaceRemovalsAndCollectionDeletesStayDeleted() {
+        // Case 3: Deletes, single-place removals, and collection deletes made before first sign-in
+        // (including by a device away until after the others sign in) never resurrect.
+        val a = phone(1)
+        val b = phone(2)
+        val away = phone(3)
+
+        val work = a.library.createCollection("Work")
+        val archive = a.library.createCollection("Archive")
+        val doomedCol = a.library.createCollection("Temporary")
+        val goneEverywhere = a.library.addText(work, "text", "delete everywhere", "A")
+        val multiPlace = a.library.addText(work, "text", "kept in archive", "A")
+        a.library.addToCollection(multiPlace, archive)
+        val awayDeleted = a.library.addText(work, "text", "deleted by away", "A")
+        val inDoomed = a.library.addText(doomedCol, "text", "in temp col", "A", includeInAll = false)
+        lanSync(a, b, away)
+
+        // Before anyone signs in:
+        a.device.time += 1_000
+        a.library.deleteItem(goneEverywhere)
+        a.library.removeFromCollection(multiPlace, work)
+        lanSync(a, b)
+
+        // Away device deletes another item and deletes Temporary collection while offline.
+        away.device.time += 2_000
+        away.library.deleteItem(awayDeleted)
+        away.library.deleteCollection(away.collection("Temporary"))
+
+        // A and B sign in first.
+        a.sync(); b.sync(); a.sync()
+        assertNull(b.library.item(goneEverywhere))
+        assertEquals(listOf(archive), b.library.item(multiPlace)?.effectiveCategories)
+
+        // Away finally connects & signs in later: its pre-sign-in deletes must win and stay deleted.
+        away.sync()
+        a.sync(); b.sync(); away.sync()
+        assertNull(a.library.item(goneEverywhere))
+        assertNull(a.library.item(awayDeleted))
+        assertNull(b.library.item(awayDeleted))
+        assertFalse(a.library.hasCollection(doomedCol))
+        assertFalse(b.library.hasCollection(doomedCol))
+        assertEquals(listOf(archive), a.library.item(multiPlace)?.effectiveCategories)
+        assertNotNull(a.library.item(inDoomed), "Deleting a collection moves its last-place items to All rather than deleting them")
+        assertTrue(a.library.item(inDoomed)!!.inAll)
+        assertEquals(a.state(), b.state())
+        assertEquals(a.state(), away.state())
+    }
+
+    @Test fun sameNameCollectionsMatchingAndDifferingCloudAndOutsideAccountData() {
+        // Case 4: Joining an existing Google account that already has data from an outside device:
+        // same-name collections with matching cloud stay backed up, differing cloud turns backup off (§2),
+        // identical items join without duplicating, outside-only data arrives cleanly.
+        val outside = phone(1)
+        val outWork = outside.library.createCollection("Work")
+        val outRefs = outside.library.createCollection("Refs")
+        val outExtra = outside.library.createCollection("OutsideOnly")
+        outside.library.addText(outWork, "text", "common item", "Outside")
+        outside.library.addText(outWork, "text", "outside work item", "Outside")
+        outside.library.addText(outRefs, "text", "outside ref", "Outside")
+        outside.library.addText(outExtra, "text", "from outside", "Outside")
+        outside.sync()
+
+        // Local paired group (never signed in yet).
+        val a = phone(2)
+        val b = phone(3)
+        val locWork = a.library.createCollection("work")
+        val locRefs = a.library.createCollection("Refs")
+        a.library.setCloud(locRefs, false)
+        a.library.addText(locWork, "text", "common item", "Local")
+        a.library.addText(locWork, "text", "local work item", "Local")
+        a.library.addText(locRefs, "text", "local ref", "Local", includeInAll = false)
+        lanSync(a, b)
+
+        // A signs in first, then B signs in.
+        a.device.time += 5_000
+        a.sync()
+        b.device.time += 6_000
+        b.sync()
+        outside.device.time += 7_000
+        outside.sync()
+        a.sync(); b.sync(); outside.sync()
+
+        assertEquals(listOf("OutsideOnly", "Refs", "Work"), a.names().map { if (it.equals("work", true)) "Work" else it }.sorted())
+        assertEquals(1, a.library.viewSince(0).collections.count { it.name.equals("Work", true) })
+        assertEquals(1, a.library.viewSince(0).collections.count { it.name == "Refs" })
+        // Differing backup switches on Refs -> cloud turns OFF everywhere (§2).
+        assertFalse(a.library.viewSince(0).collections.single { it.name == "Refs" }.cloud)
+        assertFalse(b.library.viewSince(0).collections.single { it.name == "Refs" }.cloud)
+        assertFalse(outside.library.viewSince(0).collections.single { it.name == "Refs" }.cloud)
+        // Common item joined (appears once!), unique items from both sides preserved.
+        assertEquals(1, a.texts().count { it == "common item" })
+        assertTrue("outside work item" in a.texts())
+        assertTrue("local work item" in a.texts())
+        assertTrue("from outside" in a.texts())
+        assertEquals(a.state(), b.state())
+        assertEquals(a.state(), outside.state())
+    }
+
+    @Test fun oldFutureStampsAndWrongClockBeforeSignInStillMergeAndAllowEdits() {
+        // Case 5: Very old Wi-Fi stamps (months earlier) and a 48h-fast clock before sign-in.
+        val a = phone(1)
+        val b = phone(2)
+        val realTime = a.device.time
+
+        // A has an item from 90 days ago; B's clock was 48h fast before sign-in.
+        a.device.time = realTime - 90L * 86_400_000L
+        val colA = a.library.createCollection("History")
+        val oldItem = a.library.addText(colA, "text", "ancient wifi note", "A")
+        a.device.time = realTime
+
+        b.device.time = realTime + 48L * 3_600_000L
+        val colB = b.library.createCollection("FastClock")
+        val fastItem = b.library.addText(colB, "text", "fast clock note", "B")
+        lanSync(a, b)
+
+        // B's clock is corrected before sign-in; both sign in.
+        b.device.time = realTime
+        b.library.correctClock(realTime)
+        a.sync(); b.sync(); a.sync()
+
+        assertEquals(listOf("ancient wifi note", "fast clock note"), a.texts())
+        assertEquals(a.state(), b.state())
+
+        // Editing the fast-clock item after sign-in must still win because stamp() advances past its floor.
+        a.device.time = realTime + 1_000
+        a.library.setText(fastItem, "edited after clock fix")
+        a.sync(); b.sync(); a.sync()
+        assertEquals("edited after clock fix", b.library.item(fastItem)?.text)
+        assertEquals("ancient wifi note", b.library.item(oldItem)?.text)
+        assertEquals(a.state(), b.state())
+    }
+
+    @Test fun largeLibraryQuotaInterruptionsAndSmallFirstUploadOrder() {
+        // Case 6: Large library (1,200 items across shards) + multiple file sizes + nearly full Drive
+        // + mid-upload network loss + app restart resuming cleanly.
+        val a = phone(1)
+        val col = a.library.createCollection("BigLibrary")
+        repeat(1200) { n ->
+            a.library.addText(col, "text", "bulk item #$n", "Phone")
+        }
+        val tiny = a.add(col, "tiny.pdf", ByteArray(2_000) { 1 })
+        val medium = a.add(col, "medium.pdf", ByteArray(80_000) { 2 })
+        val bigger = a.add(col, "bigger.pdf", ByteArray(200_000) { 3 })
+
+        // Nearly full Drive: first only tiny fits (proving smallest-first order), then medium fits, not bigger.
+        a.sync()
+        cloud.limit = cloud.usage + CloudEngine.RESERVE + 50_000
+        val step1 = a.files()
+        assertNotNull(cloud.blob(tiny.sha256), "Smallest file must upload first under tight quota")
+        assertNull(cloud.blob(medium.sha256))
+        assertNull(cloud.blob(bigger.sha256))
+        assertEquals(2, step1.overLimit)
+
+        cloud.limit = cloud.usage + CloudEngine.RESERVE + 130_000
+        val limited = a.files()
+        assertNotNull(cloud.blob(medium.sha256), "Second smallest file must upload next")
+        assertNull(cloud.blob(bigger.sha256))
+        assertEquals(1, limited.overLimit)
+
+        // Free space, fail mid-upload on bigger, restart app, then finish cleanly.
+        cloud.limit = null
+        var failOnce = true
+        cloud.after = { method, path, key ->
+            if (failOnce && method == "POST" && path.startsWith("/upload/") && key == CloudWire.BLOB + bigger.sha256) {
+                failOnce = false
+                throw IOException("network lost mid-upload")
+            }
+        }
+        assertFailsWith<IOException> { a.files() }
+        cloud.after = { _, _, _ -> }
+        a.restart()
+        val done = a.files()
+        assertEquals(0, done.waiting)
+        assertEquals(0, done.overLimit)
+        assertNotNull(cloud.blob(bigger.sha256))
+
+        // Fresh device downloads all 1,200 items + 3 files identically.
+        val b = phone(2)
+        b.sync()
+        assertEquals(1203, b.library.viewSince(0).items.size)
+        assertTrue(b.engine.has(tiny.sha256) && b.engine.has(medium.sha256) && b.engine.has(bigger.sha256))
+    }
+
+    @Test fun signOutKeepAndDeleteBackupWifiEditsThenSignInAgain() {
+        // Case 8 & Case 13: Sign out keeping backup AND deleting backup -> continue over Wi-Fi only
+        // (edits, deletes, new items) -> sign in again: no duplicates, no old state winning, no resurrection.
+        for (deleteBackup in listOf(false, true)) {
+            val space = File(root, "signout-$deleteBackup").apply { mkdirs() }
+            val drive = FakeDrive(File(space, "drive").apply { mkdirs() })
+            val a = CloudPhone(1, drive, space)
+            val b = CloudPhone(2, drive, space)
+
+            val col = a.library.createCollection("Notes")
+            val kept = a.library.addText(col, "text", "v1", "A")
+            val doomed = a.library.addText(col, "text", "will delete offline", "A")
+            a.sync(); b.sync()
+
+            // Sign out both devices.
+            if (deleteBackup) {
+                a.engine.deleteAllFromDrive()
+                assertTrue(drive.objects.isEmpty())
+            }
+
+            // Continue over Wi-Fi only while signed out.
+            a.device.time += 5_000
+            a.library.setText(kept, "v2 on wifi")
+            a.library.deleteItem(doomed)
+            a.library.addText(col, "text", "added on wifi", "A")
+            lanSync(a, b)
+
+            // Sign in again on both devices.
+            a.restart(); b.restart()
+            if (deleteBackup) {
+                // Simulate B having wiped local cloud state or starting fresh sign-in after Drive wipe.
+                b.device.db.transaction { ShelfSchema.clearCloud(b.device.db) }
+                b.restart()
+            }
+            a.sync(); b.sync(); a.sync(); b.sync()
+
+            assertEquals(listOf("added on wifi", "v2 on wifi"), a.texts(), "deleteBackup=$deleteBackup")
+            assertEquals(listOf("added on wifi", "v2 on wifi"), b.texts(), "deleteBackup=$deleteBackup")
+            assertNull(a.library.item(doomed))
+            assertNull(b.library.item(doomed))
+            assertEquals(a.state(), b.state())
+            val fresh = CloudPhone(3, drive, space).also { it.sync() }
+            assertEquals(a.texts(), fresh.texts())
+        }
+    }
+
+    @Test fun longAbsentPairedDeviceMeetsGroupMovedToGoogle() {
+        // Case 10: Paired device C goes away for 60 days while A and B move to Google and keep editing.
+        val a = phone(1)
+        val b = phone(2)
+        val c = phone(3)
+
+        val col = a.library.createCollection("Shared")
+        val kept = a.library.addText(col, "text", "initial", "A")
+        val deletedByGroup = a.library.addText(col, "text", "deleted while c away", "A")
+        lanSync(a, b, c)
+
+        // C goes away for 60 days, makes one local addition before returning.
+        c.device.time += 30L * 86_400_000L
+        c.library.addText(col, "text", "c offline gem", "C")
+
+        // Meanwhile A and B move to Google, edit, delete, and add a new collection.
+        for (p in listOf(a, b)) p.device.time += 60L * 86_400_000L
+        a.library.setText(kept, "updated on google")
+        a.library.deleteItem(deletedByGroup)
+        a.library.addText(a.library.createCollection("NewOnGoogle"), "text", "from cloud era", "A")
+        a.sync(); b.sync(); a.sync()
+
+        // C returns still paired-only and meets A on LAN, then A relays to Drive after RELAY_MS.
+        c.device.time = a.device.time + 1_000
+        lanSync(a, c)
+        a.sync()
+        a.device.time += CloudEngine.RELAY_MS + 1_000
+        a.sync(); b.sync()
+
+        val expectedTexts = listOf("c offline gem", "from cloud era", "updated on google")
+        assertEquals(expectedTexts, a.texts())
+        assertEquals(expectedTexts, b.texts())
+        assertEquals(expectedTexts, c.texts())
+        assertNull(c.library.item(deletedByGroup))
+
+        // C then signs in to Google as well: still identical, no duplicates.
+        c.sync(); a.sync(); b.sync()
+        assertEquals(expectedTexts, c.texts())
+        assertEquals(a.state(), c.state())
+    }
+
+    @Test fun mixedTopologyTwoOnLanOneRemoteAllSignedInAndOneUnsigned() {
+        // Case 15: Two devices on one LAN (A, B) + one remote (C, Drive only).
+        // Tested with all 3 signed in AND with B not signed in.
+        for (bSignedIn in listOf(true, false)) {
+            val space = File(root, "case15-$bSignedIn").apply { mkdirs() }
+            val drive = FakeDrive(File(space, "drive").apply { mkdirs() })
+            val a = CloudPhone(1, drive, space)
+            val b = CloudPhone(2, drive, space)
+            val c = CloudPhone(3, drive, space)
+
+            val col = a.library.createCollection("Mixed")
+            a.library.addText(col, "text", "from A", "A")
+            lanSync(a, b)
+            a.sync(); c.sync()
+            if (bSignedIn) b.sync()
+
+            b.device.time += 2_000
+            b.library.addText(b.collection("Mixed"), "text", "from B", "B")
+            val bFile = b.add(b.collection("Mixed"), "b.pdf", ByteArray(2048) { 11 })
+            c.device.time += 3_000
+            c.library.addText(c.collection("Mixed"), "text", "from C", "C")
+            val cFile = c.add(c.collection("Mixed"), "c.pdf", ByteArray(2048) { 22 })
+
+            lanSync(a, b)
+            a.cache[bFile.sha256] = File(space, "lan-b.pdf").apply { writeBytes(ByteArray(2048) { 11 }) }
+            if (bSignedIn) { b.sync(); b.files() }
+            c.sync(); c.files()
+            a.sync(); a.files()
+            if (!bSignedIn) {
+                a.device.time += CloudEngine.RELAY_MS
+                a.sync(); a.files()
+            }
+            c.sync(); a.sync()
+            if (bSignedIn) b.sync()
+            lanSync(a, b)
+
+            val expected = listOf("from A", "from B", "from C")
+            assertEquals(expected, a.texts(), "bSignedIn=$bSignedIn")
+            assertEquals(expected, b.texts(), "bSignedIn=$bSignedIn")
+            assertEquals(expected, c.texts(), "bSignedIn=$bSignedIn")
+            assertTrue(c.engine.has(bFile.sha256), "bSignedIn=$bSignedIn: C must see B's file in Drive")
+            assertTrue(a.engine.has(cFile.sha256), "bSignedIn=$bSignedIn: A must see C's file in Drive")
+            assertEquals(1, drive.objects.values.count { it.key == CloudWire.BLOB + bFile.sha256 })
+            assertEquals(1, drive.objects.values.count { it.key == CloudWire.BLOB + cFile.sha256 })
+        }
+    }
+
+    @Test fun randomizedMultiOrderLifecycleConverges() {
+        // Randomized run mixing Wi-Fi-first, Google-first, mixed starting orders, sign in, sign out
+        // (keep & delete backup), network switches, offline edits/deletes/files, and restarts.
+        for (seed in 1..10) {
+            val rng = Random(seed * 91_771)
+            val space = File(root, "rand-$seed").apply { mkdirs() }
+            val drive = FakeDrive(File(space, "drive").apply { mkdirs() })
+            val phones = (1..3).map { CloudPhone(it, drive, space) }
+            // Starting order varies by seed: Wi-Fi-first (none signed in), Google-first (all signed in), or mixed.
+            val signedIn = when (seed % 3) {
+                0 -> booleanArrayOf(false, false, false)
+                1 -> booleanArrayOf(true, true, true)
+                else -> booleanArrayOf(true, false, false)
+            }
+            // Network id per device: 0 = LAN-A, 1 = LAN-B, 2 = offline.
+            val net = IntArray(3) { if (seed % 3 == 0) 0 else rng.nextInt(3) }
+            // Give device 0 one private collection to verify privacy never leaks across any transition.
+            val priv = phones[0].library.createCollection("PrivSeed$seed", private = true)
+            phones[0].library.addText(priv, "text", "private-secret-$seed", "P0")
+
+            var clock = phones[0].device.time
+            repeat(70) { step ->
+                clock += rng.nextLong(500, 15_000)
+                val i = rng.nextInt(3)
+                val p = phones[i]
+                p.device.time = clock
+                val view = p.library.viewSince(0)
+                val sharedCols = view.collections.filter { it.shared }
+                val sharedItems = view.items.filter { it.effectiveCategories.any { cId -> sharedCols.any { sc -> sc.id == cId } } }
+
+                when (rng.nextInt(15)) {
+                    0 -> p.library.createCollection("Col ${rng.nextInt(4)}")
+                    1, 2 -> sharedCols.randomOrNull(rng)?.let { p.library.addText(it.id, "text", "val ${rng.nextInt(10)}", "P$i") }
+                    3 -> sharedCols.randomOrNull(rng)?.let { col ->
+                        val bytes = ByteArray(1024 + rng.nextInt(512)) { (step + it).toByte() }
+                        p.add(col.id, "f-$step.pdf", bytes)
+                    }
+                    4 -> sharedItems.randomOrNull(rng)?.let { p.library.setTitle(it.id, "t-$step") }
+                    5 -> sharedItems.randomOrNull(rng)?.let { p.library.setFavorite(it.id, !it.favorite) }
+                    6 -> sharedItems.randomOrNull(rng)?.let { item ->
+                        sharedCols.randomOrNull(rng)?.let { p.library.moveItem(item.id, it.id) }
+                    }
+                    7 -> sharedItems.randomOrNull(rng)?.let { p.library.deleteItem(it.id) }
+                    8 -> sharedCols.randomOrNull(rng)?.let { p.library.updateCollection(it.id, name = "Ren ${rng.nextInt(5)}") }
+                    9 -> sharedCols.randomOrNull(rng)?.let { if (sharedCols.size > 1) p.library.deleteCollection(it.id) }
+                    10 -> { // Toggle sign-in (with occasional delete backup on sign-out).
+                        if (signedIn[i]) {
+                            if (rng.nextInt(5) == 0 && net[i] != 2) {
+                                p.engine.deleteAllFromDrive()
+                                for (k in 0..2) if (k != i && signedIn[k]) {
+                                    phones[k].device.db.transaction { ShelfSchema.clearCloud(phones[k].device.db) }
+                                    phones[k].restart()
+                                }
+                            }
+                            signedIn[i] = false
+                        } else {
+                            signedIn[i] = true
+                            p.restart()
+                        }
+                    }
+                    11 -> net[i] = rng.nextInt(3)
+                    12 -> p.library.setAllCloud(rng.nextBoolean())
+                    13 -> { // LAN sync between two devices on the same network.
+                        val peers = (0..2).filter { it != i && net[it] == net[i] && net[i] != 2 }
+                        peers.randomOrNull(rng)?.let { j ->
+                            transfer(p.device, phones[j].device)
+                            transfer(phones[j].device, p.device)
+                        }
+                    }
+                    14 -> p.restart()
+                }
+                if (signedIn[i] && net[i] != 2 && rng.nextInt(2) == 0) {
+                    p.sync()
+                    p.files()
+                }
+            }
+
+            // Settle: bring everyone online on the same network and signed in.
+            clock += CloudEngine.RELAY_MS + CloudEngine.ALL_BATCH_MS + 5_000
+            for (p in phones) {
+                p.device.time = clock
+                p.restart()
+            }
+            lanSync(phones[0], phones[1], phones[2])
+            repeat(3) {
+                clock += CloudEngine.RELAY_MS + CloudEngine.ALL_BATCH_MS + 5_000
+                for (p in phones) {
+                    p.device.time = clock
+                    p.sync()
+                    p.files()
+                }
+                lanSync(phones[0], phones[1], phones[2])
+            }
+
+            // End state: identical backed-up state on all 3 devices, private data never in Drive,
+            // each blob stored at most once.
+            assertEquals(phones[0].state(), phones[1].state(), "seed $seed: 0 vs 1")
+            assertEquals(phones[0].state(), phones[2].state(), "seed $seed: 0 vs 2")
+            val dump = drive.dumpStates()
+            assertFalse("PrivSeed$seed" in dump, "seed $seed: private collection leaked to Drive")
+            assertFalse("private-secret-$seed" in dump, "seed $seed: private item leaked to Drive")
+            val blobKeys = drive.objects.values.map { it.key }.filter { it.startsWith(CloudWire.BLOB) }
+            assertEquals(blobKeys.size, blobKeys.toSet().size, "seed $seed: duplicate blobs in Drive")
+        }
+    }
 }
