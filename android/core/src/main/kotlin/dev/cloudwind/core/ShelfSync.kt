@@ -59,18 +59,23 @@ data class ShelfItem(
     val rich_html: String? = null,
     val sha256: String? = null,
     val categories: List<String>? = null,
+    /** Whether this item is in the built-in All folder (not on the older single-PC wire). */
+    @kotlinx.serialization.Transient val inAll: Boolean = false,
 ) {
     /**
-     * All shared collection ids this item belongs to, deduplicated in order.
+     * All user collection ids this item belongs to, deduplicated in order.
      * Uses [categories] when present and non-empty; falls back to [category] for older PCs.
      */
     val effectiveCategories: List<String>
         get() {
-            val multi = categories?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct().orEmpty()
+            val multi = categories?.map { it.trim() }?.filter { it.isNotEmpty() && it != SharedLibrary.ALL_UID }?.distinct().orEmpty()
             if (multi.isNotEmpty()) return multi
             val primary = category.trim()
-            return if (primary.isNotEmpty()) listOf(primary) else emptyList()
+            return if (primary.isNotEmpty() && primary != SharedLibrary.ALL_UID) listOf(primary) else emptyList()
         }
+
+    /** Total number of folders (All + user collections) this item belongs to. */
+    val placesCount: Int get() = effectiveCategories.size + if (inAll) 1 else 0
 
     fun isInCategory(categoryId: String): Boolean = categoryId in effectiveCategories
 }

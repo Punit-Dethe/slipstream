@@ -37,10 +37,16 @@ class ShelfDb private constructor(private val appCtx: Context) :
     private val sql = AndroidSqlDb { writableDatabase }
     private val files = ShelfFiles(appCtx)
 
-    val library = SharedLibrary(this, files, HubClock::now) { shown, local ->
-        if (shown) DataChangeBus.notifyShelfChanged()
-        if (local) DataChangeBus.notifyLocalEdit()
-    }
+    val library = SharedLibrary(
+        this,
+        files,
+        HubClock::now,
+        onChange = { shown, local ->
+            if (shown) DataChangeBus.notifyShelfChanged()
+            if (local) DataChangeBus.notifyLocalEdit()
+        },
+        retentionMs = { Settings(appCtx).allRetentionDays.let { if (it <= 0) 0L else it * 86_400_000L } },
+    )
 
     override fun onConfigure(db: SQLiteDatabase) = db.setMaxSqlCacheSize(SQLiteDatabase.MAX_SQL_CACHE_SIZE)
     override fun onCreate(db: SQLiteDatabase) = ShelfSchema.create(AndroidSqlDb { db })
@@ -163,7 +169,7 @@ class ShelfDb private constructor(private val appCtx: Context) :
     /** The collections and how many clips each has, for choosing one. */
     fun collectionSizes(): Pair<Collection<ShelfCategory>, Map<String, Int>> {
         if (library.active) {
-            val sizes = query("SELECT category, COUNT(*) FROM items GROUP BY category") { it.string(0) to it.long(1).toInt() }
+            val sizes = query("SELECT category_id, COUNT(*) FROM item_categories GROUP BY category_id") { it.string(0) to it.long(1).toInt() }
             return readCategories().values to sizes.toMap()
         }
         val mirror = readEffectiveMirror()
@@ -185,7 +191,7 @@ class ShelfDb private constructor(private val appCtx: Context) :
         val items = LinkedHashMap<String, ShelfItem>()
         db.rawQuery(
             """SELECT id, category, kind, text, title, custom_title, url, color, name, mime, size, favorite,
-                      source, created, updated, has_file, has_thumb, has_rich, rich_html, sha256
+                      source, created, updated, has_file, has_thumb, has_rich, rich_html, sha256, in_all
                FROM items
                ORDER BY created DESC, updated DESC""",
             null,
@@ -311,6 +317,7 @@ class ShelfDb private constructor(private val appCtx: Context) :
             has_rich = c.getInt(17) == 1,
             rich_html = if (c.isNull(18)) null else c.getString(18),
             sha256 = if (c.isNull(19)) null else c.getString(19),
+            inAll = c.getInt(20) == 1,
         )
     }
 
@@ -408,6 +415,27 @@ class ShelfDb private constructor(private val appCtx: Context) :
         share = { deleteItem(itemId) },
     )
 
+    /** Removes [itemId] from [placeId] (a collection uid or `all`). Deletes the item when no place remains. */
+    fun enqueueRemoveFromPlace(itemId: String, placeId: String) = edit(
+        queue = {
+            if (placeId == SharedLibrary.ALL_UID) {
+                queueOp(OP_DELETE_ITEM) { put("target_id", itemId) }
+            } else {
+                queueOp(OP_UPDATE_ITEM) {
+                    put("target_id", itemId)
+                    put("remove_category_id", placeId)
+                }
+            }
+        },
+        share = { removeFromCollection(itemId, placeId) },
+    )
+
+    /** Restores an item after a place removal or Delete everywhere (Undo). */
+    fun enqueueRestoreItem(itemId: String, places: Collection<String>) {
+        if (!library.active) return
+        library.restoreItem(itemId, places)
+    }
+
     /**
      * Returns the id of the new collection. [shared] and [cloud] are its two switches, which exist only
      * once this phone is one of the user's devices.
@@ -427,10 +455,21 @@ class ShelfDb private constructor(private val appCtx: Context) :
     ).also { recordRecentCategory(it) }
 
     /** "Sync with your devices" (this phone only) and "Back up to Google Drive" (all devices). */
-    fun setCategorySwitches(categoryId: String, shared: Boolean, cloud: Boolean) {
+    fun setCategorySwitches(categoryId: String, shared: Boolean, cloud: Boolean, removeFromDrive: Boolean = false) {
         if (!library.active) return
         library.setShared(categoryId, shared)
-        library.setCloud(categoryId, cloud)
+        library.setCloud(categoryId, cloud, removeFromDrive = removeFromDrive)
+    }
+
+    /** Built-in All switches: "Sync with your devices" (this phone) and "Back up to Google Drive" (all devices). */
+    fun setAllSwitches(shared: Boolean, cloud: Boolean, removeFromDrive: Boolean = false) {
+        if (!library.active) return
+        library.setAllShared(shared)
+        library.setAllCloud(cloud, removeFromDrive = removeFromDrive)
+    }
+
+    fun pruneAllHistory() {
+        if (library.active) library.pruneHistory()
     }
 
     fun enqueueUpdateCategory(categoryId: String, name: String? = null, color: String? = null) = edit(

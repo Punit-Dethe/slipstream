@@ -27,9 +27,11 @@ import dev.cloudwind.app.CloudState
 /** What the user can do with the cloud backup. */
 data class CloudActions(
     val signIn: () -> Unit = {},
+    val switchAccount: () -> Unit = {},
     val syncNow: () -> Unit = {},
     val signOut: () -> Unit = {},
     val scan: () -> Unit = {},
+    val restoreFromCopy: () -> Unit = {},
 )
 
 internal const val NOT_ENCRYPTED = "Your files are stored in your Google Drive without additional encryption from Slipstream."
@@ -70,9 +72,11 @@ internal fun CloudBackupSection(cloud: CloudState, actions: CloudActions, otherD
             if (cloud.signInAgain) ActionRow(if (cloud.busy) "Signing in…" else "Sign In Again", col.blue, !cloud.busy, actions.signIn)
             else ActionRow("Sync Now", col.blue, !syncing && !cloud.busy, actions.syncNow)
             Hairline(indent = 58.dp)
+            ActionRow("Switch Account", col.blue, !cloud.busy, actions.switchAccount)
+            Hairline(indent = 58.dp)
             ActionRow("Sign Out", col.red, !cloud.busy, actions.signOut)
         }
-        SectionFootnote("$NOT_ENCRYPTED Your backup stays there when you sign out.")
+        SectionFootnote("$NOT_ENCRYPTED Signing out lets you keep or delete the backup in Google Drive.")
     }
 }
 

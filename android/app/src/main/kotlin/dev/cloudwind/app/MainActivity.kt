@@ -87,6 +87,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import dev.cloudwind.app.ui.AccountSwitchSheet
+import dev.cloudwind.app.ui.AllSwitchesSheet
+import dev.cloudwind.app.ui.BackupOffChoiceSheet
 import dev.cloudwind.app.ui.BrandGlyphIcon
 import dev.cloudwind.app.ui.CategoryEditorSheet
 import dev.cloudwind.app.ui.CategoryFileTooLargeSheet
@@ -108,7 +111,9 @@ import dev.cloudwind.app.ui.SendTargetSheet
 import dev.cloudwind.app.ui.SettingsScreen
 import dev.cloudwind.app.ui.SheetFullButton
 import dev.cloudwind.app.ui.ShelfHomeScreen
+import dev.cloudwind.app.ui.SignOutChoiceSheet
 import dev.cloudwind.app.ui.springClickable
+import dev.cloudwind.core.SharedLibrary
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfSync
 import kotlinx.coroutines.Dispatchers
@@ -232,8 +237,8 @@ fun Root(vm: MainViewModel, onRequestNotificationsIfNeeded: () -> Unit = {}) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.followCloud() }
     }
     val google = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { vm.signInAnswered(it.data) }
-    val signIn = {
-        vm.signIn { screen ->
+    val launchSignIn: (Boolean) -> Unit = { switchAccount ->
+        vm.signIn(switchAccount) { screen ->
             try {
                 google.launch(IntentSenderRequest.Builder(screen).build())
             } catch (_: ActivityNotFoundException) {
@@ -241,10 +246,29 @@ fun Root(vm: MainViewModel, onRequestNotificationsIfNeeded: () -> Unit = {}) {
             }
         }
     }
+    val signIn = { launchSignIn(false) }
+    val switchAccount = { launchSignIn(true) }
+    val hasLocalData = ui.shelfCategories.isNotEmpty() || ui.shelfItems.isNotEmpty()
     when {
         !ui.loaded -> Box(Modifier.fillMaxSize().background(CwTheme.colors.bgApp))
-        ui.paired || browsing && ui.shelfCategories.isNotEmpty() -> ClipboardFirstHost(vm, ui, onPair = { browsing = false }, onSignIn = signIn)
+        ui.paired || browsing && hasLocalData -> ClipboardFirstHost(
+            vm,
+            ui,
+            onPair = { browsing = false },
+            onSignIn = signIn,
+            onSwitchAccount = switchAccount,
+        )
         else -> Pairing(vm, ui, onBrowse = { browsing = true }, onSignIn = signIn)
+    }
+    ui.cloud.pendingSwitch?.let { pending ->
+        AccountSwitchSheet(
+            pending = pending,
+            busy = ui.cloud.busy,
+            onConfirm = { saveCopy ->
+                vm.confirmAccountSwitch(saveCopy) { msg -> vm.message(msg) }
+            },
+            onDismiss = vm::cancelAccountSwitch,
+        )
     }
 }
 
@@ -428,7 +452,7 @@ fun PairingScreen(
             )
         }
 
-        if (ui.sharedCollections && ui.shelfCategories.isNotEmpty()) {
+        if (ui.sharedCollections && (ui.shelfCategories.isNotEmpty() || ui.shelfItems.isNotEmpty())) {
             Box(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
@@ -630,6 +654,7 @@ fun ClipboardFirstHost(
     ui: UiState,
     onPair: () -> Unit = {},
     onSignIn: () -> Unit = {},
+    onSwitchAccount: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -639,19 +664,27 @@ fun ClipboardFirstHost(
     var selectedClipId by remember { mutableStateOf<String?>(null) }
     var movingQuarantined by remember { mutableStateOf<QuarantinedShelfOp?>(null) }
     var editingCategory by remember { mutableStateOf<ShelfCategory?>(null) }
+    var editingAll by remember { mutableStateOf(false) }
     var showNewCategory by remember { mutableStateOf(false) }
+    var showSignOutChoice by remember { mutableStateOf(false) }
+    var pendingBackupOff by remember { mutableStateOf<PendingBackupOff?>(null) }
     var homePcSheetOpen by remember { mutableStateOf(false) }
     var toastText by remember { mutableStateOf<String?>(null) }
+    var toastUndo by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingPickerCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
     var openDevice by remember { mutableStateOf<DeviceRow?>(null) }
     var sendingTo by remember { mutableStateOf<Pair<List<SendTarget>, List<Uri>>?>(null) }
     var oversizedCategoryPick by remember { mutableStateOf<Triple<String, Long, List<Uri>>?>(null) }
 
-    fun showToast(msg: String) {
+    fun showToast(msg: String, onUndo: (() -> Unit)? = null) {
         toastText = msg
+        toastUndo = onUndo
         scope.launch {
-            delay(2300)
-            if (toastText == msg) toastText = null
+            delay(if (onUndo != null) 4200 else 2300)
+            if (toastText == msg) {
+                toastText = null
+                toastUndo = null
+            }
         }
     }
 
@@ -702,6 +735,12 @@ fun ClipboardFirstHost(
         }
     }
 
+    val restoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) vm.restoreFromCopy(uri) { msg -> showToast(msg) }
+    }
+
     fun launchFilePicker(categoryId: String?) {
         pendingPickerCategoryId = categoryId
         try {
@@ -725,6 +764,7 @@ fun ClipboardFirstHost(
                 onOpenClips = { filter -> route = MainRoute.Clips(filter) },
                 onNewCollection = { showNewCategory = true },
                 onEditCollection = { cat -> editingCategory = cat },
+                onEditAll = { editingAll = true },
                 onOpenSettings = { route = MainRoute.Settings },
                 onSyncNow = ::syncNow,
                 onMoveQuarantined = { q -> movingQuarantined = q },
@@ -747,6 +787,7 @@ fun ClipboardFirstHost(
                 onRequestThumb = vm::requestThumb,
                 onSearchIds = vm::searchShelfIds,
                 onAddFilesToCategory = { catId -> launchFilePicker(categoryId = catId) },
+                onEditAll = if (r.filter == ClipsFilter.All && ui.sharedCollections) { { editingAll = true } } else null,
             )
 
             MainRoute.Settings -> SettingsScreen(
@@ -759,11 +800,28 @@ fun ClipboardFirstHost(
                 onSyncNow = ::syncNow,
                 onOpenHomePc = { if (ui.paired) homePcSheetOpen = true else onPair() },
                 onOpenDevice = { openDevice = it },
-                cloud = CloudActions(onSignIn, vm::syncCloudNow, vm::signOut, scan = { scan(ctx, vm) }),
+                cloud = CloudActions(
+                    signIn = onSignIn,
+                    switchAccount = onSwitchAccount,
+                    syncNow = vm::syncCloudNow,
+                    signOut = { showSignOutChoice = true },
+                    scan = { scan(ctx, vm) },
+                    restoreFromCopy = {
+                        try {
+                            restoreLauncher.launch(arrayOf("application/zip", "*/*"))
+                        } catch (_: ActivityNotFoundException) {
+                            showToast("No file picker available")
+                        }
+                    },
+                ),
                 onOpenNotifications = homeActions.notificationSettings,
                 onSetInstantReceive = { enabled ->
                     vm.setInstantReceive(enabled)
                     showToast(if (enabled) "Instant Receive on" else "Instant Receive off")
+                },
+                onSetRetentionDays = { days ->
+                    vm.setAllRetentionDays(days)
+                    showToast("History retention updated")
                 },
             )
 
@@ -772,6 +830,18 @@ fun ClipboardFirstHost(
         // ---- Clip Detail Bottom Sheet ----
         val selectedClip = selectedClipId?.let { id -> ui.shelfItems.firstOrNull { it.id == id } }
         if (selectedClip != null) {
+            val activePlace = when (val cur = route) {
+                is MainRoute.Clips -> when (val f = cur.filter) {
+                    ClipsFilter.All -> if (ui.sharedCollections) SharedLibrary.ALL_UID else null
+                    is ClipsFilter.Collection -> f.categoryId
+                    else -> null
+                }
+                else -> null
+            }
+            val currentPlaces = buildList {
+                if (selectedClip.inAll) add(SharedLibrary.ALL_UID)
+                addAll(selectedClip.effectiveCategories)
+            }
             ClipDetailSheet(
                 item = selectedClip,
                 categories = ui.shelfCategories,
@@ -789,16 +859,60 @@ fun ClipboardFirstHost(
                     showToast("Added to $targetName")
                 },
                 onRemoveCategory = { removeCatId ->
-                    vm.removeItemFromCategory(selectedClip, removeCatId)
-                    val targetName = ui.shelfCategories.firstOrNull { it.id == removeCatId }?.name ?: "collection"
-                    showToast("Removed from $targetName")
+                    if (selectedClip.favorite && selectedClip.placesCount <= 1) {
+                        showToast("Unstar to delete")
+                    } else {
+                        val targetName = ui.shelfCategories.firstOrNull { it.id == removeCatId }?.name ?: "collection"
+                        vm.removeItemFromCategory(selectedClip, removeCatId)
+                        showToast(
+                            "Removed from $targetName",
+                            onUndo = if (ui.sharedCollections) { { vm.restoreItem(selectedClip.id, listOf(removeCatId)) } } else null,
+                        )
+                    }
                 },
-                multiCategory = ui.pcMultiCategory,
+                multiCategory = ui.pcMultiCategory || ui.sharedCollections,
                 onToggleFavorite = { vm.toggleFavorite(selectedClip) },
+                currentPlace = activePlace,
+                onDeleteFromPlace = if (ui.sharedCollections && activePlace != null) {
+                    {
+                        if (selectedClip.favorite) {
+                            showToast("Unstar to delete")
+                        } else {
+                            val placeName = if (activePlace == SharedLibrary.ALL_UID) "All"
+                            else ui.shelfCategories.firstOrNull { it.id == activePlace }?.name ?: "collection"
+                            val wasLast = selectedClip.placesCount <= 1
+                            selectedClipId = null
+                            vm.removeItemFromPlace(selectedClip, activePlace)
+                            showToast(
+                                if (wasLast) "Clip deleted" else "Removed from $placeName",
+                                onUndo = { vm.restoreItem(selectedClip.id, listOf(activePlace)) },
+                            )
+                        }
+                    }
+                } else null,
+                onDeleteEverywhere = {
+                    if (selectedClip.favorite) {
+                        showToast("Unstar to delete")
+                    } else {
+                        selectedClipId = null
+                        vm.deleteItem(selectedClip)
+                        showToast(
+                            "Clip deleted",
+                            onUndo = if (ui.sharedCollections) { { vm.restoreItem(selectedClip.id, currentPlaces) } } else null,
+                        )
+                    }
+                },
                 onDelete = {
-                    selectedClipId = null
-                    vm.deleteItem(selectedClip)
-                    showToast("Clip deleted")
+                    if (selectedClip.favorite) {
+                        showToast("Unstar to delete")
+                    } else {
+                        selectedClipId = null
+                        vm.deleteItem(selectedClip)
+                        showToast(
+                            "Clip deleted",
+                            onUndo = if (ui.sharedCollections) { { vm.restoreItem(selectedClip.id, currentPlaces) } } else null,
+                        )
+                    }
                 },
                 onCopy = { resolvedText ->
                     scope.launch {
@@ -906,6 +1020,8 @@ fun ClipboardFirstHost(
                     if (currentEdit == null) {
                         vm.createCategory(name, hex, switches)
                         showToast("Created $name")
+                    } else if (ui.sharedCollections && currentEdit.cloud && !switches.cloud && ui.cloud.email != null) {
+                        pendingBackupOff = PendingBackupOff.Collection(currentEdit.id, name, hex, switches)
                     } else {
                         vm.updateCategory(currentEdit.id, name, hex, switches.takeIf { ui.sharedCollections })
                         showToast("Updated $name")
@@ -920,6 +1036,75 @@ fun ClipboardFirstHost(
                         showToast("Deleted ${cat.name}")
                     }
                 },
+            )
+        }
+
+        // ---- Built-in All Switches Sheet ----
+        if (editingAll) {
+            AllSwitchesSheet(
+                switches = ui.allSwitches,
+                onDismiss = { editingAll = false },
+                onSave = { next ->
+                    editingAll = false
+                    if (ui.allSwitches.cloud && !next.cloud && ui.cloud.email != null) {
+                        pendingBackupOff = PendingBackupOff.All(next)
+                    } else {
+                        vm.updateAllSwitches(next.shared, next.cloud)
+                        showToast("Updated All settings")
+                    }
+                },
+            )
+        }
+
+        // ---- Turning Backup Off: Keep or Remove from Drive (Section 4) ----
+        val backupOff = pendingBackupOff
+        if (backupOff != null) {
+            BackupOffChoiceSheet(
+                targetName = backupOff.displayName,
+                onKeepInDrive = {
+                    pendingBackupOff = null
+                    when (backupOff) {
+                        is PendingBackupOff.Collection -> {
+                            vm.updateCategory(backupOff.id, backupOff.name, backupOff.color, backupOff.switches, removeFromDrive = false)
+                            showToast("Updated ${backupOff.name}")
+                        }
+                        is PendingBackupOff.All -> {
+                            vm.updateAllSwitches(backupOff.switches.shared, backupOff.switches.cloud, removeFromDrive = false)
+                            showToast("Updated All settings")
+                        }
+                    }
+                },
+                onRemoveFromDrive = {
+                    pendingBackupOff = null
+                    when (backupOff) {
+                        is PendingBackupOff.Collection -> {
+                            vm.updateCategory(backupOff.id, backupOff.name, backupOff.color, backupOff.switches, removeFromDrive = true)
+                            showToast("Removing ${backupOff.name} from Google Drive")
+                        }
+                        is PendingBackupOff.All -> {
+                            vm.updateAllSwitches(backupOff.switches.shared, backupOff.switches.cloud, removeFromDrive = true)
+                            showToast("Removing All from Google Drive")
+                        }
+                    }
+                },
+                onDismiss = { pendingBackupOff = null },
+            )
+        }
+
+        // ---- Sign Out Choice: Keep or Delete Backup (Section 4) ----
+        if (showSignOutChoice && ui.cloud.email != null) {
+            SignOutChoiceSheet(
+                email = ui.cloud.email,
+                busy = ui.cloud.busy,
+                onKeepBackup = {
+                    showSignOutChoice = false
+                    vm.signOut(deleteBackup = false)
+                },
+                onDeleteBackup = {
+                    showSignOutChoice = false
+                    vm.signOut(deleteBackup = true) { err -> showToast(err) }
+                },
+                onDismiss = { showSignOutChoice = false },
             )
         }
 
@@ -1035,8 +1220,35 @@ fun ClipboardFirstHost(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val undoAction = toastUndo
+                if (undoAction != null) {
+                    Text(
+                        text = "Undo",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = col.blue,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                toastText = null
+                                toastUndo = null
+                                undoAction()
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
             }
         }
+    }
+}
+
+private sealed interface PendingBackupOff {
+    val displayName: String
+    data class Collection(val id: String, val name: String, val color: String?, val switches: CollectionSwitches) : PendingBackupOff {
+        override val displayName: String get() = name
+    }
+    data class All(val switches: CollectionSwitches) : PendingBackupOff {
+        override val displayName: String get() = "All"
     }
 }
 

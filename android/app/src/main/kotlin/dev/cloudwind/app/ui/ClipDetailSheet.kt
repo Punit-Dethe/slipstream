@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -70,6 +71,7 @@ import dev.cloudwind.app.clipType
 import dev.cloudwind.app.formatBytes
 import dev.cloudwind.app.isFileClip
 import dev.cloudwind.app.isRichTextClip
+import dev.cloudwind.core.SharedLibrary
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
@@ -87,6 +89,9 @@ fun ClipDetailSheet(
     multiCategory: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    currentPlace: String? = null,
+    onDeleteFromPlace: (() -> Unit)? = null,
+    onDeleteEverywhere: (() -> Unit)? = null,
     onCopy: ((resolvedText: String?) -> Unit)? = null,
     onOpen: (() -> Unit)? = null,
     onShare: ((resolvedText: String?) -> Unit)? = null,
@@ -117,6 +122,9 @@ fun ClipDetailSheet(
             multiCategory = multiCategory,
             onToggleFavorite = onToggleFavorite,
             onDelete = onDelete,
+            currentPlace = currentPlace,
+            onDeleteFromPlace = onDeleteFromPlace,
+            onDeleteEverywhere = onDeleteEverywhere,
             onCopy = onCopy,
             onOpen = onOpen,
             onShare = onShare,
@@ -143,6 +151,9 @@ fun ClipDetailContent(
     multiCategory: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    currentPlace: String? = null,
+    onDeleteFromPlace: (() -> Unit)? = null,
+    onDeleteEverywhere: (() -> Unit)? = null,
     onCopy: ((resolvedText: String?) -> Unit)? = null,
     onOpen: (() -> Unit)? = null,
     onShare: ((resolvedText: String?) -> Unit)? = null,
@@ -151,6 +162,7 @@ fun ClipDetailContent(
     mediaUri: String? = null,
     removeLabel: String = "Delete clip",
     inCloud: Boolean = false,
+    previewMoreMenu: Boolean = false,
 ) {
     val col = CwTheme.colors
     var catMenuOpen by remember { mutableStateOf(false) }
@@ -182,6 +194,7 @@ fun ClipDetailContent(
     val catName = when {
         itemCategories.isNotEmpty() -> itemCategories.joinToString(", ") { it.name }
         currentCategory != null -> currentCategory.name
+        item.inAll -> "All"
         !canEditCategories -> kindLabel(kind)
         else -> "Collection"
     }
@@ -191,6 +204,19 @@ fun ClipDetailContent(
     val resolvedBody = fullText.orEmpty()
     val canExpandReader = isTextual && (resolvedBody.length > 180 || resolvedBody.count { it == '\n' } >= 5 || item.has_file)
 
+    val placesCount = item.placesCount.coerceAtLeast(if (item.effectiveCategories.isNotEmpty() || item.inAll) 1 else 1)
+    val inCurrentPlace = currentPlace != null && (
+        (currentPlace == SharedLibrary.ALL_UID && item.inAll) ||
+            (currentPlace != SharedLibrary.ALL_UID && item.isInCategory(currentPlace))
+        )
+    val placeLabel = when (currentPlace) {
+        SharedLibrary.ALL_UID -> "All"
+        null -> null
+        else -> categories.firstOrNull { it.id == currentPlace }?.name ?: "collection"
+    }
+    val hasDeleteMenu = onDeleteFromPlace != null || onDeleteEverywhere != null || onDelete != null
+
+    Box(modifier = Modifier.fillMaxWidth()) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -225,6 +251,8 @@ fun ClipDetailContent(
                     ) {
                         if (currentCategory != null) {
                             FolderFilledIcon(catColor, Modifier.size(14.dp))
+                        } else if (item.inAll) {
+                            HistoryGridTabIcon(col.ink2, Modifier.size(14.dp))
                         } else {
                             KindIcon(kind, catColor, Modifier.size(14.dp))
                         }
@@ -265,9 +293,7 @@ fun ClipDetailContent(
                                 catMenuOpen = false
                                 if (multiCategory && (onAddCategory != null || onRemoveCategory != null)) {
                                     if (isMember) {
-                                        if (item.effectiveCategories.size > 1) {
-                                            onRemoveCategory?.invoke(cat.id)
-                                        }
+                                        onRemoveCategory?.invoke(cat.id)
                                     } else {
                                         onAddCategory?.invoke(cat.id)
                                     }
@@ -292,7 +318,7 @@ fun ClipDetailContent(
                         modifier = Modifier.size(16.dp),
                     )
                 }
-                if (onDelete != null) {
+                if (hasDeleteMenu) {
                     Box {
                         DetailIconButton(
                             label = "More options",
@@ -307,19 +333,22 @@ fun ClipDetailContent(
                             containerColor = col.menuBg,
                             shape = RoundedCornerShape(14.dp),
                         ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        TrashIcon(col.red, Modifier.size(15.dp))
-                                        Text(removeLabel, fontSize = 15.sp, color = col.red)
+                            ClipOverflowMenuItems(
+                                favorite = item.favorite,
+                                placesCount = placesCount,
+                                placeLabel = placeLabel.takeIf { inCurrentPlace },
+                                removeLabel = removeLabel,
+                                onDeleteFromPlace = onDeleteFromPlace?.let { cb ->
+                                    {
+                                        moreMenuOpen = false
+                                        cb()
                                     }
                                 },
-                                onClick = {
-                                    moreMenuOpen = false
-                                    onDelete()
+                                onDeleteEverywhere = (onDeleteEverywhere ?: onDelete)?.let { cb ->
+                                    {
+                                        moreMenuOpen = false
+                                        cb()
+                                    }
                                 },
                             )
                         }
@@ -831,6 +860,119 @@ fun ClipDetailContent(
             }
         }
     }
+    if (previewMoreMenu && hasDeleteMenu) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 56.dp, end = 20.dp)
+                .width(232.dp)
+                .shadow(12.dp, RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (col.isDark) Color(0xFF23252A) else Color.White)
+                .border(0.5.dp, col.cardBorder, RoundedCornerShape(14.dp))
+                .padding(vertical = 4.dp),
+        ) {
+            ClipOverflowMenuItems(
+                favorite = item.favorite,
+                placesCount = placesCount,
+                placeLabel = placeLabel.takeIf { inCurrentPlace },
+                removeLabel = removeLabel,
+                onDeleteFromPlace = onDeleteFromPlace,
+                onDeleteEverywhere = onDeleteEverywhere ?: onDelete,
+            )
+        }
+    }
+    }
+}
+
+@Composable
+private fun ClipOverflowMenuItems(
+    favorite: Boolean,
+    placesCount: Int,
+    placeLabel: String?,
+    removeLabel: String,
+    onDeleteFromPlace: (() -> Unit)?,
+    onDeleteEverywhere: (() -> Unit)?,
+) {
+    val col = CwTheme.colors
+    if (onDeleteFromPlace != null && placeLabel != null) {
+        if (placesCount > 1) {
+            DropdownMenuItem(
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Remove from $placeLabel",
+                            fontSize = 15.sp,
+                            color = if (favorite) col.ink2 else col.ink1,
+                        )
+                        if (favorite) Text("Unstar to delete", fontSize = 12.sp, color = col.ink3)
+                    }
+                },
+                onClick = onDeleteFromPlace,
+            )
+            if (onDeleteEverywhere != null) {
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            TrashIcon(if (favorite) col.red.copy(alpha = 0.5f) else col.red, Modifier.size(15.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Delete everywhere",
+                                    fontSize = 15.sp,
+                                    color = if (favorite) col.red.copy(alpha = 0.5f) else col.red,
+                                )
+                                if (favorite) Text("Unstar to delete", fontSize = 12.sp, color = col.ink3)
+                            }
+                        }
+                    },
+                    onClick = onDeleteEverywhere,
+                )
+            }
+        } else {
+            DropdownMenuItem(
+                text = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        TrashIcon(if (favorite) col.red.copy(alpha = 0.5f) else col.red, Modifier.size(15.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Delete",
+                                fontSize = 15.sp,
+                                color = if (favorite) col.red.copy(alpha = 0.5f) else col.red,
+                            )
+                            if (favorite) Text("Unstar to delete", fontSize = 12.sp, color = col.ink3)
+                        }
+                    }
+                },
+                onClick = onDeleteFromPlace,
+            )
+        }
+    } else if (onDeleteEverywhere != null) {
+        DropdownMenuItem(
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TrashIcon(if (favorite) col.red.copy(alpha = 0.5f) else col.red, Modifier.size(15.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (placesCount > 1) "Delete everywhere" else removeLabel,
+                            fontSize = 15.sp,
+                            color = if (favorite) col.red.copy(alpha = 0.5f) else col.red,
+                        )
+                        if (favorite) Text("Unstar to delete", fontSize = 12.sp, color = col.ink3)
+                    }
+                }
+            },
+            onClick = onDeleteEverywhere,
+        )
+    }
 }
 
 @Composable
@@ -1098,9 +1240,131 @@ internal fun CategoryEditorBody(
 internal const val ONLY_HERE = "Only on this device. Your other devices keep what they already have."
 internal const val ONLY_WIFI = "Syncs only over your Wi-Fi. What's already in Google Drive stays there."
 
+/** Bottom sheet for the built-in All collection's two switches (docs/ACCOUNT_AND_ALL.md §1). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AllSwitchesSheet(
+    switches: CollectionSwitches,
+    onDismiss: () -> Unit,
+    onSave: (CollectionSwitches) -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = CwTheme.colors.sheetBg,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { SheetDragHandle() },
+    ) {
+        AllSwitchesBody(switches, onSave)
+    }
+}
+
+@Composable
+internal fun AllSwitchesBody(
+    switches: CollectionSwitches,
+    onSave: (CollectionSwitches) -> Unit,
+) {
+    val col = CwTheme.colors
+    var shared by remember(switches) { mutableStateOf(switches.shared) }
+    var cloud by remember(switches) { mutableStateOf(switches.cloud) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text(
+            text = "All",
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = col.ink1,
+        )
+        CollectionSwitchRows(shared, cloud, onShared = { shared = it }, onCloud = { cloud = it })
+        if (shared && cloud) {
+            SectionFootnote("Backed up to Google Drive in batches (at most once every 5 minutes).")
+        }
+        SheetFullButton(
+            text = "Save Changes",
+            onClick = { onSave(CollectionSwitches(shared, cloud)) },
+        )
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+/** Asks once when turning "Back up to Google Drive" off for a collection or All (docs/ACCOUNT_AND_ALL.md §4). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BackupOffChoiceSheet(
+    targetName: String,
+    onKeepInDrive: () -> Unit,
+    onRemoveFromDrive: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = CwTheme.colors.sheetBg,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { SheetDragHandle() },
+    ) {
+        BackupOffChoiceBody(targetName, onKeepInDrive, onRemoveFromDrive, onDismiss)
+    }
+}
+
+@Composable
+internal fun BackupOffChoiceBody(
+    targetName: String,
+    onKeepInDrive: () -> Unit,
+    onRemoveFromDrive: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val col = CwTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text(
+            text = "Turn off Google Drive backup for $targetName?",
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = col.ink1,
+        )
+        Text(
+            text = "Nothing is deleted on any of your devices.",
+            fontSize = 14.5.sp,
+            lineHeight = 20.sp,
+            color = col.ink2,
+        )
+        SheetFullButton(
+            text = "Keep what's in Drive",
+            onClick = onKeepInDrive,
+        )
+        SectionFootnote("What's already in Google Drive stays there. New changes stop backing up.")
+        SheetFullButton(
+            text = "Remove it from Drive",
+            bg = col.redTint,
+            fg = col.red,
+            onClick = onRemoveFromDrive,
+        )
+        SectionFootnote("Removes $targetName and items only in it from Google Drive. Nothing is deleted on your devices.")
+        SheetFullButton(
+            text = "Cancel",
+            bg = col.fillSecondary,
+            fg = col.ink1,
+            onClick = onCancel,
+        )
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
 /** Backup only means something while the collection syncs, so it is greyed out otherwise and keeps its value. */
 @Composable
-private fun CollectionSwitchRows(shared: Boolean, cloud: Boolean, onShared: (Boolean) -> Unit, onCloud: (Boolean) -> Unit) {
+internal fun CollectionSwitchRows(shared: Boolean, cloud: Boolean, onShared: (Boolean) -> Unit, onCloud: (Boolean) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         InsetCard(containerColor = CwTheme.colors.pillBg) {
             SwitchRow("Sync with your devices", shared, enabled = true, onShared)

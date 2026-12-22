@@ -362,11 +362,15 @@ class CloudEngine(
         val joined = HashMap<String, Merged>()
         val arrivals = Arrivals(ITEM, pass, emptySet())
         fun Merged.add(entry: LibraryItem) {
-            add(fieldsOf(entry, names::find))
-            entry.keys.mapTo(keys) { names.find(it.substring(0, 32)) + it.substring(32) }
+            add(fieldsOf(entry) { if (it == SharedLibrary.ALL_UID) SharedLibrary.ALL_UID else names.find(it) })
+            entry.keys.mapNotNullTo(keys) { key ->
+                val col = keyCollection(key) ?: return@mapNotNullTo null
+                val target = if (col == SharedLibrary.ALL_UID) SharedLibrary.ALL_UID else names.find(col)
+                target + key.substring(col.length)
+            }
         }
         val withheld: (String) -> Boolean = { id ->
-            val target = db.canonical(CATEGORY, id)
+            val target = if (id == SharedLibrary.ALL_UID) SharedLibrary.ALL_UID else db.canonical(CATEGORY, id)
             db.private(target) || db.cloudOff(target)
         }
         fun arrive(uid: String, merged: Merged) {
@@ -467,31 +471,49 @@ class CloudEngine(
                         ) != 0) continue
                     val digest = record?.fingerprint()
                     val file = record?.item?.content?.v?.takeIf { it.text == null }
+                    val allOnly = row.kind == ITEM && record?.item?.let { item ->
+                        val live = item.memberships.filterValues { it.v }.keys
+                        live.size == 1 && SharedLibrary.ALL_UID in live
+                    } == true
                     // Whoever made the last change uploads it; the others only help out.
                     val own = db.first(
                         "SELECT stamp FROM library_fields WHERE kind = ? AND uid = ? AND stamp != '' ORDER BY stamp DESC LIMIT 1", row.kind, row.uid,
                     ) { it.string(0).substring(18) } == writer
                     val due = db.first("SELECT due FROM cloud_local WHERE kind = ? AND uid = ? AND digest IS ?", row.kind, row.uid, digest) { it.text(0)?.toLong() }
                     db.run(
-                        """INSERT OR REPLACE INTO cloud_local(kind, uid, rev, bucket, digest, own, sha256, size, mime, due)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        """INSERT OR REPLACE INTO cloud_local(kind, uid, rev, bucket, digest, own, sha256, size, mime, due, held, all_only)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
                         row.kind, row.uid, row.rev, record?.bucket ?: if (row.kind == CATEGORY) CloudWire.COLLECTIONS else CloudWire.bucket(row.uid),
-                        digest, flag(own), file?.sha256, file?.size ?: 0, file?.mime, due,
+                        digest, flag(own), file?.sha256, file?.size ?: 0, file?.mime, due, flag(allOnly),
                     )
                 }
             }
         }
         val at = now()
         db.run("UPDATE cloud_local SET due = NULL WHERE due IS NOT NULL AND NOT ${uncovered("cloud_local")}")
-        db.run("UPDATE cloud_local SET due = ? WHERE due IS NULL AND digest IS NOT NULL AND own = 0 AND ${uncovered("cloud_local")}", at + RELAY_MS)
+        db.run("UPDATE cloud_local SET due = ? WHERE due IS NULL AND digest IS NOT NULL AND own = 0 AND all_only = 0 AND ${uncovered("cloud_local")}", at + RELAY_MS)
+        if (db.exists("SELECT 1 FROM cloud_local WHERE due IS NULL AND digest IS NOT NULL AND all_only = 1 AND ${uncovered("cloud_local")}")) {
+            val (lastAll, existingDue) = db.first("SELECT all_written_at, all_batch_due FROM cloud_state") {
+                it.long(0) to it.text(1)?.toLong()
+            } ?: (0L to null)
+            val batchDue = existingDue?.takeIf { it > at } ?: maxOf(at + ALL_BATCH_MS, lastAll + ALL_BATCH_MS)
+            db.run("UPDATE cloud_state SET all_batch_due = ?", batchDue)
+            db.run("UPDATE cloud_local SET due = ? WHERE due IS NULL AND digest IS NOT NULL AND all_only = 1 AND ${uncovered("cloud_local")}", batchDue)
+        }
     }
 
-    /** True when the object is withheld by a switch rather than deleted, protected or missing a text file. */
+    /** True when the object is withheld by a switch rather than deleted, protected, removed from Drive, or missing a text file. */
     private fun withheldForCloud(kind: Int, uid: String): Boolean = if (kind == CATEGORY) {
-        db.private(uid)
+        db.private(uid) && !db.exists("SELECT 1 FROM cloud_removed WHERE uid = ?", uid)
     } else {
         val fields = db.fields(ITEM, uid)
-        !deleted(fields) && !withdrawn(fields) && db.readItem(uid, cloud = true) == null
+        if (deleted(fields) || withdrawn(fields) || db.readItem(uid, cloud = true) != null) {
+            false
+        } else {
+            val live = fields.entries.filter { isMember(it.key) && it.value.v == "true" }.map { it.key }
+            // Section 4: when any membership was removed from Drive and no backed-up collection remains, drop from Drive state.
+            live.none { db.exists("SELECT 1 FROM cloud_removed WHERE uid = ?", it) }
+        }
     }
 
     /** True when the item already has a row in Drive or was prepared for it. */
@@ -506,10 +528,20 @@ class CloudEngine(
 
     private fun sentOnHub(uid: String): Boolean = uid in hubSent || db.aliases(ITEM, uid).any { it in hubSent }
 
-    /** As it goes to the cloud, or null when this phone does not have all of it. */
+    /** As it goes to Drive, or with [hub] over the hub using [HubRoutePolicy]. */
     private fun record(kind: Int, uid: String, hub: Boolean = false): CloudRecord? {
-        val record = if (kind == CATEGORY) CloudRecord(db.readCollection(uid)?.takeIf { it.name != null || it.deleted != null } ?: return null) else {
-            val item = db.readItem(uid, cloud = true, bareRedacted = inCloud(uid) || hub && sentOnHub(uid)) ?: return null
+        val record = if (kind == CATEGORY) {
+            if (!hub && db.exists("SELECT 1 FROM cloud_removed WHERE uid = ?", uid)) return null
+            val col = db.readCollection(uid)?.takeIf {
+                it.name != null || it.deleted != null || (it.uid == SharedLibrary.ALL_UID && it.cloud != null)
+            } ?: return null
+            CloudRecord(col)
+        } else {
+            val item = if (hub) {
+                db.readItem(uid, withheld = { HubRoutePolicy.withheld(db, it) }, bareRedacted = inCloud(uid) || sentOnHub(uid))
+            } else {
+                db.readItem(uid, cloud = true, bareRedacted = inCloud(uid))
+            } ?: return null
             val content = item.content
             // Long text goes inline, so that the old one is gone as soon as the file is replaced.
             if (content == null || content.v.text != null || content.v.kind == ShelfSync.KIND_IMAGE || content.v.kind == ShelfSync.KIND_FILE) CloudRecord(item = item)
@@ -586,31 +618,68 @@ class CloudEngine(
     /** False when the library changed meanwhile, so that another pass is needed. */
     private fun publish(stop: () -> Boolean): Boolean {
         var complete = true
+        var wroteAllOnly = false
         val jobs = ArrayList<Job>()
+        val at = now()
         // Collections before the items in them.
         for (bucket in CloudWire.COLLECTIONS downTo 0) {
             check(stop)
-            val rows = db.query(
-                """SELECT l.uid, l.digest FROM cloud_local l WHERE l.bucket = ? AND l.digest IS NOT NULL
-                   AND (${owned("l")} OR (l.own = 1 OR l.due <= ?) AND ${uncovered("l")}) ORDER BY l.uid""", bucket, now(),
-            ) { it.string(0) to it.string(1) }
             val active = write(bucket, CURRENT)
             val pending = write(bucket, PENDING)
+            val activeValid = active != null && db.exists("SELECT 1 FROM cloud_objects WHERE key = ? AND sha256 = ?", active.key, active.content.sha256)
+            // Do not rewrite a shard solely for an All-only item whose 5-minute batch window has not arrived yet.
+            val hasDeferredAllOnly = db.exists(
+                "SELECT 1 FROM cloud_local l WHERE l.bucket = ? AND l.all_only = 1 AND l.due > ? AND l.digest IS NOT NULL AND ${uncovered("l")}",
+                bucket, at,
+            )
+            if (hasDeferredAllOnly) {
+                val hasReady = db.exists(
+                    """SELECT 1 FROM cloud_local l WHERE l.bucket = ? AND l.digest IS NOT NULL AND ${uncovered("l")}
+                       AND ((l.all_only = 0 AND (l.own = 1 OR l.due <= ?)) OR (l.all_only = 1 AND l.due <= ?))""",
+                    bucket, at, at,
+                )
+                val hasDrop = db.exists(
+                    """SELECT 1 FROM cloud_owned o WHERE o.bucket = ? AND NOT EXISTS (
+                           SELECT 1 FROM cloud_local l WHERE l.kind = o.kind AND l.uid = o.uid AND l.bucket = o.bucket AND l.digest IS NOT NULL
+                       )""",
+                    bucket,
+                )
+                if (!hasReady && !hasDrop && (activeValid || active == null)) {
+                    pending?.let(::giveUp)
+                    continue
+                }
+            }
+            val rows = db.query(
+                """SELECT l.uid, l.digest FROM cloud_local l WHERE l.bucket = ? AND l.digest IS NOT NULL
+                   AND (
+                       ${owned("l")}
+                       OR ((l.all_only = 0 AND (l.own = 1 OR l.due <= ?)) OR (l.all_only = 1 AND l.due <= ?)) AND ${uncovered("l")}
+                   ) ORDER BY l.uid""",
+                bucket, at, at,
+            ) { it.string(0) to it.string(1) }
             val digest = Digests.sha256().run {
                 for ((_, one) in rows) update(one.toByteArray())
                 hexOf(digest())
             }
-            val current = active?.digest == digest && db.exists("SELECT 1 FROM cloud_objects WHERE key = ? AND sha256 = ?", active.key, active.content.sha256)
+            val current = active?.digest == digest && activeValid
             if (current || rows.isEmpty() && active == null) {
                 pending?.let(::giveUp)
                 continue
             }
             val ready = pending?.takeIf { it.digest == digest && payload(it.key).isFile }
             val prepared = if (ready != null) ready to rows else prepare(bucket, rows, digest, pending)
-            if (prepared == null) complete = false else jobs += Job(bucket, prepared.first, payload(prepared.first.key), prepared.second)
+            if (prepared == null) {
+                complete = false
+            } else {
+                if (db.exists("SELECT 1 FROM cloud_local l WHERE l.bucket = ? AND l.all_only = 1 AND l.digest IS NOT NULL AND ${uncovered("l")}", bucket)) {
+                    wroteAllOnly = true
+                }
+                jobs += Job(bucket, prepared.first, payload(prepared.first.key), prepared.second)
+            }
             if (jobs.size == PARALLEL || jobs.any { it.write.content.size > DriveStore.SMALL_UPLOAD }) send(jobs, stop)
         }
         send(jobs, stop)
+        if (wroteAllOnly) db.run("UPDATE cloud_state SET all_written_at = ?, all_batch_due = NULL", now())
         return complete
     }
 
@@ -701,7 +770,10 @@ class CloudEngine(
             seen(file, pass, read = 1)
             index.save(file.id)
             // Everything others had left was merged before, so this is the merged state now.
-            for ((uid, digest) in job.rows) covered(kind, uid, job.bucket, digest, pass)
+            for ((uid, digest) in job.rows) {
+                covered(kind, uid, job.bucket, digest, pass)
+                db.run("UPDATE cloud_local SET due = NULL WHERE kind = ? AND uid = ? AND digest = ?", kind, uid, digest)
+            }
             val kept = job.rows.mapTo(HashSet()) { it.first }
             val left = db.query("SELECT uid FROM cloud_owned WHERE bucket = ?", job.bucket) { it.string(0) } - kept
             for (uid in left) db.run("DELETE FROM cloud_owned WHERE uid = ? AND bucket = ?", uid, job.bucket)
@@ -890,12 +962,28 @@ class CloudEngine(
         }
     }
 
+    /** Deletes all Slipstream backup files from Google Drive (sign-out "delete backup" choice, §4). */
+    fun deleteAllFromDrive(stop: () -> Boolean = DriveStore.NEVER) = synchronized(passes) {
+        val ids = ArrayList<String>()
+        drive.list(stop = stop) { page -> page.forEach { ids += it.id } }
+        val results = together(ids) { id ->
+            check(stop)
+            drive.delete(id)
+        }
+        results.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
+        db.transaction { ShelfSchema.clearCloud(db) }
+        hubSent.clear()
+        dir.listFiles()?.forEach { it.delete() }
+    }
+
     companion object {
         const val FILE_LIMIT = 2L * 1024 * 1024 * 1024
         const val TOTAL_LIMIT = 10L * 1024 * 1024 * 1024
         const val RESERVE = 1024L * 1024 * 1024
         const val METERED_LIMIT = 10_000_000L
         const val RELAY_MS = 5 * 60_000L
+        /** Section 1: All state is written to Drive in batches, at most once every 5 minutes. */
+        const val ALL_BATCH_MS = 5 * 60_000L
         private const val STATE_FILE_LIMIT = CloudWire.STATE_LIMIT + 1024 * 1024
         private const val THUMB_LIMIT = 30 * 1024
         private const val LAG_MS = 7L * 24 * 60 * 60 * 1000

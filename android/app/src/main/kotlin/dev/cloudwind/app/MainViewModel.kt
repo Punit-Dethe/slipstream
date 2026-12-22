@@ -84,6 +84,10 @@ data class UiState(
     val devices: List<DeviceRow> = emptyList(),
     /** The collections are the user's own here, not the mirror of one paired PC. */
     val sharedCollections: Boolean = false,
+    /** Switches for the built-in All collection: Sync with your devices (default on), Back up to Drive (default off). */
+    val allSwitches: CollectionSwitches = CollectionSwitches(shared = true, cloud = false),
+    /** Local retention window in days for All history (0 = keep forever). */
+    val allRetentionDays: Int = Settings.DEFAULT_RETENTION_DAYS,
     val cloud: CloudState = CloudState(),
     /** Checksums of files that would come from the cloud. */
     val onlyInCloud: Set<String> = emptySet(),
@@ -198,16 +202,59 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun followCloud() = cloud.follow()
 
     /** [show] gets the screen of Google when the user has to choose or agree. */
-    fun signIn(show: (PendingIntent) -> Unit) {
-        viewModelScope.launch { cloud.signIn()?.let(show) }
+    fun signIn(switchAccount: Boolean = false, show: (PendingIntent) -> Unit) {
+        viewModelScope.launch { cloud.signIn(switchAccount)?.let(show) }
     }
 
     fun signInAnswered(data: Intent?) {
         viewModelScope.launch { cloud.answer(data) }
     }
 
-    fun signOut() {
-        viewModelScope.launch { cloud.signOut() }
+    fun signOut(deleteBackup: Boolean = false, onError: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            try {
+                cloud.signOut(deleteBackup)
+            } catch (e: IOException) {
+                onError(e.message ?: "Couldn't delete Google Drive backup")
+            }
+        }
+    }
+
+    fun confirmAccountSwitch(saveCopy: Boolean, onDone: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            try {
+                val saved = cloud.confirmAccountSwitch(saveCopy)
+                shownRevision = 0
+                withContext(Dispatchers.IO) { refreshShelf(force = true) }
+                onDone(if (saved != null) "Saved $saved to Downloads and switched account" else "Switched Google account")
+            } catch (e: IOException) {
+                onDone(e.message ?: "Couldn't switch account")
+            }
+        }
+    }
+
+    fun cancelAccountSwitch() {
+        viewModelScope.launch { cloud.cancelAccountSwitch() }
+    }
+
+    fun restoreFromCopy(uri: Uri, onDone: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                if (cloud.signedIn) return@withContext "Sign out first to restore from a copy"
+                try {
+                    val app = getApplication<Application>()
+                    val summary = app.contentResolver.openInputStream(uri)?.use { input ->
+                        ShelfCache.restoreBackupCopy(app, input)
+                    } ?: throw IOException("Couldn't open the selected file")
+                    shownRevision = 0
+                    refreshShelf(force = true)
+                    "Restored ${summary.items} clips and ${summary.collections} collections"
+                } catch (e: Exception) {
+                    e.message ?: "Couldn't restore from that file"
+                }
+            }
+            onDone(msg)
+        }
     }
 
     fun syncCloudNow() = cloud.ask()
@@ -304,6 +351,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         /** The items whose picture may be new. */
         val news: List<ShelfItem>
         var knownThumbs = prev.shelfThumbPaths
+        val allSwitches: CollectionSwitches
         if (shelfDb.library.active) {
             val view = shelfDb.library.viewSince(shownRevision)
             shownRevision = view.rev
@@ -313,6 +361,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
             items = ShelfLists.updated(oldItems, view.items, view.removedItems.keys, ShelfLists.itemOrder, ShelfItem::id)
             news = view.items
+            allSwitches = CollectionSwitches(shared = view.allShared, cloud = view.allCloud)
             val gone = view.removedItems.keys
             if (gone.isNotEmpty()) knownThumbs = knownThumbs - gone
         } else {
@@ -321,6 +370,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             cats = mirror.categories.values.sortedWith(ShelfLists.collectionOrder)
             items = mirror.items.values.sortedWith(ShelfLists.itemOrder)
             news = items
+            allSwitches = CollectionSwitches(shared = true, cloud = false)
         }
         val inCloud = prev.cloud
         val pending = if (inCloud.email != null && inCloud.everywhere) inCloud.waiting else shelfDb.unsentCount
@@ -341,6 +391,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 shelfCategories = cats,
                 shelfItems = items,
                 sharedCollections = shelfDb.library.active,
+                allSwitches = allSwitches,
+                allRetentionDays = settings.allRetentionDays,
                 shelfPendingCount = pending,
                 onlyInCloud = onlyInCloud,
                 quarantinedOps = quarantined,
@@ -810,9 +862,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removeItemFromCategory(item: ShelfItem, categoryId: String) {
-        if (!item.isInCategory(categoryId) || item.effectiveCategories.size <= 1) return
+        if (!item.isInCategory(categoryId)) return
+        if (!shelfDb.library.active && item.effectiveCategories.size <= 1) return
         viewModelScope.launch(Dispatchers.IO) {
-            shelfDb.enqueueUpdateItem(item.id, removeCategoryId = categoryId)
+            shelfDb.enqueueRemoveFromPlace(item.id, categoryId)
+            refreshShelf()
+            replayNudge.trySend(Unit)
+        }
+    }
+
+    fun removeItemFromPlace(item: ShelfItem, placeId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            shelfDb.enqueueRemoveFromPlace(item.id, placeId)
             refreshShelf()
             replayNudge.trySend(Unit)
         }
@@ -821,6 +882,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteItem(item: ShelfItem) {
         viewModelScope.launch(Dispatchers.IO) {
             shelfDb.enqueueDeleteItem(item.id)
+            refreshShelf()
+            replayNudge.trySend(Unit)
+        }
+    }
+
+    fun restoreItem(itemId: String, places: List<String>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            shelfDb.enqueueRestoreItem(itemId, places)
             refreshShelf()
             replayNudge.trySend(Unit)
         }
@@ -836,12 +905,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun updateCategory(categoryId: String, name: String?, color: String?, switches: CollectionSwitches? = null) {
+    fun updateCategory(
+        categoryId: String,
+        name: String?,
+        color: String?,
+        switches: CollectionSwitches? = null,
+        removeFromDrive: Boolean = false,
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
             shelfDb.enqueueUpdateCategory(categoryId, name?.trim()?.takeIf { it.isNotEmpty() }, color)
-            switches?.let { shelfDb.setCategorySwitches(categoryId, it.shared, it.cloud) }
+            switches?.let { shelfDb.setCategorySwitches(categoryId, it.shared, it.cloud, removeFromDrive) }
             refreshShelf()
             replayNudge.trySend(Unit)
+        }
+    }
+
+    fun updateAllSwitches(shared: Boolean, cloud: Boolean, removeFromDrive: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            shelfDb.setAllSwitches(shared, cloud, removeFromDrive)
+            refreshShelf(force = true)
+            replayNudge.trySend(Unit)
+        }
+    }
+
+    fun setAllRetentionDays(days: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            settings.allRetentionDays = days
+            shelfDb.pruneAllHistory()
+            refreshShelf(force = true)
         }
     }
 
@@ -988,6 +1079,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() {
         viewModelScope.launch(Dispatchers.IO) {
+            shelfDb.pruneAllHistory()
             refreshFromPc()
             refreshShelf()
             val app = getApplication<Application>()

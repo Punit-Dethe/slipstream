@@ -77,6 +77,7 @@ fun ClipsGridScreen(
     onRequestThumb: (String) -> Unit,
     onSearchIds: suspend (String) -> Set<String>? = { null },
     onAddFilesToCategory: (String) -> Unit = {},
+    onEditAll: (() -> Unit)? = null,
 ) {
     val col = CwTheme.colors
     if (filter == ClipsFilter.FromPc) {
@@ -96,7 +97,7 @@ fun ClipsGridScreen(
     }
 
     val screenTitle = when (filter) {
-        ClipsFilter.All -> "All Clips"
+        ClipsFilter.All -> "All"
         ClipsFilter.Favorites -> "Favorites"
         ClipsFilter.FromPc -> if (ui.pcName.isNotBlank()) "From ${ui.pcName}" else "From your computer"
         is ClipsFilter.Collection -> ui.shelfCategories.firstOrNull { it.id == filter.categoryId }?.name ?: "Collection"
@@ -107,11 +108,11 @@ fun ClipsGridScreen(
         ui.shelfCategories.filter { it.isExcludedFromAll }.mapTo(HashSet()) { it.id }
     }
 
-    val filtered = remember(ui.shelfItems, excludedCatIds, filter, chipKind, chipCategory, query, searchMatchIds) {
+    val filtered = remember(ui.shelfItems, ui.sharedCollections, excludedCatIds, filter, chipKind, chipCategory, query, searchMatchIds) {
         ui.shelfItems.filter { item ->
             val inExcluded = ShelfMirrorEngine.isExcludedFromAll(item, excludedCatIds)
             val baseMatch = when (filter) {
-                ClipsFilter.All -> query.isNotEmpty() || !inExcluded
+                ClipsFilter.All -> if (ui.sharedCollections) item.inAll else (query.isNotEmpty() || !inExcluded)
                 ClipsFilter.Favorites -> item.favorite
                 ClipsFilter.FromPc -> false
                 is ClipsFilter.Collection -> item.isInCategory(filter.categoryId)
@@ -172,8 +173,31 @@ fun ClipsGridScreen(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                if (filter == ClipsFilter.All && ui.sharedCollections && onEditAll != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = "All sync settings"
+                                role = Role.Button
+                            }
+                            .springClickable(onClick = onEditAll),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(col.pillBg)
+                                .border(0.5.dp, col.cardBorder, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            GearIcon(col.ink1, Modifier.size(16.dp))
+                        }
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -202,16 +226,27 @@ fun ClipsGridScreen(
         }
 
         // ---- Large Title ----
-        Text(
-            text = screenTitle,
-            fontSize = 30.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.9).sp,
-            color = col.ink1,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = screenTitle,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.9).sp,
+                color = col.ink1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (filter == ClipsFilter.All && ui.sharedCollections) {
+                CollectionMarks(ui.allSwitches.shared, ui.allSwitches.cloud)
+            }
+        }
 
         // ---- Collapsible Search Bar ----
         AnimatedVisibility(visible = searchOpen) {
@@ -333,6 +368,8 @@ fun ClipsGridScreen(
                     Text(
                         text = if (hasFilter) {
                             "Try a different search or clear the filter."
+                        } else if (filter == ClipsFilter.All && ui.sharedCollections) {
+                            "Items synced from your devices appear here."
                         } else {
                             "Share from another app and choose Add to category."
                         },

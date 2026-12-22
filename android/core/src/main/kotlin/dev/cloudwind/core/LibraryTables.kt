@@ -18,7 +18,8 @@ private const val MAX_RICH_HTML_BYTES = 3072
 private val random = SecureRandom()
 
 internal fun randomId(): String = hexOf(ByteArray(16).also(random::nextBytes))
-internal fun isMember(field: String) = isHex(field, 32)
+internal fun isMember(field: String) = field == SharedLibrary.ALL_UID || isHex(field, 32)
+internal fun keyCollection(key: String): String? = key.indexOf('/').takeIf { it > 0 }?.let { key.substring(0, it) }?.takeIf(::isMember)
 internal fun quote(value: String?): String = if (value == null) "null" else JsonPrimitive(value).toString()
 internal fun unquote(value: String): String? =
     (libraryJson.parseToJsonElement(value) as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content
@@ -109,12 +110,29 @@ internal fun SqlDb.itemKeys(uid: String): List<String> =
 internal fun SqlDb.shows(kind: Int, uid: String) =
     exists(if (kind == CATEGORY) "SELECT 1 FROM categories WHERE id = ?" else "SELECT 1 FROM items WHERE id = ?", uid)
 
-/** Collections that are shown and contain the item, in the order it was added to them. */
-internal fun SqlDb.liveMemberships(fields: Fields): List<String> = fields.entries
-    .filter { isMember(it.key) && it.value.v == "true" }
+internal fun SqlDb.localHiddenFromAll(uid: String) = exists("SELECT 1 FROM library_local_hidden WHERE uid = ?", uid)
+
+internal fun SqlDb.excludedFromAll(uid: String): Boolean =
+    first("SELECT exclude_from_all, name FROM categories WHERE id = ?", uid) {
+        it.long(0) == 1L || it.string(1).trim().equals("Grain", ignoreCase = true)
+    } == true
+
+internal fun SqlDb.inAllLive(uid: String, fields: Fields): Boolean =
+    fields[SharedLibrary.ALL_UID]?.v == "true" && !localHiddenFromAll(uid)
+
+/** User collections that are shown and contain the item, in the order it was added to them. */
+internal fun SqlDb.liveCollections(fields: Fields): List<String> = fields.entries
+    .filter { it.key != SharedLibrary.ALL_UID && isMember(it.key) && it.value.v == "true" }
     .sortedWith(compareBy({ it.value.t }, { it.key }))
     .map { it.key }
     .filter { shows(CATEGORY, it) }
+
+/** All places (user collections and built-in All) that currently hold the item. */
+internal fun SqlDb.liveMemberships(fields: Fields, uid: String? = null): List<String> {
+    val collections = liveCollections(fields)
+    val inAll = fields[SharedLibrary.ALL_UID]?.v == "true" && (uid == null || !localHiddenFromAll(uid))
+    return if (inAll) collections + SharedLibrary.ALL_UID else collections
+}
 
 internal fun SqlDb.savePreview(sha256: String, text: String) {
     var end = minOf(text.length, PREVIEW_CHARS)
@@ -127,13 +145,34 @@ internal fun SqlDb.savePreview(sha256: String, text: String) {
 /** "Sync with your devices" is off here: the collection stays on this device. */
 internal fun SqlDb.private(uid: String) = exists("SELECT 1 FROM library_private WHERE uid = ?", uid)
 
-/** "Back up to Google Drive" is off: its items and memberships travel only over the local network. */
-internal fun SqlDb.cloudOff(uid: String) = exists("SELECT 1 FROM library_fields WHERE kind = 0 AND uid = ? AND field = 'cloud' AND value = 'false'", uid)
+/**
+ * "Back up to Google Drive" is off: its items and memberships travel only over the local network.
+ * User collections default to on (absent = on); built-in `all` defaults to off (absent = off).
+ */
+internal fun SqlDb.cloudOff(uid: String): Boolean = if (uid == SharedLibrary.ALL_UID) {
+    !exists("SELECT 1 FROM library_fields WHERE kind = 0 AND uid = 'all' AND field = 'cloud' AND value = 'true'")
+} else {
+    exists("SELECT 1 FROM library_fields WHERE kind = 0 AND uid = ? AND field = 'cloud' AND value = 'false'", uid)
+}
 
-/** Null for a collection that stays on this device. */
+/**
+ * Single policy point for what the hub carries (docs/ACCOUNT_AND_ALL.md §6).
+ * Default: the hub follows "Back up to Google Drive" for collections and All.
+ * Flip [FOLLOWS_BACKUP] to false to have the hub follow "Sync with your devices" instead.
+ */
+internal object HubRoutePolicy {
+    const val FOLLOWS_BACKUP = true
+    fun withheld(db: SqlDb, uid: String): Boolean = db.private(uid) || (FOLLOWS_BACKUP && db.cloudOff(uid))
+}
+
+/** Null for a collection that stays on this device, or `all` before its backup switch was ever set. */
 internal fun SqlDb.readCollection(uid: String): LibraryCollection? {
     if (private(uid)) return null
     val fields = fields(CATEGORY, uid)
+    if (uid == SharedLibrary.ALL_UID) {
+        val cloud = fields["cloud"]?.let { Field(it.v == "true", it.t) } ?: return null
+        return LibraryCollection(uid = SharedLibrary.ALL_UID, cloud = cloud)
+    }
     // Without a key the others know that this name does not identify one collection here.
     val key = fields["name"]?.takeUnless { deletedCollection(fields) }?.let { normalizedName(unquote(it.v).orEmpty()) }?.takeIf {
         query("SELECT id FROM categories WHERE match_name = ? AND $SHARED LIMIT 2", it) { row -> row.string(0) } == listOf(uid)
@@ -154,9 +193,14 @@ internal fun collectionRecord(uid: String, fields: Fields, aliases: List<String>
         aliases = aliases, keys = keys, sources = sources,
     )
 
-/** As it goes to the computers, or with [cloud] through Google Drive and the hub. */
-internal fun SqlDb.readItem(uid: String, cloud: Boolean = false, bareRedacted: Boolean = false): LibraryItem? =
-    itemRecord(uid, fields(ITEM, uid), aliases(ITEM, uid), { private(it) || cloud && cloudOff(it) }, bareRedacted) { itemKeys(uid) }
+/** As it goes to the computers, or with [cloud] through Google Drive, or with custom [withheld] for the hub. */
+internal fun SqlDb.readItem(
+    uid: String,
+    cloud: Boolean = false,
+    bareRedacted: Boolean = false,
+    withheld: ((String) -> Boolean)? = null,
+): LibraryItem? =
+    itemRecord(uid, fields(ITEM, uid), aliases(ITEM, uid), withheld ?: { private(it) || cloud && cloudOff(it) }, bareRedacted) { itemKeys(uid) }
 
 /**
  * Memberships of [withheld] collections are left out. An item with no remaining membership is withheld
@@ -186,7 +230,7 @@ internal fun itemRecord(
         created = if (hidden) null else fields["created"]?.v?.toLongOrNull(),
         metaStamp = if (hidden) null else fields["origin"]?.t,
         aliases = aliases,
-        keys = if (redacted) emptyList() else keys().filter { it.substring(0, 32) in memberships },
+        keys = if (redacted) emptyList() else keys().filter { keyCollection(it) in memberships },
     )
 }
 
@@ -221,30 +265,31 @@ internal fun fieldsOf(entry: LibraryItem, collection: (String) -> String): Mutab
 // ==================== Rows of the lists ====================
 
 internal const val ITEM_COLUMNS = """SELECT id, category, kind, text, title, custom_title, url, color, name, mime, size, favorite,
-    source, created, updated, has_file, has_thumb, has_rich, rich_html, sha256"""
+    source, created, updated, has_file, has_thumb, has_rich, rich_html, sha256, in_all"""
 
 internal fun shelfItem(row: SqlRow, memberships: Map<String, List<String>>): ShelfItem {
-    val within = memberships[row.string(0)]?.takeIf { it.isNotEmpty() }
+    val within = memberships[row.string(0)]?.filter { it != SharedLibrary.ALL_UID }?.takeIf { it.isNotEmpty() }
     return ShelfItem(
         id = row.string(0), category = within?.first() ?: row.string(1), categories = within, kind = row.string(2),
         text = row.text(3), title = row.text(4), custom_title = row.text(5), url = row.text(6), color = row.text(7), name = row.text(8),
         mime = row.text(9), size = row.long(10), favorite = row.long(11) == 1L, source = row.text(12), created = row.long(13),
         updated = row.long(14), has_file = row.long(15) == 1L, has_thumb = row.long(16) == 1L, has_rich = row.long(17) == 1L,
-        rich_html = row.text(18), sha256 = row.text(19),
+        rich_html = row.text(18), sha256 = row.text(19), inAll = row.long(20) == 1L,
     )
 }
 
 internal fun searchable(item: ShelfItem) =
     listOf(item.custom_title, item.text, item.title, item.url, item.name, item.source, item.color)
 
-internal fun SqlDb.itemRow(uid: String, content: LibraryContent, within: List<String>, fields: Fields): ShelfItem {
+internal fun SqlDb.itemRow(uid: String, content: LibraryContent, collections: List<String>, inAll: Boolean, fields: Fields): ShelfItem {
     val file = content.kind == ShelfSync.KIND_IMAGE || content.kind == ShelfSync.KIND_FILE
     val text = if (file) null else content.text ?: content.preview
         ?: content.sha256?.let { hash -> first("SELECT text FROM library_previews WHERE sha256 = ?", hash) { it.text(0) } }
     val created = fields["created"]?.v?.toLongOrNull() ?: Stamps.clock(fields.getValue("content").t)?.millis ?: 0
     val updated = listOfNotNull(fields["content"], fields["title"], fields["favorite"]).maxOf { it.t }
     return ShelfItem(
-        id = uid, category = within.first(), categories = within, kind = content.kind, text = text,
+        id = uid, category = collections.firstOrNull().orEmpty(), categories = collections.takeIf { it.isNotEmpty() },
+        kind = content.kind, text = text,
         title = if (content.kind == ShelfSync.KIND_LINK) host(text) else null,
         custom_title = fields["title"]?.let { unquote(it.v) },
         url = text?.trim()?.takeIf { content.kind == ShelfSync.KIND_LINK },
@@ -255,6 +300,7 @@ internal fun SqlDb.itemRow(uid: String, content: LibraryContent, within: List<St
         created = created, updated = maxOf(created, Stamps.clock(updated)?.millis ?: 0),
         has_file = file || content.text == null, has_thumb = content.kind == ShelfSync.KIND_IMAGE,
         has_rich = content.formats.isNotEmpty(), rich_html = content.formats["html"]?.let(::compactHtml), sha256 = content.sha256,
+        inAll = inAll,
     )
 }
 

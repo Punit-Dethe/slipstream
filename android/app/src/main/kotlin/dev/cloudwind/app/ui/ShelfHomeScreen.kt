@@ -202,6 +202,7 @@ fun ShelfHomeScreen(
     onEditCollection: (ShelfCategory) -> Unit,
     onOpenSettings: () -> Unit,
     onSyncNow: () -> Unit,
+    onEditAll: () -> Unit = {},
     onMoveQuarantined: (QuarantinedShelfOp) -> Unit = {},
     onQuickSendQuarantined: (QuarantinedShelfOp) -> Unit = {},
     onDeleteQuarantined: (QuarantinedShelfOp) -> Unit = {},
@@ -211,9 +212,13 @@ fun ShelfHomeScreen(
     val excludedCatIds = remember(ui.shelfCategories) {
         ui.shelfCategories.filter { it.isExcludedFromAll }.mapTo(HashSet()) { it.id }
     }
-    val allVisibleItems = remember(ui.shelfItems, excludedCatIds) {
-        if (excludedCatIds.isEmpty()) ui.shelfItems else ui.shelfItems.filterNot {
-            ShelfMirrorEngine.isExcludedFromAll(it, excludedCatIds)
+    val allVisibleItems = remember(ui.shelfItems, ui.sharedCollections, excludedCatIds) {
+        if (ui.sharedCollections) {
+            ui.shelfItems.filter { it.inAll }
+        } else if (excludedCatIds.isEmpty()) {
+            ui.shelfItems
+        } else {
+            ui.shelfItems.filterNot { ShelfMirrorEngine.isExcludedFromAll(it, excludedCatIds) }
         }
     }
     val allCount = allVisibleItems.size
@@ -307,15 +312,51 @@ fun ShelfHomeScreen(
         }
 
 
-        // ---- Smart Lists: All Clips / Favorites / From your PC ----
+        // ---- Smart Lists: All / Favorites / From your PC ----
         InsetCard {
             if (!ui.shelfUnsupported) {
-                HomeListRow(
-                    icon = { HistoryGridTabIcon(col.ink2, Modifier.size(19.dp)) },
-                    label = "All Clips",
-                    count = allCount,
-                    onClick = { onOpenClips(ClipsFilter.All) },
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .combinedClickable(
+                            onClick = { onOpenClips(ClipsFilter.All) },
+                            onLongClick = { if (ui.sharedCollections) onEditAll() },
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                        HistoryGridTabIcon(col.ink2, Modifier.size(19.dp))
+                    }
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "All",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = col.ink1,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (ui.sharedCollections) {
+                            CollectionMarks(ui.allSwitches.shared, ui.allSwitches.cloud)
+                        }
+                    }
+                    if (allCount > 0) {
+                        Text(
+                            text = allCount.toString(),
+                            fontSize = 15.sp,
+                            color = col.ink2,
+                        )
+                    }
+                    ChevronIcon(col.ink3, Modifier.size(12.dp))
+                }
                 Hairline(indent = 52.dp)
                 HomeListRow(
                     icon = { StarIcon(col.amberSolid, filled = false, modifier = Modifier.size(19.dp)) },
@@ -920,11 +961,14 @@ private fun ConnectionPopoverDisconnectedPreview() {
 
 /** A lock for a collection kept only on this device, a crossed-out cloud for one kept out of Google Drive. */
 @Composable
-internal fun CollectionMarks(cat: ShelfCategory) {
+internal fun CollectionMarks(cat: ShelfCategory) = CollectionMarks(cat.shared, cat.cloud)
+
+@Composable
+internal fun CollectionMarks(shared: Boolean, cloud: Boolean) {
     val tint = CwTheme.colors.ink3
-    if (!cat.shared) {
+    if (!shared) {
         LockIcon(tint, Modifier.size(14.dp).semantics { contentDescription = "Only on this device" })
-    } else if (!cat.cloud) {
+    } else if (!cloud) {
         CloudOffIcon(tint, Modifier.size(16.dp).semantics { contentDescription = "Not backed up to Google Drive" })
     }
 }

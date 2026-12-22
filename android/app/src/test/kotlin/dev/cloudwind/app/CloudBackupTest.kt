@@ -477,4 +477,100 @@ class CloudBackupTest {
         assertEquals("2 over the backup limit", cloudStatusText(CloudStatus(waiting = 3, overLimit = 2)))
         assertEquals("3 waiting for backup", cloudStatusText(CloudStatus(waiting = 3)))
     }
+
+    // ==================== Sections 2, 3, 4: Account switch, save/restore copy, sign-out delete ====================
+
+    @Test fun switchingToADifferentAccountShowsWarningAndCancelChangesNothing() = runBlocking {
+        drive.accountId = "acct-a"
+        drive.accountEmail = "alice@example.invalid"
+        cloud.signIn()
+        val ideas = library.createCollection("Ideas")
+        val priv = library.createCollection("Private", private = true)
+        library.addText(ideas, "text", "alice note", "Phone")
+        library.addText(priv, "text", "alice secret", "Phone")
+        assertNull(finish())
+
+        // Sign out of A, then sign in as B -> triggers Section 3 warning!
+        cloud.signOut()
+        assertNull(state.email)
+        drive.accountId = "acct-b"
+        drive.accountEmail = "bob@example.invalid"
+        cloud.signIn()
+
+        val pending = state.pendingSwitch
+        assertNotNull(pending)
+        assertEquals("alice@example.invalid", pending!!.fromEmail)
+        assertEquals("bob@example.invalid", pending.toEmail)
+        assertNull(state.email)
+
+        // Cancelling at the warning changes nothing.
+        cloud.cancelAccountSwitch()
+        assertNull(state.pendingSwitch)
+        assertEquals(setOf("Ideas", "Private"), library.viewSince(0).collections.map { it.name }.toSet())
+        assertEquals(setOf("alice note", "alice secret"), library.viewSince(0).items.mapNotNull { it.text }.toSet())
+    }
+
+    @Test fun confirmingAccountSwitchSavesCopyLeavesOldGroupWipesAndJoinsFresh() = runBlocking {
+        drive.accountId = "acct-a"
+        drive.accountEmail = "alice@example.invalid"
+        Settings(ctx).deviceName = "My Pixel"
+        Settings(ctx).allRetentionDays = 7
+        cloud.signIn()
+        val ideas = library.createCollection("Ideas")
+        val priv = library.createCollection("Secret", private = true)
+        library.addText(ideas, "text", "alice shared", "Phone")
+        library.addText(priv, "text", "alice private", "Phone")
+        val fileSha = add(ByteArray(2048) { 9 }, ideas)
+        assertNull(finish())
+        val oldDeviceKeys = drive.keys.filter { "/device/" in it }
+        assertEquals(1, oldDeviceKeys.size)
+
+        // Attempt to switch directly to Account B.
+        drive.accountId = "acct-b"
+        drive.accountEmail = "bob@example.invalid"
+        cloud.signIn(switchAccount = true)
+        assertNotNull(state.pendingSwitch)
+
+        val backupFile = File(ctx.cacheDir, "switch-backup.zip")
+        val saved = cloud.confirmAccountSwitch(saveCopy = true) { backupFile.outputStream() }
+        assertNotNull(saved)
+        assertTrue(backupFile.isFile && backupFile.length() > 0)
+
+        // Old group received signed removal in Drive before switching.
+        val afterDeviceKeys = drive.keys.filter { "/device/" in it }
+        assertTrue(afterDeviceKeys.any { it !in oldDeviceKeys })
+
+        // Library, files, thumbnails, cloud bookkeeping were wiped; non-data settings stayed!
+        assertEquals("bob@example.invalid", state.email)
+        assertNull(state.pendingSwitch)
+        assertTrue(library.viewSince(0).collections.isEmpty())
+        assertTrue(library.viewSince(0).items.isEmpty())
+        assertNull(library.original(fileSha))
+        assertEquals("My Pixel", Settings(ctx).deviceName)
+        assertEquals(7, Settings(ctx).allRetentionDays)
+
+        // Sign out and restore from the saved copy -> Alice's shared, private, and file data all come back!
+        cloud.signOut()
+        val summary = backupFile.inputStream().use { ShelfCache.restoreBackupCopy(ctx, it) }
+        assertEquals(2, summary.collections)
+        assertEquals(3, summary.items)
+        assertEquals(1, summary.files)
+        val restoredView = library.viewSince(0)
+        assertEquals(setOf("Ideas", "Secret"), restoredView.collections.map { it.name }.toSet())
+        assertFalse(restoredView.collections.single { it.name == "Secret" }.shared)
+        assertEquals(setOf("alice shared", "alice private"), restoredView.items.mapNotNull { it.text }.toSet())
+        assertNotNull(library.original(fileSha))
+    }
+
+    @Test fun signingOutWithDeleteBackupErasesDriveFilesAndKeepsLocalData() = runBlocking {
+        cloud.signIn()
+        library.addText(library.createCollection("Kept"), "text", "stay local", "Phone")
+        assertNull(finish())
+        assertTrue(drive.keys.isNotEmpty())
+
+        cloud.signOut(deleteBackup = true)
+        assertNull(state.email)
+        assertTrue(drive.keys.isEmpty())
+        assertEquals(listOf("stay local"), library.viewSince(0).items.mapNotNull { it.text })
+    }
 }

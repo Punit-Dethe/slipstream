@@ -102,8 +102,8 @@ class CollectionSwitchesTest {
         val b = TestDevice(2)
         val ideas = a.library.createCollection("Ideas")
         val work = a.library.createCollection("Work")
-        a.library.addText(ideas, "text", "note", "Phone")
-        val both = a.library.addText(ideas, "text", "both", "Phone")
+        a.library.addText(ideas, "text", "note", "Phone", includeInAll = false)
+        val both = a.library.addText(ideas, "text", "both", "Phone", includeInAll = false)
         a.library.addToCollection(both, work)
         transfer(a, b)
         val before = b.shown()
@@ -124,7 +124,7 @@ class CollectionSwitchesTest {
         // What the others do with it is ignored here.
         b.time += 5000
         b.library.updateCollection(ideas, name = "Renamed elsewhere")
-        b.library.addText(ideas, "text", "from b", "PC")
+        b.library.addText(ideas, "text", "from b", "PC", includeInAll = false)
         b.library.removeFromCollection(b.item("both").id, ideas)
         b.library.deleteCollection(work)
         transfer(b, a)
@@ -292,12 +292,12 @@ class CollectionSwitchesTest {
         a.library.deleteItem(toDelete)
         a.library.deleteItem(neverBackedUp)
 
-        // Network (LAN): backup-off is still shared, so LAN carries the membership and delete without content.
+        // Network (LAN): backup-off is still shared, so LAN carries the memberships and delete without content.
         val lanPage = a.library.changesFor(lan.id)!!.page
         val lanDelete = lanPage.items.single { it.uid == toDelete }
         assertEquals(true, lanDelete.deleted?.v)
         assertNull(lanDelete.content)
-        assertEquals(setOf(ideas), lanDelete.memberships.keys)
+        assertEquals(setOf(ideas, SharedLibrary.ALL_UID), lanDelete.memberships.keys)
         transfer(a.device, lan)
 
         // Hub: bare record (uid, deleted, no content, no memberships) for the item in Drive; nothing for neverBackedUp.
@@ -368,8 +368,8 @@ class CollectionSwitchesTest {
         val b = CloudPhone(2, cloud, root)
         val lan = TestDevice(3)
         val ideas = a.library.createCollection("Ideas")
-        val kept = a.library.addText(ideas, "text", "kept note", "Phone")
-        val doomed = a.library.addText(ideas, "text", "doomed note", "Phone")
+        val kept = a.library.addText(ideas, "text", "kept note", "Phone", includeInAll = false)
+        val doomed = a.library.addText(ideas, "text", "doomed note", "Phone", includeInAll = false)
         a.sync()
         b.sync()
         transfer(a.device, lan)
@@ -430,8 +430,8 @@ class CollectionSwitchesTest {
         val backupOff = a.library.createCollection("CloudOff")
         a.library.setCloud(backupOff, false)
         val priv = a.library.createCollection("Private", private = true)
-        val toOff = a.library.addText(backupOn, "text", "going cloud off", "Phone")
-        val toPriv = a.library.addText(backupOn, "text", "going private", "Phone")
+        val toOff = a.library.addText(backupOn, "text", "going cloud off", "Phone", includeInAll = false)
+        val toPriv = a.library.addText(backupOn, "text", "going private", "Phone", includeInAll = false)
         a.sync()
         b.sync()
         transfer(a.device, lan)
@@ -520,7 +520,7 @@ class CollectionSwitchesTest {
         val hubMixed = a.engine.hubRecords(beforeEdit, a.library.revision).mapNotNull { it.item }.single { it.uid == mixed }
         assertEquals(setOf(work), hubMixed.memberships.keys)
         val lanMixed = a.library.changesFor(lan.id)!!.page.items.single { it.uid == mixed }
-        assertEquals(setOf(work, ideas), lanMixed.memberships.keys)
+        assertEquals(setOf(work, ideas, SharedLibrary.ALL_UID), lanMixed.memberships.keys)
 
         val fresh = CloudPhone(4, cloud, root)
         fresh.sync()
@@ -532,8 +532,8 @@ class CollectionSwitchesTest {
         val b = CloudPhone(2, cloud, root)
         val ideas = a.library.createCollection("Ideas")
         val work = a.library.createCollection("Work")
-        val privOnly = a.library.addText(ideas, "text", "private note", "Phone")
-        val sharedToo = a.library.addText(ideas, "text", "shared note", "Phone")
+        val privOnly = a.library.addText(ideas, "text", "private note", "Phone", includeInAll = false)
+        val sharedToo = a.library.addText(ideas, "text", "shared note", "Phone", includeInAll = false)
         a.library.addToCollection(sharedToo, work)
         a.sync()
         b.sync()
@@ -592,9 +592,9 @@ class CollectionSwitchesTest {
         }
         val sync = LibrarySync(phone.library)
         val ideas = phone.library.createCollection("Ideas")
-        val keep = phone.library.addText(ideas, "text", "keep", "Phone")
-        val removeMe = phone.library.addText(ideas, "text", "remove me", "Phone")
-        val deleteMe = phone.library.addText(ideas, "text", "delete me", "Phone")
+        val keep = phone.library.addText(ideas, "text", "keep", "Phone", includeInAll = false)
+        val removeMe = phone.library.addText(ideas, "text", "remove me", "Phone", includeInAll = false)
+        val deleteMe = phone.library.addText(ideas, "text", "delete me", "Phone", includeInAll = false)
         sync.sync(remote, pull = true)
         assertNotNull(phone.library.cursor(pc.id))
 
@@ -602,13 +602,13 @@ class CollectionSwitchesTest {
         phone.time += 1000
         phone.library.setShared(ideas, false)
         phone.library.updateCollection(ideas, name = "Phone name")
-        phone.library.addText(ideas, "text", "from phone", "Phone")
+        phone.library.addText(ideas, "text", "from phone", "Phone", includeInAll = false)
         phone.library.removeFromCollection(removeMe, ideas)
         phone.library.deleteItem(deleteMe)
         pc.time += 2000
         pc.library.updateCollection(ideas, name = "PC name")
         pc.library.setCloud(ideas, false)
-        pc.library.addText(ideas, "text", "from pc", "PC")
+        pc.library.addText(ideas, "text", "from pc", "PC", includeInAll = false)
         // Sync while private advances phone's sent_rev past private edits and phone's pull cursor past pc's edits.
         sync.sync(remote, pull = true)
         assertEquals(listOf("Phone name"), phone.names())
@@ -636,9 +636,9 @@ class CollectionSwitchesTest {
         val driveA = CloudPhone(3, cloud, root)
         val driveB = CloudPhone(4, cloud, root)
         val list = driveA.library.createCollection("Shared")
-        driveA.library.addText(list, "text", "stay", "Phone")
-        val drop = driveA.library.addText(list, "text", "drop", "Phone")
-        val erase = driveA.library.addText(list, "text", "erase", "Phone")
+        driveA.library.addText(list, "text", "stay", "Phone", includeInAll = false)
+        val drop = driveA.library.addText(list, "text", "drop", "Phone", includeInAll = false)
+        val erase = driveA.library.addText(list, "text", "erase", "Phone", includeInAll = false)
         driveA.sync()
         driveB.sync()
 
