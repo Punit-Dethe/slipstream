@@ -43,6 +43,7 @@ pub enum Fault {
     NotConnected,
     ReadNetworkDown,
     Cut(usize),
+    CorruptPut,
     CrashBefore,
     CrashAfter,
 }
@@ -214,11 +215,17 @@ impl ObjectStore for Fake {
         {
             return Err(io::Error::from(io::ErrorKind::StorageFull));
         }
+        let sha256 = if matches!(fault, Some(Fault::CorruptPut)) {
+            body[0] ^= 1;
+            Some(format!("{:x}", Sha256::digest(&body)))
+        } else {
+            None
+        };
         let object = Object {
             key: key.into(),
             bytes,
             modified: data.now,
-            sha256: None,
+            sha256,
         };
         let entry = (object.clone(), Arc::new(body));
         data.objects.insert(key.into(), entry.clone());

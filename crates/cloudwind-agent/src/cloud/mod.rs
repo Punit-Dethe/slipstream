@@ -1397,6 +1397,11 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         let writes = self.shelf.cloud_writes()?;
         let mut verified = [false; 65];
         for write in writes.iter().filter(|write| write.phase == 1) {
+            // A rejected replacement can leave an older, healthy write for this
+            // shard. It cannot cover rows selected for the replacement.
+            if self.selection_digest(write.bucket)?.0 != write.digest {
+                continue;
+            }
             match self.verify_write(write) {
                 Ok(()) => verified[usize::from(write.bucket)] = true,
                 Err(err) if files::network_down(&err) => return Err(err),

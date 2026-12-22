@@ -508,6 +508,43 @@ fn concurrent_takeovers_leave_verified_replacements() {
 }
 
 #[test]
+fn a_failed_takeover_keeps_the_removed_devices_only_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    cat(&b, "Already backed up");
+    flush(&mut cb);
+    cat(&a, "Only on the removed writer");
+    flush(&mut computer(a.clone(), &cloud, 1));
+    let departed = a.cloud_identity().unwrap().0;
+    let source = cloud
+        .keys()
+        .into_iter()
+        .find(|key| StateKey::parse(key).is_some_and(|state| state.writer == departed))
+        .unwrap();
+    let removed = BTreeSet::from(["pc-1".to_owned()]);
+    let takeover = Tick {
+        removed_devices: Some(&removed),
+        flush: true,
+        ..Tick::default()
+    };
+    cloud.next_put_fault(Fault::CorruptPut);
+    cb.tick(takeover).unwrap();
+    assert!(cloud.keys().contains(&source));
+
+    cb.tick(takeover).unwrap();
+    assert!(!cloud.keys().contains(&source));
+    let fresh = shelf(&dir.path().join("fresh"), 3);
+    flush(&mut computer(fresh.clone(), &cloud, 3));
+    assert!(fresh
+        .sync_categories()
+        .iter()
+        .any(|category| category.name == "Only on the removed writer"));
+}
+
+#[test]
 fn old_deleted_and_protected_payloads_leave_every_cloud_object() {
     let dir = tempfile::tempdir().unwrap();
     let cloud = Fake::default();
