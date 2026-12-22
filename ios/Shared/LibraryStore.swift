@@ -1044,11 +1044,7 @@ struct LibraryStore {
                     guard let member = item.membership?[id], member.v, !item.suppressed else { continue }
                     let itemStamp = historical ? actionStamp
                         : LibraryClock.advancing(actionStamp, beyond: item.stamps.max(), writer: writer)
-                    var fields = [id: Field(v: true, t: itemStamp)]
-                    if !isAll, item.membership?[LibraryState.allUID] == nil, state.neverInAll(item, writer: writer),
-                       state.categories(of: item).allSatisfy({ $0 == id || state.isPrivate($0) }) {
-                        fields[LibraryState.allUID] = Field(v: false, t: itemStamp)
-                    }
+                    let fields = [id: Field(v: true, t: itemStamp)]
                     page.items.append(LibraryItem(uid: item.uid, membership: fields))
                 }
             }
@@ -1103,7 +1099,7 @@ struct LibraryStore {
                     if !wasInAll, !state.neverInAll(current, writer: writer) {
                         // Another device made it and has not said whether it is in All: nothing to tell the others.
                     } else if !wasInAll, state.categories(of: after).isEmpty,
-                              state.categories(of: current).allSatisfy({ state.isPrivate($0) }) {
+                              state.neverInAll(current, writer: writer) {
                         if row.deleted == nil {
                             row.deleted = Field(v: true, t: stamp)
                             after.deleted = row.deleted

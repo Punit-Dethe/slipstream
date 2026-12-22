@@ -406,10 +406,10 @@ enum ClipGridMode: Hashable {
 struct ClipGrid: View {
     @ObservedObject var model: ShelfModel
     var mode: ClipGridMode
+    @Environment(\.dismiss) private var dismiss
     @State private var selection: Clip?
     @State private var search = ""
     @State private var renaming = false
-    @State private var deleting = false
     @State private var syncSettings = false
     @State private var name = ""
 
@@ -500,7 +500,10 @@ struct ClipGrid: View {
                         if model.hasLocalLibrary {
                             Button("Sync & Backup") { syncSettings = true }
                         }
-                        Button("Delete Category", role: .destructive) { deleting = true }
+                        Button("Delete Category", role: .destructive) {
+                            model.scheduleDeleteCategory(category)
+                            dismiss()
+                        }
                     } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("Category Options") }
                 }
             } else if mode == .all && model.hasLocalLibrary {
@@ -524,11 +527,6 @@ struct ClipGrid: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .confirmationDialog("Delete this category?", isPresented: $deleting, titleVisibility: .visible) {
-            if let category {
-                Button("Delete Category", role: .destructive) { model.edit(path(category, "delete")) }
-            }
-        } message: { Text(model.usesGroup ? "Its items remain on your computers." : model.pairing != nil ? "Its items remain on your computer." : "Items in other categories stay there.") }
     }
 
     private func path(_ category: Category, _ operation: String) -> String {
@@ -567,7 +565,8 @@ struct CategorySyncSheet: View {
                         Toggle("Back up to Google Drive", isOn: Binding(
                             get: { backedUp },
                             set: { on in
-                                if on { model.setCategoryCloud(categoryID, true) } else { turningBackupOff = true }
+                                if on || !model.anyDeviceSignedIn { model.setCategoryCloud(categoryID, on) }
+                                else { turningBackupOff = true }
                             }
                         ))
                         .disabled(!shared)
@@ -845,8 +844,6 @@ struct ItemDetail: View {
     @State private var error: String?
     @State private var saving = false
     @State private var exporter: URL?
-    @State private var deleting = false
-    @State private var deletingEverywhere = false
     @State private var expandedReading = false
     @State private var copiedFeedback = false
 
@@ -1005,7 +1002,7 @@ struct ItemDetail: View {
                                         systemImage: isIn ? "checkmark" : (category.isExcludedFromAll ? "mic.fill" : "folder.fill")
                                     )
                                 }
-                                .disabled(isIn && model.hasLocalLibrary && places.count <= 1)
+                                .disabled(isIn && (model.hasLocalLibrary ? places.count <= 1 : current.effectiveCategories.count <= 1))
                             }
                         } label: {
                             HStack(spacing: 6) {
@@ -1049,10 +1046,16 @@ struct ItemDetail: View {
                                 Button("Unstar to Delete", systemImage: "trash") {}.disabled(true)
                             } else {
                                 if !model.hasLocalLibrary || deletePlace != nil {
-                                    Button("Delete", systemImage: "trash", role: .destructive) { deleting = true }
+                                    Button("Delete", systemImage: "trash", role: .destructive) {
+                                        model.delete(current, from: deletePlace)
+                                        dismiss()
+                                    }
                                 }
                                 if model.hasLocalLibrary && (places.count > 1 || deletePlace == nil) {
-                                    Button("Delete Everywhere", systemImage: "trash.slash", role: .destructive) { deletingEverywhere = true }
+                                    Button("Delete Everywhere", systemImage: "trash.slash", role: .destructive) {
+                                        model.delete(current, from: nil)
+                                        dismiss()
+                                    }
                                 }
                             }
                         } label: {
@@ -1094,25 +1097,6 @@ struct ItemDetail: View {
                     model.edit(path(current, "update"), ["title": value])
                 }
                 Button("Cancel", role: .cancel) {}
-            }
-            .confirmationDialog(deletePlace.map { "Delete from \(placeName($0))?" } ?? "Delete this item?",
-                                isPresented: $deleting, titleVisibility: .visible) {
-                if let current {
-                    Button("Delete", role: .destructive) { model.delete(current, from: deletePlace); dismiss() }
-                }
-            } message: {
-                if let target = deletePlace {
-                    let others = places.filter { $0 != target }.map(placeName)
-                    Text(others.isEmpty ? "It's in no other place, so it's deleted."
-                         : "It stays in \(ListFormatter.localizedString(byJoining: others)).")
-                }
-            }
-            .confirmationDialog("Delete everywhere?", isPresented: $deletingEverywhere, titleVisibility: .visible) {
-                if let current {
-                    Button("Delete Everywhere", role: .destructive) { model.delete(current, from: nil); dismiss() }
-                }
-            } message: {
-                Text("It's removed from All and every category it's in, on your devices too.")
             }
             .quickLookPreview($preview)
             .sheet(item: Binding(get: { exporter.map(ExportFile.init) }, set: { exporter = $0?.url })) { file in

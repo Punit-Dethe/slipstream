@@ -7,6 +7,7 @@ import SwiftUI
 final class ShelfModel: ObservableObject {
     @Published private(set) var pairing: Pairing?
     @Published private(set) var shelf = Shelf()
+    @Published private(set) var pendingDeletion: PendingDeletion?
     @Published private(set) var inbox = Inbox()
     @Published private(set) var progress: TransferProgress?
     @Published private(set) var connectionState: ConnectionState = .needsPairing
@@ -38,6 +39,8 @@ final class ShelfModel: ObservableObject {
     func deviceOnline(_ id: String) -> Bool { deviceStates[id] == .connected || cloud.hubOnline(id) }
     var usesGroup: Bool { pairing?.group == true }
     var hasLocalLibrary: Bool { library != nil }
+    /// True when this iPhone or any other device in the group is signed in to Google.
+    var anyDeviceSignedIn: Bool { cloud.signedIn || cloudState.email != nil || devices.groupAccount != nil }
     var computersForSending: [DeviceMember] {
         let last = SharedConfig.lastComputer
         return devices.computers.filter { groupLAN[$0.id] != nil }.sorted {
@@ -51,6 +54,8 @@ final class ShelfModel: ObservableObject {
     private var batchProgress = BatchProgress()
     private var disk: Disk?
     private var library: LibraryStore?
+    private var rawShelf = Shelf()
+    private var pendingDeleteTask: Task<Void, Never>?
     private var displayedRevision: Int64?
     private var lan: LAN?
     private var groupLAN: [String: LAN] = [:]
@@ -89,7 +94,7 @@ final class ShelfModel: ObservableObject {
                     let store = LibraryStore(disk: disk, writer: identity.id)
                     self.disk = disk
                     library = store
-                    shelf = (try? store.shelf()) ?? Shelf()
+                    updateShelf((try? store.shelf()) ?? Shelf())
                     inbox = disk.load(Inbox.self, "inbox.json", fallback: Inbox())
                     multiCategory = true
                 }
@@ -116,6 +121,11 @@ final class ShelfModel: ObservableObject {
         }
     }
 
+    private func updateShelf(_ next: Shelf) {
+        rawShelf = next
+        shelf = next.applying(pendingDeletion)
+    }
+
     private func openLocalLibrary() throws -> LibraryStore {
         if let library { return library }
         let local = Pairing(fingerprint: "", port: 0, addresses: [],
@@ -126,7 +136,7 @@ final class ShelfModel: ObservableObject {
         self.disk = disk
         library = store
         displayedRevision = nil
-        shelf = try store.shelf()
+        updateShelf(try store.shelf())
         multiCategory = true
         SharedConfig.retainedLibrary = local.storageID
         return store
@@ -136,7 +146,10 @@ final class ShelfModel: ObservableObject {
         await cloud.signIn { try openLocalLibrary() }
     }
 
-    func signOutOfCloud() { cloud.signOut() }
+    func signOutOfCloud(deleteBackup: Bool = false) {
+        commitPendingDelete()
+        cloud.signOut(deleteBackup: deleteBackup) { [weak self] err in self?.message = err }
+    }
     func syncCloudNow() { cloud.syncNow() }
 
     private func applyCloudDevices(_ list: DeviceList) {
@@ -166,13 +179,13 @@ final class ShelfModel: ObservableObject {
         do {
             let disk = try Disk(pairing: pairing)
             self.disk = disk
-            shelf = disk.load(Shelf.self, "shelf.json", fallback: Shelf())
+            updateShelf(disk.load(Shelf.self, "shelf.json", fallback: Shelf()))
             inbox = disk.load(Inbox.self, "inbox.json", fallback: Inbox())
             if pairing.group == true {
                 let store = LibraryStore(disk: disk, writer: try PhoneIdentity.load().id)
                 try store.migrate()
                 library = store
-                shelf = try store.shelf()
+                updateShelf(try store.shelf())
                 devices = try GroupStore(disk: disk).load()
                 multiCategory = true
                 SharedConfig.retainedLibrary = pairing.storageID
@@ -188,6 +201,7 @@ final class ShelfModel: ObservableObject {
             startNetworkMonitor()
             restart()
         } else {
+            commitPendingDelete()
             if demo == nil { cloud.onBackground() }
             stopNetworkMonitor()
             let prior = loop
@@ -431,6 +445,7 @@ final class ShelfModel: ObservableObject {
 
     func unpair() {
         guard demo == nil else { return }
+        commitPendingDelete()
         do { try PairingStore.clear() } catch { message = error.localizedDescription; return }
         stopNetworkMonitor()
         let prior = loop
@@ -449,7 +464,7 @@ final class ShelfModel: ObservableObject {
         }
         disk = nil
         pairing = nil
-        shelf = Shelf()
+        updateShelf(Shelf())
         inbox = Inbox()
         progress = nil
         connectionState = .needsPairing
@@ -473,7 +488,7 @@ final class ShelfModel: ObservableObject {
         let now = Date()
         let revision = category == nil ? nil : try? library?.revision()
         if let library, let category {
-            shelf = try await Task.detached(priority: .userInitiated) { try library.add(input, category: category, now: now) }.value
+            updateShelf(try await Task.detached(priority: .userInitiated) { try library.add(input, category: category, now: now) }.value)
         } else {
             guard pairing != nil else { throw LANError(status: 0, code: "offline") }
             let lastValid = SharedConfig.lastComputer.flatMap { devices.records[$0]?.live == true ? $0 : nil }
@@ -493,7 +508,7 @@ final class ShelfModel: ObservableObject {
             let revision = try? library?.revision()
             let body = try data.map { try JSONSerialization.data(withJSONObject: $0) }
             let mutation = Mutation(path: path, body: body)
-            if let library { shelf = try library.edit(mutation) }
+            if let library { updateShelf(try library.edit(mutation)) }
             else { try disk.enqueue([], mutation: mutation) }
             updateQueue()
             if library == nil || (try? library?.revision()) != revision {
@@ -513,11 +528,70 @@ final class ShelfModel: ObservableObject {
         edit("shelf/categories/\(wireEncode(id))/update", body)
     }
 
-    /// Deletes a clip from one place (All or a category), or everywhere when `place` is nil.
+    static let undoDuration: Duration = .milliseconds(4200)
+
+    /// Deletes a clip from one place (All or a category), or everywhere when `place` is nil, with a 4.2 s Undo window.
     func delete(_ clip: Clip, from place: String?) {
-        let path = "shelf/items/\(wireEncode(clip.id))/delete"
-        if hasLocalLibrary, let place { edit(path, ["place": place]) }
-        else { edit(path) }
+        scheduleDelete([clip], from: place)
+    }
+
+    /// Schedules single or multi-item deletion with a 4.2 s Undo window before committing to library, sync, or disk.
+    func scheduleDelete(_ clips: [Clip], from place: String?) {
+        let eligible = clips.filter { !$0.favorite }
+        guard !eligible.isEmpty else {
+            message = "Unstar to delete"
+            return
+        }
+        commitPendingDelete()
+        let effectivePlace = hasLocalLibrary ? place : nil
+        let placeName = effectivePlace.map { $0 == LibraryState.allUID ? "All" : rawShelf.categories[$0]?.name ?? "collection" }
+        let text = PendingDeletion.toastMessage(clips: eligible, place: effectivePlace, placeName: placeName, in: rawShelf)
+        stagePendingDeletion(PendingDeletion(target: .items(ids: eligible.map(\.id), place: effectivePlace), message: text))
+    }
+
+    /// Schedules deleting a category with a 4.2 s Undo window before committing to library, sync, or disk.
+    func scheduleDeleteCategory(_ category: Category) {
+        commitPendingDelete()
+        stagePendingDeletion(PendingDeletion(target: .category(id: category.id, name: category.name), message: "Deleted \(category.name)"))
+    }
+
+    private func stagePendingDeletion(_ pending: PendingDeletion) {
+        pendingDeletion = pending
+        shelf = rawShelf.applying(pending)
+        let pendingID = pending.id
+        pendingDeleteTask?.cancel()
+        pendingDeleteTask = Task { [weak self] in
+            do { try await Task.sleep(for: Self.undoDuration) } catch { return }
+            guard let self, self.pendingDeletion?.id == pendingID else { return }
+            self.commitPendingDelete()
+        }
+    }
+
+    func undoPendingDelete() {
+        pendingDeleteTask?.cancel()
+        pendingDeleteTask = nil
+        guard pendingDeletion != nil else { return }
+        pendingDeletion = nil
+        shelf = rawShelf
+    }
+
+    /// Commits any waiting delete immediately (called on Undo expiry, app background/termination, or destructive transitions).
+    func commitPendingDelete() {
+        pendingDeleteTask?.cancel()
+        pendingDeleteTask = nil
+        guard let pending = pendingDeletion else { return }
+        pendingDeletion = nil
+        if library == nil { updateShelf(rawShelf.applying(pending)) }
+        switch pending.target {
+        case .items(let ids, let place):
+            for id in ids {
+                let path = "shelf/items/\(wireEncode(id))/delete"
+                if hasLocalLibrary, let place { edit(path, ["place": place]) }
+                else { edit(path) }
+            }
+        case .category(let id, _):
+            edit("shelf/categories/\(wireEncode(id))/delete")
+        }
     }
 
     /// Puts a clip in All or takes it out. The last place a clip is in is left to Delete.
@@ -932,10 +1006,10 @@ final class ShelfModel: ObservableObject {
             catch let error as LANError where error.status == 404 { return }
             let page = try JSONDecoder().decode(Changes.self, from: data)
             try Task.checkCancellation()
-            var updated = shelf
+            var updated = rawShelf
             let removedIDs = updated.apply(page)
             try disk.save(updated, "shelf.json")
-            shelf = updated
+            updateShelf(updated)
             if !removedIDs.isEmpty {
                 let cacheRoot = disk.root.appendingPathComponent("cache")
                 for id in removedIDs {
@@ -951,7 +1025,7 @@ final class ShelfModel: ObservableObject {
         do {
             let revision = try library.revision()
             guard revision != displayedRevision else { return }
-            shelf = try library.shelf()
+            updateShelf(try library.shelf())
             displayedRevision = revision
         }
         catch { message = LANError(status: 0, code: "storage").localizedDescription }
@@ -1142,6 +1216,7 @@ final class ShelfModel: ObservableObject {
     }
 
     func leaveDevices() async {
+        commitPendingDelete()
         if cloud.signedIn && !cloudState.needsSignIn {
             do {
                 try await cloud.leave()
@@ -1316,6 +1391,7 @@ final class ShelfModel: ObservableObject {
     /// Leaves the old group over the local network, stops every transfer and removes this device's data. Settings
     /// that are not data (name, Google account digest) stay.
     private func wipeForAccountSwitch() async {
+        commitPendingDelete()
         if usesGroup, let disk, let own = pairing?.deviceID {
             let group = GroupStore(disk: disk)
             do {
@@ -1349,7 +1425,7 @@ final class ShelfModel: ObservableObject {
         displayedRevision = nil
         pairing = nil
         devices = DeviceList()
-        shelf = Shelf()
+        updateShelf(Shelf())
         inbox = Inbox()
         progress = nil
         queued = 0
@@ -1372,6 +1448,7 @@ final class ShelfModel: ObservableObject {
     var canRestoreCopy: Bool { demo == nil && pairing == nil && cloudState.email == nil && !cloudState.signingIn }
 
     func restoreCopy(from url: URL) async {
+        commitPendingDelete()
         guard canRestoreCopy else { return }
         do {
             _ = try await Task.detached(priority: .userInitiated) { try CopyArchive.manifest(url) }.value
@@ -1410,5 +1487,6 @@ final class ShelfModel: ObservableObject {
         let sample = OutboxItem(id: String(repeating: "a", count: 32), kind: "text",
                                 text: "Bring the revised notes to the next review.", size: 43, created: 1)
         inbox.received = [Received(item: sample)]
+        rawShelf = shelf
     }
 }

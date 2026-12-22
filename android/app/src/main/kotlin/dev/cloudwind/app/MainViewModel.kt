@@ -89,7 +89,13 @@ data class UiState(
     val cloud: CloudState = CloudState(),
     /** Checksums of files that would come from the cloud. */
     val onlyInCloud: Set<String> = emptySet(),
+    /** Pending delete waiting for the 4.2 s Undo window before committing to DB / sync / disk cleanup. */
+    val pendingUndo: PendingUndo? = null,
+    /** True when any live device in the group has a Google account. */
+    val groupHasAccount: Boolean = false,
 ) {
+    /** True when this phone or any other device in the group is signed in to Google. */
+    val anyDeviceSignedIn: Boolean get() = cloud.email != null || groupHasAccount
     /** High-level PC connection state: connecting, connected, offline, or needs pairing. */
     val connectionState: ConnectionState
         get() = connectionStateOverride ?: when {
@@ -102,6 +108,66 @@ data class UiState(
         pcOnNetwork = state == ConnectionState.CONNECTED,
         connectionStateOverride = state,
     )
+}
+
+/** Active Undo banner for a delayed delete (4.2 s window before DB/network/disk commit). */
+data class PendingUndo(val id: Long, val message: String)
+
+internal sealed interface PendingDeletion {
+    val message: String
+    data class Items(val ids: List<String>, val place: String?, override val message: String) : PendingDeletion
+    data class Category(val id: String, val name: String) : PendingDeletion {
+        override val message: String get() = "Deleted $name"
+    }
+}
+
+internal fun deleteToastMessage(items: List<ShelfItem>, place: String?, placeName: String?): String = when {
+    items.size <= 1 -> {
+        val item = items.firstOrNull()
+        if (place == null || item == null || item.placesCount <= 1) "Clip deleted"
+        else "Removed from ${placeName ?: "collection"}"
+    }
+    place == null || items.all { it.placesCount <= 1 } -> "${items.size} clips deleted"
+    else -> "Removed ${items.size} clips from ${placeName ?: "collection"}"
+}
+
+internal fun applyPendingDeletion(
+    categories: List<ShelfCategory>,
+    items: List<ShelfItem>,
+    pending: PendingDeletion?,
+): Pair<List<ShelfCategory>, List<ShelfItem>> {
+    if (pending == null) return categories to items
+    return when (pending) {
+        is PendingDeletion.Items -> {
+            val targets = pending.ids.toSet()
+            val place = pending.place
+            val filtered = items.mapNotNull { item ->
+                if (item.id !in targets) return@mapNotNull item
+                if (place == null) return@mapNotNull null
+                if (place == dev.cloudwind.core.SharedLibrary.ALL_UID) {
+                    if (item.effectiveCategories.isEmpty()) null else item.copy(inAll = false)
+                } else {
+                    val remaining = item.effectiveCategories.filterNot { it == place }
+                    if (!item.inAll && remaining.isEmpty()) null
+                    else item.copy(category = remaining.firstOrNull().orEmpty(), categories = remaining)
+                }
+            }
+            categories to filtered
+        }
+        is PendingDeletion.Category -> {
+            val nextCats = categories.filterNot { it.id == pending.id }
+            val nextItems = items.map { item ->
+                if (!item.isInCategory(pending.id)) return@map item
+                val remaining = item.effectiveCategories.filterNot { it == pending.id }
+                item.copy(
+                    category = remaining.firstOrNull().orEmpty(),
+                    categories = remaining,
+                    inAll = item.inAll || remaining.isEmpty(),
+                )
+            }
+            nextCats to nextItems
+        }
+    }
 }
 
 /** "Sync with your devices" (this phone only) and "Back up to Google Drive" (all devices) of a collection. */
@@ -142,6 +208,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var shownRevision = 0L
     private var observedShelfReset = DataChangeBus.shelfResetVersion.value
     private val shelfRefresh = Any()
+    private var rawCategories: List<ShelfCategory> = emptyList()
+    private var rawItems: List<ShelfItem> = emptyList()
+    private val pendingDeleteLock = Any()
+    @Volatile private var pendingDeletion: PendingDeletion? = null
+    private var pendingDeleteJob: Job? = null
+    private var pendingUndoSeq = 0L
     private val cloud by lazy { CloudBackup.of(app) }
 
     /**
@@ -184,7 +256,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val rows = list?.devices.orEmpty()
                     .map { DeviceRow(it.id, it.name.v, it.id == list?.own, it.id in lan, it.isComputer, hub?.contains(it.id), list?.setAside(it.id) == true) }
                     .sortedWith(compareByDescending<DeviceRow> { it.thisPhone }.thenByDescending { it.computer }.thenBy { it.name.lowercase() })
-                _state.update { it.copy(devices = rows, paired = it.paired || rows.isNotEmpty()) }
+                _state.update { it.copy(devices = rows, paired = it.paired || rows.isNotEmpty(), groupHasAccount = list?.groupAccount != null) }
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -212,6 +284,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun signOut(deleteBackup: Boolean = false, onError: (String) -> Unit = {}) {
+        commitPendingDelete()
         viewModelScope.launch {
             try {
                 cloud.signOut(deleteBackup)
@@ -222,6 +295,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun confirmAccountSwitch(saveCopy: Boolean, onDone: (String) -> Unit = {}) {
+        commitPendingDelete()
         viewModelScope.launch {
             try {
                 val saved = cloud.confirmAccountSwitch(saveCopy)
@@ -238,6 +312,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun restoreFromCopy(uri: Uri, onDone: (String) -> Unit = {}) {
+        commitPendingDelete()
         viewModelScope.launch {
             val msg = withContext(Dispatchers.IO) {
                 if (cloud.signedIn) return@withContext "Sign out first to restore from a copy"
@@ -259,6 +334,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun syncCloudNow() = cloud.ask()
 
     override fun onCleared() {
+        commitPendingDelete()
         settings.removeChangeListener(statusListener)
         super.onCleared()
     }
@@ -361,9 +437,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (shelfDb.library.active) {
             val view = shelfDb.library.viewSince(shownRevision)
             shownRevision = view.rev
-            val oldItems = if (view.full) emptyList() else prev.shelfItems
+            val oldItems = if (view.full) emptyList() else rawItems
             cats = ShelfLists.updated(
-                if (view.full) emptyList() else prev.shelfCategories, view.collections, view.removedCollections.keys, ShelfLists.collectionOrder, ShelfCategory::id,
+                if (view.full) emptyList() else rawCategories, view.collections, view.removedCollections.keys, ShelfLists.collectionOrder, ShelfCategory::id,
             )
             items = ShelfLists.updated(oldItems, view.items, view.removedItems.keys, ShelfLists.itemOrder, ShelfItem::id)
             news = view.items
@@ -378,9 +454,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             news = items
             allSwitches = CollectionSwitches(shared = true, cloud = false)
         }
+        rawCategories = cats
+        rawItems = items
+        val (shownCats, shownItems) = applyPendingDeletion(cats, items, pendingDeletion)
         val inCloud = prev.cloud
         val pending = if (inCloud.email != null && inCloud.everywhere) inCloud.waiting else shelfDb.unsentCount
-        val onlyInCloud = if (inCloud.email == null) emptySet() else cloud.onlyThere(items.mapNotNull { item -> item.sha256.takeIf { item.has_file } })
+        val onlyInCloud = if (inCloud.email == null) emptySet() else cloud.onlyThere(shownItems.mapNotNull { item -> item.sha256.takeIf { item.has_file } })
         val quarantined = shelfDb.listQuarantinedOps()
         val syncedAt = shelfDb.lastSyncedAtMs
         val unsupported = shelfDb.pcUnsupported
@@ -394,8 +473,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         observedShelfVersion = curVersion
         _state.update {
             it.copy(
-                shelfCategories = cats,
-                shelfItems = items,
+                shelfCategories = shownCats,
+                shelfItems = shownItems,
                 sharedCollections = shelfDb.library.active,
                 allSwitches = allSwitches,
                 shelfPendingCount = pending,
@@ -858,7 +937,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addItemToCategory(item: ShelfItem, categoryId: String) {
-        if (item.isInCategory(categoryId)) return
+        val already = if (categoryId == dev.cloudwind.core.SharedLibrary.ALL_UID) item.inAll else item.isInCategory(categoryId)
+        if (already) return
         viewModelScope.launch(Dispatchers.IO) {
             shelfDb.enqueueUpdateItem(item.id, addCategoryId = categoryId)
             refreshShelf()
@@ -867,8 +947,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removeItemFromCategory(item: ShelfItem, categoryId: String) {
-        if (!item.isInCategory(categoryId)) return
-        if (!shelfDb.library.active && item.effectiveCategories.size <= 1) return
+        val isAll = categoryId == dev.cloudwind.core.SharedLibrary.ALL_UID
+        val isMember = if (isAll) item.inAll else item.isInCategory(categoryId)
+        if (!isMember) return
+        val lastPlace = if (shelfDb.library.active) item.placesCount <= 1 else item.effectiveCategories.size <= 1
+        if (lastPlace) return
         viewModelScope.launch(Dispatchers.IO) {
             shelfDb.enqueueRemoveFromPlace(item.id, categoryId)
             refreshShelf()
@@ -882,6 +965,94 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             refreshShelf()
             replayNudge.trySend(Unit)
         }
+    }
+
+    /** Schedules single or multi-item delete with a 4.2 s Undo window; commits to DB/sync only when Undo expires or app backgrounds. */
+    fun scheduleDeleteItems(items: List<ShelfItem>, place: String?): Boolean {
+        val eligible = items.filterNot { it.favorite }
+        if (eligible.isEmpty()) {
+            message("Unstar to delete")
+            return false
+        }
+        val effectivePlace = place.takeIf { _state.value.sharedCollections }
+        val placeName = when (effectivePlace) {
+            null -> null
+            dev.cloudwind.core.SharedLibrary.ALL_UID -> "All"
+            else -> rawCategories.firstOrNull { it.id == effectivePlace }?.name
+                ?: _state.value.shelfCategories.firstOrNull { it.id == effectivePlace }?.name
+                ?: "collection"
+        }
+        val msg = deleteToastMessage(eligible, effectivePlace, placeName)
+        stagePendingDeletion(PendingDeletion.Items(eligible.map { it.id }, effectivePlace, msg))
+        return true
+    }
+
+    /** Schedules collection deletion with a 4.2 s Undo window; commits to DB/sync only when Undo expires or app backgrounds. */
+    fun scheduleDeleteCategory(category: ShelfCategory) {
+        stagePendingDeletion(PendingDeletion.Category(category.id, category.name))
+    }
+
+    private fun stagePendingDeletion(next: PendingDeletion) {
+        commitPendingDelete()
+        val seq: Long
+        synchronized(pendingDeleteLock) {
+            pendingDeletion = next
+            seq = ++pendingUndoSeq
+            pendingDeleteJob?.cancel()
+            pendingDeleteJob = viewModelScope.launch {
+                delay(UNDO_DELETE_MS)
+                withContext(Dispatchers.IO) { commitPendingDelete(expectedSeq = seq) }
+            }
+        }
+        val (cats, items) = synchronized(shelfRefresh) { applyPendingDeletion(rawCategories, rawItems, next) }
+        _state.update {
+            it.copy(
+                shelfCategories = cats,
+                shelfItems = items,
+                pendingUndo = PendingUndo(seq, next.message),
+            )
+        }
+    }
+
+    fun undoPendingDelete() {
+        synchronized(pendingDeleteLock) {
+            pendingDeleteJob?.cancel()
+            pendingDeleteJob = null
+            if (pendingDeletion == null) return
+            pendingDeletion = null
+        }
+        val (cats, items) = synchronized(shelfRefresh) { rawCategories to rawItems }
+        _state.update {
+            it.copy(
+                shelfCategories = cats,
+                shelfItems = items,
+                pendingUndo = null,
+            )
+        }
+    }
+
+    /** Commits any pending delete immediately (called on Undo timer expiry, onStop, onCleared, or before destructive transitions). */
+    fun commitPendingDelete(expectedSeq: Long? = null) {
+        val toCommit = synchronized(pendingDeleteLock) {
+            if (expectedSeq != null && pendingUndoSeq != expectedSeq) return
+            pendingDeleteJob?.cancel()
+            pendingDeleteJob = null
+            val current = pendingDeletion ?: return
+            pendingDeletion = null
+            current
+        }
+        _state.update { it.copy(pendingUndo = null) }
+        when (toCommit) {
+            is PendingDeletion.Items -> {
+                for (id in toCommit.ids) {
+                    if (toCommit.place != null) shelfDb.enqueueRemoveFromPlace(id, toCommit.place)
+                    else shelfDb.enqueueDeleteItem(id)
+                }
+            }
+            is PendingDeletion.Category -> shelfDb.enqueueDeleteCategory(toCommit.id)
+        }
+        refreshShelf()
+        replayNudge.trySend(Unit)
     }
 
     fun deleteItem(item: ShelfItem) {
@@ -1187,6 +1358,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun unpair() {
+        commitPendingDelete()
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
             if (store.hasGroup()) {
@@ -1221,6 +1393,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val CONNECTING_MS = 6_000L
+        const val UNDO_DELETE_MS = 4_200L
         val STATUS_KEYS = setOf("pc_on_network", "pc_name", "pc_multi_category", "last_lan_host", "revoked_by_pc", "revoked_pc_name", "instant_receive_enabled")
     }
 }

@@ -418,6 +418,97 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(network.first { $0.uid == second }?.membership?.filter { $0.value.v }.keys.sorted(), [work, ideas].sorted())
     }
 
+    func testDriveItemWithoutAllStaysOutOfAllAndSharingPrivateCollectionLeavesAllAbsent() throws {
+        let (store, other) = try twoStores()
+        let work = try category(other, "Work")
+        let driveUID = try add(other, "from drive", to: work)
+        let colDelUID = try add(other, "collection deleted", to: work)
+        let toldUID = try add(other, "told all later", to: work)
+        let (cols, rows) = try lan(other)
+        let withoutAll = rows.map { row -> Slipstream.LibraryItem in
+            var row = row
+            row.membership?[all] = nil
+            return row
+        }
+        try store.applyCloud(collections: cols.filter { $0.uid != all }, items: withoutAll,
+                             identities: Set(cols.map(\.uid)))
+
+        // Absent `all` stays out of All while in its collection, matching computers and Android.
+        let initial = try store.shelf()
+        XCTAssertEqual(initial.items[driveUID]?.inAll, false)
+        XCTAssertEqual(initial.items[colDelUID]?.inAll, false)
+        XCTAssertEqual(initial.items[toldUID]?.inAll, false)
+
+        // Removing from the last known collection returns it to All locally without stamping deleted = true.
+        let afterLeave = try edit(store, "shelf/items/\(driveUID)/delete", ["place": work])
+        XCTAssertEqual(afterLeave.items[driveUID]?.inAll, true)
+        let (_, lanAfterLeave) = try lan(store)
+        XCTAssertNotEqual(lanAfterLeave.first { $0.uid == driveUID }?.deleted?.v, true)
+
+        // When told `all: true` later (e.g. over LAN), it enters All.
+        let toldRow = try XCTUnwrap(rows.first { $0.uid == toldUID })
+        _ = try store.apply(LibraryPage(cursor: "lan.1", full: false, more: false, collections: [], items: [toldRow]),
+                            from: "pc", since: nil)
+        XCTAssertEqual(try store.shelf().items[toldUID]?.inAll, true)
+
+        // Deleting the last collection returns remaining absent-all items to All.
+        _ = try edit(store, "shelf/categories/\(work)/delete")
+        XCTAssertEqual(try store.shelf().items[colDelUID]?.inAll, true)
+
+        // Sharing a private collection leaves `all` absent, and removing the local item later deletes it.
+        let personal = try category(store, "Personal", ["shared": false])
+        let secret = try add(store, "private first", to: personal)
+        _ = try edit(store, "shelf/categories/\(personal)/update", ["shared": true])
+        XCTAssertEqual(try store.shelf().items[secret]?.inAll, false)
+        let (_, sharedRows) = try lan(store)
+        let sharedRow = try XCTUnwrap(sharedRows.first { $0.uid == secret })
+        XCTAssertNil(sharedRow.membership?[all])
+        XCTAssertNil(try edit(store, "shelf/items/\(secret)/delete", ["place": personal]).items[secret])
+        XCTAssertEqual(try lan(store).1.first { $0.uid == secret }?.deleted?.v, true)
+    }
+
+    func testPendingDeletionProjectionAndUndoToastWordsMatchAndroid() {
+        var shelf = Shelf()
+        shelf.categories["work"] = Category(id: "work", name: "Work", color: "#1A2B45", order: 0, updated: 1)
+        shelf.categories["ideas"] = Category(id: "ideas", name: "Ideas", color: "#1B3328", order: 1, updated: 1)
+        let inBoth = Clip(id: "a", kind: "text", category: "work", text: "a", size: 1, created: 1, updated: 1,
+                          favorite: false, has_file: false, has_thumb: false, categories: ["work"], inAll: true)
+        let onlyWork = Clip(id: "b", kind: "text", category: "work", text: "b", size: 1, created: 2, updated: 2,
+                            favorite: false, has_file: false, has_thumb: false, categories: ["work"], inAll: false)
+        let twoCols = Clip(id: "c", kind: "text", category: "work", text: "c", size: 1, created: 3, updated: 3,
+                           favorite: false, has_file: false, has_thumb: false, categories: ["work", "ideas"], inAll: false)
+        shelf.items = ["a": inBoth, "b": onlyWork, "c": twoCols]
+
+        XCTAssertEqual(PendingDeletion.toastMessage(clips: [inBoth], place: "work", placeName: "Work", in: shelf), "Removed from Work")
+        XCTAssertEqual(PendingDeletion.toastMessage(clips: [onlyWork], place: "work", placeName: "Work", in: shelf), "Clip deleted")
+        XCTAssertEqual(PendingDeletion.toastMessage(clips: [inBoth], place: nil, placeName: nil, in: shelf), "Clip deleted")
+        XCTAssertEqual(PendingDeletion.toastMessage(clips: [inBoth, twoCols], place: "work", placeName: "Work", in: shelf), "Removed 2 clips from Work")
+        XCTAssertEqual(PendingDeletion.toastMessage(clips: [inBoth, twoCols], place: nil, placeName: nil, in: shelf), "2 clips deleted")
+
+        // Removing from non-last place hides only from that place without touching All.
+        let removedWork = shelf.applying(PendingDeletion(target: .items(ids: ["a"], place: "work"), message: "Removed from Work"))
+        XCTAssertEqual(removedWork.items["a"]?.inAll, true)
+        XCTAssertEqual(removedWork.items["a"]?.effectiveCategories ?? [], [])
+
+        // Removing from last place hides item completely.
+        let removedLast = shelf.applying(PendingDeletion(target: .items(ids: ["b"], place: "work"), message: "Clip deleted"))
+        XCTAssertNil(removedLast.items["b"])
+
+        // Deleting everywhere hides all selected items.
+        let removedMulti = shelf.applying(PendingDeletion(target: .items(ids: ["a", "c"], place: nil), message: "2 clips deleted"))
+        XCTAssertNil(removedMulti.items["a"])
+        XCTAssertNil(removedMulti.items["c"])
+        XCTAssertNotNil(removedMulti.items["b"])
+
+        // Deleting a collection hides it and returns last-place items to All.
+        let deletedCol = shelf.applying(PendingDeletion(target: .category(id: "work", name: "Work"), message: "Deleted Work"))
+        XCTAssertNil(deletedCol.categories["work"])
+        XCTAssertEqual(deletedCol.items["b"]?.inAll, true)
+        XCTAssertEqual(deletedCol.items["b"]?.effectiveCategories ?? [], [])
+        XCTAssertEqual(deletedCol.items["c"]?.inAll, false)
+        XCTAssertEqual(deletedCol.items["c"]?.effectiveCategories, ["ideas"])
+    }
+
     func testMirroredItemLeavingPrivateCollectionNeverDeletesOrStripsAll() throws {
         let disk = try Disk(root: try directory())
         var mirror = Shelf()

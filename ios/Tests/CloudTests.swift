@@ -1751,6 +1751,39 @@ final class CloudTests: XCTestCase {
         XCTAssertEqual(try storeB.shelf().items.values.filter { $0.text == "edit during switch" }.count, 1)
     }
 
+    func testDeleteAllFromDriveRemovesRemoteBackupAndKeepsLocalLibrary() async throws {
+        let root = try directory()
+        let fake = try makeDrive(in: root)
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")),
+                                 writer: String(repeating: "a", count: 64))
+        try store.migrate()
+        let col = try XCTUnwrap(try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Work"}"#.utf8))).ordered.first?.id)
+        let fileURL = root.appendingPathComponent("note.bin")
+        try Data("payload".utf8).write(to: fileURL)
+        _ = try store.add([.text("keep local"), .file(fileURL, name: "note.bin", mime: "application/octet-stream")], category: col)
+
+        let engine = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        _ = try await engine.sync()
+        _ = try await engine.backupFiles(wifi: true)
+        XCTAssertFalse(try await fake.store().list().isEmpty)
+
+        try await engine.deleteAllFromDrive()
+        XCTAssertTrue(try await fake.store().list().isEmpty)
+        XCTAssertEqual(try store.shelf().items.count, 2)
+        XCTAssertEqual(try store.shelf().categories.count, 1)
+
+        // Signing in again later re-uploads cleanly from the kept local library.
+        let again = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        _ = try await again.sync()
+        _ = try await again.backupFiles(wifi: true)
+        let restored = LibraryStore(disk: try Disk(root: root.appendingPathComponent("other")),
+                                    writer: String(repeating: "b", count: 64))
+        try restored.migrate()
+        let otherEngine = try CloudEngine(store: restored, drive: fake.store(), account: "account")
+        _ = try await otherEngine.sync()
+        XCTAssertEqual(try restored.shelf().items.count, 2)
+    }
+
     func testMixedTopologyTwoOnLanOneRemoteAllSignedInAndOneUnsigned() async throws {
         // Case 15: A & B on same LAN, C remote (Drive only); tested with all 3 signed in and B unsigned.
         for bSignedIn in [true, false] {

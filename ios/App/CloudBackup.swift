@@ -316,23 +316,38 @@ final class CloudBackup {
         return await engine.backedUpRevision()
     }
 
-    func signOut(withdraw: Bool = true) {
+    func signOut(withdraw: Bool = true, deleteBackup: Bool = false, onError: ((String) -> Void)? = nil) {
         // The removal is older than the sign-in being completed.
         guard !signingOut, !committing else { return }
         state.signingIn = true
         signingOut = true
-        let priorWork = work, priorFiles = files, previousEngine = engine
+        let priorWork = work, priorFiles = files, previousEngine = engine, previousDrive = drive
         stop(disconnectHub: false)
-        let previous = drive
-        drive = nil
-        engine = nil
+        if !deleteBackup {
+            drive = nil
+            engine = nil
+        }
         signOutTask = Task {
-            defer { state.signingIn = false; signingOut = false }
+            defer { state.signingIn = false; signingOut = false; updatePolling() }
             await priorWork?.value
             await priorFiles?.value
-            if withdraw { try? await previousEngine?.withdrawIntroduction() }
-            try? await previousEngine?.clearHubKey()
-            if let previous { await previous.invalidate() }
+            if deleteBackup {
+                do {
+                    guard let previousEngine else { throw LANError(status: 0, code: "offline") }
+                    try await previousEngine.deleteAllFromDrive()
+                } catch {
+                    let message = "Couldn't delete backup from Google Drive"
+                    state.status = message
+                    onError?(message)
+                    return
+                }
+                drive = nil
+                engine = nil
+            } else {
+                if withdraw { try? await previousEngine?.withdrawIntroduction() }
+                try? await previousEngine?.clearHubKey()
+            }
+            if let previousDrive { await previousDrive.invalidate() }
             do { try CloudKeychain.remove(DriveStore.credential) }
             catch { state.status = error.localizedDescription; state.needsSignIn = true; return }
             account = nil

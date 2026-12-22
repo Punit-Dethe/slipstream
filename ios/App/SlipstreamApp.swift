@@ -28,6 +28,9 @@ struct SlipstreamApp: App {
                     model.setActive(phase != .background)
                     if phase == .active { model.onForegroundActive() }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+                    model.commitPendingDelete()
+                }
         }
     }
 }
@@ -312,6 +315,29 @@ struct ShelfHome: View {
         .alert("Slipstream", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") { model.message = nil }
         } message: { Text(model.message ?? "") }
+        .overlay(alignment: .top) {
+            if let pending = model.pendingDeletion {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.green)
+                    Text(pending.message)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                    Button("Undo") { model.undoPendingDelete() }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.blue)
+                }
+                .padding(.horizontal, 15)
+                .padding(.vertical, 9)
+                .background(.ultraThickMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                .padding(.top, 12)
+                .padding(.horizontal, 20)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.28, dampingFraction: 0.8), value: model.pendingDeletion?.id)
     }
 
     private func sendMenu(category: String?) -> some View {
@@ -725,6 +751,7 @@ private func isCloudWarning(_ info: CloudBackup.ViewState) -> Bool {
 private struct CloudBackupSection: View {
     @ObservedObject var model: ShelfModel
     var onboarding = false
+    @State private var signingOut = false
 
     private var hasOtherDevices: Bool {
         guard let pairing = model.pairing else { return false }
@@ -764,7 +791,7 @@ private struct CloudBackupSection: View {
                     }
                     .disabled(busy)
                 }
-                Button("Sign Out", role: .destructive) { model.signOutOfCloud() }
+                Button("Sign Out", role: .destructive) { signingOut = true }
                     .disabled(info.signingIn)
             } else {
                 signInButton("Sign in with Google", withIcon: true)
@@ -786,8 +813,15 @@ private struct CloudBackupSection: View {
                     Text("Back up your collections and keep them in sync away from home. Your files are stored in your Google Drive without additional encryption from Slipstream.")
                 }
             } else {
-                Text("Your files are stored in your Google Drive without additional encryption from Slipstream. Your backup stays there when you sign out.")
+                Text("Your files are stored in your Google Drive without additional encryption from Slipstream.")
             }
+        }
+        .confirmationDialog("Sign out of Google Drive?", isPresented: $signingOut, titleVisibility: .visible) {
+            Button("Sign Out and Keep Backup") { model.signOutOfCloud(deleteBackup: false) }
+            Button("Delete Backup from Drive and Sign Out", role: .destructive) { model.signOutOfCloud(deleteBackup: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(model.cloudState.email ?? "")
         }
     }
 

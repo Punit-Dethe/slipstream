@@ -208,6 +208,8 @@ final class DeviceGroupTests: XCTestCase {
         XCTAssertNotEqual(list.metadataRevision, revisionBefore)
         list.hub = example.exchange.hub
         XCTAssertEqual(list.hub?.bytes?.count, 32)
+        for id in list.records.keys { list.setAccount(nil, own: id) }
+        XCTAssertNil(list.groupAccount)
         XCTAssertNil(example.old_exchange.accounts)
         XCTAssertNil(example.old_exchange.hub)
         XCTAssertFalse(String(reflecting: list.accounts).contains(account))
