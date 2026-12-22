@@ -225,8 +225,11 @@ pub(super) fn sync_exclude_secrets(tx: &rusqlite::Transaction<'_>) -> rusqlite::
 }
 
 fn phone_categories(row: &str) -> String {
-    format!("SELECT id FROM categories WHERE shared = 1 AND
-             (id = {row}.category OR id IN
+    format!(
+        "SELECT id FROM categories WHERE shared = 1
+             AND NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 1
+                 AND uid = {row}.sync_uid AND field = 'local:private')
+             AND (id = {row}.category OR id IN
                 (SELECT category_id FROM item_categories WHERE item_id = {row}.id))
              ORDER BY id")
 }
@@ -628,6 +631,14 @@ impl SqliteStore {
 
     /// Whether the category exists and is shared with the phone.
     pub fn category_shared(&self, id: &CategoryId) -> Option<bool> {
+        if id.0 == "all" {
+            return Some(
+                super::schema::get_meta(&self.lock(), "library_all_private")
+                    .ok()
+                    .flatten()
+                    .is_none(),
+            );
+        }
         self.sync_category(id).map(|c| c.shared)
     }
 
@@ -635,6 +646,28 @@ impl SqliteStore {
     pub fn set_category_shared(&self, id: &CategoryId, shared: bool) -> Result<()> {
         let mut conn = self.lock();
         let tx = conn.transaction().db()?;
+        if id.0 == "all" {
+            if shared {
+                tx.execute("DELETE FROM meta WHERE key = 'library_all_private'", [])
+                    .db()?;
+                tx.execute_batch(
+                    "UPDATE library_state SET rev = rev + 1;
+                     UPDATE library_objects SET rev = (SELECT rev FROM library_state)
+                     WHERE (kind = 0 AND uid = 'all') OR (kind = 1 AND uid IN (
+                        SELECT uid FROM library_fields WHERE kind = 1 AND field = 'all'));
+                     DELETE FROM library_source;
+                     INSERT OR IGNORE INTO cloud_rebuild(bucket)
+                        SELECT bucket FROM cloud_inventory WHERE bucket IS NOT NULL;",
+                )
+                .db()?;
+            } else {
+                super::schema::set_meta(&tx, "library_all_private", "1").db()?;
+            }
+            tx.commit().db()?;
+            drop(conn);
+            self.emit([ShelfEvent::CountsChanged]);
+            return Ok(());
+        }
         if shared {
             super::library_sync_schema::begin_reshare(&tx, &id.0)?;
         } else {
@@ -662,12 +695,41 @@ impl SqliteStore {
     }
 
     pub fn category_cloud(&self, id: &CategoryId) -> Option<bool> {
+        if id.0 == "all" {
+            return self
+                .lock()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM library_fields WHERE kind = 0 AND uid = 'all'
+                 AND field = 'cloud' AND value = 'true')",
+                    [],
+                    |row| row.get(0),
+                )
+                .ok();
+        }
         self.sync_category(id).map(|c| c.cloud)
     }
 
     pub fn set_category_cloud(&self, id: &CategoryId, cloud: bool) -> Result<()> {
         let mut conn = self.lock();
         let tx = conn.transaction().db()?;
+        if id.0 == "all" {
+            let (shared, enabled): (bool, bool) = tx
+                .query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM meta WHERE key = 'library_all_private'),
+                        EXISTS(SELECT 1 FROM library_fields WHERE kind = 0 AND uid = 'all'
+                          AND field = 'cloud' AND value = 'true')",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .db()?;
+            if shared && enabled != cloud {
+                super::library_sync_schema::set_category_cloud(&tx, "all", cloud)?;
+                tx.commit().db()?;
+                drop(conn);
+                self.emit([ShelfEvent::CountsChanged]);
+            }
+            return Ok(());
+        }
         let category = category_row(&tx, &id.0)
             .db()?
             .ok_or_else(|| ShelfError::CategoryNotFound(id.0.clone()))?;

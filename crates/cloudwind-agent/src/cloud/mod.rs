@@ -115,6 +115,8 @@ pub struct Engine<S, C> {
     hub_key_changed: bool,
     hub_looked: bool,
     hub_wanted: BTreeSet<String>,
+    all_batch_due: Option<i64>,
+    all_batch_buckets: Vec<u8>,
 }
 
 impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
@@ -155,6 +157,8 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             hub_key_changed: false,
             hub_looked: false,
             hub_wanted: BTreeSet::new(),
+            all_batch_due: None,
+            all_batch_buckets: Vec::new(),
         })
     }
 
@@ -224,14 +228,25 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         if !self.library_enabled {
             return Ok(self.next_poll);
         }
-        let due = self.next_poll.min(self.files.next_due(now));
+        let due = self
+            .next_poll
+            .min(self.files.next_due(now))
+            .min(self.all_batch_due.unwrap_or(i64::MAX));
         if self.shelf.cloud_dirty_pending()? {
             return Ok(now);
         }
         if self.dirty {
             return Ok(now.saturating_add(5));
         }
-        let work = self.shelf.cloud_next_work(BLOB)?.unwrap_or(i64::MAX);
+        let deferred = if self.all_batch_due.is_some_and(|batch| batch > now) {
+            self.all_batch_buckets.as_slice()
+        } else {
+            &[]
+        };
+        let work = self
+            .shelf
+            .cloud_next_work(BLOB, deferred)?
+            .unwrap_or(i64::MAX);
         // A deferred file pass already owns these retries. A due database row that
         // survived a successful tick should not cause a tight loop.
         Ok(due.min(work.max(now.saturating_add(1))))
@@ -366,17 +381,35 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 .filter(|write| write.phase == 3)
                 .map(|write| write.bucket),
         );
+        let (all_buckets, all_due) = self.shelf.cloud_all_batch(now)?;
+        self.all_batch_due = all_due;
+        let all_batch_ready = all_due.is_some_and(|due| due <= now);
+        if all_batch_ready {
+            self.work.extend(all_buckets.iter().copied());
+        } else {
+            for bucket in &all_buckets {
+                self.work.remove(bucket);
+            }
+        }
         for bucket in &self.work {
-            self.shelf
-                .cloud_select_bucket(*bucket, now, options.flush, checked)?;
+            self.shelf.cloud_select_bucket(
+                *bucket,
+                now,
+                options.flush || (all_batch_ready && all_buckets.contains(bucket)),
+                checked,
+            )?;
+        }
+        if all_batch_ready {
+            self.shelf.cloud_finish_all_batch(now)?;
         }
         let publication = self.publish(&writer, now, options.flush);
         if publication.is_ok() {
             self.finish_takeovers(options.removed_devices, now)?;
         }
-        for &bucket in &self.work {
+        for &bucket in self.work.iter().chain(&all_buckets) {
             self.text_counts[bucket as usize] = self.shelf.cloud_refresh_counts(bucket)?;
         }
+        self.all_batch_buckets = all_buckets;
         self.file_work.extend(
             self.work
                 .iter()
@@ -388,6 +421,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         }
         self.status.unreadable_state = self.shelf.cloud_unreadable()?;
         let published = publication.as_ref().is_ok_and(|changed| *changed);
+        if all_batch_ready && publication.is_ok() {
+            self.all_batch_due = None;
+        }
         if !publication.as_ref().err().is_some_and(files::network_down) {
             self.file_work
                 .extend(self.shelf.cloud_file_retry_buckets(now, BLOB)?);

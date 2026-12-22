@@ -10,7 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    error::Result,
+    error::{Result, ShelfError},
     model::{CategoryId, ItemId},
     retention::RetentionPolicy,
     store::{EventWake, ItemStore},
@@ -728,6 +728,33 @@ pub trait ShelfApi: Send + Sync {
         self.store().add_category(id, category)
     }
     /// Remove `id` from `category`, keeping its other categories intact.
+    fn delete_from_place(&self, id: &ItemId, place: Option<&str>) -> Result<()> {
+        let item = self
+            .store()
+            .get(id)
+            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+        if item.lane != crate::Lane::QuickSend && item.favorite {
+            return Err(ShelfError::InvalidInput(
+                "Unstar this item before deleting it".into(),
+            ));
+        }
+        if !self
+            .protection_state(&item)
+            .allows(crate::ItemAction::Delete)
+        {
+            return Err(ShelfError::InvalidInput(
+                "Unlock this item before deleting it".into(),
+            ));
+        }
+        match place.filter(|_| item.lane == crate::Lane::Clipboard) {
+            Some("all") if item.is_categorized() => self.set_hidden_from_history(id, true),
+            Some(category) if category != "all" => {
+                self.remove_category(id, &CategoryId(category.into()))
+            }
+            _ => self.delete(id),
+        }
+    }
+
     fn remove_category(&self, id: &ItemId, category: &CategoryId) -> Result<()> {
         self.store().remove_category(id, category)
     }

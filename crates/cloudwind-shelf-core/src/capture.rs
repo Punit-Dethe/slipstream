@@ -99,6 +99,8 @@ pub struct CapturePolicy {
     pub enabled: bool,
     /// Temporary pause toggle (e.g. via tray menu or [`DEFAULT_PAUSE_HOTKEY`]).
     pub paused: bool,
+    pub keep_capture_out_of_all: bool,
+    pub local_capture_only: bool,
     /// Process names (case-insensitive, optional `.exe` stripped) whose clipboard updates are
     /// ignored. Defaults to [`default_blocklist`].
     pub blocklist: Vec<String>,
@@ -123,6 +125,8 @@ impl Default for CapturePolicy {
         Self {
             enabled: false,
             paused: false,
+            keep_capture_out_of_all: false,
+            local_capture_only: false,
             blocklist: default_blocklist(),
             max_text_bytes: DEFAULT_MAX_TEXT_BYTES,
             max_rich_format_bytes: DEFAULT_MAX_RICH_FORMAT_BYTES,
@@ -923,7 +927,11 @@ fn execute_plan<S: ItemStore + ?Sized, W: OwnedFileWriter + ?Sized>(
 
     for action in planned {
         let store_item = |item: NewItem, owned: Option<&Path>| {
-            let result = store.insert_with_status(item.in_category(category.clone()), true);
+            let result = store.insert_for_capture(
+                item.in_category(category.clone()),
+                policy.keep_capture_out_of_all,
+                policy.local_capture_only,
+            );
             if !matches!(&result, Ok((_, true))) {
                 if let Some(path) = owned {
                     writer.discard_written_file(path);

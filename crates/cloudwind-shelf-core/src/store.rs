@@ -234,6 +234,20 @@ pub trait ItemStore: Send + Sync {
 
     /// Returns the stored row and whether it was newly inserted.
     /// File a Grain capture and return `None` for a recently seen dictation UUID.
+    fn insert_for_capture(
+        &self,
+        item: NewItem,
+        hidden_from_history: bool,
+        _local_only: bool,
+    ) -> Result<(Item, bool)> {
+        let (mut item, inserted) = self.insert_with_status(item, true)?;
+        if hidden_from_history && inserted {
+            self.set_hidden_from_history(&item.id, true)?;
+            item.hidden_from_history = true;
+        }
+        Ok((item, inserted))
+    }
+
     fn insert_grain_dictation(&self, item: NewItem) -> Result<Option<Item>>;
     fn insert_with_status(&self, item: NewItem, refresh_history: bool) -> Result<(Item, bool)>;
     fn set_category(&self, id: &ItemId, c: Option<CategoryId>) -> Result<()>;

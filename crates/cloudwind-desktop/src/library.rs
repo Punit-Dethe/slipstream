@@ -236,6 +236,8 @@ pub struct Library {
     wanted: Arc<Mutex<HashSet<String>>>,
     st: RefCell<State>,
     search_timer: Timer,
+    delete_timer: Timer,
+    pending_delete: RefCell<Vec<(String, Option<String>)>>,
 }
 
 /// Hook the Library page up to `window`. Starts the initial load and the live-update poll.
@@ -254,6 +256,8 @@ pub fn install(window: &MainWindow, backend: Arc<dyn Backend>, post: Poster) -> 
             ..Default::default()
         }),
         search_timer: Timer::default(),
+        delete_timer: Timer::default(),
+        pending_delete: RefCell::default(),
     });
     LIB.with(|l| *l.borrow_mut() = Some(lib.clone()));
 
@@ -274,6 +278,7 @@ pub fn install(window: &MainWindow, backend: Arc<dyn Backend>, post: Poster) -> 
     }));
     state.on_action(|name, id, arg| with_lib(|l| l.action(&name, &id, &arg)));
     state.on_key(|k| with_lib(|l| l.key(&k)));
+    state.on_undo_delete(|| with_lib(|l| l.undo_delete()));
     state.on_add_category(|name| with_lib(|l| l.add_category(&name)));
     state.on_rename_category(|id, name| with_lib(|l| l.rename_category(&id, &name)));
     state.on_delete_category(|id| with_lib(|l| l.delete_category(&id)));
@@ -799,9 +804,8 @@ impl Library {
         let st = self.st.borrow();
         let c = &st.overview.counts;
         let mut tabs = vec![
-            tab("history", "History", c.history, &st.tab, false),
+            tab("history", "All", c.history, &st.tab, false),
             tab("favorites", "Favorites", c.favorites, &st.tab, false),
-            tab("all", "All", c.all, &st.tab, false),
             tab("quick_send", "Quick Send", c.quick_send, &st.tab, false),
         ];
         for cat in &st.overview.categories {
@@ -880,10 +884,22 @@ impl Library {
                     "Clipboard history is off",
                     "Turn on clipboard history in Settings to keep what you copy.".to_owned(),
                 ),
-                "history" | "all" => ("Nothing copied yet", "Copy something and it shows up here.".to_owned()),
-                "favorites" => ("No favorites yet", "Star an item to keep it here.".to_owned()),
-                "quick_send" => ("Nothing from your devices", "Items sent from your devices land here.".to_owned()),
-                _ => ("This category is empty", "Right-click an item and choose Move to category.".to_owned()),
+                "history" | "all" => (
+                    "Nothing copied yet",
+                    "Copy something and it shows up here.".to_owned(),
+                ),
+                "favorites" => (
+                    "No favorites yet",
+                    "Star an item to keep it here.".to_owned(),
+                ),
+                "quick_send" => (
+                    "Nothing from your devices",
+                    "Items sent from your devices land here.".to_owned(),
+                ),
+                _ => (
+                    "This category is empty",
+                    "Right-click an item and choose Categories.".to_owned(),
+                ),
             }
         };
         let state = ui.global::<LibraryState>();
@@ -1269,6 +1285,47 @@ impl Library {
         );
     }
 
+    fn queue_delete(&self, id: &str, place: Option<&str>) {
+        let mut pending = self.pending_delete.borrow_mut();
+        let action = (id.to_owned(), place.map(str::to_owned));
+        if !pending.contains(&action) {
+            pending.push(action);
+        }
+        drop(pending);
+        if let Some(window) = self.ui() {
+            window.global::<LibraryState>().set_delete_pending(true);
+        }
+        self.delete_timer
+            .start(slint::TimerMode::SingleShot, Duration::from_secs(5), || {
+                with_lib(|library| {
+                    let pending = std::mem::take(&mut *library.pending_delete.borrow_mut());
+                    if let Some(window) = library.ui() {
+                        window.global::<LibraryState>().set_delete_pending(false);
+                    }
+                    for (id, place) in pending {
+                        library.post_item(
+                            &id,
+                            "delete",
+                            json!({ "place": place }),
+                            Some("Deleted".into()),
+                            true,
+                        );
+                    }
+                });
+            });
+    }
+
+    fn undo_delete(&self) {
+        let mut pending = self.pending_delete.borrow_mut();
+        pending.pop();
+        if pending.is_empty() {
+            self.delete_timer.stop();
+            if let Some(window) = self.ui() {
+                window.global::<LibraryState>().set_delete_pending(false);
+            }
+        }
+    }
+
     fn save_item(&self, id: &str) {
         if self.summary(id).is_some_and(|item| item.exported)
             || !self.st.borrow_mut().saving.insert(id.to_owned())
@@ -1568,7 +1625,14 @@ impl Library {
                 self.set_local(id, |s| s.favorite = on);
                 self.post_item(id, "favorite", json!({ "favorite": on }), None, true);
             }
-            "delete" => {
+            "delete" | "delete-everywhere" => {
+                if self
+                    .summary(id)
+                    .is_some_and(|item| item.lane != "quick_send" && item.favorite)
+                {
+                    self.error_toast("Unstar this item before deleting it");
+                    return;
+                }
                 if is_concealed && self.summary(id).is_some_and(|s| !s.secret_unlocked) {
                     self.error_toast("Unlock this secret before deleting it");
                     return;
@@ -1584,7 +1648,15 @@ impl Library {
                 if self.st.borrow().detail.as_deref() == Some(id) {
                     self.close_detail();
                 }
-                self.post_item(id, "delete", json!({}), Some("Deleted".into()), true);
+                let tab = self.st.borrow().tab.clone();
+                let place = if name == "delete-everywhere" {
+                    None
+                } else if tab == "history" {
+                    Some("all")
+                } else {
+                    tab.strip_prefix("cat:")
+                };
+                self.queue_delete(id, place);
             }
             "add_cat" => {
                 if arg.is_empty() {
@@ -1896,7 +1968,7 @@ fn rgb((r, g, b): (u8, u8, u8)) -> Color {
 }
 
 fn resolve_tab_drop(tab_id: &str) -> Option<(&'static str, &str)> {
-    if tab_id == "all" {
+    if matches!(tab_id, "history" | "all") {
         return Some(("promote", ""));
     }
     if tab_id == "favorites" {
@@ -1992,6 +2064,7 @@ pub(crate) fn item_card(s: &Summary, now: u64, thumb: Option<Image>) -> LibCard 
         source_color: rgb(badge_rgb),
         favorite: s.lane != "quick_send" && s.favorite,
         is_quick_send: s.lane == "quick_send",
+        multiple_places: s.multiple_places,
         save_state: export_state(s.exported).into(),
         can_save: !s.secret_concealed && s.lane == "quick_send" && s.expires_at.is_some() && s.mime.is_some(),
         secret_concealed: s.secret_concealed,
@@ -2181,7 +2254,8 @@ mod tests {
         assert_eq!(super::resolve_tab_drop("cat:work"), Some(("add_cat", "work")));
         assert_eq!(super::resolve_tab_drop("favorites"), Some(("favorite", "")));
         assert_eq!(super::resolve_tab_drop("all"), Some(("promote", "")));
-        for tab in ["history", "quick-send", "cat:", ""] {
+        assert_eq!(super::resolve_tab_drop("history"), Some(("promote", "")));
+        for tab in ["quick-send", "cat:", ""] {
             assert_eq!(super::resolve_tab_drop(tab), None);
         }
     }

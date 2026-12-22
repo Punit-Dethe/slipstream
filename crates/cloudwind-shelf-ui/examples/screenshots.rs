@@ -284,6 +284,41 @@ fn screenshots_dir() -> PathBuf {
         .join("shelf")
 }
 
+fn all_account_shots(out: &Path) -> anyhow::Result<()> {
+    let api = Arc::new(FakeShelfApi::with_now(FIXED_NOW));
+    let ctrl = ShelfController::attach_deterministic(screenshot_window()?, api, FIXED_NOW);
+    ctrl.set_reduced_motion(true);
+    let window = ctrl.window();
+    window.show()?;
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    let x = window.get_tab_clip_x() + 155.0;
+    let y = window.get_tab_row_y() + window.get_tab_row_height() + 4.0;
+    window.invoke_open_pill_menu_for_slot(0, x, y);
+    render_window_to_png(&out.join("all-menu.png"), false)?;
+    window.set_pill_menu_open(false);
+
+    ctrl.select_tab(CAT_COLORS);
+    let slot = window
+        .get_visible_cards()
+        .iter()
+        .position(|card| card.multiple_places)
+        .expect("sample item in All and a collection");
+    window.on_menu_canvas_changed({
+        let weak = window.as_weak();
+        move || {
+            if let Some(window) = weak.upgrade() {
+                window.window().set_size(LogicalSize::new(
+                    window.get_shelf_canvas_width(),
+                    window.get_shelf_canvas_height(),
+                ));
+            }
+        }
+    });
+    window.invoke_open_menu_for_slot(slot as i32, 310.0, 105.0);
+    render_edge_to_png(&out.join("delete-everywhere.png"), false, ShelfEdge::Top)?;
+    Ok(())
+}
+
 fn collection_menu_shots(out: &Path) -> anyhow::Result<()> {
     let api = Arc::new(FakeShelfApi::with_now(FIXED_NOW));
     api.fake_store()
@@ -355,6 +390,9 @@ fn main() -> anyhow::Result<()> {
     fs::create_dir_all(&out_dir)?;
 
     if let Some(scale) = std::env::args().nth(1) {
+        if scale == "all-accounts" {
+            return all_account_shots(&out_dir);
+        }
         if scale == "category-sync-menu" {
             return collection_menu_shots(&out_dir);
         }

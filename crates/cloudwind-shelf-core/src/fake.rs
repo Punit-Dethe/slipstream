@@ -108,16 +108,14 @@ impl FakeStore {
     /// Whether the category exists and is shared with the paired phone (defaults to `true`).
     pub fn category_shared(&self, id: &CategoryId) -> Option<bool> {
         let st = self.lock();
-        st.categories
-            .iter()
-            .any(|c| &c.id == id)
+        (id.0 == "all" || st.categories.iter().any(|c| &c.id == id))
             .then(|| st.category_shared.get(id).copied().unwrap_or(true))
     }
 
     /// Share a category with the paired phone (`true`) or mark it private (`false`).
     pub fn set_category_shared(&self, id: &CategoryId, shared: bool) -> Result<()> {
         let mut st = self.lock();
-        if !st.categories.iter().any(|c| &c.id == id) {
+        if id.0 != "all" && !st.categories.iter().any(|c| &c.id == id) {
             return Err(ShelfError::CategoryNotFound(id.0.clone()));
         }
         st.category_shared.insert(id.clone(), shared);
@@ -127,6 +125,11 @@ impl FakeStore {
 
     pub fn set_category_cloud(&self, id: &CategoryId, cloud: bool) -> Result<()> {
         let mut st = self.lock();
+        if id.0 == "all" {
+            st.category_cloud.insert(id.clone(), cloud);
+            st.emit(ShelfEvent::CountsChanged);
+            return Ok(());
+        }
         if !st.categories.iter().any(|c| &c.id == id) {
             return Err(ShelfError::CategoryNotFound(id.0.clone()));
         }
@@ -326,8 +329,9 @@ impl ItemStore for FakeStore {
         if item.category.as_ref() == Some(c) {
             item.category = item.categories.first().cloned();
         }
-        if !item.is_categorized() {
-            item.hidden_from_history = false;
+        if item.lane == Lane::Clipboard && !item.is_categorized() && item.hidden_from_history {
+            drop(st);
+            return self.delete(id);
         }
         st.emit(ShelfEvent::Changed(id.clone()));
         st.emit(ShelfEvent::CountsChanged);
@@ -538,8 +542,15 @@ impl ItemStore for FakeStore {
         if gone.is_empty() {
             return 0;
         }
-        st.items.retain(|it| !gone.contains(&it.id));
         for id in &gone {
+            if let Ok(item) = st.find_mut(id) {
+                if item.is_categorized() {
+                    item.hidden_from_history = true;
+                    st.emit(ShelfEvent::Changed(id.clone()));
+                    continue;
+                }
+            }
+            st.items.retain(|item| &item.id != id);
             st.rich_formats.remove(id);
             st.sealed_secrets.remove(id);
             st.emit(ShelfEvent::Removed(id.clone()));
@@ -1045,7 +1056,12 @@ impl ShelfApi for FakeShelfApi {
     }
 
     fn category_cloud(&self, id: &CategoryId) -> Option<bool> {
-        self.store.lock().category_cloud.get(id).copied()
+        self.store
+            .lock()
+            .category_cloud
+            .get(id)
+            .copied()
+            .or_else(|| (id.0 == "all").then_some(false))
     }
 
     fn set_category_cloud(&self, id: &CategoryId, cloud: bool) -> Result<()> {
@@ -1053,7 +1069,9 @@ impl ShelfApi for FakeShelfApi {
     }
 
     fn category_shared(&self, id: &CategoryId) -> Option<bool> {
-        self.store.category_shared(id)
+        self.store
+            .category_shared(id)
+            .or_else(|| (id.0 == "all").then_some(true))
     }
 
     fn set_category_shared(&self, id: &CategoryId, shared: bool) -> Result<()> {

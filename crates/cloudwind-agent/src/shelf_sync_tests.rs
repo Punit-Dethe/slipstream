@@ -987,7 +987,16 @@ fn computer_collections_converge_with_phone_edits_over_seeded_runs() {
         let phone_row = phone_delta["items"].as_array().unwrap().iter().find(|i| i["id"] == phone_id).unwrap();
         assert_eq!(phone_row["text"], oracle.body, "run {run}");
         assert_eq!(phone_row["favorite"], oracle.favorite, "run {run}");
-        assert_eq!(phone_row["categories"].as_array().unwrap().len(), oracle.memberships.len(), "run {run}");
+        let category_count = oracle
+            .memberships
+            .iter()
+            .filter(|uid| uid.as_str() != "all")
+            .count();
+        assert_eq!(
+            phone_row["categories"].as_array().unwrap().len(),
+            category_count,
+            "run {run}"
+        );
         for store in peers {
             let merged = store.list(&cloudwind_shelf_core::Query::Search(content.clone()), 10, 0);
             assert!(merged.iter().any(|i| i.payload == Payload::Text(oracle.body.clone()) && i.favorite == oracle.favorite
@@ -1029,10 +1038,22 @@ fn computer_collections_converge_with_phone_edits_over_seeded_runs() {
             }).collect::<BTreeSet<_>>();
         assert_eq!(kept, expected_phone_items);
         for oracle in &oracle_runs {
-            let items = store.list(&cloudwind_shelf_core::Query::Search(oracle.body.clone()), 10, 0);
-            assert!(items.iter().any(|item| item.payload == Payload::Text(oracle.body.clone())
-                && item.favorite == oracle.favorite && item.custom_title == oracle.title
-                && item.categories.len() == oracle.memberships.len()));
+            let items = store.list(
+                &cloudwind_shelf_core::Query::Search(oracle.body.clone()),
+                10,
+                0,
+            );
+            assert!(items
+                .iter()
+                .any(|item| item.payload == Payload::Text(oracle.body.clone())
+                    && item.favorite == oracle.favorite
+                    && item.custom_title == oracle.title
+                    && item.categories.len()
+                        == oracle
+                            .memberships
+                            .iter()
+                            .filter(|uid| uid.as_str() != "all")
+                            .count()));
         }
     }
     assert_eq!(a.list(&cloudwind_shelf_core::Query::Category(inbox), 700, 0).len(), expected_phone_items.len());

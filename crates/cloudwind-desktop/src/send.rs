@@ -972,6 +972,7 @@ fn fallback_drop(drop: DropEntry) -> ReceivedEntry {
             created_at: drop.received_at,
             expires_at: drop.expires_at,
             favorite: false,
+            multiple_places: false,
             category: None,
             categories: Vec::new(),
             text: drop.name,

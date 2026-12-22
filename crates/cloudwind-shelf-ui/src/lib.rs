@@ -422,6 +422,7 @@ enum PendingSecretDrop {
 /// One item waiting out the Undo window.
 struct PendingDelete {
     item: Item,
+    place: Option<String>,
     /// When `true`, deleting a categorized item from "All" (History) only hides it from
     /// "All" while keeping it inside its categories.
     hide_from_history_only: bool,
@@ -2480,6 +2481,15 @@ impl ControllerState {
     /// Consecutive deletes within the Undo window stack so repeated Undo restores each batch
     /// without flickering the toast. Starred items are protected everywhere and must be unstarred first.
     fn soft_delete(state_rc: &Rc<RefCell<Self>>, window: &ShelfWindow, ids: Vec<ItemId>) {
+        Self::soft_delete_in_place(state_rc, window, ids, false);
+    }
+
+    fn soft_delete_in_place(
+        state_rc: &Rc<RefCell<Self>>,
+        window: &ShelfWindow,
+        ids: Vec<ItemId>,
+        everywhere: bool,
+    ) {
         let mut st = state_rc.borrow_mut();
         let store = st.api.store();
         let active_tab = st.active_tab.clone();
@@ -2501,16 +2511,28 @@ impl ControllerState {
                 {
                     locked_count += 1;
                 } else {
-                    let hide_from_history_only =
-                        in_history_tab && item.lane == Lane::Clipboard && item.is_categorized();
+                    let place = if everywhere || item.lane != Lane::Clipboard {
+                        None
+                    } else {
+                        match &active_tab {
+                            ActiveTab::History => Some("all".to_owned()),
+                            ActiveTab::Category(cat) => Some(cat.clone()),
+                            _ => None,
+                        }
+                    };
+                    let hide_from_history_only = !everywhere
+                        && in_history_tab
+                        && item.lane == Lane::Clipboard
+                        && item.is_categorized();
                     let remove_from_category_only = match &active_tab {
-                        ActiveTab::Category(cat) if item.all_categories().len() > 1 => {
+                        ActiveTab::Category(cat) if !everywhere && item.is_in_multiple_places() => {
                             Some(CategoryId(cat.clone()))
                         }
                         _ => None,
                     };
                     deletable.push(PendingDelete {
                         item,
+                        place,
                         hide_from_history_only,
                         remove_from_category_only,
                     });
@@ -2574,25 +2596,19 @@ impl ControllerState {
         }
         let mut failed = None;
         for pending in batches.iter().flatten() {
-            if pending.hide_from_history_only {
-                if let Err(err) = self.api.set_hidden_from_history(&pending.item.id, true) {
-                    failed = Some(err);
+            match self
+                .api
+                .delete_from_place(&pending.item.id, pending.place.as_deref())
+            {
+                Ok(()) if self.api.store().get(&pending.item.id).is_none() => {
+                    self.preview.forget_secret(&pending.item.id);
+                    self.paste_stack
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove_item(&pending.item.id);
                 }
-                continue;
-            }
-            if let Some(ref cat) = pending.remove_from_category_only {
-                if let Err(err) = self.api.remove_category(&pending.item.id, cat) {
-                    failed = Some(err);
-                }
-                continue;
-            }
-            self.preview.forget_secret(&pending.item.id);
-            self.paste_stack
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove_item(&pending.item.id);
-            if let Err(err) = self.api.delete(&pending.item.id) {
-                failed = Some(err);
+                Ok(()) => {}
+                Err(err) => failed = Some(err),
             }
         }
         self.reload_all(window);
@@ -5523,6 +5539,16 @@ impl ShelfController {
             });
         }
 
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_menu_delete_everywhere(move |id| {
+                if let Some(w) = weak.upgrade() {
+                    ControllerState::soft_delete_in_place(&st, &w, vec![ItemId(id.into())], true);
+                }
+            });
+        }
+
         // Sync category menu checkmarks whenever the card menu opens.
         {
             let st = Rc::clone(state);
@@ -5615,16 +5641,24 @@ impl ShelfController {
                     let mut s = st.borrow_mut();
                     let ids = s.menu_ids_for(&ItemId(item_id.to_string()));
                     if category_id.is_empty() {
-                        let result = ids
-                            .iter()
-                            .try_for_each(|id| s.api.set_category(id, None));
+                        let result = ids.iter().try_for_each(|id| {
+                            if s.api
+                                .store()
+                                .get(id)
+                                .is_some_and(|item| item.lane == Lane::QuickSend)
+                            {
+                                s.api.promote(id)
+                            } else {
+                                s.api.set_hidden_from_history(id, false)
+                            }
+                        });
                         match result {
                             Ok(()) => {
                                 s.reload_all(&w);
                                 let what = if ids.len() > 1 {
-                                    format!("Removed {} items from categories", ids.len())
+                                    format!("Added {} items to All", ids.len())
                                 } else {
-                                    "Removed from categories".to_owned()
+                                    "Added to All".to_owned()
                                 };
                                 s.toast(&w, ToastKind::Success, what);
                             }
@@ -5648,7 +5682,7 @@ impl ShelfController {
                             .get(&ids[0])
                             .is_some_and(|item| item.has_category(&cid));
                     if removing {
-                        match s.api.remove_category(&ids[0], &cid) {
+                        match s.api.delete_from_place(&ids[0], Some(cid.as_str())) {
                             Ok(()) => {
                                 s.reload_all(&w);
                                 s.toast(&w, ToastKind::Success, format!("Removed from {cat_name}"));

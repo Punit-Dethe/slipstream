@@ -1783,8 +1783,8 @@ impl SqliteStore {
     }
 
     fn sweep_batch(&self, now: u64, policy: &RetentionPolicy) -> Result<usize> {
-        let mut conn = self.lock();
-        let tx = conn.transaction().db()?;
+        let conn = self.lock();
+        let tx = conn.unchecked_transaction().db()?;
         let age_cutoff = if policy.clipboard_max_age_secs == 0 {
             Some(i64::MAX)
         } else {
@@ -1796,7 +1796,7 @@ impl SqliteStore {
             let mut stmt = tx.prepare(
                 "WITH cutoff AS (
                     SELECT created_at, id FROM items
-                    WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL
+                    WHERE lane = 'clipboard' AND favorite = 0 AND hidden_from_history = 0 AND saved_from IS NULL
                         AND secret_concealed = 0
                         AND (expires_at IS NULL OR NOT ((expires_at BETWEEN 0 AND ?5)
                             OR (?1 < 0 AND expires_at BETWEEN ?6 AND ?1)))
@@ -1811,7 +1811,7 @@ impl SqliteStore {
                     ORDER BY seq LIMIT ?4
                  ), history AS (
                     SELECT seq FROM items
-                    WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL
+                    WHERE lane = 'clipboard' AND favorite = 0 AND hidden_from_history = 0 AND saved_from IS NULL
                         AND secret_concealed = 0
                         AND (created_at <= ?3 OR (created_at, id) <= (SELECT created_at, id FROM cutoff))
                     ORDER BY created_at, id LIMIT ?4
@@ -1840,38 +1840,117 @@ impl SqliteStore {
                 .db()?;
             rows.collect::<rusqlite::Result<Vec<_>>>().db()?
         };
-        let count = Self::delete_evictions(tx, &gone)?;
-        self.finish_evictions(&conn, gone);
-        Ok(count)
+        self.expire_from_all(&conn, tx, gone)
     }
 
-    fn delete_evictions(tx: rusqlite::Transaction<'_>, gone: &[Eviction]) -> Result<usize> {
+    fn expire_from_all(
+        &self,
+        conn: &Connection,
+        tx: rusqlite::Transaction<'_>,
+        gone: Vec<Eviction>,
+    ) -> Result<usize> {
         if gone.is_empty() {
             return Ok(0);
         }
-        {
-            let mut stmt = tx.prepare("DELETE FROM items WHERE id = ?1").db()?;
-            for (id, _) in gone {
-                stmt.execute([&id.0]).db()?;
+        let mut removed = Vec::new();
+        let mut events = Vec::with_capacity(gone.len() + 1);
+        tx.execute("UPDATE library_state SET applying = 1", [])
+            .db()?;
+        for eviction in gone {
+            let id = &eviction.0;
+            tx.execute(
+                "INSERT INTO library_fields(kind, uid, field, value, stamp)
+                 SELECT 1, f.uid, 'local:all_retained', f.stamp, ''
+                 FROM library_fields f JOIN items i ON i.sync_uid = f.uid
+                 WHERE i.id = ?1 AND f.kind = 1 AND f.field = 'all'
+                 ON CONFLICT(kind, uid, field) DO UPDATE SET value = excluded.value",
+                [&id.0],
+            )
+            .db()?;
+            if tx.execute(
+                "UPDATE items SET hidden_from_history = 1 WHERE id = ?1 AND category IS NOT NULL",
+                [&id.0],
+            ).db()? != 0 {
+                events.push(ShelfEvent::Changed(id.clone()));
+            } else {
+                tx.execute("DELETE FROM items WHERE id = ?1", [&id.0]).db()?;
+                events.push(ShelfEvent::Removed(id.clone()));
+                removed.push(eviction);
             }
         }
+        tx.execute("UPDATE library_state SET applying = 0", [])
+            .db()?;
         tx.commit().db()?;
-        Ok(gone.len())
-    }
-
-    fn finish_evictions(&self, conn: &Connection, gone: Vec<Eviction>) {
-        if gone.is_empty() {
-            return;
-        }
-        for (id, paths) in &gone {
+        let count = events.len();
+        for (id, paths) in &removed {
             self.remove_sealed_blob(id);
             self.remove_owned_paths(conn, paths.iter().flatten().map(PathBuf::as_path));
         }
-        self.emit(
-            gone.into_iter()
-                .map(|(id, _)| ShelfEvent::Removed(id))
-                .chain([ShelfEvent::CountsChanged]),
-        );
+        events.push(ShelfEvent::CountsChanged);
+        self.emit(events);
+        Ok(count)
+    }
+
+    fn insert_with_history_visibility(
+        &self,
+        item: NewItem,
+        refresh_history: bool,
+        hidden_from_history: bool,
+        local_only: bool,
+    ) -> Result<(Item, bool)> {
+        let res = (|| -> Result<(Item, bool)> {
+            // Seal outside the SQLite connection lock so OS keychain / DPAPI calls never block DB readers.
+            let sealed = if item.secret_concealed {
+                let sealer = self.current_sealer()?;
+                let plaintext = item.payload.as_text().unwrap_or_default();
+                Some(sealer.seal(plaintext.as_bytes())?)
+            } else {
+                None
+            };
+            let mut conn = self.lock();
+            let tx = conn.transaction().db()?;
+            let (stored, inserted, refreshed) = if local_only {
+                tx.execute("UPDATE library_state SET applying = 1", [])
+                    .db()?;
+                let stored = insert_row_with_uid(
+                    &tx,
+                    item,
+                    None,
+                    sealed.as_deref(),
+                    None,
+                    hidden_from_history,
+                )?;
+                tx.execute(
+                    "INSERT INTO library_objects(kind, uid, rev) VALUES (1, ?1, 0)",
+                    [&stored.id.0],
+                )
+                .db()?;
+                tx.execute(
+                    "INSERT INTO library_fields VALUES (1, ?1, 'local:private', 'true', '')",
+                    [&stored.id.0],
+                )
+                .db()?;
+                tx.execute("UPDATE library_state SET applying = 0", [])
+                    .db()?;
+                (stored, true, false)
+            } else {
+                insert_or_refresh(
+                    &tx,
+                    item,
+                    sealed.as_deref(),
+                    refresh_history,
+                    hidden_from_history,
+                )?
+            };
+            tx.commit().db()?;
+            self.emit(stored_events(&stored, inserted, refreshed));
+            Ok((stored, inserted))
+        })();
+        self.observe(res, true)
+    }
+
+    pub fn set_all_retention_age(&self, seconds: u64) -> Result<()> {
+        schema::set_meta(&self.lock(), "library_all_max_age", &seconds.to_string()).db()
     }
 }
 
@@ -1969,7 +2048,7 @@ fn insert_row_with_sealed(
     external_id: Option<&str>,
     sealed_secret: Option<&[u8]>,
 ) -> Result<Item> {
-    insert_row_with_uid(conn, n, external_id, sealed_secret, None)
+    insert_row_with_uid(conn, n, external_id, sealed_secret, None, false)
 }
 
 fn insert_row_with_uid(
@@ -1978,6 +2057,7 @@ fn insert_row_with_uid(
     external_id: Option<&str>,
     sealed_secret: Option<&[u8]>,
     uid: Option<&str>,
+    hidden_from_history: bool,
 ) -> Result<Item> {
     let (seq, id) = next_id(conn)?;
     if n.secret_concealed {
@@ -1987,7 +2067,8 @@ fn insert_row_with_uid(
         n.payload = Payload::Text(String::new());
         n.expires_at = None;
     }
-    let item = Item::from_new(id, n);
+    let mut item = Item::from_new(id, n);
+    item.hidden_from_history = hidden_from_history;
     let c = Cols::of(&item)?;
     let source_icon = source_icon_id(conn, item.origin.app.as_ref())?;
     let dedupe = if item.secret_concealed {
@@ -2002,9 +2083,9 @@ fn insert_row_with_uid(
         "INSERT INTO items (seq, id, kind, lane, ptype, text, file_path, file_name, file_size, mime,
             sha256, origin_device, app_name, source_icon_id, created_at, expires_at, favorite, category,
             thumb, link_present, link_title, link_image, link_fetched_at, dedupe_key, search_body,
-            external_id, is_code, app_key, grain_dictation_id, custom_title, secret_kind, secret_concealed, sync_uid, desktop_peer)
+            external_id, is_code, app_key, grain_dictation_id, custom_title, secret_kind, secret_concealed, sync_uid, desktop_peer, hidden_from_history)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, 0, NULL, NULL, NULL, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, coalesce(?29, ?2), ?30)",
+            ?19, 0, NULL, NULL, NULL, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, coalesce(?29, ?2), ?30, ?31)",
     )
     .db()?;
     insert
@@ -2039,6 +2120,7 @@ fn insert_row_with_uid(
             item.secret_concealed,
             uid,
             item.origin.desktop_peer,
+            item.hidden_from_history,
         ])
         .db()?;
     if let Some(cat) = &item.category {
@@ -2297,6 +2379,7 @@ fn insert_or_refresh(
     item: NewItem,
     sealed: Option<&[u8]>,
     refresh_history: bool,
+    hidden_from_history: bool,
 ) -> Result<(Item, bool, bool)> {
     check_category(tx, &item.category)?;
     if !item.secret_concealed {
@@ -2327,7 +2410,9 @@ fn insert_or_refresh(
                 &format!(
                     "WHERE dedupe_key = ?1 AND lane = ?2 AND category IS ?3
                           AND origin_device = ?4 AND file_name IS ?5 AND desktop_peer = ?8
-                          AND grain_dictation_id IS NULL AND secret_concealed = 0 AND {time}"
+                          AND grain_dictation_id IS NULL AND secret_concealed = 0
+                          AND NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 1
+                              AND uid = items.sync_uid AND field = 'local:private') AND {time}"
                 ),
                 &[
                     &key,
@@ -2373,7 +2458,7 @@ fn insert_or_refresh(
             }
         }
     }
-    let stored = insert_row_with_sealed(tx, item, None, sealed)?;
+    let stored = insert_row_with_uid(tx, item, None, sealed, None, hidden_from_history)?;
     Ok((stored, true, false))
 }
 
@@ -2523,24 +2608,16 @@ impl ItemStore for SqliteStore {
     }
 
     fn insert_with_status(&self, item: NewItem, refresh_history: bool) -> Result<(Item, bool)> {
-        let res = (|| -> Result<(Item, bool)> {
-            // Seal outside the SQLite connection lock so OS keychain / DPAPI calls never block DB readers.
-            let sealed = if item.secret_concealed {
-                let sealer = self.current_sealer()?;
-                let plaintext = item.payload.as_text().unwrap_or_default();
-                Some(sealer.seal(plaintext.as_bytes())?)
-            } else {
-                None
-            };
-            let mut conn = self.lock();
-            let tx = conn.transaction().db()?;
-            let (stored, inserted, refreshed) =
-                insert_or_refresh(&tx, item, sealed.as_deref(), refresh_history)?;
-            tx.commit().db()?;
-            self.emit(stored_events(&stored, inserted, refreshed));
-            Ok((stored, inserted))
-        })();
-        self.observe(res, true)
+        self.insert_with_history_visibility(item, refresh_history, false, false)
+    }
+
+    fn insert_for_capture(
+        &self,
+        item: NewItem,
+        hidden_from_history: bool,
+        local_only: bool,
+    ) -> Result<(Item, bool)> {
+        self.insert_with_history_visibility(item, true, hidden_from_history, local_only)
     }
 
     fn set_category(&self, id: &ItemId, c: Option<CategoryId>) -> Result<()> {
@@ -2629,6 +2706,19 @@ impl ItemStore for SqliteStore {
             if !exists {
                 return Err(ShelfError::ItemNotFound(id.0.clone()));
             }
+            let item = query_one(&tx, "WHERE id = ?1", &[&id.0])?
+                .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+            if item.lane == Lane::Clipboard
+                && item.hidden_from_history
+                && item.all_categories().as_slice() == [c.clone()]
+            {
+                tx.execute("DELETE FROM items WHERE id = ?1", [&id.0])
+                    .db()?;
+                tx.commit().db()?;
+                self.remove_owned_files(&conn, std::slice::from_ref(&item));
+                self.emit([ShelfEvent::Removed(id.clone()), ShelfEvent::CountsChanged]);
+                return Ok(());
+            }
             tx.execute(
                 "DELETE FROM item_categories WHERE item_id = ?1 AND category_id = ?2",
                 params![id.0, c.0],
@@ -2650,7 +2740,7 @@ impl ItemStore for SqliteStore {
                 .db()?;
             } else {
                 tx.execute(
-                    "UPDATE items SET category = NULL, hidden_from_history = 0 WHERE id = ?1",
+                    "UPDATE items SET category = NULL WHERE id = ?1",
                     params![id.0],
                 )
                 .db()?;

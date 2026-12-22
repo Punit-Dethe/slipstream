@@ -196,7 +196,7 @@ fn store_received(
         let events = vec![ShelfEvent::Changed(known.id.clone())];
         return Ok(Some((known, events)));
     }
-    let mut item = insert_row_with_uid(conn, item, None, None, Some(uid))?;
+    let mut item = insert_row_with_uid(conn, item, None, None, Some(uid), false)?;
     let events: Vec<_> = stored_events(&item, true, false).collect();
     if let Some(key) = crate::dedupe_key(&item.payload) {
         remember_echo(conn, &key, super::sync::now_ms()).db()?;
@@ -310,7 +310,8 @@ impl SqliteStore {
     ) -> Result<(Item, bool)> {
         let mut conn = self.lock();
         let tx = conn.transaction().db()?;
-        let (mut item, inserted, refreshed) = super::insert_or_refresh(&tx, item, None, true)?;
+        let (mut item, inserted, refreshed) =
+            super::insert_or_refresh(&tx, item, None, true, false)?;
         let has_rich = !rich.is_empty();
         let mut rich_changed = false;
         if has_rich || item.has_rich {

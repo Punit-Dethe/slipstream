@@ -64,12 +64,12 @@ impl SqliteStore {
     }
 
     pub(super) fn sweep_payload_budget(&self, budget: u64) -> Result<usize> {
-        let mut conn = self.lock();
-        let tx = conn.transaction().db()?;
+        let conn = self.lock();
+        let tx = conn.unchecked_transaction().db()?;
         let mut total: f64 = tx
             .query_row(
-                "SELECT total(payload_bytes) FROM items INDEXED BY items_history_bytes
-             WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL",
+                "SELECT total(payload_bytes) FROM items
+             WHERE lane = 'clipboard' AND favorite = 0 AND hidden_from_history = 0 AND saved_from IS NULL",
                 [],
                 |row| row.get(0),
             )
@@ -81,7 +81,7 @@ impl SqliteStore {
             let mut stmt = tx
                 .prepare(
                     "SELECT id, file_path, thumb, link_image, payload_bytes FROM items
-                 WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL
+                 WHERE lane = 'clipboard' AND favorite = 0 AND hidden_from_history = 0 AND saved_from IS NULL
                    AND secret_concealed = 0
                  ORDER BY created_at, id LIMIT ?1",
                 )
@@ -95,9 +95,7 @@ impl SqliteStore {
             }
             gone
         };
-        let count = Self::delete_evictions(tx, &gone)?;
-        self.finish_evictions(&conn, gone);
-        Ok(count)
+        self.expire_from_all(&conn, tx, gone)
     }
 
     /// Earliest Unix timestamp at which any unpinned, uncategorized item can expire under
@@ -124,7 +122,7 @@ impl SqliteStore {
         let min_created: Option<i64> = conn
             .query_row(
                 "SELECT MIN(created_at) FROM items
-                 WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL
+                 WHERE lane = 'clipboard' AND favorite = 0 AND hidden_from_history = 0 AND saved_from IS NULL
                    AND secret_concealed = 0 AND created_at >= 0",
                 [],
                 |row| row.get(0),
@@ -356,9 +354,10 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(store.sweep(5, &policy), 1);
+        assert_eq!(store.sweep(5, &policy), 3);
         assert!(store.get(&old.id).is_none() && !old_path.exists());
-        assert!(store.get(&recent.id).is_some());
+        assert!(store.get(&recent.id).is_none());
+        assert!(store.get(&kept.id).unwrap().hidden_from_history);
         store.maintain_idle(policy.preview_max_bytes).unwrap();
         assert!(store.get(&favorite.id).unwrap().thumb.is_none() && !thumb.exists());
         assert_eq!(

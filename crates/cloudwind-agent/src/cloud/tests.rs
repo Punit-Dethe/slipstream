@@ -2245,6 +2245,8 @@ fn send_b_a_delete_in_a_private_collection_that_was_shared_reaches_drive_and_the
     flush(&mut ca);
     lan(&a, &b, "a");
     a.set_category_shared(&work, false).unwrap();
+    a.set_category_shared(&CategoryId("all".into()), false)
+        .unwrap();
     flush(&mut ca);
     a.hub_capture(true).unwrap();
     let since = b.library_cursor("a").unwrap();
@@ -2307,11 +2309,12 @@ fn send_c_leaving_the_last_backed_up_collection_sends_only_the_removal() {
     assert!(!cloud_text(&cloud).contains("moves to"));
     // On the network a not-backed-up collection is still shared; a private one is not.
     let lan = lan_sent(&a, Some(&since));
-    assert_eq!(lan[&to_offline.id.0].memberships.len(), 2);
+    assert_eq!(lan[&to_offline.id.0].memberships.len(), 3);
     assert!(lan[&to_offline.id.0].content.is_some());
     let record = &lan[&to_private.id.0];
-    assert!(record.content.is_none());
-    assert_eq!(record.memberships.len(), 1);
+    assert!(record.content.is_some());
+    assert_eq!(record.memberships.len(), 2);
+    assert!(record.memberships["all"].v);
     assert!(!record.memberships[&kept_uid].v);
 }
 
@@ -2361,6 +2364,10 @@ fn send_e_a_private_collection_edited_then_shared_again_reads_again_before_it_re
     lan(&a, &b, "a");
     lan(&b, &a, "b");
     a.set_category_shared(&work, false).unwrap();
+    a.set_category_shared(&CategoryId("all".into()), false)
+        .unwrap();
+    b.set_category_shared(&CategoryId("all".into()), false)
+        .unwrap();
     let since = b.library_cursor("a").unwrap();
     a.delete(&deleted.id).unwrap();
     a.set_category(&moved.id, None).unwrap();
@@ -2401,4 +2408,57 @@ fn send_e_a_private_collection_edited_then_shared_again_reads_again_before_it_re
             BTreeSet::from(["stays".to_owned(), "added elsewhere".to_owned()])
         );
     }
+}
+
+#[test]
+fn all_only_drive_state_waits_for_five_minute_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = shelf(dir.path(), 1);
+    let cloud = Fake::default();
+    let mut engine = computer(a.clone(), &cloud, 1);
+    let add = |text: &str| {
+        a.insert_with_status(
+            NewItem::from_text(
+                Lane::Clipboard,
+                text,
+                Origin::pc(None),
+                cloudwind_shelf_core::now_secs(),
+            ),
+            false,
+        )
+        .unwrap()
+        .0
+        .id
+    };
+    let first = add("first");
+    flush(&mut engine);
+    assert!(drive_items(&cloud).is_empty());
+    a.set_category_cloud(&CategoryId("all".into()), true)
+        .unwrap();
+    flush(&mut engine);
+    add("second");
+    cloud.advance(299);
+    flush(&mut engine);
+    assert!(drive_items(&cloud).is_empty());
+    cloud.advance(1);
+    flush(&mut engine);
+    assert_eq!(drive_items(&cloud).len(), 2);
+    add("third");
+    flush(&mut engine);
+    cloud.advance(299);
+    flush(&mut engine);
+    assert_eq!(drive_items(&cloud).len(), 2);
+    cloud.advance(1);
+    flush(&mut engine);
+    assert_eq!(drive_items(&cloud).len(), 3);
+    a.delete(&first).unwrap();
+    flush(&mut engine);
+    cloud.advance(299);
+    flush(&mut engine);
+    assert!(drive_items(&cloud)[&first.0].content.is_some());
+    cloud.advance(1);
+    flush(&mut engine);
+    let deleted = &drive_items(&cloud)[&first.0];
+    assert!(deleted.content.is_none());
+    assert!(deleted.deleted.as_ref().unwrap().v);
 }

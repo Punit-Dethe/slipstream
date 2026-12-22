@@ -146,6 +146,7 @@ fn cloud_wire_record(
     kind: i64,
     uid: String,
     outbound: bool,
+    route: Route,
 ) -> Result<Option<CloudRecord>> {
     if !conn
         .query_row(
@@ -161,7 +162,7 @@ fn cloud_wire_record(
         Ok(read_category(conn, uid)?
             .map(|collection| CloudRecord::Collection(Box::new(collection))))
     } else {
-        Ok(read_item(conn, uid, true, outbound)?.map(|item| CloudRecord::Item(Box::new(item))))
+        Ok(read_item(conn, uid, route, outbound)?.map(|item| CloudRecord::Item(Box::new(item))))
     }
 }
 
@@ -318,6 +319,11 @@ fn canonical(conn: &Connection, kind: i64, uid: &str) -> Result<String> {
 }
 
 fn private(conn: &Connection, uid: &str) -> Result<bool> {
+    if uid == "all" {
+        return Ok(super::schema::get_meta(conn, "library_all_private")
+            .db()?
+            .is_some());
+    }
     conn.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM categories WHERE sync_uid = ?1 AND shared = 0)
             OR EXISTS(SELECT 1 FROM library_fields WHERE kind = 0 AND uid = ?1 AND field = 'local:private')",
@@ -408,7 +414,7 @@ fn withdrawn(fields: &Fields) -> bool {
 }
 
 fn is_member(field: &str) -> bool {
-    hex(field, 32)
+    field == "all" || hex(field, 32)
 }
 
 fn queue_category(conn: &Connection, uid: &str) -> Result<()> {
@@ -792,6 +798,10 @@ fn project_category(
     remember_owner: bool,
     events: &mut Vec<ShelfEvent>,
 ) -> Result<()> {
+    if uid == "all" {
+        events.push(ShelfEvent::CountsChanged);
+        return Ok(());
+    }
     let id = local_id(conn, CATEGORY, uid)?;
     if deleted_collection(fields) {
         queue_category(conn, uid)?;
@@ -901,6 +911,10 @@ fn validate_content(c: &LibraryContent, cloud: bool) -> Result<()> {
 
 fn category_fields(page: &LibraryCollection) -> Result<Fields> {
     let mut result = Fields::new();
+    if page.uid == "all" {
+        put(&mut result, "cloud", page.cloud.as_ref())?;
+        return Ok(result);
+    }
     if !hex(&page.uid, 32)
         || page.aliases.iter().any(|a| !hex(a, 32))
         || page
@@ -971,7 +985,7 @@ fn item_fields(
         .as_ref()
         .and_then(|c| membership_key(&c.v.kind, c.v.text.as_deref(), c.v.sha256.as_deref()));
     for (cat, member) in &item.memberships {
-        if !hex(cat, 32) {
+        if !is_member(cat) {
             return Err(bad_page());
         }
         let cat = canonical(conn, CATEGORY, cat)?;
@@ -982,7 +996,7 @@ fn item_fields(
             {
                 put(&mut result, &cat, Some(member))?;
             }
-            if item.keys.is_empty() && member.v {
+            if cat != "all" && item.keys.is_empty() && member.v {
                 if let Some(key) = &fingerprint {
                     match_keys.insert(format!("{cat}/{key}"));
                 }
@@ -1169,9 +1183,16 @@ fn project_item(
         Some(item) => private_memberships(conn, &item.id.0)?,
         None => BTreeSet::new(),
     };
+    let all_private = private(conn, "all")?;
+    let all_membership = fields.get("all");
+    let mut in_all = if all_private || all_membership.is_none() {
+        old.as_ref().is_some_and(|item| !item.hidden_from_history)
+    } else {
+        all_membership.is_some_and(|member| member.v == "true")
+    };
     if deleted(fields) || withdrawn(fields) {
         if let Some(item) = old {
-            if cats.is_empty() {
+            if cats.is_empty() && !(all_private && in_all) {
                 let Item {
                     payload,
                     thumb,
@@ -1191,7 +1212,15 @@ fn project_item(
                     .execute([&item.id.0])
                     .db()?;
                 events.push(ShelfEvent::Removed(item.id));
-            } else if remove_memberships(conn, &item.id.0, &cats)? {
+            } else {
+                remove_memberships(conn, &item.id.0, &cats)?;
+                if !all_private {
+                    conn.execute(
+                        "UPDATE items SET hidden_from_history = 1 WHERE id = ?1",
+                        [&item.id.0],
+                    )
+                    .db()?;
+                }
                 events.push(ShelfEvent::Changed(item.id));
             }
         }
@@ -1200,7 +1229,7 @@ fn project_item(
     let mut known_membership = false;
     let mut waiting_category = false;
     for (field, v) in fields {
-        if is_member(field) && v.v == "true" {
+        if field != "all" && is_member(field) && v.v == "true" {
             let category = canonical(conn, CATEGORY, field)?;
             if let Some(id) = local_id(conn, CATEGORY, &category)? {
                 if !private(conn, &category)? {
@@ -1217,7 +1246,43 @@ fn project_item(
             }
         }
     }
-    if !known_membership
+    if !all_private && all_membership.is_some() {
+        let local_cutoff = super::schema::get_meta(conn, "library_all_max_age")
+            .db()?
+            .and_then(|age| age.parse::<u64>().ok())
+            .map(|age| crate::now_secs().saturating_sub(age).saturating_mul(1000));
+        let created = get::<u64>(fields, "created")?;
+        let retained_out = fields.get("local:all_retained").is_some_and(|retained| {
+            all_membership.is_some_and(|member| member.t.as_str() <= retained.v.as_str())
+        });
+        in_all &= !retained_out
+            && !local_cutoff
+                .zip(created)
+                .is_some_and(|(cutoff, created)| created.v <= cutoff);
+    }
+    if !in_all
+        && cats.is_empty()
+        && all_membership.is_some()
+        && (all_membership.is_some_and(|member| member.v == "false")
+            || !known_membership && !waiting_category)
+    {
+        if let Some(item) = old {
+            conn.execute("DELETE FROM items WHERE id = ?1", [&item.id.0])
+                .db()?;
+            if let Payload::File { path, .. } = item.payload {
+                removed.push(path);
+            }
+            removed.extend(item.thumb);
+            if let Some(link) = item.link_meta {
+                removed.extend(link.image);
+                removed.extend(link.favicon);
+            }
+            events.push(ShelfEvent::Removed(item.id));
+        }
+        return Ok(false);
+    }
+    if !in_all
+        && !known_membership
         && cats.is_empty()
         && !old.as_ref().is_some_and(|item| item.payload.is_pending())
     {
@@ -1350,6 +1415,7 @@ fn project_item(
             None,
             None,
             Some(uid),
+            !in_all,
         )?;
         if !c.formats.is_empty() {
             apply_formats(conn, &item.id, &c)?;
@@ -1373,6 +1439,14 @@ fn project_item(
     }
     if existed {
         changed |= remove_memberships(conn, &item.id.0, &cats)?;
+    }
+    if item.hidden_from_history == in_all {
+        conn.execute(
+            "UPDATE items SET hidden_from_history = ?2 WHERE id = ?1",
+            params![item.id.0, !in_all],
+        )
+        .db()?;
+        changed = true;
     }
     if changed {
         events.push(if existed {
@@ -1414,13 +1488,38 @@ fn read_category(conn: &Connection, uid: String) -> Result<Option<LibraryCollect
     }))
 }
 
+fn backup_membership(uid: &str, category: &Fields) -> bool {
+    if uid == "all" {
+        category.get("cloud").is_some_and(|field| field.v == "true")
+    } else {
+        !backup_off(category) && category.contains_key("name")
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Route {
+    Lan,
+    Drive,
+    Hub,
+}
+
+impl Route {
+    fn follows_backup(self) -> bool {
+        matches!(self, Self::Drive | Self::Hub)
+    }
+}
+
 fn read_item(
     conn: &Connection,
     uid: String,
-    cloud: bool,
+    route: Route,
     outbound: bool,
 ) -> Result<Option<LibraryItem>> {
+    let cloud = !matches!(route, Route::Lan);
     let f = fields(conn, ITEM, &uid)?;
+    if f.contains_key("local:private") {
+        return Ok(None);
+    }
     if cloud
         && !withdrawn(&f)
         && conn
@@ -1437,16 +1536,18 @@ fn read_item(
     let mut any_shared = false;
     let mut any_removed = false;
     let mut withheld = false;
+    let mut only_all = f.contains_key("all");
     for (field, s) in &f {
         if is_member(field) {
+            only_all &= field == "all";
             let present = s.v == "true";
-            let category = if cloud {
+            let category = if route.follows_backup() {
                 fields(conn, CATEGORY, field)?
             } else {
                 Fields::new()
             };
             if private(conn, field)?
-                || (outbound && cloud && (backup_off(&category) || !category.contains_key("name")))
+                || (outbound && route.follows_backup() && !backup_membership(field, &category))
             {
                 withheld |= present;
                 continue;
@@ -1464,6 +1565,12 @@ fn read_item(
         }
     }
     let redacted = withdrawn(&f) || deleted(&f);
+    if only_all && memberships.is_empty() {
+        let was_backed_up = cloud && fields(conn, CATEGORY, "all")?.contains_key("cloud");
+        if !redacted || !was_backed_up {
+            return Ok(None);
+        }
+    }
     if cloud && redacted && withheld && !any_shared {
         // A delete or protection always reaches Drive and the hub, even from collections that
         // are private or backed up nowhere: a bare record without content or memberships.
@@ -1807,7 +1914,7 @@ impl SqliteStore {
                         }
                         page.collections.push(category);
                     }
-                } else if let Some(item) = read_item(&tx, uid.clone(), false, true)? {
+                } else if let Some(item) = read_item(&tx, uid.clone(), Route::Lan, true)? {
                     bytes += json(&item)?.len();
                     if bytes > 4 * 1024 * 1024 && count > 0 {
                         page.more = true;
@@ -1991,7 +2098,7 @@ impl SqliteStore {
         let mut rows = query.query([]).db()?;
         while let Some(row) = rows.next().db()? {
             if let Some(record) =
-                cloud_wire_record(&conn, row.get(0).db()?, row.get(1).db()?, true)?
+                cloud_wire_record(&conn, row.get(0).db()?, row.get(1).db()?, true, Route::Hub)?
             {
                 if !send(record) {
                     break;
@@ -2050,7 +2157,7 @@ impl SqliteStore {
             .db()?;
         Ok(CloudRow {
             uid: uid.into(),
-            record: cloud_wire_record(&conn, kind, uid.into(), true)?,
+            record: cloud_wire_record(&conn, kind, uid.into(), true, Route::Drive)?,
             local,
         })
     }
@@ -2074,6 +2181,8 @@ impl SqliteStore {
                    AND (field = 'local:private' OR (field = 'cloud' AND value = 'false'))
                  UNION
                  SELECT sync_uid FROM categories WHERE shared = 0 AND sync_uid IS NOT NULL
+                 UNION
+                 SELECT 'all' FROM meta WHERE key = 'library_all_private'
              )
              SELECT uid FROM withheld
              UNION
@@ -2087,7 +2196,7 @@ impl SqliteStore {
     pub fn cloud_record(&self, kind: i64, uid: &str) -> Result<Option<CloudRecord>> {
         let conn = self.lock();
         let uid = canonical(&conn, kind, uid)?;
-        cloud_wire_record(&conn, kind, uid, true)
+        cloud_wire_record(&conn, kind, uid, true, Route::Drive)
     }
 
     /// Whether this device keeps its previous Drive row of the object unchanged: the object is
@@ -2104,7 +2213,7 @@ impl SqliteStore {
                 |row| row.get::<_, bool>(0),
             )
             .db()?;
-        if !exists || cloud_wire_record(&conn, kind, uid.clone(), true)?.is_some() {
+        if !exists || cloud_wire_record(&conn, kind, uid.clone(), true, Route::Drive)?.is_some() {
             return Ok(false);
         }
         if kind == CATEGORY {
@@ -2117,8 +2226,7 @@ impl SqliteStore {
         for (field, s) in &f {
             if is_member(field) && s.v == "true" {
                 let category = fields(&conn, CATEGORY, field)?;
-                if private(&conn, field)? || backup_off(&category) || !category.contains_key("name")
-                {
+                if private(&conn, field)? || !backup_membership(field, &category) {
                     return Ok(true);
                 }
             }
@@ -2140,7 +2248,7 @@ impl SqliteStore {
             .optional()
             .db()?;
         row.map(|(uid, local)| {
-            let record = cloud_wire_record(&conn, kind, uid.clone(), false)?;
+            let record = cloud_wire_record(&conn, kind, uid.clone(), false, Route::Drive)?;
             Ok(CloudRow { uid, record, local })
         })
         .transpose()
@@ -2201,7 +2309,13 @@ impl SqliteStore {
     pub fn cloud_pending_item(&self, uid: &str) -> Result<Option<LibraryPending>> {
         let record = {
             let conn = self.lock();
-            cloud_wire_record(&conn, ITEM, canonical(&conn, ITEM, uid)?, false)?
+            cloud_wire_record(
+                &conn,
+                ITEM,
+                canonical(&conn, ITEM, uid)?,
+                false,
+                Route::Drive,
+            )?
         };
         let Some(CloudRecord::Item(item)) = record else {
             let conn = self.lock();
@@ -2260,10 +2374,18 @@ impl SqliteStore {
         let uid = canonical(&conn, ITEM, uid)?;
         conn.query_row(
             "SELECT id, thumb FROM items WHERE sync_uid = ?1 AND sha256 = ?2
-               AND secret_concealed = 0 AND kind IN ('image', 'video', 'file') AND (
+               AND secret_concealed = 0 AND kind IN ('image', 'video', 'file')
+               AND NOT EXISTS (SELECT 1 FROM library_fields
+                               WHERE kind = 1 AND uid = items.sync_uid AND field = 'local:private')
+               AND (
                    kind IN ('image', 'video') OR mime = 'application/pdf')
-               AND EXISTS (SELECT 1 FROM item_categories JOIN categories ON categories.id = category_id
-                          WHERE item_id = items.id AND shared = 1)",
+               AND (EXISTS (SELECT 1 FROM item_categories JOIN categories ON categories.id = category_id
+                            WHERE item_id = items.id AND shared = 1)
+                    OR EXISTS (SELECT 1 FROM library_fields
+                               WHERE kind = 1 AND uid = items.sync_uid AND field = 'all' AND value = 'true'
+                               AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'library_all_private')
+                               AND EXISTS (SELECT 1 FROM library_fields WHERE kind = 0 AND uid = 'all'
+                                           AND field = 'cloud' AND value = 'true')))",
             params![uid, hash], |row| Ok((ItemId(row.get(0)?), row.get::<_, Option<String>>(1)?.map(PathBuf::from))),
         ).optional().db()
     }
@@ -2297,6 +2419,9 @@ impl SqliteStore {
         );
         let prior_rev = state(&tx)?.1;
         for c in &page.collections {
+            if c.uid == "all" && private(&tx, "all")? {
+                continue;
+            }
             let incoming = category_fields(c)?;
             advance_clock(&tx, &incoming, now)?;
             let mut uid_only_match = by_uid;
@@ -2321,19 +2446,48 @@ impl SqliteStore {
             } else {
                 c
             };
+            let join_backup = if cloud
+                && !uid_only_match
+                && c.uid != "all"
+                && local_id(&tx, CATEGORY, &canonical(&tx, CATEGORY, &c.uid)?)?.is_none()
+            {
+                if let Some(name) = &c.name {
+                    let candidates = category_matches(&tx, &name.v)?;
+                    if let [candidate] = candidates.as_slice() {
+                        Some((
+                            candidate.clone(),
+                            backup_off(&fields(&tx, CATEGORY, candidate)?),
+                        ))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let Some((uid, identity)) = join_identity(
                 &tx,
                 CATEGORY,
                 &c.uid,
-                &c.aliases,
+                if c.uid == "all" { &[] } else { &c.aliases },
                 (&[], None),
-                Some(matchable),
+                (c.uid != "all").then_some(matchable),
                 &mut events,
             )?
             else {
                 continue;
             };
+            let stricter_join = if let Some((candidate, local_off)) = join_backup {
+                canonical(&tx, CATEGORY, &candidate)? == uid && local_off != backup_off(&incoming)
+            } else {
+                false
+            };
             if merge_fields(&tx, CATEGORY, &uid, &incoming)? || identity {
+                if stricter_join {
+                    super::library_sync_schema::set_category_cloud(&tx, &uid, false)?;
+                }
                 let merged = fields(&tx, CATEGORY, &uid)?;
                 let projected = events.len();
                 project_category(&tx, &uid, &merged, !by_uid, &mut events)?;
@@ -2350,6 +2504,12 @@ impl SqliteStore {
         for item in &page.items {
             let (mut incoming, mut keys) = item_fields(&tx, item, lan.is_none())?;
             advance_clock(&tx, &incoming, now)?;
+            if item.memberships.len() == 1
+                && item.memberships.contains_key("all")
+                && private(&tx, "all")?
+            {
+                continue;
+            }
             let old_uid = canonical(&tx, ITEM, &item.uid)?;
             let previous = fields(&tx, ITEM, &old_uid)?;
             if incoming.keys().all(|k| !is_member(k)) {
@@ -2660,9 +2820,15 @@ impl SqliteStore {
         let uid = canonical(&conn, ITEM, uid)?;
         let Some(item) = query_one(
             &conn,
-            "WHERE sync_uid = ?1 AND secret_concealed = 0 AND
-             EXISTS (SELECT 1 FROM item_categories JOIN categories ON categories.id = category_id
-                     WHERE item_id = items.id AND shared = 1)",
+            "WHERE sync_uid = ?1 AND secret_concealed = 0 AND secret_kind IS NULL
+             AND NOT EXISTS (SELECT 1 FROM library_fields
+                             WHERE kind = 1 AND uid = items.sync_uid AND field = 'local:private')
+             AND (
+                EXISTS (SELECT 1 FROM item_categories JOIN categories ON categories.id = category_id
+                        WHERE item_id = items.id AND shared = 1)
+                OR EXISTS (SELECT 1 FROM library_fields
+                           WHERE kind = 1 AND uid = items.sync_uid AND field = 'all' AND value = 'true'
+                           AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'library_all_private')))",
             &[&uid],
         )?
         else {

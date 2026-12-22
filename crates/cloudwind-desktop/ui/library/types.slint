@@ -3,6 +3,7 @@
 // One card slot of the virtualized grid. Rust places it (x, y, w, h in content coordinates)
 // and only creates slots for the rows near the viewport.
 export struct LibCard {
+    multiple-places: bool,
     pending-file: bool,
     downloading: bool,
     index: int,
@@ -111,6 +112,8 @@ export global LibraryState {
     in property <int> total: 0;
     in property <bool> loading: false;
     in property <bool> offline: false;
+    in property <bool> delete-pending: false;
+    callback undo-delete();
     in property <string> health-banner: "";
     in property <bool> health-error: false;
     in property <string> empty-title;

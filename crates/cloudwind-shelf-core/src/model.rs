@@ -369,6 +369,11 @@ impl Item {
     }
 
     /// All categories this item belongs to (deduplicated, always including `category` if set).
+    pub fn is_in_multiple_places(&self) -> bool {
+        self.lane == Lane::Clipboard
+            && self.all_categories().len() + usize::from(!self.hidden_from_history) > 1
+    }
+
     pub fn all_categories(&self) -> Vec<CategoryId> {
         let mut out = self.categories.clone();
         if let Some(primary) = &self.category {

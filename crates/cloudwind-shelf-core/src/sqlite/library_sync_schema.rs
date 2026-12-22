@@ -230,6 +230,11 @@ fn triggers() -> String {
         .collect::<Vec<_>>()
         .join(" OR ");
     let item_touch = touch(ITEM, "new.sync_uid");
+    let all_member = capture_member("new.sync_uid", "new.id", "'all'", "0");
+    let all_remove = field(ITEM, "new.sync_uid", "'all'", "'false'", "1");
+    let local_capture = "EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = new.sync_uid AND field = 'local:private')";
+    let eligible = "new.lane = 'clipboard' AND new.secret_kind IS NULL AND new.secret_concealed = 0 AND new.grain_dictation_id IS NULL AND new.desktop_peer = 0 AND new.sync_uid IS NOT NULL";
+    let all_init = format!("{item_tick} {item_touch} {all_member}");
     let item_content = field(
         ITEM,
         "new.sync_uid",
@@ -315,14 +320,37 @@ WHEN {LOCAL} AND old.shared = 1 BEGIN
 END;
 CREATE TRIGGER library_item_bd BEFORE DELETE ON items
 WHEN {LOCAL} AND old.secret_concealed = 0
-AND EXISTS (SELECT 1 FROM item_categories WHERE item_id = old.id)
+AND (old.lane = 'clipboard' OR EXISTS (SELECT 1 FROM item_categories WHERE item_id = old.id))
 AND EXISTS (SELECT 1 FROM library_objects WHERE kind = 1 AND uid = old.sync_uid)
 BEGIN
     {item_gone} {item_delete}
     UPDATE library_objects SET rev = {REV}, removed_at = {NOW} WHERE kind = 1 AND uid = old.sync_uid;
 END;
+CREATE TRIGGER library_item_local_ad AFTER DELETE ON items
+WHEN EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = old.sync_uid AND field = 'local:private')
+BEGIN
+    DELETE FROM library_objects WHERE kind = 1 AND uid = old.sync_uid;
+END;
+CREATE TRIGGER library_item_all_ai AFTER INSERT ON items
+WHEN {LOCAL} AND {eligible} AND new.hidden_from_history = 0
+BEGIN
+    {all_init}
+END;
+CREATE TRIGGER library_item_all_add AFTER UPDATE OF hidden_from_history, secret_kind, secret_concealed ON items
+WHEN {LOCAL} AND {eligible} AND new.hidden_from_history = 0 AND NOT {local_capture}
+AND (old.hidden_from_history != 0 OR old.secret_kind IS NOT NULL OR old.secret_concealed != 0
+     OR NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = new.sync_uid AND field = 'all'))
+BEGIN
+    {all_init}
+END;
+CREATE TRIGGER library_item_all_remove AFTER UPDATE OF hidden_from_history ON items
+WHEN {LOCAL} AND new.hidden_from_history != 0 AND old.hidden_from_history = 0
+AND EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = new.sync_uid AND field = 'all' AND value = 'true')
+BEGIN
+    {item_tick} {item_touch} {all_remove}
+END;
 CREATE TRIGGER library_item_au AFTER UPDATE OF {content_columns}, custom_title, favorite, secret_concealed ON items
-WHEN {LOCAL} AND new.secret_concealed = 0 AND {KNOWN} AND
+WHEN {LOCAL} AND new.secret_concealed = 0 AND {KNOWN} AND NOT {local_capture} AND
     (old.secret_concealed != 0 OR old.custom_title IS NOT new.custom_title
      OR old.favorite IS NOT new.favorite OR {content_changed})
 BEGIN
@@ -351,7 +379,8 @@ END;");
             "
 CREATE TRIGGER library_member_{suffix} AFTER {operation} ON item_categories
 WHEN {LOCAL} AND EXISTS (SELECT 1 FROM categories WHERE id = new.category_id AND shared = 1)
-AND EXISTS (SELECT 1 FROM items WHERE id = new.item_id AND secret_concealed = 0)
+AND EXISTS (SELECT 1 FROM items i WHERE i.id = new.item_id AND i.secret_concealed = 0
+    AND NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = i.sync_uid AND field = 'local:private'))
 BEGIN
     {}
     {}
@@ -413,11 +442,13 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
 }
 
 pub(super) fn migrate_clock(tx: &Transaction<'_>) -> Result<()> {
-    let mut query = tx.prepare(
-        "SELECT name FROM sqlite_schema WHERE type = 'trigger' AND
-         (name GLOB 'library_cat_*' OR name IN ('library_item_bd', 'library_item_au', 'library_item_withdraw')
+    let mut query = tx
+        .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'trigger' AND
+         (name GLOB 'library_cat_*' OR name GLOB 'library_item_*'
           OR name GLOB 'library_member_*' OR name GLOB 'library_format_*')",
-    ).db()?;
+        )
+        .db()?;
     let names = query
         .query_map([], |row| row.get::<_, String>(0))
         .db()?
@@ -445,6 +476,19 @@ pub(super) fn migrate_category_switches(conn: &mut Connection) -> Result<()> {
         let tx = conn.transaction().db()?;
         migrate_clock(&tx)?;
         super::schema::set_meta(&tx, TRIGGERS, "1").db()?;
+        tx.commit().db()?;
+    }
+    const ALL: &str = "library_all_v1";
+    if super::schema::get_meta(conn, ALL).db()?.is_none() {
+        let tx = conn.transaction().db()?;
+        migrate_clock(&tx)?;
+        tx.execute_batch(
+            "UPDATE items SET hidden_from_history = 0 WHERE lane = 'clipboard'
+             AND hidden_from_history = 0 AND secret_kind IS NULL AND secret_concealed = 0
+             AND grain_dictation_id IS NULL AND desktop_peer = 0;",
+        )
+        .db()?;
+        super::schema::set_meta(&tx, ALL, "1").db()?;
         tx.commit().db()?;
     }
     Ok(())

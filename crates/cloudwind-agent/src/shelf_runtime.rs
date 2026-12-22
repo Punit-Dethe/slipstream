@@ -335,6 +335,7 @@ impl ShelfRuntime {
                 let mut burst_guard: Option<BackgroundWorkGuard> = None;
                 let mut quiet_until = Instant::now();
                 let mut retention = worker_rt.with_shelf_settings(|s| s.retention);
+                let _ = store.set_all_retention_age(retention.clipboard_max_age_secs);
                 let mut was_enabled = worker_rt.with_shelf_settings(|s| s.enabled);
                 let mut last_health = store.health();
                 while !worker_stop.load(Ordering::Relaxed) && !worker_rt.is_shutdown() {
@@ -484,6 +485,9 @@ impl ShelfRuntime {
                                 now_wall.saturating_add(RETENTION_INTERVAL.as_secs());
                         }
                         let _ = (clean_ok, idle_dirty);
+                        if policy.clipboard_max_age_secs != retention.clipboard_max_age_secs {
+                            let _ = store.set_all_retention_age(policy.clipboard_max_age_secs);
+                        }
                         retention = policy;
                         burst_start = None;
                         burst_guard = None;

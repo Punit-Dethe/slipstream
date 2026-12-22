@@ -442,7 +442,7 @@ fn fifteen_day_boundary() {
 }
 
 #[test]
-fn favorites_and_categorized_exempt() {
+fn retention_keeps_favorites_and_category_files() {
     let d = tempfile::tempdir().unwrap();
     let s = mem(d.path());
     s.upsert_category(cat("p", "Prompts", 0)).unwrap();
@@ -457,9 +457,10 @@ fn favorites_and_categorized_exempt() {
     let q_fav = s.insert(quick("qf", 0, Some(10)).favorited(true)).unwrap();
     let q_cat = s.insert(quick("qc", 0, Some(10))).unwrap();
     s.set_category(&q_cat.id, Some("p".into())).unwrap();
-    // 500 newer regular items: exempt items do not count toward the limit.
+    // The old categorized item expires from All but stays in the category.
     fill_clipboard(&s, 500);
-    assert_eq!(s.sweep(NOW, &RetentionPolicy::default()), 0);
+    assert_eq!(s.sweep(NOW, &RetentionPolicy::default()), 1);
+    assert!(s.get(&in_cat.id).unwrap().hidden_from_history);
     for id in [&fav.id, &in_cat.id, &later_fav.id, &q_fav.id, &q_cat.id] {
         assert!(s.get(id).is_some());
     }

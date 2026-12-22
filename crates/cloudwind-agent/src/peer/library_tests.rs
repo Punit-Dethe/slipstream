@@ -29,6 +29,7 @@ impl PeerConn for FakeConn {
     fn remote(&self) -> RemoteStatus {
         RemoteStatus {
             collections: true,
+            library_all: true,
             ..RemoteStatus::default()
         }
     }

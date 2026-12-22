@@ -84,6 +84,7 @@ pub(crate) struct RemoteStatus {
     pub accepts: bool,
     pub sends: bool,
     pub collections: bool,
+    pub library_all: bool,
     /// How far the peer has received from this computer.
     pub feed_cursor: Option<String>,
 }

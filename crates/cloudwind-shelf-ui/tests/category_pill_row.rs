@@ -283,16 +283,17 @@ fn category_pill_row_pinned_plus_context_menu_and_colors() {
             );
         }
 
-        // Built-in pills ("All" at slot 0, and Quick Send if present) must NOT open the pill menu.
+        // All opens the shared switch menu. Quick Send has no collection settings.
         let tabs: Vec<_> = w.get_tabs().iter().collect();
         let all_idx = tabs.iter().position(|t| t.id.as_str() == "history").unwrap();
         assert!(!tabs[all_idx].is_category);
         w.invoke_open_pill_menu_for_slot(all_idx as i32, 240.0, 82.0);
         layout(w);
-        assert!(
-            !w.get_pill_menu_open(),
-            "built-in 'All' pill must never open the category pill menu"
-        );
+        assert!(w.get_pill_menu_open());
+        assert_eq!(w.get_pill_menu_cat_id().as_str(), "all");
+        assert!(!w.get_pill_menu_private());
+        assert!(w.get_pill_menu_cloud_off());
+        w.set_pill_menu_open(false);
         if let Some(qs_idx) = tabs.iter().position(|t| t.id.as_str() == "quick-send") {
             assert!(!tabs[qs_idx].is_category);
             w.invoke_open_pill_menu_for_slot(qs_idx as i32, 240.0, 82.0);

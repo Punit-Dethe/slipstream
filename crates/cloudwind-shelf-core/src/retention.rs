@@ -2,7 +2,8 @@
 //! their `sweep()` so the policy lives in exactly one place.
 //!
 //! Rules:
-//! - **Exempt** items (favorites, or in a category) never expire, in either lane.
+//! - Favorites and concealed secrets stay. Collection membership prevents expiration of the file.
+//! - All has its own age, count and size limits, including files that also belong to collections.
 //! - Any non-exempt item whose `expires_at <= now` expires. Quick Send items get `expires_at` from
 //!   the Quick Send TTL at insert time ([`quick_send_expires_at`]); `None` means permanent ("Saved").
 //! - **Clipboard lane** (non-exempt only): an item survives only if it is among the newest
@@ -61,8 +62,7 @@ impl RetentionPolicy {
     }
 }
 
-/// Favorites, categorized items, and concealed secrets are exempt from clipboard count/age/byte
-/// eviction and never auto-expire.
+/// Favorites, categorized items and concealed secrets are exempt from expiry of the file.
 pub fn is_exempt(item: &Item) -> bool {
     item.favorite || item.is_categorized() || item.secret_concealed
 }
@@ -80,12 +80,13 @@ pub fn items_to_expire(items: &[Item], now: u64, policy: &RetentionPolicy) -> Ve
     let mut out: Vec<ItemId> = Vec::new();
     let mut clip: Vec<&Item> = Vec::new();
     for it in items {
-        if is_exempt(it) {
-            continue;
-        }
-        if it.expires_at.is_some_and(|t| t <= now) {
+        if !is_exempt(it) && it.expires_at.is_some_and(|t| t <= now) {
             out.push(it.id.clone());
-        } else if it.lane == Lane::Clipboard {
+        } else if it.lane == Lane::Clipboard
+            && !it.favorite
+            && !it.secret_concealed
+            && !it.hidden_from_history
+        {
             clip.push(it);
         }
     }
@@ -107,8 +108,9 @@ pub fn clipboard_survivors<'a>(
         .filter(|it| {
             !it.secret_concealed
                 && it.lane == Lane::Clipboard
-                && !is_exempt(it)
-                && it.expires_at.is_none_or(|t| t > now)
+                && !it.favorite
+                && !it.hidden_from_history
+                && (it.is_categorized() || it.expires_at.is_none_or(|t| t > now))
         })
         .collect();
     sort_newest_first(&mut clip);
@@ -230,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn favorites_and_categorized_exempt_from_both_rules() {
+    fn retention_expires_all_membership_without_touching_categories() {
         let mut fav_old = clip(1, NOW - 40 * DAY);
         fav_old.favorite = true;
         let mut cat_old = clip(2, NOW - 40 * DAY);
@@ -238,7 +240,7 @@ mod tests {
         let mut items = vec![fav_old, cat_old];
         // 500 newer regular items: exempt ones do not count toward the limit.
         items.extend((0..500).map(|i| clip(100 + i, NOW - i as u64)));
-        assert!(items_to_expire(&items, NOW, &p()).is_empty());
+        assert_eq!(items_to_expire(&items, NOW, &p()), [items[1].id.clone()]);
 
         let mut q = quick("q", 0, Some(10));
         q.favorite = true;

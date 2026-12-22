@@ -401,7 +401,7 @@ export component LibraryPage inherits Rectangle {
                         for tab in LibraryState.tabs : HorizontalLayout {
                             if root.renaming-id != tab.id : pill := TabPill {
                                 tab: tab;
-                                property <bool> accepts-drop: tab.is-category || (tab.id == "all" && root.drag-can-promote) || (tab.id == "favorites" && !root.drag-quick);
+                                property <bool> accepts-drop: tab.is-category || (tab.id == "history" && root.drag-can-promote) || (tab.id == "favorites" && !root.drag-quick);
                                 function contains(x: length, y: length) -> bool {
                                     return root.in-tab-strip(x, y)
                                         && x >= self.absolute-position.x && x < self.absolute-position.x + self.width;
@@ -661,6 +661,34 @@ export component LibraryPage inherits Rectangle {
         }
     }
 
+    if LibraryState.delete-pending : Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 18px;
+        width: delete-actions.preferred-width;
+        height: 40px;
+        border-radius: 9px;
+        border-width: 1px;
+        border-color: Theme.ink-3;
+        background: Theme.popup-bg;
+
+        delete-actions := HorizontalLayout {
+            padding-left: 13px;
+            padding-right: 8px;
+            spacing: 12px;
+            Text {
+                text: "Removing item";
+                color: Theme.ink;
+                vertical-alignment: center;
+                font-size: 12px;
+            }
+            MenuRow {
+                width: 66px;
+                text: "Undo";
+                clicked => { LibraryState.undo-delete(); }
+            }
+        }
+    }
+
     // Context menu layer
     if root.menu-mode != "" : TouchArea {
         width: 100%;
@@ -711,7 +739,7 @@ export component LibraryPage inherits Rectangle {
                         EditIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                     }
                     MenuRow {
-                        text: "Move to category";
+                        text: "Categories";
                         submenu: true;
                         clicked => { root.menu-mode = "move"; }
                         FolderIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
@@ -727,6 +755,12 @@ export component LibraryPage inherits Rectangle {
                         detail: "Del";
                         danger: true;
                         clicked => { root.act("delete", ""); }
+                        TrashIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.red; }
+                    }
+                    if root.menu-card.multiple-places : MenuRow {
+                        text: "Delete everywhere";
+                        danger: true;
+                        clicked => { root.act("delete-everywhere", ""); }
                         TrashIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.red; }
                     }
                 }
@@ -773,7 +807,7 @@ export component LibraryPage inherits Rectangle {
                         StarIcon { y: 7.5px; width: 13px; height: 13px; filled: root.menu-card.favorite; icon-color: Theme.star-gold; }
                     }
                     MenuRow {
-                        text: "Move to category";
+                        text: "Categories";
                         submenu: true;
                         clicked => { root.menu-mode = "move"; }
                         FolderIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
@@ -792,10 +826,16 @@ export component LibraryPage inherits Rectangle {
                         clicked => { root.act("delete", ""); }
                         TrashIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.red; }
                     }
+                    if root.menu-card.multiple-places : MenuRow {
+                        text: "Delete everywhere";
+                        danger: true;
+                        clicked => { root.act("delete-everywhere", ""); }
+                        TrashIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.red; }
+                    }
                 }
                 if root.menu-mode == "move" : VerticalLayout {
                     if !root.menu-from-panel : MenuRow {
-                        text: "Move to category";
+                        text: "Categories";
                         clicked => { root.menu-mode = "card"; }
                         ChevronLeftIcon { y: 9px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
                     }

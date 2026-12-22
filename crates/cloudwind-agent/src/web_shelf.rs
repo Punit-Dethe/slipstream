@@ -135,6 +135,7 @@ struct ItemSummary {
     created_at: u64,
     expires_at: Option<u64>,
     favorite: bool,
+    multiple_places: bool,
     category: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     categories: Vec<String>,
@@ -223,6 +224,7 @@ fn summary(item: &Item, api: &AgentShelfApi) -> ItemSummary {
         expires_at: item.effective_expires_at(),
         favorite: item.favorite,
         category: item.category.as_ref().map(|c| c.0.clone()),
+        multiple_places: item.is_in_multiple_places(),
         categories: item.all_categories().into_iter().map(|c| c.0).collect(),
         text,
         custom_title: item.custom_title.clone(),
@@ -815,10 +817,24 @@ fn item_route(
             Ok(()) => ok(stream),
             Err(e) => send_shelf_error(stream, e),
         },
-        ("POST", ["delete"]) => match api.delete(&id) {
-            Ok(()) => ok(stream),
-            Err(e) => send_shelf_error(stream, e),
-        },
+        ("POST", ["delete"]) => {
+            #[derive(Deserialize)]
+            struct Request {
+                place: Option<String>,
+            }
+            let place = if body.is_empty() {
+                None
+            } else {
+                let Some(request) = parse_body::<Request>(stream, body) else {
+                    return;
+                };
+                request.place
+            };
+            match api.delete_from_place(&id, place.as_deref()) {
+                Ok(()) => ok(stream),
+                Err(e) => send_shelf_error(stream, e),
+            }
+        }
         ("POST", ["favorite"]) => {
             #[derive(Deserialize)]
             struct Req {
@@ -846,7 +862,7 @@ fn item_route(
             let res = if let Some(cat) = req.add {
                 api.add_category(&id, &CategoryId(cat))
             } else if let Some(cat) = req.remove {
-                api.remove_category(&id, &CategoryId(cat))
+                api.delete_from_place(&id, Some(&cat))
             } else {
                 api.set_category(&id, req.category.map(CategoryId))
             };
@@ -1112,7 +1128,9 @@ mod tests {
         assert!(get("/overview")["categories"].as_array().unwrap().is_empty());
         assert_eq!(store.get(&ids[0].as_str().into()).unwrap().category, None);
 
-        post(&format!("/items/{}/delete", ids[2]), json!({})).unwrap();
+        ureq::post(&format!("{base}/items/{}/delete", ids[2]))
+            .call()
+            .unwrap();
         assert_eq!(get("/items?tab=history")["total"], 3);
         assert!(get("/devices").as_array().unwrap().is_empty());
 

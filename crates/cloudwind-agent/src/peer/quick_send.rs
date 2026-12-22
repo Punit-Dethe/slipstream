@@ -1349,6 +1349,7 @@ mod tests {
                 accepts: true,
                 sends: true,
                 collections: true,
+                library_all: true,
                 feed_cursor: None,
             }
         }

@@ -142,6 +142,8 @@ pub struct Summary {
     pub created_at: u64,
     pub expires_at: Option<u64>,
     pub favorite: bool,
+    #[serde(default)]
+    pub multiple_places: bool,
     pub category: Option<String>,
     #[serde(default)]
     pub categories: Vec<String>,

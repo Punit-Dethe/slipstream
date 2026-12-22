@@ -164,7 +164,10 @@ fn received_history_uid_is_used_and_withdrawal_is_relayed() {
             NewItem::from_text(
                 Lane::Clipboard,
                 "saved",
-                Origin::pc(None),
+                Origin {
+                    desktop_peer: true,
+                    ..Origin::pc(None)
+                },
                 crate::now_secs(),
             ),
             false,
@@ -225,7 +228,7 @@ fn legacy_migration_and_large_first_merge() {
     assert!(page
         .items
         .iter()
-        .any(|i| hex(&i.uid, 32) && i.memberships.len() == 2));
+        .any(|i| hex(&i.uid, 32) && i.memberships.len() == 3 && i.memberships["all"].v));
     let selected = CategoryId("a".into());
     let seed_start = std::time::Instant::now();
     for n in 0..4998 {
@@ -250,6 +253,8 @@ fn private_memberships_and_far_future_clock_are_local() {
     transfer(&a, &b, "a", 500);
     let bx = b.sync_changes(None, 500).unwrap().categories[0].id.clone();
     b.set_category_shared(&bx, false).unwrap();
+    b.set_category_shared(&CategoryId("all".into()), false)
+        .unwrap();
     a.update_item(&original.id, Some("other computer".into()), None)
         .unwrap();
     transfer(&a, &b, "a", 500);
@@ -271,7 +276,7 @@ fn private_memberships_and_far_future_clock_are_local() {
 }
 
 #[test]
-fn local_write_paths_stamp_library_fields_and_leave_history_local() {
+fn local_write_paths_stamp_library_fields_and_retention_stays_local() {
     let dir = tempfile::tempdir().unwrap();
     let s = make(dir.path(), 1);
     let a = cat(&s, "Work");
@@ -280,7 +285,7 @@ fn local_write_paths_stamp_library_fields_and_leave_history_local() {
     let initial = snap(&s).items.pop().unwrap();
     s.add_category(&original.id, &b).unwrap();
     let added = snap(&s).items.pop().unwrap();
-    assert_eq!(added.memberships.len(), 2);
+    assert_eq!(added.memberships.len(), 3);
     assert_eq!(initial.content, added.content);
     s.remove_category(&original.id, &b).unwrap();
     assert!(snap(&s).items[0].memberships.values().any(|f| !f.v));
@@ -300,8 +305,11 @@ fn local_write_paths_stamp_library_fields_and_leave_history_local() {
     );
     let tip = s.library_tip().unwrap();
     s.touch_used(&original.id, 1).unwrap();
-    s.set_hidden_from_history(&original.id, true).unwrap();
     assert_eq!(tip, s.library_tip().unwrap());
+    s.set_hidden_from_history(&original.id, true).unwrap();
+    assert_ne!(tip, s.library_tip().unwrap());
+    assert!(!snap(&s).items[0].memberships["all"].v);
+    let tip = s.library_tip().unwrap();
 
     let now = crate::now_secs();
     let mut quick = NewItem::from_text(Lane::QuickSend, "temporary", Origin::pc(None), now);
@@ -322,7 +330,7 @@ fn local_write_paths_stamp_library_fields_and_leave_history_local() {
         .iter()
         .any(
             |i| i.content.as_ref().and_then(|c| c.v.text.as_deref()) == Some("temporary")
-                && i.memberships.len() == 2
+                && i.memberships.len() == 3
         ));
 
     let mut dictation = NewItem::from_text(Lane::Clipboard, "dictation", Origin::pc(None), now);
@@ -339,6 +347,8 @@ fn local_write_paths_stamp_library_fields_and_leave_history_local() {
     s.set_favorite(&original.id, false).unwrap();
     let tip = s.library_tip().unwrap();
     s.delete(&original.id).unwrap();
+    assert_ne!(tip, s.library_tip().unwrap());
+    let tip = s.library_tip().unwrap();
     let policy = RetentionPolicy {
         clipboard_max_age_secs: 0,
         ..RetentionPolicy::default()
@@ -1348,4 +1358,151 @@ fn cloud_switch_stamps_only_its_own_field_and_cannot_revive_a_collection() {
     )
     .unwrap();
     assert!(b.sync_categories().is_empty());
+}
+
+#[test]
+fn all_membership_follows_folder_actions_and_route_switches() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let all = CategoryId("all".into());
+    assert_eq!(a.category_shared(&all), Some(true));
+    assert_eq!(a.category_cloud(&all), Some(false));
+    assert!(a.categories().is_empty());
+    a.hub_capture(true).unwrap();
+    let note = a
+        .insert_with_status(
+            NewItem::from_text(
+                Lane::Clipboard,
+                "Just in All",
+                Origin::pc(None),
+                crate::now_secs(),
+            ),
+            false,
+        )
+        .unwrap()
+        .0;
+    let uid = a.cloud_item_uid(&note.id).unwrap().unwrap();
+    assert!(snap(&a).items[0].memberships["all"].v);
+    assert!(a.cloud_record(1, &uid).unwrap().is_none());
+    a.hub_take_records(|_| panic!("backup-off All must never send hub records"))
+        .unwrap();
+    b.set_category_shared(&all, false).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert!(b.list(&crate::Query::All, 100, 0).is_empty());
+    b.set_category_shared(&all, true).unwrap();
+    transfer(&a, &b, "a", 500);
+    let received = b.list(&crate::Query::All, 100, 0).pop().unwrap();
+    assert!(!received.hidden_from_history);
+
+    a.set_category_cloud(&all, true).unwrap();
+    let mut hub = Vec::new();
+    a.hub_take_records(|record| {
+        hub.push(record);
+        true
+    })
+    .unwrap();
+    assert!(hub.iter().any(|record| record.uid() == uid));
+    assert!(a.cloud_record(1, &uid).unwrap().is_some());
+
+    let work = cat(&a, "Work");
+    a.add_category(&note.id, &work).unwrap();
+    a.remove_category(&note.id, &work).unwrap();
+    assert!(!a.get(&note.id).unwrap().hidden_from_history);
+    a.add_category(&note.id, &work).unwrap();
+    a.set_hidden_from_history(&note.id, true).unwrap();
+    let page = snap(&a);
+    assert!(!page.items[0].memberships["all"].v);
+    transfer(&a, &b, "a", 500);
+    assert!(b.get(&received.id).unwrap().hidden_from_history);
+
+    a.remove_category(&note.id, &work).unwrap();
+    assert!(a.get(&note.id).is_none());
+    assert!(snap(&a).items[0].deleted.as_ref().unwrap().v);
+    transfer(&a, &b, "a", 500);
+    assert!(b.get(&received.id).is_none());
+}
+
+#[test]
+fn old_all_records_are_kept_only_by_devices_whose_retention_allows_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    b.set_all_retention_age(7 * 86400).unwrap();
+    let note = a
+        .insert_with_status(
+            NewItem::from_text(
+                Lane::Clipboard,
+                "old",
+                Origin::pc(None),
+                crate::now_secs() - 8 * 86400,
+            ),
+            false,
+        )
+        .unwrap()
+        .0;
+    transfer(&a, &b, "a", 500);
+    assert!(b.list(&crate::Query::All, 100, 0).is_empty());
+    let work = cat(&a, "Work");
+    a.add_category(&note.id, &work).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert!(b.list(&crate::Query::All, 100, 0)[0].hidden_from_history);
+    let before = snap(&a);
+    a.try_sweep(
+        crate::now_secs(),
+        &crate::RetentionPolicy {
+            clipboard_max_age_secs: 7 * 86400,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(a.get(&note.id).unwrap().hidden_from_history);
+    assert_eq!(snap(&a), before);
+}
+
+#[test]
+fn first_cloud_name_join_stamps_stricter_backup_after_both_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let local = cat(&a, "Work");
+    a.set_category_cloud(&local, false).unwrap();
+    let remote = cat(&b, "work");
+    b.set_category_cloud(&remote, false).unwrap();
+    b.set_category_cloud(&remote, true).unwrap();
+    let incoming = snap(&b).collections.pop().unwrap();
+    let prior = incoming.cloud.as_ref().unwrap().t.clone();
+    a.cloud_apply([CloudRecord::Collection(Box::new(incoming))], false)
+        .unwrap();
+    let result = snap(&a).collections.pop().unwrap().cloud.unwrap();
+    assert!(!result.v);
+    assert!(result.t > prior);
+    assert_eq!(a.categories().len(), 1);
+}
+
+#[test]
+fn a_shortcut_capture_while_paused_stays_local_even_in_a_shared_category() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = make(dir.path(), 1);
+    let work = cat(&a, "Work");
+    let all = CategoryId("all".into());
+    a.set_category_cloud(&all, true).unwrap();
+    a.hub_capture(true).unwrap();
+    let clip = NewItem::from_text(
+        Lane::Clipboard,
+        "private capture",
+        Origin::pc(None),
+        crate::now_secs(),
+    )
+    .in_category(Some(work.clone()));
+    let (local, _) = a.insert_for_capture(clip.clone(), false, true).unwrap();
+    assert!(!a.get(&local.id).unwrap().hidden_from_history);
+    a.update_item(&local.id, None, Some(Some("Still local".into())))
+        .unwrap();
+    assert!(snap(&a).items.is_empty());
+    assert!(a.sync_changes(None, 500).unwrap().items.is_empty());
+    assert!(a.cloud_record(1, &local.id.0).unwrap().is_none());
+    a.hub_take_records(|_| panic!("paused captures are local"))
+        .unwrap();
+
+    let (later, inserted) = a.insert_for_capture(clip, false, false).unwrap();
+    assert!(inserted && later.id != local.id);
+    assert_eq!(snap(&a).items[0].uid, later.id.0);
 }
