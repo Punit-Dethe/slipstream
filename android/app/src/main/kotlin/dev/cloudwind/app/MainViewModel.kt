@@ -388,7 +388,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val thumbs = HashMap<String, String>()
         for (item in news) {
             if (item.has_thumb && item.id !in knownThumbs) {
-                ShelfCache.existingThumbPath(app, item.id)?.let { thumbs[item.id] = it }
+                ShelfCache.existingThumbPath(app, item.id, item.sha256)?.let { thumbs[item.id] = it }
             }
         }
         observedShelfVersion = curVersion
