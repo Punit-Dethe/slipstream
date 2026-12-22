@@ -61,7 +61,7 @@ object RevocationHandler {
 
     private fun leaveDevices(app: Context) {
         val state = YourDevices.current(app) ?: return
-        val farewell = YourDevices.remove(app, state.own)
+        val farewell = YourDevices.remove(app, state.own, CloudBackup.of(app)::sendMembership)
         val removalMillis = farewell?.ownRecord?.removed?.let { Stamps.clock(it.t)?.millis } ?: 0
         if (farewell != null) {
             CloudBackup.signedIn(app)?.leave(farewell)
@@ -91,7 +91,7 @@ object RevocationHandler {
 
     private fun endConnection(app: Context, removalMillis: Long) {
         val shared = SecureStore(app).hasGroup()
-        val cloud = CloudBackup.signedIn(app)
+        val cloud = if (shared) CloudBackup.of(app) else CloudBackup.signedIn(app)
         YourDevices.clear(app, removalMillis)
         cloud?.dropped()
         if (shared) ShelfDb(app).library.leaveDevices()

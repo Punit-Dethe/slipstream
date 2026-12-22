@@ -113,10 +113,12 @@ data class CollectionSwitches(val shared: Boolean = true, val cloud: Boolean = t
 data class DeviceRow(
     val id: String, val name: String, val thisPhone: Boolean, val connected: Boolean, val computer: Boolean,
     val hubOnline: Boolean? = null,
+    val accountConflict: Boolean = false,
 ) {
-    val online: Boolean get() = connected || hubOnline == true
+    val online: Boolean get() = !accountConflict && (connected || hubOnline == true)
 
     val stateText: String get() = when {
+        accountConflict -> "Uses another Google account"
         thisPhone -> "This phone"
         online -> "Online"
         !computer && hubOnline == null -> "Phone"
@@ -182,7 +184,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             combine(DataChangeBus.devicesVersion, DeviceLinks.online, cloud.hubOnline) { _, lan, hub -> lan to hub }.collect { (lan, hub) ->
                 val list = YourDevices.current(app)
                 val rows = list?.devices.orEmpty()
-                    .map { DeviceRow(it.id, it.name.v, it.id == list?.own, it.id in lan, it.isComputer, hub?.contains(it.id)) }
+                    .map { DeviceRow(it.id, it.name.v, it.id == list?.own, it.id in lan, it.isComputer, hub?.contains(it.id), list?.setAside(it.id) == true) }
                     .sortedWith(compareByDescending<DeviceRow> { it.thisPhone }.thenByDescending { it.computer }.thenBy { it.name.lowercase() })
                 _state.update { it.copy(devices = rows, paired = it.paired || rows.isNotEmpty()) }
             }
@@ -1215,7 +1217,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun removeDevice(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
-            if (YourDevices.remove(app, id) != null) cloud.rotateHub()
+            if (YourDevices.remove(app, id, cloud::sendMembership) != null) cloud.rotateHub()
         }
     }
 

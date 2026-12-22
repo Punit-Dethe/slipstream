@@ -47,6 +47,8 @@ class DriveStore(
     @Volatile private var folder: String? = null
     private val ids = ArrayDeque<String>()
     private val opening = Any()
+    fun onPublication(callback: (String) -> Unit) { published = callback }
+
     @Volatile internal var published: (String) -> Unit = {}
 
     /** Nothing is asked or answered any more, also by transfers that are under way. */

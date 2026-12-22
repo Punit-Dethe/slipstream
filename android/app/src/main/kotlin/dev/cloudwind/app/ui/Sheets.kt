@@ -109,7 +109,8 @@ internal fun AccountSwitchWarningContent(
     val col = CwTheme.colors
     CenteredSheetHeader(
         title = "Switch Google account?",
-        subtitle = "Signing in as ${pending.toEmail} instead of ${pending.fromEmail}.",
+        subtitle = if (pending.groupConflict) "Your other devices use a different Google account."
+        else "Signing in as ${pending.toEmail} instead of ${pending.fromEmail}.",
         icon = { SheetIconBadge(col.redTint) { CloudIcon(col.red, Modifier.size(30.dp)) } },
     )
     InsetCard(containerColor = col.sheetSurface) {
