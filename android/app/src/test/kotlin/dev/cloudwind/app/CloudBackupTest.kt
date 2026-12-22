@@ -621,4 +621,33 @@ class CloudBackupTest {
         assertNull(finish())
         assertEquals("Up to date", state.status)
     }
+
+    @Test fun mdnsBrowserStopsDiscoveryEvenIfClosedBeforeOnDiscoveryStartedAndNetworkSwitchesStayStable() = runBlocking {
+        // Closing MdnsBrowser before onDiscoveryStarted arrives must still cleanly stop without crashing.
+        val browser = MdnsBrowser(ctx, "a".repeat(64), onEndpoint = {})
+        browser.close()
+        val listenerField = MdnsBrowser::class.java.getDeclaredField("discoveryListener").apply { isAccessible = true }
+        val listener = listenerField.get(browser) as android.net.nsd.NsdManager.DiscoveryListener
+        listener.onDiscoveryStarted("_slipstream._tcp.")
+
+        // Rapid Wi-Fi -> mobile -> Wi-Fi transitions while CloudBackup.follow() is active must not crash.
+        signIn()
+        val connectivity = shadowOf(ctx.getSystemService(ConnectivityManager::class.java))
+        val screen = launch(Dispatchers.Default) { cloud.follow() }
+        try {
+            withTimeout(15_000) { cloud.state.first { it.status == "Up to date" } }
+            val net1 = ShadowNetwork.newInstance(101)
+            val net2 = ShadowNetwork.newInstance(102)
+            connectivity.networkCallbacks.toList().forEach {
+                it.onAvailable(net1)
+                it.onLost(net1)
+                it.onAvailable(net2)
+                it.onLost(net2)
+            }
+            // Cancel follow() while callbacks are still in flight.
+        } finally {
+            screen.cancelAndJoin()
+        }
+        assertTrue(cloud.signedIn)
+    }
 }

@@ -534,11 +534,11 @@ internal class CloudBackup(
         val manager = ctx.getSystemService(ConnectivityManager::class.java)
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) { trySend(network.networkHandle) }
-            override fun onLost(network: Network) { trySend(-1L) }
+            override fun onLost(network: Network) { trySend(manager.activeNetwork?.networkHandle ?: -1L) }
         }
-        manager.registerDefaultNetworkCallback(callback)
+        val registered = runCatching { manager.registerDefaultNetworkCallback(callback) }.isSuccess
         trySend(manager.activeNetwork?.networkHandle ?: -1L)
-        awaitClose { manager.unregisterNetworkCallback(callback) }
+        awaitClose { if (registered) runCatching { manager.unregisterNetworkCallback(callback) } }
     }.distinctUntilChanged()
 
     fun rotateHub() {

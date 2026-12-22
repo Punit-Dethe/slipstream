@@ -72,6 +72,7 @@ class SlipstreamWakeService : Service() {
     private val hardStop = Runnable { finish(scheduleFallback = !completed.get()) }
     private val wakeAgain = AtomicBoolean(false)
     private val completed = AtomicBoolean(false)
+    private val destroyed = AtomicBoolean(false)
     private val budgetRecorded = AtomicBoolean(false)
     @Volatile private var fgStartMs = 0L
     private var job: Job? = null
@@ -203,6 +204,7 @@ class SlipstreamWakeService : Service() {
     }
 
     private fun finish(scheduleFallback: Boolean = false) {
+        if (destroyed.get()) return
         handler.removeCallbacks(hardStop)
         job?.cancel()
         recordBudgetOnce()
@@ -216,7 +218,8 @@ class SlipstreamWakeService : Service() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(hardStop)
+        destroyed.set(true)
+        handler.removeCallbacksAndMessages(null)
         recordBudgetOnce()
         releaseWakeLock()
         scope.cancel()

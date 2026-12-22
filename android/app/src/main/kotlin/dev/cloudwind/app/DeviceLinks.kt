@@ -252,14 +252,19 @@ internal object DeviceLinks {
     fun invalidate(client: LanClient, ctx: Context? = null) {
         val id = client.computerId ?: return
         connections.computeIfPresent(id) { _, connection -> connection.takeIf { it.client !== client } }
+        links[id]?.takeIf { it.lan === client }?.job?.cancel()
         client.close()
         YourDevices.forgetTold(id)
         publish(ctx)
     }
 
-    fun drop(id: String) { connections[id]?.client?.let { invalidate(it) } }
+    fun drop(id: String) {
+        connections[id]?.client?.let { invalidate(it) }
+        links[id]?.job?.cancel()
+    }
 
     fun reset() {
+        links.values.forEach { it.job?.cancel() }
         connections.values.forEach { invalidate(it.client) }
         hints.clear()
     }
@@ -363,7 +368,7 @@ internal object DeviceLinks {
     }
 
     /** One computer: one parked request for its events, and work only when there is something to do. */
-    private class Link(private val ctx: Context, private val lan: LanClient) {
+    private class Link(private val ctx: Context, val lan: LanClient) {
         val id = lan.computerId!!
         @Volatile var job: Job? = null
         @Volatile private var parked: Socket? = null
