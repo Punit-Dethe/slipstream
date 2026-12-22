@@ -127,12 +127,12 @@ final class CloudBackup {
         self.engine = engine
         self.drive = drive
         root = library.disk.root
-        if let hubURL { attachHub(url: hubURL, engine: engine, own: library.writer) }
+        if let hubURL { attachHub(url: hubURL, engine: engine, library: library) }
     }
 
-    private func attachHub(url: URL, engine: CloudEngine, own: String) {
+    private func attachHub(url: URL, engine: CloudEngine, library: LibraryStore) {
         hub?.client.update(active: false, key: nil)
-        let client = HubClient(url: url, own: own)
+        let client = HubClient(url: url, own: library.writer)
         let sync = HubSync(client: client)
         sync.connectionChanged = { [weak self] _ in self?.updatePolling() }
         sync.checkDrive = { [weak self] keys in
@@ -151,7 +151,7 @@ final class CloudBackup {
             }
         }
         sync.records = { try await engine.liveRecords(after: $0) }
-        client.clockChanged = { SharedConfig.clockOffset = $0 }
+        client.clockChanged = { try? library.applyClockOffset($0) }
         client.onlineChanged = { [weak self] addresses in self?.state.online = addresses }
         hub = sync
         Task { [weak self, weak client] in

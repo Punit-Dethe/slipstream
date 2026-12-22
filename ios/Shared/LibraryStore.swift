@@ -354,6 +354,18 @@ struct LibraryStore {
         return try metadata(db).revision
     }
 
+    /// Pulls a fast stored library clock back to the hub-corrected time (matching Rust `set_library_clock_offset`).
+    func applyClockOffset(_ offset: Int64, now: Date = Date()) throws {
+        if SharedConfig.clockOffset != offset { SharedConfig.clockOffset = offset }
+        let corrected = Int64(now.timeIntervalSince1970 * 1_000) + offset
+        let _: Void = try update { state, _, _ in
+            if state.clock.millis > corrected + 2_000 {
+                state.clock = LibraryClock(millis: max(0, corrected), counter: 0)
+            }
+            return ((), LibraryDelta())
+        }
+    }
+
     func cloudRemergeGeneration() throws -> Int64 {
         engine.lock.lock()
         defer { engine.lock.unlock() }
