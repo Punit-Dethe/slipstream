@@ -63,7 +63,9 @@ internal fun SqlDb.holds(fields: Fields, place: String): Boolean {
 
 /** Deleted, and in no private place here either. */
 internal fun SqlDb.deletedHere(fields: Fields) =
-    deleted(fields) && (withdrawn(fields) || fields.keys.none { isMember(it) && holds(fields, it) })
+    deleted(fields) && (withdrawn(fields) || fields.keys.none {
+        isMember(it) && (it == SharedLibrary.ALL_UID || shows(CATEGORY, it)) && holds(fields, it)
+    })
 
 internal fun deletedCollection(fields: Fields): Boolean {
     val deletion = fields["deleted"]?.takeIf { it.v == "true" } ?: return false
@@ -143,9 +145,9 @@ internal fun SqlDb.inAll(fields: Fields): Boolean {
     if (liveCollections(fields).isNotEmpty()) return false
     return fields.any { (place, field) ->
         if (place == SharedLibrary.ALL_UID || !isMember(place)) return@any false
-        if (field.v != "true") return@any all == null
+        if (field.v != "true") return@any all == null && !private(SharedLibrary.ALL_UID)
         val deletion = fields(CATEGORY, place).takeIf(::deletedCollection)?.get("deleted")
-        deletion != null && (all == null || deletion.t > all.t)
+        deletion != null && (all == null || deletion.t > all.t) && (!private(SharedLibrary.ALL_UID) || private(place))
     }
 }
 
@@ -155,7 +157,14 @@ internal fun SqlDb.inAll(fields: Fields): Boolean {
  */
 internal fun SqlDb.neverInAll(fields: Fields, collections: List<String>, device: String): Boolean {
     val all = fields[SharedLibrary.ALL_UID]
-    if (all != null) return all.v != "true"
+    if (all != null) {
+        if (all.v == "true") return false
+        val returned = fields.any { (place, field) ->
+            place != SharedLibrary.ALL_UID && place !in collections && isMember(place) && field.v == "true" &&
+                fields(CATEGORY, place).takeIf(::deletedCollection)?.get("deleted")?.let { it.t > all.t } == true
+        }
+        return !returned
+    }
     return fields["created"]?.t?.endsWith(device) == true || collections.all { private(it) || excludedFromAll(it) }
 }
 

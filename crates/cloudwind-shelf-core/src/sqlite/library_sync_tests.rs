@@ -2166,3 +2166,201 @@ fn an_item_deleted_everywhere_does_not_enter_all_from_a_private_collection() {
     b.remove_category(&received.id, &personal).unwrap();
     assert_eq!(in_place(&b, "note"), None);
 }
+
+#[test]
+fn creating_an_item_in_a_private_collection_keeps_it_out_of_all_and_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let personal = cat(&a, "Personal");
+    a.set_category_shared(&personal, false).unwrap();
+    a.set_category_backup(&CategoryId("all".into()), true, false)
+        .unwrap();
+
+    let created = text(&a, &personal, "private note");
+    assert!(created.hidden_from_history);
+    assert_eq!(in_place(&a, "private note"), Some((false, 1)));
+
+    transfer(&a, &b, "a", 500);
+    over_drive(&a, &b);
+    assert_eq!(in_place(&b, "private note"), None);
+    let wire = serde_json::to_string(&a.library_changes(None, 500).unwrap()).unwrap();
+    assert!(!wire.contains("private note"));
+    let drive = serde_json::to_string(&drive_snapshot(&a)).unwrap();
+    assert!(!drive.contains("private note"));
+
+    a.remove_category(&created.id, &personal).unwrap();
+    assert_eq!(in_place(&a, "private note"), None);
+}
+
+#[test]
+fn adding_a_collection_after_the_previous_one_was_deleted_keeps_the_item_in_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let work = cat(&a, "Work");
+    let ideas = cat(&a, "Ideas");
+    let note = text(&a, &work, "returned to all");
+    a.set_hidden_from_history(&note.id, true).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert_eq!(in_place(&a, "returned to all"), Some((false, 1)));
+    assert_eq!(in_place(&b, "returned to all"), Some((false, 1)));
+
+    // Deleting Work puts the item back in All on every device.
+    a.delete_category(&work).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert_eq!(in_place(&a, "returned to all"), Some((true, 0)));
+    assert_eq!(in_place(&b, "returned to all"), Some((true, 0)));
+
+    // Adding it to Ideas must keep it in All on both devices.
+    a.add_category(&note.id, &ideas).unwrap();
+    transfer(&a, &b, "a", 500);
+    transfer(&b, &a, "b", 500);
+    assert_eq!(in_place(&a, "returned to all"), Some((true, 1)));
+    assert_eq!(in_place(&b, "returned to all"), Some((true, 1)));
+}
+
+#[test]
+fn leaving_the_last_collection_after_another_collection_was_deleted_returns_to_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let work = cat(&a, "Work");
+    let note = text(&a, &work, "saved");
+    a.set_hidden_from_history(&note.id, true).unwrap();
+    transfer(&a, &b, "a", 500);
+    let personal = cat(&b, "Personal");
+    b.set_category_shared(&personal, false).unwrap();
+    let received = b.list(&crate::Query::All, 100, 0).pop().unwrap();
+    b.add_category(&received.id, &personal).unwrap();
+
+    // Deleting Work puts the item back in All on A, while B still holds it in Personal.
+    a.delete_category(&work).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert_eq!(in_place(&a, "saved"), Some((true, 0)));
+    assert_eq!(in_place(&b, "saved"), Some((false, 1)));
+
+    // Removing it from Personal on B must return it to All instead of deleting it everywhere.
+    b.remove_category(&received.id, &personal).unwrap();
+    transfer(&b, &a, "b", 500);
+    assert_eq!(in_place(&b, "saved"), Some((true, 0)));
+    assert_eq!(in_place(&a, "saved"), Some((true, 0)));
+}
+
+#[test]
+fn leaving_a_shared_collection_over_drive_does_not_enter_private_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    b.set_category_shared(&CategoryId("all".into()), false)
+        .unwrap();
+    let work = cat(&a, "Work");
+    let note = text(&a, &work, "work note");
+    over_drive(&a, &b);
+    assert_eq!(in_place(&b, "work note"), Some((false, 1)));
+
+    // A removes the item from Work while keeping it in A's All; Drive sends Work = false only.
+    a.remove_category(&note.id, &work).unwrap();
+    over_drive(&a, &b);
+    assert_eq!(in_place(&a, "work note"), Some((true, 0)));
+    assert_eq!(in_place(&b, "work note"), None);
+}
+
+#[test]
+fn protecting_an_item_withdraws_it_even_from_a_private_collection_or_private_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = make(dir.path(), 1).with_sealer(std::sync::Arc::new(crate::TestSealer::default()));
+    let b = make(dir.path(), 2);
+    let work = cat(&a, "Work");
+    let secret = text(&a, &work, "secret value");
+    transfer(&a, &b, "a", 500);
+    let personal = cat(&b, "Personal");
+    b.set_category_shared(&personal, false).unwrap();
+    b.set_category_shared(&CategoryId("all".into()), false)
+        .unwrap();
+    let received = b.list(&crate::Query::All, 100, 0).pop().unwrap();
+    b.add_category(&received.id, &personal).unwrap();
+    assert_eq!(in_place(&b, "secret value"), Some((true, 2)));
+
+    a.protect_existing_item(&secret.id).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert_eq!(in_place(&b, "secret value"), None);
+}
+
+#[test]
+fn remotely_deleted_item_in_private_places_handles_all_removal_and_collection_delete_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let work = cat(&a, "Work");
+    let first = text(&a, &work, "first");
+    let second = text(&a, &work, "second");
+    let third = text(&a, &work, "third");
+    transfer(&a, &b, "a", 500);
+
+    let personal = cat(&b, "Personal");
+    b.set_category_shared(&personal, false).unwrap();
+    b.set_category_shared(&CategoryId("all".into()), false)
+        .unwrap();
+    let find_b = |t: &str| {
+        b.list(&crate::Query::All, 100, 0)
+            .into_iter()
+            .find(|i| i.payload.as_text() == Some(t))
+            .unwrap()
+    };
+    let b1 = find_b("first");
+    let b2 = find_b("second");
+    let b3 = find_b("third");
+    for item in [&b1, &b2, &b3] {
+        b.add_category(&item.id, &personal).unwrap();
+    }
+    // Keep b2 and b3 only in Personal (not in private All); keep b1 in both Personal and private All.
+    b.set_hidden_from_history(&b2.id, true).unwrap();
+    b.set_hidden_from_history(&b3.id, true).unwrap();
+
+    // A deletes all three everywhere.
+    for item in [&first, &second, &third] {
+        a.delete(&item.id).unwrap();
+    }
+    transfer(&a, &b, "a", 500);
+
+    // 1. Tombstone pruning must NOT wipe library_objects while held privately (removed_at is NULL).
+    let b1_uid = uid_of(&b, "items", &b1.id.0);
+    let b2_uid = uid_of(&b, "items", &b2.id.0);
+    let removed_at: Option<i64> = b
+        .lock()
+        .query_row(
+            "SELECT removed_at FROM library_objects WHERE kind = 1 AND uid = ?1",
+            [&b1_uid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(removed_at, None, "held private item must not have removed_at");
+
+    // 2. Removing b1 from private All while still in Personal must NOT revive Work on A or B.
+    b.set_hidden_from_history(&b1.id, true).unwrap();
+    transfer(&b, &a, "b", 500);
+    assert_eq!(in_place(&a, "first"), None);
+    assert_eq!(in_place(&b, "first"), Some((false, 1)));
+
+    // 3. Removing b2 from its last private collection must NOT stamp a newer deleted time.
+    let del_stamp_before: String = b
+        .lock()
+        .query_row(
+            "SELECT stamp FROM library_fields WHERE kind = 1 AND uid = ?1 AND field = 'deleted'",
+            [&b2_uid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    b.remove_category(&b2.id, &personal).unwrap();
+    assert_eq!(in_place(&b, "second"), None);
+    let del_stamp_after: String = b
+        .lock()
+        .query_row(
+            "SELECT stamp FROM library_fields WHERE kind = 1 AND uid = ?1 AND field = 'deleted'",
+            [&b2_uid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(del_stamp_after, del_stamp_before);
+
+    // 4. Deleting the private collection must NOT resurrect b3 into All locally.
+    b.delete_category(&personal).unwrap();
+    assert_eq!(in_place(&b, "third"), None);
+    assert_eq!(in_place(&b, "first"), None);
+}

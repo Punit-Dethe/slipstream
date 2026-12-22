@@ -183,6 +183,26 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(state.places(of: try XCTUnwrap(state.items[uid])), [])
     }
 
+    func testAddingToACollectionAfterPreviousCollectionWasDeletedKeepsItemInAll() throws {
+        let (store, other) = try twoStores()
+        let work = try category(store, "Work")
+        let ideas = try category(store, "Ideas")
+        let uid = try add(store, "Returned to All", to: work)
+        _ = try edit(store, "shelf/items/\(uid)/delete", ["place": all])
+        _ = try edit(store, "shelf/categories/\(work)/delete")
+        XCTAssertEqual(try store.shelf().items[uid]?.inAll, true)
+
+        let afterAdd = try edit(store, "shelf/items/\(uid)/update", ["add_category": ideas])
+        XCTAssertEqual(afterAdd.items[uid]?.inAll, true)
+        XCTAssertEqual(afterAdd.items[uid]?.effectiveCategories, [ideas])
+
+        let (cols, rows) = try lan(store)
+        _ = try other.apply(LibraryPage(cursor: "1", full: true, more: false, collections: cols, items: rows),
+                            from: "phone", since: nil)
+        XCTAssertEqual(try other.shelf().items[uid]?.inAll, true)
+        XCTAssertEqual(try other.shelf().items[uid]?.effectiveCategories, [ideas])
+    }
+
     func testADeleteOnAnotherDeviceLeavesTheItemInAPrivateCollectionHere() throws {
         let (store, other) = try twoStores()
         func send(_ from: LibraryStore, to target: LibraryStore) throws {
@@ -219,6 +239,49 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(try other.shelf().items.keys.sorted(), [second])
         _ = try edit(store, "shelf/items/\(second)/delete")
         XCTAssertTrue(try store.shelf().items.isEmpty)
+    }
+
+    func testAddingDirectlyToPrivateCollectionKeepsItemOutOfAllAndPrivate() throws {
+        let store = try makeStore()
+        let personal = try category(store, "Personal", ["shared": false])
+        let uid = try add(store, "Secret note", to: personal)
+        let shelf = try store.shelf()
+        XCTAssertEqual(shelf.items[uid]?.inAll, false)
+        XCTAssertEqual(shelf.items[uid]?.effectiveCategories, [personal])
+        let (cols, rows) = try lan(store)
+        XCTAssertTrue(cols.isEmpty)
+        XCTAssertTrue(rows.isEmpty)
+
+        // Removing the item from its only private collection deletes it locally without leaking All.
+        let afterRemove = try edit(store, "shelf/items/\(uid)/delete", ["place": personal])
+        XCTAssertNil(afterRemove.items[uid])
+        let (colsAfter, rowsAfter) = try lan(store)
+        XCTAssertTrue(colsAfter.isEmpty)
+        XCTAssertTrue(rowsAfter.isEmpty)
+    }
+
+    func testWithdrawingAnItemDoesNotRewindPrivateMembershipStamp() throws {
+        var state = LibraryState(replica: String(repeating: "b", count: 32))
+        let work = String(repeating: "1", count: 32)
+        let personal = String(repeating: "2", count: 32)
+        let uid = String(repeating: "3", count: 32)
+        func at(_ ms: Int64) -> String { LibraryClock.at(ms, 0, writer) }
+        state.privateCollections = [personal]
+        _ = state.applyTracking(LibraryPage(cursor: "1", full: false, more: false,
+                                            collections: [
+                                                LibraryCollection(uid: work, name: Field(v: "Work", t: at(1)), deleted: Field(v: false, t: at(1))),
+                                                LibraryCollection(uid: personal, name: Field(v: "Personal", t: at(1)), deleted: Field(v: false, t: at(1))),
+                                            ],
+                                            items: [Slipstream.LibraryItem(
+                                                uid: uid,
+                                                content: Field(v: LibraryContent(kind: "text", text: "secret"), t: at(1)),
+                                                deleted: Field(v: false, t: at(1)),
+                                                membership: [work: Field(v: true, t: at(1)), personal: Field(v: true, t: at(5))]
+                                            )]), now: 10, local: true)
+        state.apply(LibraryPage(cursor: "2", full: false, more: false, collections: [],
+                                items: [Slipstream.LibraryItem(uid: uid, withdrawn: Field(v: true, t: at(9)))]), now: 10)
+        XCTAssertNil(state.shelf().items[uid])
+        XCTAssertEqual(state.items[uid]?.membership?[personal]?.t, at(5))
     }
 
     func testDeleteEverywhereStampsADeleteThatReachesYourOtherDevices() throws {
@@ -674,6 +737,29 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertFalse(try driveCollections(fake).contains { $0.name != nil })
         // It stays private and whole on the phone.
         XCTAssertEqual(try store.shelf().items[item]?.effectiveCategories, [work])
+    }
+
+    func testBackupSwitchForAllReachesADeviceThatKeepsAllPrivateBeforeAllHasARow() throws {
+        let store = try makeStore()
+        _ = try edit(store, "shelf/categories/all/update", ["shared": false])
+        XCTAssertFalse(try store.shelf().isAllShared)
+
+        let remote = String(repeating: "b", count: 16)
+        let t1 = LibraryClock.at(LibraryClock.wallTime() + 10_000, 0, remote)
+        let t2 = LibraryClock.at(LibraryClock.wallTime() + 20_000, 0, remote)
+        _ = try store.apply(LibraryPage(cursor: "pc.1", full: false, more: false, collections: [
+            LibraryCollection(uid: all, cloud: Field(v: true, t: t1))
+        ], items: []), from: "pc", since: nil)
+        XCTAssertFalse(try store.shelf().isAllShared)
+        XCTAssertTrue(try store.shelf().isAllCloudBackedUp)
+
+        _ = try store.apply(LibraryPage(cursor: "pc.2", full: false, more: false, collections: [
+            LibraryCollection(uid: all, cloud: Field(v: false, t: t2), drive_removed: Field(v: true, t: t2))
+        ], items: []), from: "pc", since: "pc.1")
+        XCTAssertFalse(try store.shelf().isAllShared)
+        XCTAssertFalse(try store.shelf().isAllCloudBackedUp)
+        XCTAssertEqual(try store.driveRemovals(), [all])
+        XCTAssertTrue(try lan(store).0.isEmpty)
     }
 
     func testRowsKeptFromThePreviousDriveFileLoseRemovedCollections() {

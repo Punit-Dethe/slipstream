@@ -909,9 +909,9 @@ struct LibraryStore {
         }
         guard !job.items.isEmpty, let category else { return delta }
         let id = state.collectionIndex.resolve(meta.legacyCollections[category] ?? category)
-        // Every item is also in All, unless its collection keeps its items out of All (Grain).
+        // Every item is also in All, unless its collection is private or keeps its items out of All (Grain).
         var places = [id: Field(v: true, t: stamp)]
-        if !LibraryState.excludesFromAll(state.collections[id]?.name?.v) {
+        if !state.isPrivate(id) && !LibraryState.excludesFromAll(state.collections[id]?.name?.v) {
             places[LibraryState.allUID] = Field(v: true, t: stamp)
         }
         let rows = try job.items.map { item -> LibraryItem in
@@ -1104,9 +1104,18 @@ struct LibraryStore {
                 var after = current
                 after.membership = (current.membership ?? [:]).merging(memberships) { $1 }
                 // Being in All stays as it was unless that is what changed, also for items from before it was stamped.
-                if memberships[all] == nil, current.membership?[all] == nil, state.inAll(after, hidden: hidden) != wasInAll {
-                    memberships[all] = Field(v: wasInAll, t: stamp)
-                    after.membership?[all] = memberships[all]
+                if memberships[all] == nil, (current.membership?[all] == nil || (wasInAll && !current.suppressed)),
+                   state.inAll(after, hidden: hidden) != wasInAll {
+                    if !wasInAll, state.categories(of: after).isEmpty,
+                       state.categories(of: current).allSatisfy({ state.isPrivate($0) }) {
+                        if row.deleted == nil {
+                            row.deleted = Field(v: true, t: stamp)
+                            after.deleted = row.deleted
+                        }
+                    } else {
+                        memberships[all] = Field(v: wasInAll, t: stamp)
+                        after.membership?[all] = memberships[all]
+                    }
                 }
                 // A file that is in no place any more is deleted.
                 if row.deleted == nil, !state.places(of: current, hidden: hidden).isEmpty,

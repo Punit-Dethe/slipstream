@@ -513,9 +513,11 @@ class CloudEngine(
         if (deleted(fields) || withdrawn(fields) || db.readItem(uid, cloud = true) != null) {
             false
         } else {
-            val live = fields.entries.filter { isMember(it.key) && it.value.v == "true" }.map { it.key }
-            // Section 4: when any membership was removed from Drive and no backed-up collection remains, drop from Drive state.
-            live.none(db::removedFromDrive)
+            // Section 4: when any membership (including one cleared while private or backup-off) was removed from Drive
+            // and no backed-up collection remains, drop from Drive state.
+            fields.keys.filter(::isMember).none {
+                db.removedFromDrive(if (it == SharedLibrary.ALL_UID) it else db.canonical(CATEGORY, it))
+            }
         }
     }
 

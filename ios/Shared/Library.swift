@@ -420,7 +420,7 @@ struct LibraryState {
             }
         }
         if hidden { return false }
-        return places.isEmpty || !places.allSatisfy { Self.excludesFromAll(collections[$0]?.name?.v) }
+        return places.isEmpty || !places.allSatisfy { isPrivate($0) || Self.excludesFromAll(collections[$0]?.name?.v) }
     }
 
     /// The places (All and visible collections) an item is in.
@@ -512,11 +512,17 @@ struct LibraryState {
                 // It stays as it is on this device. Only the backup switch counts, so that "Remove it from Drive"
                 // also reaches what this device wrote there earlier.
                 let id = ([row.uid] + (row.aliases ?? [])).map(collectionIndex.resolve).first(where: isPrivate)
-                if let id, var known = collections[id] {
-                    let before = known
+                if let id, row.cloud != nil || row.drive_removed != nil,
+                   var known = collections[id] ?? (id == Self.allUID ? LibraryCollection(uid: id) : nil) {
+                    if observeClock {
+                        for stamp in [row.cloud?.t, row.drive_removed?.t].compactMap({ $0 }) {
+                            clock.observe(stamp, now: now)
+                        }
+                    }
+                    let before = collections[id]
                     known.cloud = newest(known.cloud, row.cloud)
                     known.drive_removed = newest(known.drive_removed, row.drive_removed)
-                    if known != before {
+                    if before != known {
                         collections[id] = known
                         delta.collectionsChanged.insert(id)
                     }
@@ -668,7 +674,8 @@ struct LibraryState {
         let held = local || privateCollections.isEmpty ? []
             : (result.membership ?? [:]).keys.filter { isPrivate($0) && holds(result, $0) }
         result.merge(incoming)
-        if !held.isEmpty, result.suppressed, let deletion = result.deleted?.t {
+        if !held.isEmpty, result.suppressed, result.withdrawn?.v != true, result.deleted?.v == true,
+           let deletion = result.deleted?.t {
             // The delete does not reach what stays on this device.
             for place in held { result.membership?[place] = Field(v: true, t: deletion) }
         }

@@ -2384,6 +2384,14 @@ fn insert_or_refresh(
     hidden_from_history: bool,
 ) -> Result<(Item, bool, bool)> {
     check_category(tx, &item.category)?;
+    let hidden_from_history = hidden_from_history
+        || item.category.as_ref().is_some_and(|cid| {
+            tx.query_row("SELECT shared FROM categories WHERE id = ?1", [&cid.0], |r| {
+                r.get::<_, i64>(0)
+            })
+            .ok()
+                == Some(0)
+        });
     if !item.secret_concealed {
         if let Some(key) = dedupe_key(&item.payload) {
             let name = match &item.payload {
@@ -2637,6 +2645,7 @@ impl ItemStore for SqliteStore {
                     )
                     .db()?;
                 if n > 0 {
+                    library_sync::materialize_all(&tx, &id.0, &cat.0)?;
                     tx.execute(
                         "INSERT OR IGNORE INTO item_categories (item_id, category_id, added_at)
                          VALUES (?1, ?2, MAX(COALESCE((SELECT MAX(added_at) FROM item_categories WHERE category_id = ?2), 0) + 1, ?3))",
@@ -2678,6 +2687,7 @@ impl ItemStore for SqliteStore {
             if !exists {
                 return Err(ShelfError::ItemNotFound(id.0.clone()));
             }
+            library_sync::materialize_all(&tx, &id.0, &c.0)?;
             tx.execute(
                 "INSERT OR IGNORE INTO item_categories (item_id, category_id, added_at)
                  VALUES (?1, ?2, MAX(COALESCE((SELECT MAX(added_at) FROM item_categories WHERE category_id = ?2), 0) + 1, ?3))",
@@ -2710,6 +2720,16 @@ impl ItemStore for SqliteStore {
             }
             let item = query_one(&tx, "WHERE id = ?1", &[&id.0])?
                 .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+            if let Some(removed) = library_sync::remove_deleted_private_place(&tx, id, Some(&c.0))? {
+                tx.commit().db()?;
+                if removed {
+                    self.remove_owned_files(&conn, std::slice::from_ref(&item));
+                    self.emit([ShelfEvent::Removed(id.clone()), ShelfEvent::CountsChanged]);
+                } else {
+                    self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
+                }
+                return Ok(());
+            }
             if item.lane == Lane::Clipboard
                 && item.hidden_from_history
                 && item.all_categories().as_slice() == [c.clone()]
@@ -2781,7 +2801,22 @@ impl ItemStore for SqliteStore {
 
     fn set_hidden_from_history(&self, id: &ItemId, hidden: bool) -> Result<()> {
         let res = (|| {
-            let conn = self.lock();
+            let mut conn = self.lock();
+            if hidden {
+                let tx = conn.transaction().db()?;
+                let item = query_one(&tx, "WHERE id = ?1", &[&id.0])?
+                    .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+                if let Some(removed) = library_sync::remove_deleted_private_place(&tx, id, None)? {
+                    tx.commit().db()?;
+                    if removed {
+                        self.remove_owned_files(&conn, std::slice::from_ref(&item));
+                        self.emit([ShelfEvent::Removed(id.clone()), ShelfEvent::CountsChanged]);
+                    } else {
+                        self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
+                    }
+                    return Ok(());
+                }
+            }
             let n = conn
                 .execute(
                     "UPDATE items SET hidden_from_history = ?1 WHERE id = ?2",

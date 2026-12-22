@@ -891,6 +891,9 @@ impl SqliteStore {
         super::library_sync_schema::mark_category_deleted(&tx, &id.0)?;
         tx.execute("DELETE FROM item_categories WHERE category_id = ?1", [&id.0])
             .db()?;
+        let dropped = super::library_sync::drop_deleted_items_of_private_category(&tx, &id.0)?;
+        let dropped_ids: std::collections::HashSet<&str> =
+            dropped.iter().map(|i| i.id.0.as_str()).collect();
         tx.execute(
             "UPDATE items
              SET category = (SELECT ic.category_id FROM item_categories ic WHERE ic.item_id = items.id LIMIT 1),
@@ -906,10 +909,19 @@ impl SqliteStore {
         tx.execute("DELETE FROM categories WHERE id = ?1", [&id.0]).db()?;
         tx.execute_batch("UPDATE library_state SET applying = 0;").db()?;
         tx.commit().db()?;
+        if !dropped.is_empty() {
+            self.remove_owned_files(&conn, &dropped);
+        }
         self.emit(
             moved
                 .into_iter()
-                .map(|i| ShelfEvent::Changed(ItemId(i)))
+                .map(|i| {
+                    if dropped_ids.contains(i.as_str()) {
+                        ShelfEvent::Removed(ItemId(i))
+                    } else {
+                        ShelfEvent::Changed(ItemId(i))
+                    }
+                })
                 .chain([ShelfEvent::CountsChanged]),
         );
         Ok(true)

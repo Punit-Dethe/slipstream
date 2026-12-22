@@ -133,6 +133,72 @@ class AllAndAccountsTest {
         assertTrue(a.texts().isEmpty() && b.texts().isEmpty())
     }
 
+    @Test fun addingToACollectionAfterPreviousCollectionWasDeletedKeepsItemInAll() {
+        val a = TestDevice(1)
+        val b = TestDevice(2)
+        val work = a.library.createCollection("Work")
+        val ideas = a.library.createCollection("Ideas")
+        val item = a.library.addText(work, "text", "returned to all", "Phone")
+        a.time += 1000
+        a.library.removeFromAll(item)
+        transfer(a, b)
+        a.time += 1000
+        a.library.deleteCollection(work)
+        transfer(a, b)
+        assertEquals(true to emptyList<String>(), a.item("returned to all").let { it.inAll to it.effectiveCategories })
+        assertEquals(true to emptyList<String>(), b.item("returned to all").let { it.inAll to it.effectiveCategories })
+
+        a.time += 1000
+        a.library.addToCollection(item, ideas)
+        transfer(a, b)
+        assertEquals(true to listOf(ideas), a.item("returned to all").let { it.inAll to it.effectiveCategories })
+        assertEquals(true to listOf(ideas), b.item("returned to all").let { it.inAll to it.effectiveCategories })
+    }
+
+    @Test fun leavingLastCollectionAfterAnotherCollectionWasDeletedReturnsItemToAll() {
+        val a = TestDevice(1)
+        val b = TestDevice(2)
+        val work = a.library.createCollection("Work")
+        val item = a.library.addText(work, "text", "saved", "Phone")
+        a.time += 1000
+        a.library.removeFromAll(item)
+        transfer(a, b)
+        val personal = b.library.createCollection("Personal", private = true)
+        b.time += 1000
+        b.library.addToCollection(item, personal)
+
+        // Deleting Work returns the item to All on A while B still holds it in Personal.
+        a.time += 2000
+        a.library.deleteCollection(work)
+        transfer(a, b)
+        assertEquals(true to emptyList<String>(), a.item("saved").let { it.inAll to it.effectiveCategories })
+        assertEquals(false to listOf(personal), b.item("saved").let { it.inAll to it.effectiveCategories })
+
+        // Removing it from Personal on B returns it to All instead of deleting it on A.
+        b.time += 3000
+        b.library.removeFromCollection(item, personal)
+        transfer(b, a)
+        assertEquals(true to emptyList<String>(), b.item("saved").let { it.inAll to it.effectiveCategories })
+        assertEquals(true to emptyList<String>(), a.item("saved").let { it.inAll to it.effectiveCategories })
+    }
+
+    @Test fun leavingSharedCollectionOverDriveDoesNotEnterPrivateAll() {
+        val a = CloudPhone(1, cloud, root)
+        val b = CloudPhone(2, cloud, root)
+        b.library.setAllShared(false)
+        val work = a.library.createCollection("Work")
+        val note = a.library.addText(work, "text", "work note", "Phone")
+        a.sync(); b.sync()
+        assertEquals(false to listOf(work), b.library.item(note)!!.let { it.inAll to it.effectiveCategories })
+
+        // A removes the item from Work while keeping it in A's All; Drive sends Work = false with All absent.
+        a.device.time += 1000
+        a.library.removeFromCollection(note, work)
+        a.sync(); b.sync()
+        assertEquals(true to emptyList<String>(), a.library.item(note)!!.let { it.inAll to it.effectiveCategories })
+        assertNull(b.library.item(note))
+    }
+
     @Test fun removingFromTheLastPlaceStampsDeletedAndDeleteEverywhereRemovesAllPlaces() {
         val a = CloudPhone(1, cloud, root)
         val b = CloudPhone(2, cloud, root)
@@ -264,6 +330,27 @@ class AllAndAccountsTest {
         transfer(phone, a)
         assertEquals(listOf("second"), a.texts())
         assertEquals(listOf("second"), phone.texts())
+    }
+
+    @Test fun deletingPrivateCollectionDoesNotResurrectRemotelyDeletedItemIntoAll() {
+        val a = TestDevice(1)
+        val phone = TestDevice(2)
+        val work = a.library.createCollection("Work")
+        val clip = a.library.addText(work, "text", "gone elsewhere", "PC")
+        transfer(a, phone)
+        val personal = phone.library.createCollection("Personal", private = true)
+        phone.time += 1000
+        phone.library.addToCollection(clip, personal)
+
+        a.time += 5000
+        a.library.deleteItem(clip)
+        transfer(a, phone)
+        assertEquals(false to listOf(personal), phone.library.item(clip)?.let { it.inAll to it.effectiveCategories })
+
+        // Deleting Personal must not put the remotely-deleted item back into All.
+        phone.time += 9000
+        phone.library.deleteCollection(personal)
+        assertNull(phone.library.item(clip))
     }
 
     @Test fun aDeleteOnAnotherDeviceLeavesTheItemInAPrivateAllHere() {
@@ -751,6 +838,33 @@ class AllAndAccountsTest {
         assertTrue(a.device.db.private(ideas))
         assertEquals(listOf("idea"), a.device.texts())
         assertEquals(listOf("Ideas"), a.device.names())
+    }
+
+    @Test fun removingACollectionFromDriveDropsAnItemThatLeftItWhilePrivateOrBackupOff() {
+        val a = CloudPhone(1, cloud, root)
+        val b = CloudPhone(2, cloud, root)
+        val ideas = a.library.createCollection("Ideas")
+        val item = a.library.addText(ideas, "text", "moved out while private", "Phone")
+        a.sync(); b.sync()
+        assertTrue(driveRecords().any { it.item?.uid == item })
+
+        // Phone A makes Ideas private and removes the item from Ideas (keeping it in backup-off All).
+        a.library.setShared(ideas, false)
+        a.device.time += 1000
+        a.library.removeFromCollection(item, ideas)
+        a.sync()
+        assertTrue(driveRecords().any { it.item?.uid == item })
+
+        // Phone B turns Ideas backup off with "Remove it from Drive".
+        b.device.time += 2000
+        b.library.setCloud(ideas, false, removeFromDrive = true)
+        b.sync()
+        a.device.time += 3000
+        a.sync()
+        b.sync()
+
+        assertTrue(driveRecords().none { it.item?.uid == item }, "Held Drive row from removed collection must be dropped")
+        assertEquals(listOf("moved out while private"), a.device.allTexts())
     }
 
     @Test fun turningAllBackupOffWithRemoveClearsAllFromDriveWhileKeepingLocalAll() {

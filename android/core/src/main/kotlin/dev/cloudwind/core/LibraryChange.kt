@@ -217,7 +217,14 @@ internal class LibraryChange(
         val uid = db.shown(CATEGORY, id)
         val current = db.fields(CATEGORY, uid)
         if (current.isNotEmpty()) {
+            val held = if (db.private(uid)) {
+                db.query("SELECT uid FROM library_fields WHERE kind = 1 AND field = ? AND value = 'true'", uid) { it.string(0) }
+            } else emptyList()
             edit(CATEGORY, uid, current, mapOf("deleted" to "true"), at, always = true)
+            for (item in held) {
+                val fields = db.fields(ITEM, item)
+                if (deleted(fields)) mark(ITEM, item, db.deletedHere(fields))
+            }
             switched(uid)
         }
     }
@@ -293,7 +300,13 @@ internal class LibraryChange(
     fun addToCollection(id: String, collection: String, at: Long?) {
         val target = if (collection == SharedLibrary.ALL_UID) SharedLibrary.ALL_UID else db.shown(CATEGORY, collection)
         if (target == SharedLibrary.ALL_UID) db.run("DELETE FROM library_local_hidden WHERE uid = ?", db.shown(ITEM, id))
-        changeMemberships(id, at) { mapOf(target to true) }
+        changeMemberships(id, at) { current ->
+            if (target != SharedLibrary.ALL_UID && !deleted(current) && current[SharedLibrary.ALL_UID]?.v == "false" && db.inAll(current)) {
+                mapOf(target to true, SharedLibrary.ALL_UID to true)
+            } else {
+                mapOf(target to true)
+            }
+        }
     }
 
     /**
@@ -335,8 +348,11 @@ internal class LibraryChange(
 
     /** The item is in [collection] and in no other user collection afterwards (its All membership stays). */
     fun moveItem(id: String, collection: String, at: Long?) = changeMemberships(id, at) { current ->
+        val keepAll = if (!deleted(current) && current[SharedLibrary.ALL_UID]?.v == "false" && db.inAll(current)) {
+            mapOf(SharedLibrary.ALL_UID to true)
+        } else emptyMap()
         current.filter { it.key != SharedLibrary.ALL_UID && isMember(it.key) && it.value.v == "true" }.mapValues { false } +
-            (db.shown(CATEGORY, collection) to true)
+            (db.shown(CATEGORY, collection) to true) + keepAll
     }
 
     /** Delete everywhere: stamped delete that syncs across all places and devices. */
@@ -745,9 +761,12 @@ internal class LibraryChange(
             WHERE a.category_id = ? AND i.in_all = 0 AND NOT EXISTS
             (SELECT 1 FROM item_categories b WHERE b.item_id = a.item_id AND b.category_id != a.category_id)"""
         // Items this was the last place of are in All again, see inAll.
-        if (deleted != null) db.run(
+        if (deleted != null && (!db.private(SharedLibrary.ALL_UID) || db.private(uid))) db.run(
             """UPDATE items SET in_all = 1 WHERE id IN ($only) AND NOT EXISTS (SELECT 1 FROM library_local_hidden h WHERE h.uid = items.id)
-               AND NOT EXISTS (SELECT 1 FROM library_fields f WHERE f.kind = 1 AND f.uid = items.id AND f.field = 'all' AND f.stamp >= ?)""",
+               AND NOT EXISTS (SELECT 1 FROM library_fields f WHERE f.kind = 1 AND f.uid = items.id AND f.field = 'all' AND f.stamp >= ?)
+               AND NOT EXISTS (SELECT 1 FROM library_fields d WHERE d.kind = 1 AND d.uid = items.id AND d.field = 'deleted' AND d.value = 'true'
+                   AND NOT EXISTS (SELECT 1 FROM library_fields o WHERE o.kind = 1 AND o.uid = items.id
+                       AND o.field NOT IN ('deleted', 'withdrawn', 'origin', 'app', 'created') AND o.stamp > d.stamp))""",
             uid, deleted,
         )
         db.run("INSERT OR REPLACE INTO view_removed(kind, id, view_rev) SELECT 1, item_id, ? FROM ($only)", changedView(), uid)

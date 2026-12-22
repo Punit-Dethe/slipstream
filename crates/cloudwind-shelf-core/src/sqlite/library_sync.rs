@@ -524,11 +524,29 @@ pub(super) fn last_place(conn: &Connection, id: &ItemId, category: &str) -> Resu
     }
     if let Some(all) = f.get("all") {
         // Hidden while in All: old history was cleared here only.
-        return Ok(if all.v == "true" {
-            LastPlace::Forget
-        } else {
-            LastPlace::Delete
-        });
+        if all.v == "true" {
+            return Ok(LastPlace::Forget);
+        }
+        let cat_uid: Option<String> = conn
+            .query_row(
+                "SELECT sync_uid FROM categories WHERE id = ?1",
+                [category],
+                |r| r.get(0),
+            )
+            .optional()
+            .db()?
+            .flatten();
+        let kept_here = f
+            .get(super::library_sync_schema::ALL_KEPT)
+            .is_some_and(|kept| all.t <= kept.v);
+        if kept_here || returned_to_all_by_deleted_collection(conn, &f, cat_uid.as_deref(), all)? {
+            return Ok(if private(conn, "all")? {
+                LastPlace::Forget
+            } else {
+                LastPlace::KeepInAll
+            });
+        }
+        return Ok(LastPlace::Delete);
     }
     // The device an item was captured on knows that it never was in All. Any other is not told:
     // Drive does not carry it while All is not backed up.
@@ -547,6 +565,264 @@ pub(super) fn last_place(conn: &Connection, id: &ItemId, category: &str) -> Resu
             LastPlace::KeepInAll
         },
     )
+}
+
+/// If an item returned to All only by the derived deleted-collection rule (`all = false` on the
+/// wire, visible in All here), record `all = true` before adding a collection so it stays in All.
+pub(super) fn materialize_all(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    target_category: &str,
+) -> Result<()> {
+    let uid: Option<String> = tx
+        .query_row(
+            "SELECT sync_uid FROM items
+             WHERE id = ?1 AND lane = 'clipboard' AND hidden_from_history = 0
+               AND secret_kind IS NULL AND secret_concealed = 0
+               AND grain_dictation_id IS NULL AND desktop_peer = 0 AND sync_uid IS NOT NULL",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()
+        .db()?;
+    let Some(uid) = uid else {
+        return Ok(());
+    };
+    let f = fields(tx, ITEM, &uid)?;
+    let Some(all) = f.get("all").filter(|a| a.v == "false") else {
+        return Ok(());
+    };
+    if f.contains_key("local:private") || deleted(&f) || withdrawn(&f) {
+        return Ok(());
+    }
+    let target_shared = tx
+        .query_row(
+            "SELECT shared FROM categories WHERE id = ?1",
+            [target_category],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()
+        .db()?
+        .unwrap_or(false);
+    if !target_shared && !returned_to_all_by_deleted_collection(tx, &f, None, all)? {
+        return Ok(());
+    }
+    super::library_sync_schema::stamp_all_true(tx, &uid)
+}
+
+fn kept_privately(conn: &Connection, uid: &str, fields: &Fields) -> Result<bool> {
+    Ok(!withdrawn(fields)
+        && conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM items WHERE sync_uid = ?1 AND secret_concealed = 0)",
+                [uid],
+                |r| r.get::<_, bool>(0),
+            )
+            .db()?)
+}
+
+/// Remove a private place (`Some(category_id)` or `None` for private All) from an item that
+/// another device already deleted, without stamping a newer time that would revive old shared
+/// places or overwrite the remote delete stamp. Returns `None` if the item is not a remotely
+/// deleted private copy, `Some(true)` if the local item row was removed, or `Some(false)` if
+/// another private place still holds it.
+pub(super) fn remove_deleted_private_place(
+    tx: &rusqlite::Transaction<'_>,
+    id: &ItemId,
+    category: Option<&str>,
+) -> Result<Option<bool>> {
+    let uid: Option<String> = tx
+        .query_row("SELECT sync_uid FROM items WHERE id = ?1", [&id.0], |r| {
+            r.get(0)
+        })
+        .optional()
+        .db()?
+        .flatten();
+    let Some(uid) = uid else {
+        return Ok(None);
+    };
+    let f = fields(tx, ITEM, &uid)?;
+    if !deleted(&f) || withdrawn(&f) {
+        return Ok(None);
+    }
+    let Some(deletion) = f.get("deleted") else {
+        return Ok(None);
+    };
+    let field_to_clear = if let Some(cat_id) = category {
+        let shared: Option<(bool, Option<String>)> = tx
+            .query_row(
+                "SELECT shared, sync_uid FROM categories WHERE id = ?1",
+                [cat_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .db()?;
+        let Some((false, cat_uid)) = shared else {
+            return Ok(None);
+        };
+        cat_uid
+    } else if private(tx, "all")? {
+        Some("all".into())
+    } else {
+        return Ok(None);
+    };
+    tx.execute("UPDATE library_state SET applying = 1", [])
+        .db()?;
+    let res: Result<bool> = (|| {
+        if let Some(field_name) = field_to_clear {
+            tx.execute(
+                "UPDATE library_fields SET value = 'false', stamp = ?3
+                 WHERE kind = 1 AND uid = ?1 AND field = ?2",
+                params![uid, field_name, deletion.t],
+            )
+            .db()?;
+        }
+        if let Some(cat_id) = category {
+            tx.execute(
+                "DELETE FROM item_categories WHERE item_id = ?1 AND category_id = ?2",
+                params![id.0, cat_id],
+            )
+            .db()?;
+        } else {
+            tx.execute(
+                "UPDATE items SET hidden_from_history = 1 WHERE id = ?1",
+                [&id.0],
+            )
+            .db()?;
+        }
+        let next_cat: Option<String> = tx
+            .query_row(
+                "SELECT category_id FROM item_categories WHERE item_id = ?1 LIMIT 1",
+                [&id.0],
+                |r| r.get(0),
+            )
+            .optional()
+            .db()?;
+        let hidden: bool = tx
+            .query_row(
+                "SELECT hidden_from_history != 0 FROM items WHERE id = ?1",
+                [&id.0],
+                |r| r.get(0),
+            )
+            .db()?;
+        if hidden && next_cat.is_none() {
+            tx.execute("DELETE FROM items WHERE id = ?1", [&id.0]).db()?;
+            tx.execute(
+                "UPDATE library_objects SET removed_at = COALESCE(removed_at, ?2)
+                 WHERE kind = 1 AND uid = ?1",
+                params![uid, now_ms_db()],
+            )
+            .db()?;
+            Ok(true)
+        } else {
+            tx.execute(
+                "UPDATE items SET category = ?1 WHERE id = ?2",
+                params![next_cat, id.0],
+            )
+            .db()?;
+            Ok(false)
+        }
+    })();
+    let _ = tx.execute("UPDATE library_state SET applying = 0", []);
+    Ok(Some(res?))
+}
+
+/// Remove remotely-deleted items whose last remaining place was the private category `cat_id`
+/// being deleted (called while `applying = 1`, after `item_categories` rows for `cat_id` are gone).
+pub(super) fn drop_deleted_items_of_private_category(
+    tx: &rusqlite::Transaction<'_>,
+    cat_id: &str,
+) -> Result<Vec<Item>> {
+    let shared: bool = tx
+        .query_row("SELECT shared FROM categories WHERE id = ?1", [cat_id], |r| {
+            r.get(0)
+        })
+        .db()?;
+    if shared {
+        return Ok(Vec::new());
+    }
+    let cat_uid: Option<String> = tx
+        .query_row(
+            "SELECT sync_uid FROM categories WHERE id = ?1",
+            [cat_id],
+            |r| r.get(0),
+        )
+        .db()?;
+    let candidates: Vec<(String, String)> = {
+        let mut q = tx
+            .prepare(
+                "SELECT id, sync_uid FROM items
+                 WHERE category = ?1 AND hidden_from_history = 1 AND sync_uid IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM item_categories ic WHERE ic.item_id = items.id)",
+            )
+            .db()?;
+        let rows = q
+            .query_map([cat_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .db()?;
+        rows.collect::<rusqlite::Result<_>>().db()?
+    };
+    let mut dropped = Vec::new();
+    for (item_id, uid) in candidates {
+        let f = fields(tx, ITEM, &uid)?;
+        if !deleted(&f) {
+            continue;
+        }
+        if let (Some(cat_uid), Some(deletion)) = (&cat_uid, f.get("deleted")) {
+            tx.execute(
+                "UPDATE library_fields SET value = 'false', stamp = ?3
+                 WHERE kind = 1 AND uid = ?1 AND field = ?2",
+                params![uid, cat_uid, deletion.t],
+            )
+            .db()?;
+        }
+        if let Some(item) = query_one(tx, "WHERE id = ?1", &[&item_id])? {
+            tx.execute("DELETE FROM items WHERE id = ?1", [&item_id])
+                .db()?;
+            tx.execute(
+                "UPDATE library_objects SET removed_at = COALESCE(removed_at, ?2)
+                 WHERE kind = 1 AND uid = ?1",
+                params![uid, now_ms_db()],
+            )
+            .db()?;
+            dropped.push(item);
+        }
+    }
+    Ok(dropped)
+}
+
+fn returned_to_all_by_deleted_collection(
+    conn: &Connection,
+    fields: &Fields,
+    exclude_category: Option<&str>,
+    all: &Stamped<String>,
+) -> Result<bool> {
+    for (field, v) in fields {
+        if field == "all" || !is_member(field) || v.v != "true" {
+            continue;
+        }
+        let category = canonical(conn, CATEGORY, field)?;
+        if exclude_category.is_some_and(|ex| ex == category) {
+            continue;
+        }
+        if local_id(conn, CATEGORY, &category)?.is_some() {
+            continue;
+        }
+        let tombstone: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM library_objects WHERE kind = 0 AND uid = ?1 AND removed_at IS NOT NULL)",
+                [&category],
+                |r| r.get(0),
+            )
+            .db()?;
+        if tombstone
+            && self::fields(conn, CATEGORY, &category)?
+                .get("deleted")
+                .is_some_and(|d| d.t > all.t)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn remove_memberships(conn: &Connection, id: &str, kept: &BTreeSet<String>) -> Result<bool> {
@@ -1280,7 +1556,7 @@ fn project_item(
     };
     if deleted(fields) || withdrawn(fields) {
         if let Some(item) = old {
-            if cats.is_empty() && !(all_private && in_all) {
+            if withdrawn(fields) || (cats.is_empty() && !(all_private && in_all)) {
                 let Item {
                     payload,
                     thumb,
@@ -1316,12 +1592,14 @@ fn project_item(
     }
     let mut waiting_category = false;
     let mut collection_gone = false;
+    let mut has_shared_cat = false;
     for (field, v) in fields {
         if field != "all" && is_member(field) && v.v == "true" {
             let category = canonical(conn, CATEGORY, field)?;
             if let Some(id) = local_id(conn, CATEGORY, &category)? {
                 if !private(conn, &category)? {
                     cats.insert(id);
+                    has_shared_cat = true;
                 }
             } else {
                 let tombstone = conn.query_row(
@@ -1343,7 +1621,7 @@ fn project_item(
         let kept_here = fields
             .get(super::library_sync_schema::ALL_KEPT)
             .is_some_and(|kept| all_membership.is_some_and(|all| all.t <= kept.v));
-        in_all |= cats.is_empty() && (collection_gone || kept_here);
+        in_all |= (cats.is_empty() && collection_gone) || (!has_shared_cat && kept_here);
     }
     if !all_private && all_membership.is_some() {
         let local_cutoff = super::schema::get_meta(conn, "library_all_max_age")
@@ -1360,7 +1638,7 @@ fn project_item(
                 .is_some_and(|(cutoff, created)| created.v <= cutoff);
     }
     let in_no_place = !in_all && cats.is_empty();
-    if in_no_place && all_membership.is_some() && !waiting_category {
+    if in_no_place && (all_membership.is_some() || all_private) && !waiting_category {
         if let Some(item) = old {
             conn.execute("DELETE FROM items WHERE id = ?1", [&item.id.0])
                 .db()?;
@@ -2731,11 +3009,12 @@ impl SqliteStore {
                 )
                 .db()?;
             }
-            if changed {
-                mark_revision(&tx, ITEM, &uid, deleted(&merged))?;
-            }
             let pending =
                 !by_uid && project_item(&tx, &uid, &merged, None, &mut events, &mut removed)?;
+            if changed {
+                let removed_here = deleted(&merged) && !kept_privately(&tx, &uid, &merged)?;
+                mark_revision(&tx, ITEM, &uid, removed_here)?;
+            }
             if pending {
                 tx.execute(
                     "INSERT OR IGNORE INTO library_pending(peer, uid) VALUES (?1, ?2)",
@@ -2776,7 +3055,8 @@ impl SqliteStore {
                 {
                     uid = joined;
                     merged = fields(&tx, ITEM, &uid)?;
-                    mark_revision(&tx, ITEM, &uid, deleted(&merged))?;
+                    let removed_here = deleted(&merged) && !kept_privately(&tx, &uid, &merged)?;
+                    mark_revision(&tx, ITEM, &uid, removed_here)?;
                 }
             }
             if !by_uid && project_item(&tx, &uid, &merged, None, &mut events, &mut removed)? {
