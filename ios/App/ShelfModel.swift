@@ -1120,13 +1120,25 @@ final class ShelfModel: ObservableObject {
     }
 
     func leaveDevices() async {
-        if cloud.signedIn {
+        if cloud.signedIn && !cloudState.needsSignIn {
             do {
                 try await cloud.leave()
+                if usesGroup, let disk {
+                    let group = GroupStore(disk: disk)
+                    if let leaving = try? group.load() {
+                        for lan in Array(groupLAN.values) {
+                            do {
+                                _ = try await lan.sendDevices(leaving, store: group, leaving: true)
+                                break
+                            } catch { continue }
+                        }
+                    }
+                }
                 forgetGroup(retainDevices: true)
             } catch { message = error.localizedDescription }
             return
         }
+        if cloud.signedIn { cloud.signOut(withdraw: false) }
         guard usesGroup else { unpair(); return }
         guard let disk, let own = pairing?.deviceID else { return }
         let group = GroupStore(disk: disk)

@@ -330,15 +330,29 @@ actor CloudDevices {
     }
 
     func leave(now: Int64) async throws -> String? {
+        var list = try group.load()
+        _ = try list.cloudSignIn(identity: identity, name: SharedConfig.deviceName, now: now, explicit: false)
+        try list.remove(identity.id, identity: identity, now: now)
+        let targetDigest = try digest(list)
+        let published: String?
+        do {
+            published = try await publish(list, now: now)
+            guard let current = journal.current, current.digest == targetDigest else { throw CloudError.invalid }
+        } catch {
+            if journal.pending?.digest == targetDigest {
+                journal.pending = nil
+                try? save()
+            }
+            throw error
+        }
         journal.leaving = true
         try save()
-        let list = try group.change {
-            _ = try $0.cloudSignIn(identity: identity, name: SharedConfig.deviceName, now: now, explicit: false)
-            try $0.remove(identity.id, identity: identity, now: now)
+        if let removed = list.records[identity.id] {
+            try group.change {
+                $0.records[identity.id] = removed
+                $0.clock = list.clock
+            }
         }
-        let published = try await publish(list, now: now)
-        guard let current = journal.current,
-              current.digest == (try digest(list)) else { throw CloudError.invalid }
         return published
     }
 
