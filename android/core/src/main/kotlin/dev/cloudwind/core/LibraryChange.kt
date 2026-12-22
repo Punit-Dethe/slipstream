@@ -188,16 +188,22 @@ internal class LibraryChange(
             db.run("UPDATE cloud_local SET rev = -1 WHERE kind = 0 AND uid = ?", uid)
             db.run("UPDATE cloud_local SET rev = -1 WHERE kind = 1 AND uid IN (SELECT uid FROM library_fields WHERE kind = 1 AND field = ?)", uid)
         }
-        val items = db.query("SELECT uid FROM library_fields WHERE kind = 1 AND field = ?", uid) { it.string(0) }
-        val buckets = HashSet<Int>()
-        buckets += CloudWire.COLLECTIONS
-        for (item in items) {
-            buckets += CloudWire.bucket(item)
-            for (alias in db.aliases(ITEM, item)) buckets += CloudWire.bucket(alias)
-        }
-        for (bucket in buckets) {
-            if (db.exists("SELECT 1 FROM cloud_objects WHERE read = 1 AND bucket = ?", bucket)) {
-                db.run("INSERT OR IGNORE INTO cloud_dirty(bucket) VALUES (?)", bucket)
+        val readBuckets = db.query("SELECT DISTINCT bucket FROM cloud_objects WHERE read = 1") { it.long(0).toInt() }
+        if (readBuckets.isNotEmpty()) {
+            val ids = db.query(
+                """SELECT uid FROM library_fields WHERE kind = 1 AND field = ?
+                   UNION
+                   SELECT a.alias FROM library_aliases a
+                   JOIN library_fields f ON f.kind = 1 AND f.uid = a.uid AND f.field = ?
+                   WHERE a.kind = 1""",
+                uid, uid,
+            ) { it.string(0) }
+            val buckets = HashSet<Int>()
+            buckets += CloudWire.COLLECTIONS
+            for (item in ids) buckets += CloudWire.bucket(item)
+            val dirty = readBuckets.filter { it in buckets }
+            if (dirty.isNotEmpty()) {
+                db.run("INSERT OR IGNORE INTO cloud_dirty(bucket) VALUES " + dirty.joinToString(",") { "($it)" })
             }
         }
         val rev = changedView()
