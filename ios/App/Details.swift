@@ -1001,7 +1001,7 @@ struct ItemDetail: View {
                                         systemImage: isIn ? "checkmark" : (category.isExcludedFromAll ? "mic.fill" : "folder.fill")
                                     )
                                 }
-                                .disabled(isIn && model.hasLocalLibrary && places.count <= 1)
+                                .disabled(isIn && (model.hasLocalLibrary ? places.count <= 1 : current.effectiveCategories.count <= 1))
                             }
                         } label: {
                             HStack(spacing: 6) {

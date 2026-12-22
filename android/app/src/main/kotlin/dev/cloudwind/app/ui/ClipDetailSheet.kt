@@ -76,6 +76,12 @@ import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
 
+internal fun canUntickPlaceInPicker(item: ShelfItem, placeId: String, sharedCollections: Boolean): Boolean {
+    val isMember = if (placeId == SharedLibrary.ALL_UID) item.inAll else item.isInCategory(placeId)
+    if (!isMember) return false
+    return if (sharedCollections) item.placesCount > 1 else item.effectiveCategories.size > 1
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ClipDetailSheet(
@@ -87,6 +93,7 @@ fun ClipDetailSheet(
     onAddCategory: ((String) -> Unit)? = null,
     onRemoveCategory: ((String) -> Unit)? = null,
     multiCategory: Boolean = false,
+    showAllInPicker: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     currentPlace: String? = null,
@@ -120,6 +127,7 @@ fun ClipDetailSheet(
             onAddCategory = onAddCategory,
             onRemoveCategory = onRemoveCategory,
             multiCategory = multiCategory,
+            showAllInPicker = showAllInPicker,
             onToggleFavorite = onToggleFavorite,
             onDelete = onDelete,
             currentPlace = currentPlace,
@@ -149,6 +157,7 @@ fun ClipDetailContent(
     onAddCategory: ((String) -> Unit)? = null,
     onRemoveCategory: ((String) -> Unit)? = null,
     multiCategory: Boolean = false,
+    showAllInPicker: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     currentPlace: String? = null,
@@ -236,7 +245,7 @@ fun ClipDetailContent(
                 Box(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .then(if (canEditCategories && categories.isNotEmpty()) Modifier.clickable { catMenuOpen = true } else Modifier),
+                        .then(if (canEditCategories && (categories.isNotEmpty() || (multiCategory && showAllInPicker))) Modifier.clickable { catMenuOpen = true } else Modifier),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Row(
@@ -273,13 +282,44 @@ fun ClipDetailContent(
                     containerColor = col.menuBg,
                     shape = RoundedCornerShape(14.dp),
                 ) {
-                    categories.forEach { cat ->
-                        val isMember = item.isInCategory(cat.id)
+                    if (multiCategory && showAllInPicker) {
+                        val allLast = item.inAll && !canUntickPlaceInPicker(item, SharedLibrary.ALL_UID, sharedCollections = true)
                         DropdownMenuItem(
+                            enabled = !allLast,
                             text = {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.alpha(if (allLast) 0.42f else 1f),
+                                ) {
+                                    HistoryGridTabIcon(col.ink2, Modifier.size(16.dp))
+                                    Text("All", fontSize = 15.sp, color = col.ink1)
+                                    if (item.inAll) {
+                                        Spacer(Modifier.weight(1f))
+                                        CheckSmallIcon(col.blue, Modifier.size(14.dp))
+                                    }
+                                }
+                            },
+                            onClick = {
+                                catMenuOpen = false
+                                if (item.inAll) {
+                                    if (!allLast) onRemoveCategory?.invoke(SharedLibrary.ALL_UID)
+                                } else {
+                                    onAddCategory?.invoke(SharedLibrary.ALL_UID)
+                                }
+                            },
+                        )
+                    }
+                    categories.forEach { cat ->
+                        val isMember = item.isInCategory(cat.id)
+                        val isLast = multiCategory && isMember && !canUntickPlaceInPicker(item, cat.id, sharedCollections = showAllInPicker)
+                        DropdownMenuItem(
+                            enabled = !isLast,
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.alpha(if (isLast) 0.42f else 1f),
                                 ) {
                                     FolderFilledIcon(parseHexColor(cat.color, col.blue), Modifier.size(16.dp))
                                     Text(cat.name, fontSize = 15.sp, color = col.ink1)
@@ -293,7 +333,7 @@ fun ClipDetailContent(
                                 catMenuOpen = false
                                 if (multiCategory && (onAddCategory != null || onRemoveCategory != null)) {
                                     if (isMember) {
-                                        onRemoveCategory?.invoke(cat.id)
+                                        if (!isLast) onRemoveCategory?.invoke(cat.id)
                                     } else {
                                         onAddCategory?.invoke(cat.id)
                                     }

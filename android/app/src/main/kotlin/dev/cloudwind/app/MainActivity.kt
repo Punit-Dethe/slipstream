@@ -852,24 +852,24 @@ fun ClipboardFirstHost(
                 },
                 onAddCategory = { addCatId ->
                     vm.addItemToCategory(selectedClip, addCatId)
-                    val targetName = ui.shelfCategories.firstOrNull { it.id == addCatId }?.name ?: "collection"
+                    val targetName = if (addCatId == SharedLibrary.ALL_UID) "All"
+                    else ui.shelfCategories.firstOrNull { it.id == addCatId }?.name ?: "collection"
                     showToast("Added to $targetName")
                 },
                 onRemoveCategory = { removeCatId ->
-                    if (selectedClip.favorite && selectedClip.placesCount <= 1) {
-                        showToast("Unstar to delete")
-                    } else {
-                        val targetName = ui.shelfCategories.firstOrNull { it.id == removeCatId }?.name ?: "collection"
-                        val wasLast = ui.sharedCollections && selectedClip.placesCount <= 1
-                        if (wasLast) selectedClipId = null
+                    val isLast = if (ui.sharedCollections) selectedClip.placesCount <= 1 else selectedClip.effectiveCategories.size <= 1
+                    if (!isLast) {
+                        val targetName = if (removeCatId == SharedLibrary.ALL_UID) "All"
+                        else ui.shelfCategories.firstOrNull { it.id == removeCatId }?.name ?: "collection"
                         vm.removeItemFromCategory(selectedClip, removeCatId)
                         showToast(
-                            if (wasLast) "Clip deleted" else "Removed from $targetName",
+                            "Removed from $targetName",
                             onUndo = if (ui.sharedCollections) { { vm.restoreItem(selectedClip.id, listOf(removeCatId)) } } else null,
                         )
                     }
                 },
                 multiCategory = ui.pcMultiCategory || ui.sharedCollections,
+                showAllInPicker = ui.sharedCollections,
                 onToggleFavorite = { vm.toggleFavorite(selectedClip) },
                 currentPlace = activePlace,
                 onDeleteFromPlace = if (ui.sharedCollections && activePlace != null) {

@@ -90,4 +90,18 @@ class PendingDeletionTest {
         assertFalse(shownB.inAll)
         assertEquals(listOf("ideas"), shownB.effectiveCategories)
     }
+
+    @Test
+    fun pickerAllowsReAddingAllAndRefusesUntickingLastPlace() {
+        val onlyAll = item("a", emptyList(), inAll = true)
+        assertFalse(dev.cloudwind.app.ui.canUntickPlaceInPicker(onlyAll, SharedLibrary.ALL_UID, sharedCollections = true))
+
+        val onlyWork = item("b", listOf("work"), inAll = false)
+        assertFalse(dev.cloudwind.app.ui.canUntickPlaceInPicker(onlyWork, "work", sharedCollections = true))
+        assertFalse(dev.cloudwind.app.ui.canUntickPlaceInPicker(onlyWork, "work", sharedCollections = false))
+
+        val inAllAndWork = item("c", listOf("work"), inAll = true)
+        assertTrue(dev.cloudwind.app.ui.canUntickPlaceInPicker(inAllAndWork, SharedLibrary.ALL_UID, sharedCollections = true))
+        assertTrue(dev.cloudwind.app.ui.canUntickPlaceInPicker(inAllAndWork, "work", sharedCollections = true))
+    }
 }

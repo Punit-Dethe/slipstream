@@ -933,7 +933,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addItemToCategory(item: ShelfItem, categoryId: String) {
-        if (item.isInCategory(categoryId)) return
+        val already = if (categoryId == dev.cloudwind.core.SharedLibrary.ALL_UID) item.inAll else item.isInCategory(categoryId)
+        if (already) return
         viewModelScope.launch(Dispatchers.IO) {
             shelfDb.enqueueUpdateItem(item.id, addCategoryId = categoryId)
             refreshShelf()
@@ -942,8 +943,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removeItemFromCategory(item: ShelfItem, categoryId: String) {
-        if (!item.isInCategory(categoryId)) return
-        if (!shelfDb.library.active && item.effectiveCategories.size <= 1) return
+        val isAll = categoryId == dev.cloudwind.core.SharedLibrary.ALL_UID
+        val isMember = if (isAll) item.inAll else item.isInCategory(categoryId)
+        if (!isMember) return
+        val lastPlace = if (shelfDb.library.active) item.placesCount <= 1 else item.effectiveCategories.size <= 1
+        if (lastPlace) return
         viewModelScope.launch(Dispatchers.IO) {
             shelfDb.enqueueRemoveFromPlace(item.id, categoryId)
             refreshShelf()
