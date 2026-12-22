@@ -143,6 +143,7 @@ final class ShelfModel: ObservableObject {
     }
 
     func signInToCloud() async {
+        commitPendingDelete()
         await cloud.signIn { try openLocalLibrary() }
     }
 
@@ -1339,6 +1340,7 @@ final class ShelfModel: ObservableObject {
     // MARK: - Switching Google accounts (ACCOUNT_AND_ALL.md section 3)
 
     private func confirmAccountSwitch(_ email: String, groupConflict: Bool) async -> Bool {
+        commitPendingDelete()
         let own = pairing?.deviceID
         var names = devices.wire.filter { $0.live && $0.id != own }.map(\.name.v)
         if names.isEmpty, !usesGroup, let pcName = pairing?.pcName { names = [pcName] }
