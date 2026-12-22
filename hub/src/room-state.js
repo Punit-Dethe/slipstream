@@ -180,6 +180,10 @@ export class RoomState {
         parsed.to !== undefined
           ? JSON.stringify({ t: "msg", from: att.address, to: parsed.to, b: parsed.b })
           : JSON.stringify({ t: "msg", from: att.address, b: parsed.b });
+      if (!withinTextLimit(out)) {
+        this._kick(ws, CLOSE_TOO_BIG, "too big");
+        return;
+      }
 
       if (parsed.to !== undefined) {
         const target = this._findTarget(parsed.to);

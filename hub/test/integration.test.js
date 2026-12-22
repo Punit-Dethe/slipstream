@@ -422,6 +422,30 @@ describe("slipstream-hub integration (local Worker runtime)", () => {
     }
   });
 
+  test("the forwarded text frame includes the sender within the size limit", async () => {
+    const secret = makeSecret("text-boundary");
+    const from = makeAddr(86);
+    const to = makeAddr(87);
+    const sender = await connect(secret, from);
+    await sender.nextJson();
+    const receiver = await connect(secret, to);
+    await receiver.nextJson();
+    await sender.nextJson();
+
+    const envelopeBytes = JSON.stringify({ t: "msg", from, to, b: "" }).length;
+    const bodyBytes = MAX_TEXT_BYTES - envelopeBytes;
+    const b = "A".repeat(bodyBytes - bodyBytes % 4);
+    sender.sendJson({ t: "msg", to, b });
+    assert.deepEqual(await receiver.nextJson(), { t: "msg", from, to, b });
+
+    sender.sendJson({ t: "msg", to, b: b + "AAAA" });
+    const notice = await receiver.nextJson();
+    assert.equal(notice.t, "off");
+    assert.equal(notice.id, from);
+    assert.equal((await sender.closed).code, CLOSE_TOO_BIG);
+    await receiver.closeAndWait();
+  });
+
   test("HTTP 429 on connect rate limit (> 30/min per IP) and full room (64 connections)", async () => {
     const rateSecret = makeSecret("ratelimit");
     const fixedIp = nextIp();
