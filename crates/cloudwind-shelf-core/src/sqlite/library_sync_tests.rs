@@ -2071,3 +2071,28 @@ fn a_backup_switch_reaches_a_private_collection_under_the_id_the_others_joined_i
     assert_eq!(b.category_cloud(&b_work), Some(false));
     assert!(b.cloud_removed_collections().unwrap().contains(&uid(&b)));
 }
+
+#[test]
+fn items_of_a_deleted_private_collection_stay_in_all_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let note = a
+        .insert_with_status(
+            NewItem::from_text(Lane::Clipboard, "note", Origin::pc(None), crate::now_secs()),
+            false,
+        )
+        .unwrap()
+        .0;
+    transfer(&a, &b, "a", 500);
+    let personal = cat(&a, "Personal");
+    a.set_category_shared(&personal, false).unwrap();
+    a.add_category(&note.id, &personal).unwrap();
+    a.set_hidden_from_history(&note.id, true).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert_eq!(in_place(&b, "note"), None);
+    a.delete_category(&personal).unwrap();
+    assert_eq!(in_place(&a, "note"), Some((true, 0)));
+    a.apply_library_page("again", &b.library_changes(None, 500).unwrap())
+        .unwrap();
+    assert_eq!(in_place(&a, "note"), Some((true, 0)));
+}

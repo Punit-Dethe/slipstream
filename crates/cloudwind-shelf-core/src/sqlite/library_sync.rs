@@ -1338,8 +1338,11 @@ fn project_item(
     }
     if !all_private {
         // Deleting a collection never deletes its items: one it was the last place of is in All
-        // again, on every device by the same rule.
-        in_all |= cats.is_empty() && collection_gone;
+        // again, on every device by the same rule. Only this device knows of a private one.
+        let kept_here = fields
+            .get(super::library_sync_schema::ALL_KEPT)
+            .is_some_and(|kept| all_membership.is_some_and(|all| all.t <= kept.v));
+        in_all |= cats.is_empty() && (collection_gone || kept_here);
     }
     if !all_private && all_membership.is_some() {
         let local_cutoff = super::schema::get_meta(conn, "library_all_max_age")

@@ -13,6 +13,9 @@ pub(super) const ITEM: i64 = 1;
 pub(super) const RESHARE: &str = "local:reshare";
 /// An All item created while All was private and never made eligible through All.
 pub(super) const PRIVATE_ALL_CAPTURE: &str = "local:private_all_capture";
+/// The `all` stamp an item had when the private collection that was its last place was deleted.
+/// It is in All again on this device, although nobody tells the others.
+pub(super) const ALL_KEPT: &str = "local:all_kept";
 /// Restamp anyway after this long, so an unreachable device cannot hold a re-share back.
 const RESHARE_WAIT_MS: i64 = 120_000;
 
@@ -682,6 +685,17 @@ pub(super) fn mark_category_deleted(tx: &Transaction<'_>, id: &str) -> Result<()
                 WHERE kind = 0 AND uid = (SELECT sync_uid FROM categories WHERE id = ?1 AND shared = 1)",
                rusqlite::params![id, now_ms_db()]).db()?;
     } else {
+        tx.execute(
+            "INSERT INTO library_fields(kind, uid, field, value, stamp)
+             SELECT 1, f.uid, ?2, f.stamp, ''
+             FROM item_categories ic JOIN items i ON i.id = ic.item_id
+             JOIN library_fields f ON f.kind = 1 AND f.uid = i.sync_uid AND f.field = 'all'
+             WHERE ic.category_id = ?1 AND f.value = 'false' AND NOT EXISTS (
+                 SELECT 1 FROM item_categories o WHERE o.item_id = i.id AND o.category_id != ?1)
+             ON CONFLICT(kind, uid, field) DO UPDATE SET value = excluded.value",
+            rusqlite::params![id, ALL_KEPT],
+        )
+        .db()?;
         // A private UID stays private even after its local row is gone.
         tx.execute(
             "INSERT INTO library_fields(kind, uid, field, value, stamp)
