@@ -71,7 +71,7 @@ final class HubClient {
 
     var connectedChanged: ((Bool) -> Void)?
     var onlineChanged: ((Set<String>) -> Void)?
-    var received: ((HubMessage) async -> Void)?
+    var received: ((HubMessage, String, Bool) async -> Void)?
     var clockChanged: ((Int64) -> Void)?
     private(set) var connected = false
     private(set) var online = Set<String>()
@@ -207,14 +207,14 @@ final class HubClient {
             if frame.t == "on", online.count < 64 { setOnline(online.union([id])) }
             if frame.t == "off" { setOnline(online.subtracting([id])) }
         case "msg":
-            guard let from = frame.from, validAddress(from, own: own), frame.to == nil || frame.to == own,
+            guard let from = frame.from, validAddress(from, own: own), online.contains(from), frame.to == nil || frame.to == own,
                   let sealed = frame.b, let body = key.open(sealed, from: from, to: frame.to),
                   body.count <= HubMessage.recordLimit,
                   let message = try? JSONDecoder().decode(HubMessage.self, from: body) else { return }
-            if message.k == "records" {
-                await received?(message)
+            if message.k == "records" || message.k == "members" {
+                await received?(message, from, frame.to != nil)
             } else if message.k == "look", let keys = message.keys, keys.count <= 64 {
-                await received?(HubMessage(k: "look", keys: keys.filter(HubMessage.validLookKey)))
+                await received?(HubMessage(k: "look", keys: keys.filter(HubMessage.validLookKey)), from, frame.to != nil)
             }
         default: break
         }

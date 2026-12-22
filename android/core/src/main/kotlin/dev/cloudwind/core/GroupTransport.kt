@@ -10,7 +10,7 @@ import kotlinx.serialization.json.put
 
 @Serializable private data class Challenge(val nonce: String)
 @Serializable private data class SessionRequest(val id: String, val nonce: String, val sig: String, val member: DeviceMember)
-@Serializable data class GroupSessionReply(val token: String, val expires_in: Long, val members: String = "") {
+@Serializable data class GroupSessionReply(val token: String, val expires_in: Long, val members: String = "", val accounts: String? = null, val hub: String? = null) {
     override fun toString() = "GroupSessionReply(expires_in=$expires_in)"
 }
 
@@ -21,6 +21,8 @@ class GroupSession(private val elapsedMs: () -> Long, private val open: () -> Gr
 
     /** Digest of the device list of that computer when the session was opened. */
     @get:Synchronized val members: String? get() = lease?.members
+
+    @get:Synchronized val metadata: GroupSessionReply? get() = lease
 
     @Synchronized fun token(): String {
         lease?.takeIf { elapsedMs() < renewAt }?.let { return it.token }
@@ -59,7 +61,10 @@ fun LanClient.upgradeGroup(key: String, name: String): LanPairReply? = try {
 }
 
 fun LanClient.exchangeMembers(members: List<DeviceMember>): List<DeviceMember> =
-    call("POST", "/mesh/members", groupJson.encodeToString(MemberList.serializer(), MemberList(members)), MemberList.serializer()).members
+    exchangeMembers(MemberList(members)).members
+
+fun LanClient.exchangeMembers(exchange: MemberList): MemberList =
+    call("POST", "/mesh/members", groupJson.encodeToString(MemberList.serializer(), exchange), MemberList.serializer())
 
 /** Collections are switched off for this phone on that computer. The phone remains one of the devices. */
 class CollectionsOff : IOException("Collections are off on this computer")
@@ -185,7 +190,7 @@ fun LanClient.fetchLibraryBlob(
 
 internal fun LanClient.exchangeText(method: String, path: String, payload: String? = null, signedIn: Boolean = true): Pair<Int, String> {
     val bytes = payload?.toByteArray()
-    val headers = (if (signedIn) auth else emptyList()) +
+    val headers = (if (signedIn) (if (path == "/mesh/members") groupAuth else auth) else emptyList()) +
         if (bytes == null) emptyList() else listOf("Content-Type" to "application/json")
     val response = http.exchange(method, "/lan/v1$path", headers, bytes?.size?.toLong() ?: -1, body = bytes?.let { data -> { it.write(data) } })
     val text = response.text()

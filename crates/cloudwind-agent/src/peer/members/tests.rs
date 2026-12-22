@@ -1,4 +1,46 @@
 use super::*;
+
+#[test]
+fn account_of_a_removed_device_does_not_change_the_summary() {
+    let (_dir, members) = computer("Desk");
+    members.set_account(Some("a".repeat(64))).unwrap();
+    let before = members.accounts_digest();
+    let gone = MemberAccount {
+        v: Some("b".repeat(64)),
+        t: Stamp("01a2922f879a-0002-0410946b9a231111".into()),
+    };
+    members
+        .data
+        .lock()
+        .unwrap()
+        .accounts
+        .insert("0410946b9a231111".repeat(4), gone);
+    assert_eq!(members.accounts_digest(), before);
+    assert_eq!(members.accounts().len(), 1);
+}
+
+#[test]
+fn shared_group_exchange_handles_account_stamps_and_older_messages() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../docs/fixtures/device_group.json"
+    ))
+    .unwrap();
+    let example = &fixture["group_exchange"];
+    let exchange: crate::peer::sessions::MemberList =
+        serde_json::from_value(example["exchange"].clone()).unwrap();
+    let old: crate::peer::sessions::MemberList =
+        serde_json::from_value(example["old_exchange"].clone()).unwrap();
+    let account = account_id(example["permission"].as_str().unwrap());
+    assert!(account == example["account"].as_str().unwrap());
+    assert!(accounts_digest(&exchange.accounts) == example["accounts_digest"].as_str().unwrap());
+    assert!(group_account(&exchange.accounts, |id| exchange
+        .members
+        .iter()
+        .any(|record| record.id == id))
+    .is_some_and(|selected| selected == account));
+    assert!(exchange.hub.and_then(|hub| hub.open()).is_some());
+    assert!(old.accounts.is_empty() && old.hub.is_none());
+}
 use rand::{seq::SliceRandom, SeedableRng};
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -17,6 +59,36 @@ fn computer(name: &str) -> (TempDir, Members) {
     )
     .unwrap();
     (dir, members)
+}
+
+#[cfg(feature = "shelf")]
+#[test]
+fn disagreeing_accounts_refuse_pairing_and_set_aside_existing_devices_until_signout() {
+    let (_a_dir, a) = computer("A");
+    let (_b_dir, b) = computer("B");
+    let account = |name| Some(account_id(name));
+    a.set_account(account("first")).unwrap();
+    // Observe A's clock before B acts, without passing A's account to B.
+    b.join_computer(&a.own(), &a.list(), Ipv4Addr::LOCALHOST, 47615)
+        .unwrap();
+    b.set_account(account("second")).unwrap();
+    assert!(a.pairing_conflicts(&b.accounts(), &b.list(), &b.key.id));
+    assert!(b.pairing_conflicts(&a.accounts(), &a.list(), &a.key.id));
+
+    a.join_computer(&b.own(), &b.list(), Ipv4Addr::LOCALHOST, 47615)
+        .unwrap();
+    a.merge_accounts(b.accounts()).unwrap();
+    b.merge_accounts(a.accounts()).unwrap();
+    assert!(a.group_account() == account("first"));
+    assert!(b.group_account() == account("first"));
+    assert!(a.set_aside(&b.key.id) && b.set_aside(&a.key.id));
+    assert!(!a.set_aside(&a.key.id));
+    assert!(!a.set_account(account("first")).unwrap());
+
+    b.set_account(None).unwrap();
+    assert!(a.merge_accounts(b.accounts()).unwrap());
+    assert!(!a.set_aside(&b.key.id) && !b.set_aside(&a.key.id));
+    assert!(!a.pairing_conflicts(&Accounts::new(), &b.list(), &b.key.id));
 }
 
 fn phone() -> (rcgen::KeyPair, String) {

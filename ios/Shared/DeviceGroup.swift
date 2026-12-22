@@ -464,21 +464,111 @@ struct DeviceMember: Codable, Equatable, Identifiable {
     }
 }
 
+struct DeviceAccount: Codable, Equatable, CustomReflectable {
+    let v: String?
+    let t: String
+
+    private enum CodingKeys: CodingKey { case v, t }
+
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(v, forKey: .v)
+        try fields.encode(t, forKey: .t)
+    }
+
+    static func digest(_ permissionID: String) -> String {
+        hex(SHA256.hash(data: Data(("slipstream-account/1\n" + permissionID).utf8)))
+    }
+
+    func valid(for id: String) -> Bool {
+        matches(id, #"^[0-9a-f]{64}$"#) && matches(t, #"^[0-9a-f]{12}-[0-9a-f]{4}-[0-9a-f]{16}$"#) &&
+            t.hasSuffix(String(id.prefix(16))) && (v.map { matches($0, #"^[0-9a-f]{64}$"#) } ?? true)
+    }
+
+    var customMirror: Mirror { Mirror(self, unlabelledChildren: [t]) }
+}
+
+struct GroupHubKey: Codable, Equatable, CustomReflectable {
+    let name: String
+    let key: String
+
+    var bytes: Data? {
+        guard matches(name, #"^[0-9a-f]{8}-[0-9a-f]{32}$"#), !name.hasPrefix("00000000-"),
+              let data = Data(base64Encoded: key), data.count == 32, data.base64EncodedString() == key else { return nil }
+        return data
+    }
+
+    static func next(after key: GroupHubKey?) throws -> GroupHubKey {
+        let generation = key.flatMap { UInt32($0.name.prefix(8), radix: 16) } ?? 0
+        guard generation < UInt32.max else { throw LANError(status: 0, code: "storage") }
+        let random = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let bytes = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        return GroupHubKey(name: String(format: "%08x", generation + 1) + "-" + random,
+                           key: bytes.base64EncodedString())
+    }
+
+    var customMirror: Mirror { Mirror(self, unlabelledChildren: [String]()) }
+}
+
 struct DeviceList: Codable, Equatable {
     static let limit = 128
 
     var records: [String: DeviceMember] = [:]
     var clock = LibraryClock()
     var awaitingCloudAdmission: Set<String>?
+    var accounts: [String: DeviceAccount]?
+    var hub: GroupHubKey?
 
     var wire: [DeviceMember] { records.values.sorted { $0.id < $1.id } }
     var computers: [DeviceMember] { wire.filter { $0.kind == "computer" && $0.live } }
     var dialableComputers: [DeviceMember] {
-        computers.filter { awaitingCloudAdmission?.contains($0.id) != true }
+        let own = (try? PhoneIdentity.load())?.id
+        return computers.filter { awaitingCloudAdmission?.contains($0.id) != true && !setAside($0.id, own: own) }
     }
     var digest: String {
         let lines = wire.map { "\($0.id) \($0.newest)\n" }.joined()
         return hex(SHA256.hash(data: Data(lines.utf8)))
+    }
+
+    /// Removed devices do not count: a device that joined later never hears of their entries.
+    var accountDigest: String {
+        let entries = (accounts ?? [:]).filter { id, _ in records[id]?.live == true }
+        let lines = entries.keys.sorted().compactMap { id in entries[id].map { "\(id) \($0.t)\n" } }.joined()
+        return hex(SHA256.hash(data: Data(lines.utf8)))
+    }
+
+    var groupAccount: String? {
+        (accounts ?? [:]).filter { id, account in
+            records[id]?.live == true && account.v != nil && account.valid(for: id)
+        }.min { ($0.value.t, $0.key) < ($1.value.t, $1.key) }?.value.v
+    }
+
+    func setAside(_ id: String, own: String?) -> Bool {
+        guard let group = groupAccount else { return false }
+        return [id, own ?? id].contains { accounts?[$0]?.v.map { $0 != group } == true }
+    }
+
+    func cloudWith(_ id: String, own: String) -> Bool {
+        guard let account = accounts?[own]?.v else { return false }
+        return !setAside(id, own: own) && accounts?[id]?.v == account
+    }
+
+    mutating func setAccount(_ value: String?, own: String, now: Int64 = LibraryClock.wallTime()) {
+        guard records[own]?.live == true, accounts?[own]?.v != value else { return }
+        let entry = DeviceAccount(v: value, t: clock.stamp(writer: own, now: now))
+        accounts = (accounts ?? [:]).merging([own: entry]) { _, new in new }
+    }
+
+    mutating func mergeMetadata(accounts incoming: [String: DeviceAccount]?, hub key: GroupHubKey?,
+                                sender: String, own: String, now: Int64 = LibraryClock.wallTime()) {
+        guard records[sender]?.live == true, records[own]?.live == true else { return }
+        for (id, account) in incoming ?? [:] where id != own && records[id]?.live == true &&
+            account.valid(for: id) && account.t > (accounts?[id]?.t ?? "") {
+            if accounts == nil { accounts = [:] }
+            accounts?[id] = account
+            clock.observe(account.t, now: now)
+        }
+        if !setAside(sender, own: own), let key, key.name > (hub?.name ?? ""), key.bytes != nil { hub = key }
     }
 
     func authorizes(_ offered: DeviceMember) -> Bool {
@@ -665,19 +755,25 @@ struct GroupStore {
         guard fd >= 0 else { throw LANError(status: 0, code: "storage") }
         defer { close(fd) }
         guard flock(fd, LOCK_EX) == 0 else { throw LANError(status: 0, code: "storage") }
-        var list = try load()
+        let previous = try load()
+        var list = previous
         try update(&list)
-        try JSONEncoder().encode(list).write(to: url, options: .atomic)
+        guard list != previous else { return list }
+        try JSONEncoder().encode(list).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         return list
     }
 
     func clear() throws { try change { $0 = DeviceList() } }
 }
 
-struct SessionReply: Decodable {
+struct SessionReply: Decodable, CustomReflectable {
     let token: String
     let expires_in: Int
     let members: String
+    var accounts: String? = nil
+    var hub: String? = nil
+
+    var customMirror: Mirror { Mirror(self, unlabelledChildren: [String]()) }
 }
 
 actor ComputerSession {

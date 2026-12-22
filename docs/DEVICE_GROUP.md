@@ -49,6 +49,8 @@ This document replaces the per-pair token model in [DEVICE_SYNC.md](DEVICE_SYNC.
 
 ## Joining
 
+> How a device is added is defined by [ADD_DEVICE.md](ADD_DEVICE.md), which wins over the code flow and the QR call below.
+
 - Devices signed in to the same Google account belong to one group, without a question or a code. See [CLOUD.md](CLOUD.md#joining-by-signing-in-contract-v2).
 - Computer joins computer: the code flow of DEVICE_SYNC.md. `pair/start` and its reply carry `key` and the certificate must
   match the TLS pin. A successful `pair/confirm` returns the acceptor MAC, an opaque short-lived `ticket` and an `also_joining`

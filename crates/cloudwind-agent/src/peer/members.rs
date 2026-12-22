@@ -400,6 +400,10 @@ fn blank_profile(member: &mut Member) {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Data {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    accounts: Accounts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hub: Option<SealedGroupKey>,
     records: BTreeMap<String, Member>,
     #[serde(default)]
     upgrades: BTreeMap<String, String>,
@@ -409,6 +413,104 @@ struct Data {
     clock_counter: u16,
     #[serde(default, skip_serializing_if = "is_zero")]
     clock_offset: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct GroupKey {
+    pub(crate) name: String,
+    pub(crate) key: Zeroizing<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct SealedGroupKey {
+    name: String,
+    sealed: String,
+}
+
+impl GroupKey {
+    pub(crate) fn generation(name: &str) -> Option<u32> {
+        let (generation, suffix) = name.split_once('-')?;
+        if !valid_hex(generation, 8) || !valid_hex(suffix, 32) {
+            return None;
+        }
+        u32::from_str_radix(generation, 16)
+            .ok()
+            .filter(|value| *value != 0)
+    }
+
+    pub(crate) fn open(&self) -> Option<Zeroizing<[u8; 32]>> {
+        Self::generation(&self.name)?;
+        let encoded = Zeroizing::new(STANDARD.decode(self.key.as_bytes()).ok()?);
+        Some(Zeroizing::new(encoded.as_slice().try_into().ok()?))
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn fresh(generation: u32) -> Self {
+        let mut raw = Zeroizing::new([0; 32]);
+        cloudwind_core::fill_random(&mut *raw);
+        Self {
+            name: format!("{generation:08x}-{:032x}", rand::random::<u128>()),
+            key: Zeroizing::new(STANDARD.encode(&*raw)),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct MemberAccount {
+    v: Option<String>,
+    t: Stamp,
+}
+
+pub(crate) type Accounts = BTreeMap<String, MemberAccount>;
+
+pub(crate) fn account_id(permission_id: &str) -> String {
+    hash(format!("slipstream-account/1\n{permission_id}").as_bytes())
+}
+
+fn accounts_digest(accounts: &Accounts) -> String {
+    let mut digest = Sha256::new();
+    for (id, account) in accounts {
+        digest.update(format!("{id} {}\n", account.t.0));
+    }
+    format!("{:x}", digest.finalize())
+}
+
+fn valid_account(id: &str, account: &MemberAccount) -> bool {
+    account.t.valid(id) && account.v.as_ref().is_none_or(|value| valid_hex(value, 64))
+}
+
+fn group_account(accounts: &Accounts, live: impl Fn(&str) -> bool) -> Option<&str> {
+    accounts
+        .iter()
+        .filter(|(id, account)| live(id) && account.v.is_some() && valid_account(id, account))
+        .min_by(|(_, a), (_, b)| a.t.cmp(&b.t))
+        .and_then(|(_, account)| account.v.as_deref())
+}
+
+impl Data {
+    fn group_account(&self) -> Option<&str> {
+        group_account(&self.accounts, |id| {
+            self.records.get(id).is_some_and(Member::live)
+        })
+    }
+
+    /// Removed devices do not count: a device that joined later never hears of their entries, so
+    /// the summaries would differ for good.
+    fn live_accounts(&self) -> Accounts {
+        self.accounts
+            .iter()
+            .filter(|(id, _)| self.records.get(*id).is_some_and(Member::live))
+            .map(|(id, account)| (id.clone(), account.clone()))
+            .collect()
+    }
+
+    fn set_aside(&self, id: &str) -> bool {
+        self.accounts
+            .get(id)
+            .and_then(|account| account.v.as_deref())
+            .zip(self.group_account())
+            .is_some_and(|(own, group)| own != group)
+    }
 }
 
 fn is_zero(value: &i64) -> bool {
@@ -577,6 +679,8 @@ pub(crate) struct Members {
     pub(super) key: Arc<LocalKey>,
     data: Mutex<Data>,
     #[cfg(feature = "shelf")]
+    shelf: std::sync::OnceLock<Arc<cloudwind_shelf_core::sqlite::SqliteStore>>,
+    #[cfg(feature = "shelf")]
     revision: std::sync::atomic::AtomicU64,
 }
 
@@ -599,6 +703,8 @@ impl Members {
             path,
             key,
             data: Mutex::new(data),
+            #[cfg(feature = "shelf")]
+            shelf: Default::default(),
             #[cfg(feature = "shelf")]
             revision: Default::default(),
         };
@@ -684,6 +790,244 @@ impl Members {
             .values()
             .cloned()
             .collect()
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn enable_hub(&self, shelf: Arc<cloudwind_shelf_core::sqlite::SqliteStore>) {
+        let _ = self.shelf.set(shelf);
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn ensure_hub(&self, rotate: bool) -> Result<()> {
+        self.transaction(|data, key, _| {
+            if !data.records.get(&key.id).is_some_and(Member::live)
+                || data.set_aside(&key.id)
+                || (!rotate
+                    && (data.hub.is_some()
+                        || !data.records.values().any(|m| m.id != key.id && m.live())))
+            {
+                return Ok(((), false));
+            }
+            let Some(shelf) = self.shelf.get() else {
+                return Ok(((), false));
+            };
+            let generation = data
+                .hub
+                .as_ref()
+                .and_then(|hub| GroupKey::generation(&hub.name))
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("Device key generation exhausted"))?;
+            let hub = GroupKey::fresh(generation);
+            let raw = hub.open().expect("fresh key");
+            let sealed = STANDARD.encode(shelf.seal_local_metadata(&*raw)?);
+            data.hub = Some(SealedGroupKey {
+                name: hub.name,
+                sealed,
+            });
+            Ok(((), true))
+        })
+    }
+
+    pub(crate) fn hub_name(&self) -> Option<String> {
+        self.data
+            .lock()
+            .unwrap()
+            .hub
+            .as_ref()
+            .map(|hub| hub.name.clone())
+    }
+
+    pub(crate) fn hub_for(&self, id: &str) -> Option<GroupKey> {
+        #[cfg(feature = "shelf")]
+        {
+            let data = self.data.lock().unwrap();
+            if !data.records.get(id).is_some_and(Member::live)
+                || !data.records.get(&self.key.id).is_some_and(Member::live)
+                || data.set_aside(&self.key.id)
+                || data.set_aside(id)
+            {
+                return None;
+            }
+            let hub = data.hub.as_ref()?;
+            let shelf = self.shelf.get()?;
+            let raw = Zeroizing::new(
+                shelf
+                    .unseal_local_metadata(&STANDARD.decode(&hub.sealed).ok()?)
+                    .ok()?,
+            );
+            Some(GroupKey {
+                name: hub.name.clone(),
+                key: Zeroizing::new(STANDARD.encode(&*raw)),
+            })
+        }
+        #[cfg(not(feature = "shelf"))]
+        {
+            let _ = id;
+            None
+        }
+    }
+
+    pub(crate) fn accept_hub(&self, id: &str, hub: Option<GroupKey>) -> Result<bool> {
+        #[cfg(feature = "shelf")]
+        {
+            let Some(hub) = hub else { return Ok(false) };
+            self.transaction(|data, key, _| {
+                if !data.records.get(id).is_some_and(Member::live)
+                    || !data.records.get(&key.id).is_some_and(Member::live)
+                    || data.set_aside(&key.id)
+                    || data.set_aside(id)
+                    || data
+                        .hub
+                        .as_ref()
+                        .is_some_and(|current| current.name >= hub.name)
+                {
+                    return Ok((false, false));
+                }
+                let (Some(shelf), Some(raw)) = (self.shelf.get(), hub.open()) else {
+                    return Ok((false, false));
+                };
+                let sealed = STANDARD.encode(shelf.seal_local_metadata(&*raw)?);
+                data.hub = Some(SealedGroupKey {
+                    name: hub.name,
+                    sealed,
+                });
+                Ok((true, true))
+            })
+        }
+        #[cfg(not(feature = "shelf"))]
+        {
+            let _ = (id, hub);
+            Ok(false)
+        }
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn hub_records(&self, full: bool) -> Vec<Member> {
+        let data = self.data.lock().unwrap();
+        data.records
+            .values()
+            .filter(|record| {
+                record.id == self.key.id
+                    || if record.live() {
+                        !full
+                            && (record.added.by == self.key.id
+                                || record
+                                    .profile
+                                    .as_ref()
+                                    .is_some_and(|proof| proof.by == self.key.id))
+                    } else {
+                        full || record
+                            .removed
+                            .as_ref()
+                            .is_some_and(|proof| proof.by == self.key.id)
+                    }
+            })
+            .map(|record| {
+                let mut record = record.clone();
+                if record.id != self.key.id
+                    && record
+                        .profile
+                        .as_ref()
+                        .is_some_and(|proof| proof.by != self.key.id)
+                {
+                    blank_profile(&mut record);
+                }
+                record
+            })
+            .collect()
+    }
+
+    pub(crate) fn accounts(&self) -> Accounts {
+        self.data.lock().unwrap().live_accounts()
+    }
+
+    pub(crate) fn accounts_digest(&self) -> String {
+        accounts_digest(&self.accounts())
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn own_account(&self) -> Option<String> {
+        self.data
+            .lock()
+            .unwrap()
+            .accounts
+            .get(&self.key.id)
+            .and_then(|account| account.v.clone())
+    }
+
+    pub(crate) fn group_account(&self) -> Option<String> {
+        self.data.lock().unwrap().group_account().map(str::to_owned)
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn cloud_with(&self, id: &str) -> bool {
+        let data = self.data.lock().unwrap();
+        let signed_in = |id: &str| data.accounts.get(id).and_then(|account| account.v.as_ref());
+        data.records.get(id).is_some_and(Member::live)
+            && signed_in(id).is_some_and(|other| signed_in(&self.key.id) == Some(other))
+            && !data.set_aside(&self.key.id)
+            && !data.set_aside(id)
+    }
+
+    pub(crate) fn set_aside(&self, id: &str) -> bool {
+        let data = self.data.lock().unwrap();
+        data.set_aside(&self.key.id) || data.set_aside(id)
+    }
+
+    pub(crate) fn pairing_conflicts(
+        &self,
+        accounts: &Accounts,
+        records: &[Member],
+        joining: &str,
+    ) -> bool {
+        let incoming = group_account(accounts, |id| {
+            id == joining || records.iter().any(|m| m.id == id && m.live())
+        });
+        incoming
+            .zip(self.group_account().as_deref())
+            .is_some_and(|(incoming, own)| incoming != own)
+    }
+
+    pub(crate) fn merge_accounts(&self, accounts: Accounts) -> Result<bool> {
+        self.transaction(|data, key, now| {
+            let mut changed = false;
+            for (id, incoming) in accounts {
+                if id == key.id
+                    || !data.records.get(&id).is_some_and(Member::live)
+                    || !valid_account(&id, &incoming)
+                    || data
+                        .accounts
+                        .get(&id)
+                        .is_some_and(|old| old.t >= incoming.t)
+                {
+                    continue;
+                }
+                data.observe(&incoming.t, now);
+                data.accounts.insert(id, incoming);
+                changed = true;
+            }
+            Ok((changed, changed))
+        })
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn set_account(&self, value: Option<String>) -> Result<bool> {
+        self.transaction(|data, key, now| {
+            if !data.records.get(&key.id).is_some_and(Member::live)
+                || data
+                    .accounts
+                    .get(&key.id)
+                    .and_then(|account| account.v.as_ref())
+                    == value.as_ref()
+            {
+                return Ok((false, false));
+            }
+            let t = data.stamp(&key.id, now);
+            data.accounts
+                .insert(key.id.clone(), MemberAccount { v: value, t });
+            Ok((true, true))
+        })
     }
 
     pub fn digest(&self) -> String {
@@ -951,6 +1295,8 @@ impl Members {
         self.transaction(|data, key, _| {
             data.records.retain(|id, _| id == &key.id);
             data.upgrades.clear();
+            data.accounts.clear();
+            data.hub = None;
             Ok(((), true))
         })
     }

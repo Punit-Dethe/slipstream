@@ -39,6 +39,8 @@ calls sit behind `cfg`. Never log clip contents, file names, codes or tokens.
 
 ## Pairing
 
+> Replaced by [ADD_DEVICE.md](ADD_DEVICE.md). Kept for the SPAKE2, MAC and key derivation details it refers to.
+
 Initiator **I** picks a nearby computer (or types an address); acceptor **A** shows a 6-digit code; the user types it on I.
 All calls are I → A over TLS pinned to A's id (for a typed address: the id presented on the first connection, then fixed).
 

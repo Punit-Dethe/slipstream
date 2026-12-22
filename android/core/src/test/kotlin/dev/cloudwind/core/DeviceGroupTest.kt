@@ -87,6 +87,22 @@ class Signer(val kind: String, encoded: ByteArray, private val key: PrivateKey, 
 class DeviceGroupTest {
     private val now = 1_900_000_000_000L
     private val fixture = groupJson.parseToJsonElement(File(System.getProperty("wireFixtures"), "device_group.json").readText()).jsonObject
+
+    @Test fun sharedGroupMetadataAndOlderMessages() {
+        val example = fixture.getValue("group_exchange").jsonObject
+        val exchange = groupJson.decodeFromString(MemberList.serializer(), example.getValue("exchange").toString())
+        val older = groupJson.decodeFromString(MemberList.serializer(), example.getValue("old_exchange").toString())
+        val account = groupAccountId(example.getValue("permission").jsonPrimitive.content)
+        assertTrue(account == example.getValue("account").jsonPrimitive.content)
+        val list = DeviceList(exchange.members.first().id, exchange.members, accounts = exchange.accounts, hub = exchange.hub)
+        assertTrue(list.groupAccount == account)
+        assertTrue(list.accountsDigest == example.getValue("accounts_digest").jsonPrimitive.content)
+        val removed = "0".repeat(64)
+        assertTrue(list.copy(accounts = list.accounts + (removed to list.accounts.values.first())).accountsDigest == list.accountsDigest)
+        assertTrue(list.hub?.bytes()?.size == 32)
+        assertTrue(older.accounts.isEmpty() && older.hub == null)
+        assertTrue(!list.toString().contains(account) && !exchange.toString().contains(list.hub!!.key))
+    }
     private fun member(json: JsonObject) = groupJson.decodeFromJsonElement(DeviceMember.serializer(), json)
     private fun computer(name: String) = Signer.computer(name)
     private fun phone() = Signer.phone()

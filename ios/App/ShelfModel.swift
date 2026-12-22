@@ -31,6 +31,7 @@ final class ShelfModel: ObservableObject {
         let devices: [String]
         /// Changes made here that have not reached another device yet.
         let unsynced: Int
+        var groupConflict = false
     }
 
     var connected: Bool { connectionState == .connected }
@@ -99,7 +100,7 @@ final class ShelfModel: ObservableObject {
             cloud.devicesChanged = { [weak self] in self?.applyCloudDevices($0) }
             cloud.removed = { [weak self] in self?.forgetGroup(retainDevices: true) }
             cloud.accountSwitch = CloudBackup.AccountSwitch(
-                confirm: { [weak self] email in await self?.confirmAccountSwitch(email) ?? false },
+                confirm: { [weak self] email, groupConflict in await self?.confirmAccountSwitch(email, groupConflict: groupConflict) ?? false },
                 wipe: { [weak self] in await self?.wipeForAccountSwitch() })
             cloud.merged = { [weak self] in
                 guard let self else { return }
@@ -108,7 +109,7 @@ final class ShelfModel: ObservableObject {
                 if previous != self.displayedRevision { self.nudgeGroup() }
             }
             cloudState = cloud.state
-            if cloud.signedIn {
+            if cloud.signedIn || usesGroup {
                 do { try cloud.attach(openLocalLibrary()) }
                 catch { message = error.localizedDescription }
             }
@@ -380,12 +381,15 @@ final class ShelfModel: ObservableObject {
             if alreadyInGroup, let disk {
                 pairing = paired
                 devices = try GroupStore(disk: disk).load()
-                if cloud.signedIn { cloud.membershipChanged() }
+                if cloud.signedIn || usesGroup {
+                    try cloud.attach(openLocalLibrary())
+                    cloud.membershipChanged()
+                }
                 reconcileGroupLinks()
                 nudgeGroup()
             } else {
                 open(paired)
-                if cloud.signedIn {
+                if cloud.signedIn || usesGroup {
                     try cloud.attach(openLocalLibrary())
                     cloud.membershipChanged()
                 }
@@ -901,7 +905,7 @@ final class ShelfModel: ObservableObject {
         try store.migrate()
         try PairingStore.save(upgraded)
         open(upgraded)
-        if cloud.signedIn { try cloud.attach(openLocalLibrary()) }
+        if cloud.signedIn || usesGroup { try cloud.attach(openLocalLibrary()) }
         lan.session.invalidateAndCancel()
         self.lan = nil
         loop = nil
@@ -1118,26 +1122,6 @@ final class ShelfModel: ObservableObject {
     func removeDevice(_ id: String) {
         guard let disk, let own = pairing?.deviceID, id != own else { return }
         let group = GroupStore(disk: disk)
-        // Give the last computer the removal while the connection still has a valid session.
-        if !cloud.signedIn, devices.computers.count == 1, devices.computers.first?.id == id {
-            guard let lan = groupLAN[id] else {
-                message = "Connect to this computer before removing it."
-                return
-            }
-            Task {
-                do {
-                    let identity = try PhoneIdentity.load()
-                    var proposal = try group.load()
-                    try proposal.remove(id, identity: identity)
-                    _ = try await lan.sendDevices(proposal, store: group)
-                    devices = try group.change { try $0.remove(id, identity: identity) }
-                    reconcileGroupLinks()
-                } catch let error as LANError where error.code == "removed" {
-                    forgetGroup(error.localizedDescription)
-                } catch { message = error.localizedDescription }
-            }
-            return
-        }
         do {
             let identity = try PhoneIdentity.load()
             devices = try group.change { try $0.remove(id, identity: identity) }
@@ -1174,6 +1158,7 @@ final class ShelfModel: ObservableObject {
             let identity = try PhoneIdentity.load()
             var leaving = try group.load()
             try leaving.remove(own, identity: identity)
+            await cloud.sendLeaving(leaving)
             for lan in Array(groupLAN.values) {
                 do {
                     _ = try await lan.sendDevices(leaving, store: group, leaving: true)
@@ -1213,6 +1198,7 @@ final class ShelfModel: ObservableObject {
             if !retainDevices, stillListed || !cloud.signedIn { try group.clear() }
             try library?.resetLinks()
             if reason != nil { cloud.signOut() }
+            cloud.forgetGroupHub()
             startNetworkMonitor()
             message = reason
         } catch { message = error.localizedDescription }
@@ -1267,7 +1253,7 @@ final class ShelfModel: ObservableObject {
 
     // MARK: - Switching Google accounts (ACCOUNT_AND_ALL.md section 3)
 
-    private func confirmAccountSwitch(_ email: String) async -> Bool {
+    private func confirmAccountSwitch(_ email: String, groupConflict: Bool) async -> Bool {
         let own = pairing?.deviceID
         var names = devices.wire.filter { $0.live && $0.id != own }.map(\.name.v)
         if names.isEmpty, !usesGroup, let pcName = pairing?.pcName { names = [pcName] }
@@ -1276,7 +1262,7 @@ final class ShelfModel: ObservableObject {
         let choice: Bool? = await withCheckedContinuation { reply in
             switchReply?.resume(returning: nil)
             switchReply = reply
-            accountSwitch = AccountSwitchRequest(email: email, devices: names.sorted(), unsynced: unsynced)
+            accountSwitch = AccountSwitchRequest(email: email, devices: names.sorted(), unsynced: unsynced, groupConflict: groupConflict)
         }
         // The warning stays up while the copy is saved, so picking where it goes happens on top of it.
         defer { accountSwitch = nil }

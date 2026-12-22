@@ -859,7 +859,15 @@ fn phone_only_group_refreshes_its_address_without_opening_devices() {
     .unwrap();
     let phone = Phone::new();
     manager
-        .mesh_phone_join(phone.key, "ios".into(), "Phone".into(), None, &[], None)
+        .mesh_phone_join(
+            phone.key,
+            "ios".into(),
+            "Phone".into(),
+            None,
+            &[],
+            None,
+            Default::default(),
+        )
         .unwrap();
     assert!(!manager.browsing());
 

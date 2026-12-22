@@ -11,6 +11,7 @@ struct LANError: LocalizedError {
         switch code {
         case "device_revoked": "The PC removed this phone."
         case "removed": "This iPhone was removed. Scan a computer’s pairing code to join again."
+        case "account_conflict": "These devices use different Google accounts. Sign in with the same one on both."
         case "invalid_pair_token": "Scan a new pairing code on the PC."
         case "too_large": "This item is too large for a category."
         case "offline": "The PC is offline."
@@ -358,6 +359,8 @@ struct Enrollment: Decodable {
     var addrs: [String]?
     var member: DeviceMember?
     var members: [DeviceMember]?
+    var accounts: [String: DeviceAccount]?
+    var hub: GroupHubKey?
 
     func installGroup(_ pairing: Pairing, identity: PhoneIdentity) throws -> Pairing? {
         guard member != nil || members != nil else { return nil }
@@ -366,6 +369,7 @@ struct Enrollment: Decodable {
         try GroupStore(disk: disk).change {
             if pairing.offer != nil, $0.records[identity.id]?.live != true { $0 = DeviceList() }
             try $0.acceptPairing(members, selfRecord: member, serverID: pairing.fingerprint, phoneID: identity.id)
+            $0.mergeMetadata(accounts: accounts, hub: hub, sender: pairing.fingerprint, own: identity.id)
         }
         var result = pairing
         result.group = true
@@ -455,9 +459,16 @@ final class LAN {
         try await computerSession.credentials(failedToken: failedToken) { try await ComputerSession.open(on: self) }
     }
 
-    private func authorized<T>(authenticated: Bool = true, _ perform: (String?) async throws -> T) async throws -> T {
+    private func authorized<T>(authenticated: Bool = true, metadata: Bool = false,
+                               _ perform: (String?) async throws -> T) async throws -> T {
         guard authenticated else { return try await perform(nil) }
         guard pairing.group == true else { return try await perform(pairing.bearer) }
+        if !metadata {
+            let list = try GroupStore(disk: Disk(pairing: pairing)).load()
+            guard !list.setAside(pairing.fingerprint, own: pairing.deviceID) else {
+                throw LANError(status: 403, code: "account_conflict")
+            }
+        }
         let token = try await sessionCredentials().token
         do {
             do { return try await perform(token) }
@@ -490,7 +501,7 @@ final class LAN {
     @discardableResult
     func payload(_ path: String, method: String, query: [String: String] = [:],
                  body: Data?, authenticated: Bool = true) async throws -> Data {
-        try await authorized(authenticated: authenticated) { bearer in
+        try await authorized(authenticated: authenticated, metadata: path == "mesh/members") { bearer in
             var request = try request(path, method: method, query: query, headers: [:], bearer: bearer)
             if let body {
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -569,18 +580,24 @@ final class LAN {
         return hello
     }
 
-    func enroll(identity: PhoneIdentity?, members: [DeviceMember] = []) async throws -> Enrollment {
+    func enroll(identity: PhoneIdentity?, members: [DeviceMember] = [],
+                accounts: [String: DeviceAccount] = [:]) async throws -> Enrollment {
         guard let offer = pairing.offer else { throw LANError(status: 0, code: "offline") }
         var fields: [String: Any] = ["pair_token": offer, "device_name": deviceName]
         if let identity {
             fields["key"] = identity.publicKey.base64EncodedString()
             fields["kind"] = "phone"
             fields["os"] = "ios"
-            if members.isEmpty {
-                fields["members"] = [Any]()
+            if !members.isEmpty {
+                fields["members"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(members))
+                fields["accounts"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(accounts))
+            } else if let previous = PairingStore.load(), let disk = try? Disk(pairing: previous),
+                      let list = try? GroupStore(disk: disk).load(),
+                      list.records[identity.id]?.live == true {
+                fields["members"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(list.wire))
+                fields["accounts"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(list.accounts ?? [:]))
             } else {
-                let encoded = try JSONEncoder().encode(members)
-                fields["members"] = try JSONSerialization.jsonObject(with: encoded)
+                fields["members"] = [Any]()
             }
         }
         return try JSONDecoder().decode(Enrollment.self, from: await data("pair", method: "POST",
@@ -1217,14 +1234,17 @@ actor Discovery {
             let probe = LAN(host: match.host, pairing: pairing, name: name)
             let identity = enrollForGroup ? try PhoneIdentity.load() : nil
             let existingMembers: [DeviceMember]
+            let existingAccounts: [String: DeviceAccount]
             if let identity, let disk = try? Disk(pairing: pairing),
                let current = try? GroupStore(disk: disk).load(),
                current.records[identity.id]?.live == true {
                 existingMembers = current.wire
+                existingAccounts = current.accounts ?? [:]
             } else {
                 existingMembers = []
+                existingAccounts = [:]
             }
-            let reply = try await probe.enroll(identity: identity, members: existingMembers)
+            let reply = try await probe.enroll(identity: identity, members: existingMembers, accounts: existingAccounts)
             if let identity, let joined = try reply.installGroup(pairing, identity: identity) {
                 pairing = joined
             } else {
@@ -1244,7 +1264,11 @@ actor Discovery {
         let lan = LAN(host: match.host, pairing: pairing, name: name)
         // Enrollment is single-use. Return its credentials even if the follow-up hello fails.
         if pairing.group != true { _ = try? await lan.hello() }
-        else if match.pairing.offer == nil { _ = try await lan.hello() }
+        else if match.pairing.offer == nil {
+            let store = GroupStore(disk: try Disk(pairing: pairing))
+            _ = try await lan.exchangeDevices(store)
+            _ = try await lan.hello()
+        }
         return (lan, pairing)
     }
 }

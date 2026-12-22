@@ -166,6 +166,8 @@ pub(super) struct Hello {
     pub feed_cursor: Option<String>,
     #[serde(default)]
     pub members: Option<String>,
+    pub accounts: Option<String>,
+    pub hub: Option<String>,
 }
 
 impl Hello {
@@ -376,6 +378,9 @@ impl PeerManager {
             return None;
         }
         // Phones are members too. They only take part in collections, never in the clipboard.
+        if self.members.set_aside(id) {
+            return None;
+        }
         let record = match self.members.live_kind(id)? {
             Kind::Computer => self.store.get(id)?,
             Kind::Phone => Record::for_member(&self.group_phone(id)?),
@@ -426,8 +431,13 @@ impl PeerManager {
 
     pub(crate) fn quick_target(&self, target: &str) -> bool {
         match target.strip_prefix("peer:") {
-            Some(id) => self.members.live_kind(id) == Some(Kind::Computer),
-            None => self.members.live_kind(target) == Some(Kind::Phone),
+            Some(id) => {
+                !self.members.set_aside(id) && self.members.live_kind(id) == Some(Kind::Computer)
+            }
+            None => {
+                !self.members.set_aside(target)
+                    && self.members.live_kind(target) == Some(Kind::Phone)
+            }
         }
     }
 
@@ -444,6 +454,7 @@ impl PeerManager {
             .store
             .list()
             .iter()
+            .filter(|record| !self.members.set_aside(&record.id))
             .map(|record| {
                 let view = self.view(record);
                 cloudwind_shelf_core::Device {
@@ -455,12 +466,9 @@ impl PeerManager {
                 }
             })
             .collect();
-        for member in self
-            .members
-            .list()
-            .into_iter()
-            .filter(|member| member.kind == Kind::Phone && member.live())
-        {
+        for member in self.members.list().into_iter().filter(|member| {
+            member.kind == Kind::Phone && member.live() && !self.members.set_aside(&member.id)
+        }) {
             let seen = self.phone_seen(&member.id);
             devices.push(cloudwind_shelf_core::Device {
                 id: cloudwind_shelf_core::DeviceId(member.id),
@@ -593,7 +601,24 @@ impl PeerManager {
         self.notify_pair();
     }
 
+    #[cfg(feature = "shelf")]
+    pub(crate) fn group_metadata_changed(&self) {
+        let mut entries = self.entries.lock().unwrap();
+        for (id, entry) in entries.iter_mut() {
+            if self.members.set_aside(id) {
+                entry.state = PeerState::Offline;
+            }
+            if let Some(worker) = &entry.worker {
+                worker.control.wake(true, false);
+            }
+        }
+        drop(entries);
+        self.feed.settings_changed();
+    }
+
     pub(crate) fn membership_changed(self: &Arc<Self>, source: Option<&str>) -> anyhow::Result<()> {
+        #[cfg(feature = "shelf")]
+        self.members.ensure_hub(false)?;
         let old = self.store.list();
         let dropped = !self.members.own().live();
         if dropped {
@@ -616,7 +641,7 @@ impl PeerManager {
         });
         let enabled = self.links_enabled();
         for record in &records {
-            let interrupt = source != Some(&record.id);
+            let interrupt = source != Some(&record.id) || self.members.set_aside(&record.id);
             let entry = entries
                 .entry(record.id.clone())
                 .or_insert_with(|| Entry::new(enabled));
@@ -652,10 +677,8 @@ impl PeerManager {
         // A subsequent exchange between any remaining computers also carries the tombstone.
         let leaving = id == self.members.key.id;
         #[cfg(feature = "shelf")]
-        if !leaving {
-            if let Some((removed, _)) = self.cloud_hooks.get() {
-                removed();
-            }
+        if let Some((removed, _)) = self.cloud_hooks.get() {
+            removed();
         }
         let records = if leaving {
             self.store.list()
@@ -756,6 +779,8 @@ impl PeerManager {
             collections: settings.collections && peer.sync_collections,
             feed_cursor: self.feed.cursor_for(&peer.id),
             members: Some(self.members.digest()),
+            accounts: Some(self.members.accounts_digest()),
+            hub: self.members.hub_name(),
         }
     }
 
@@ -1119,6 +1144,9 @@ impl PeerManager {
         failures: &mut u32,
     ) -> Result<(), LinkError> {
         self.exchange_members(&conn.client)?;
+        if self.members.set_aside(&record.id) {
+            return Err(account_conflict().into());
+        }
         loop {
             let current = self.store.get(&record.id).ok_or(PeerError::Stopped)?;
             let hello = serde_json::to_vec(&self.hello(&current))
@@ -1149,6 +1177,11 @@ impl PeerManager {
                 .members
                 .as_deref()
                 .is_some_and(|digest| digest != self.members.digest())
+                || remote
+                    .accounts
+                    .as_ref()
+                    .is_some_and(|digest| *digest != self.members.accounts_digest())
+                || remote.hub != self.members.hub_name()
             {
                 self.exchange_members(&conn.client)?;
             }
@@ -1190,9 +1223,11 @@ impl PeerManager {
 
     fn exchange_members(self: &Arc<Self>, client: &Client) -> Result<(), PeerError> {
         let body = zeroize::Zeroizing::new(
-            serde_json::to_vec(&MemberList {
-                members: self.members.list(),
-            })
+            serde_json::to_vec(&MemberList::for_device(
+                &self.members,
+                &client.id,
+                self.members.list(),
+            ))
             .map_err(io::Error::other)
             .map_err(PeerError::Offline)?,
         );
@@ -1214,7 +1249,15 @@ impl PeerManager {
             .members
             .merge(&client.id, &list.members)
             .map_err(mesh_io)?;
-        if !changed.is_empty() {
+        let accounts_changed = self
+            .members
+            .merge_accounts(list.accounts)
+            .map_err(mesh_io)?;
+        let key_changed = self
+            .members
+            .accept_hub(&client.id, list.hub)
+            .map_err(mesh_io)?;
+        if !changed.is_empty() || accounts_changed || key_changed {
             self.membership_changed(Some(&client.id)).map_err(mesh_io)?;
         }
         Ok(())
@@ -1352,9 +1395,19 @@ impl Connection {
         idle: Duration,
     ) -> Result<PeerResponse, PeerError> {
         self.manager.store.get(&self.id).ok_or(PeerError::Stopped)?;
+        if self.manager.members.set_aside(&self.id) {
+            return Err(account_conflict());
+        }
         self.client
             .mesh_request(&self.manager.members, method, path, headers, body, idle)
     }
+}
+
+fn account_conflict() -> PeerError {
+    PeerError::Offline(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "Uses another Google account",
+    ))
 }
 
 fn mesh_io(error: anyhow::Error) -> PeerError {

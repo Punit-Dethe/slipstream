@@ -68,7 +68,11 @@ fun lanAuthToken(key: ByteArray): String {
     val push_registered: Boolean = false,
     val member: DeviceMember? = null,
     val members: List<DeviceMember> = emptyList(),
-)
+    val accounts: Map<String, Field<String?>> = emptyMap(),
+    val hub: GroupHubKey? = null,
+) {
+    override fun toString() = "LanPairReply(v=$v)"
+}
 @Serializable private data class LanPairRequest(
     val pair_token: String,
     val device_name: String? = null,
@@ -78,6 +82,7 @@ fun lanAuthToken(key: ByteArray): String {
     val kind: String? = null,
     val os: String? = null,
     val members: List<DeviceMember>? = null,
+    val accounts: Map<String, Field<String?>> = emptyMap(),
 )
 @Serializable data class LanEvent(
     val v: Int = 1,
@@ -172,6 +177,7 @@ class LanClient(
     sslFactory: SSLSocketFactory? = null,
     val computerId: String? = null,
     private val session: GroupSession? = null,
+    private val canTransfer: () -> Boolean = { true },
 ) : java.io.Closeable {
     private val json = Json { ignoreUnknownKeys = true }
     internal val http = LanHttp(host, port, sslFactory ?: pinnedSslSocketFactory(pinSha256Hex), connectTimeoutMs, readTimeoutMs, openSocket,
@@ -183,7 +189,11 @@ class LanClient(
                 }
             }
         })
-    internal val auth: List<Pair<String, String>> get() = buildList {
+    internal val auth: List<Pair<String, String>> get() {
+        if (!canTransfer()) throw IOException("Uses another Google account")
+        return groupAuth
+    }
+    internal val groupAuth: List<Pair<String, String>> get() = buildList {
         add(LanHttp.AUTHORIZATION to BEARER + (session?.token() ?: token))
         deviceName?.let { ShelfSync.encodeDeviceName(it) }?.takeIf { it.isNotEmpty() }?.let {
             add(ShelfSync.HEADER_DEVICE_NAME to it)
@@ -192,6 +202,7 @@ class LanClient(
 
     /** Digest of the device list that computer had when the session was opened. */
     val remoteMembers: String? get() = session?.members
+    val remoteMetadata: GroupSessionReply? get() = session?.metadata
 
     /** Most recent PC display name observed from `hello`, `pair`, or `X-Cloudwind-Pc-Name`. */
     @Volatile
@@ -274,12 +285,13 @@ class LanClient(
     fun pair(
         pairToken: String, name: String? = deviceName, push: LanPushRegistration? = null,
         key: String? = null, members: List<DeviceMember>? = null,
+        accounts: Map<String, Field<String?>> = emptyMap(),
     ): LanPairReply {
         val cleanName = name?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
         val payload = groupJson.encodeToString(
             LanPairRequest.serializer(),
             LanPairRequest(pair_token = pairToken, device_name = cleanName, push = push,
-                key = key, kind = key?.let { "phone" }, os = key?.let { "android" }, members = members),
+                key = key, kind = key?.let { "phone" }, os = key?.let { "android" }, members = members, accounts = accounts),
         ).toByteArray(Charsets.UTF_8)
         val headers = buildList {
             add("Content-Type" to "application/json")
@@ -302,6 +314,7 @@ class LanClient(
             }
             else -> {
                 val err = parseErrorCode(text)
+                if (err == "account_conflict") throw IOException("These devices use different Google accounts. Sign in with the same one on both.")
                 throw IOException("PC refused pairing: HTTP ${r.code}${err?.let { " ($it)" } ?: ""}")
             }
         }

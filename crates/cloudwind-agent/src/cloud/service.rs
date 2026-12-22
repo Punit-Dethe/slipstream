@@ -107,6 +107,7 @@ enum Activity {
 pub(crate) struct Switch {
     /// The devices this device will leave.
     devices: Vec<String>,
+    group_conflict: bool,
     /// Changes made here that have not reached another device yet.
     unsent: u64,
 }
@@ -197,6 +198,9 @@ pub(crate) trait Login: Send + Sync + 'static {
     fn sign_out(&self) -> io::Result<()>;
     fn sign_in_again(&self);
     fn scope(&self) -> io::Result<String>;
+    fn group_account(&self) -> io::Result<String> {
+        self.scope().map(|id| crate::peer::members::account_id(&id))
+    }
     fn connect(&self, shelf: Arc<SqliteStore>) -> io::Result<(Self::Store, Shutdown)>;
     fn delete_backup(store: &Self::Store) -> io::Result<()>;
 }
@@ -220,6 +224,9 @@ impl Login for Arc<SignIn> {
     }
     fn scope(&self) -> io::Result<String> {
         self.account_scope()
+    }
+    fn group_account(&self) -> io::Result<String> {
+        SignIn::group_account(self)
     }
     fn connect(&self, shelf: Arc<SqliteStore>) -> io::Result<(Drive, Shutdown)> {
         let drive = Drive::new(self.clone(), shelf)?;
@@ -268,7 +275,6 @@ struct Job {
     deleting: bool,
     collections: bool,
     devices: Option<Arc<Devices>>,
-    hub: OnceLock<Arc<hub::Socket>>,
 }
 
 impl Job {
@@ -279,15 +285,8 @@ impl Job {
 
     fn stop(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
-        self.disconnect_hub();
         self.stop.stop();
         self.wake.wake();
-    }
-
-    fn disconnect_hub(&self) {
-        if let Some(hub) = self.hub.get() {
-            hub.stop();
-        }
     }
 }
 
@@ -350,6 +349,7 @@ pub(crate) struct Service<A: Login = Arc<SignIn>> {
     lan: Arc<dyn LanFiles>,
     lan_only: Arc<dyn ItemFiles>,
     hub_url: OnceLock<url::Url>,
+    hub: OnceLock<hub::Hub>,
     state: Mutex<State>,
 }
 
@@ -428,6 +428,7 @@ impl<A: Login> Service<A> {
             lan,
             lan_only,
             hub_url: OnceLock::new(),
+            hub: OnceLock::new(),
             state: Mutex::new(State {
                 prefs,
                 ..State::default()
@@ -476,6 +477,13 @@ impl<A: Login> Service<A> {
                         != Some(account)
                 }) {
                 Some("Sign in to the Google account whose backup you were deleting.")
+            } else if self
+                .runtime
+                .upgrade()
+                .and_then(|rt| rt.peers.get().cloned())
+                .is_some_and(|peers| peers.members.set_aside(&self.device))
+            {
+                Some("Your other devices use a different Google account.")
             } else {
                 state.snapshot.message
             },
@@ -502,8 +510,28 @@ impl<A: Login> Service<A> {
     fn switching_to(&self, state: &State, scope: Option<&str>) -> bool {
         scope.is_some_and(|scope| {
             state.prefs.deleting.is_none()
-                && self.last_account(state).is_some_and(|last| last != scope)
+                && (self.last_account(state).is_some_and(|last| last != scope)
+                    || self.group_switch())
         })
+    }
+
+    fn group_switch(&self) -> bool {
+        let Some(account) = self
+            .auth
+            .as_ref()
+            .and_then(|auth| auth.group_account().ok())
+        else {
+            return false;
+        };
+        let rt = self.runtime.upgrade();
+        let Some(peers) = rt.as_ref().and_then(|rt| rt.peers.get()) else {
+            return false;
+        };
+        peers.members.own_account().as_ref() != Some(&account)
+            && peers
+                .members
+                .group_account()
+                .is_some_and(|group| group != account)
     }
 
     fn switch_details(&self) -> Switch {
@@ -527,6 +555,7 @@ impl<A: Login> Service<A> {
             .unwrap_or_default();
         Switch {
             devices,
+            group_conflict: self.group_switch(),
             unsent: self.shelf.unsent_changes().unwrap_or(0),
         }
     }
@@ -653,9 +682,6 @@ impl<A: Login> Service<A> {
                         && auth.scope().is_ok()
                     {
                         state.signing_out = true;
-                        if let Some(job) = &state.job {
-                            job.disconnect_hub();
-                        }
                     } else {
                         auth.sign_out()?;
                         self.stop_job(&mut state);
@@ -882,43 +908,123 @@ impl<A: Login> Service<A> {
     }
 
     pub(crate) fn opened(&self) {
+        if let Some(hub) = self
+            .hub
+            .get()
+            .map(hub::Hub::socket)
+            .filter(|hub| !hub.connected())
+        {
+            hub.reconnect();
+        }
         if let Some(job) = &self.state.lock().unwrap().job {
-            if let Some(hub) = job.hub.get().filter(|hub| !hub.connected()) {
-                hub.reconnect();
-            }
             job.signal(OPENED);
         }
     }
 
     pub(crate) fn wake(&self, reset: bool) {
-        if let Some(job) = &self.state.lock().unwrap().job {
-            if reset {
-                if let Some(hub) = job.hub.get() {
-                    hub.reconnect();
-                }
+        if reset {
+            if let Some(hub) = self.hub.get() {
+                hub.socket().reconnect();
             }
+        }
+        if let Some(job) = &self.state.lock().unwrap().job {
             job.signal(if reset { RESET } else { 0 });
         }
     }
 
     pub(crate) fn hub_online(&self, id: &str) -> bool {
-        self.state
-            .lock()
-            .unwrap()
-            .job
+        let rt = self.runtime.upgrade();
+        if rt
             .as_ref()
-            .and_then(|job| job.hub.get())
-            .is_some_and(|hub| hub.online(id))
+            .and_then(|rt| rt.peers.get())
+            .is_some_and(|peers| peers.members.set_aside(id))
+        {
+            return false;
+        }
+        self.hub.get().is_some_and(|hub| hub.socket().online(id))
     }
 
     fn rotate_hub(&self) {
-        if let Some(scope) = self.auth.as_ref().and_then(|auth| auth.scope().ok()) {
-            if hub::KeySync::request_rotation(&self.shelf, &scope).is_err() {
-                if let Some(runtime) = self.runtime.upgrade() {
-                    runtime
-                        .record_error("Could not save the device removal for cloud backup".into());
+        let Some(rt) = self.runtime.upgrade() else {
+            return;
+        };
+        let Some(peers) = rt.peers.get() else {
+            return;
+        };
+        if let Some(hub) = self.hub.get() {
+            hub.socket()
+                .set_members(&peers.members.hub_records(false), &peers.members.accounts());
+        }
+        if peers.members.ensure_hub(true).is_err() {
+            rt.record_error("Could not change the connection key for your devices".into());
+        }
+    }
+
+    fn update_hub(self: &Arc<Self>, rt: &Runtime, cloud: bool, collections: bool) {
+        let Some(url) = self.hub_url.get() else {
+            return;
+        };
+        let peers = rt.peers.get();
+        if let Some(peers) = peers {
+            peers.members.enable_hub(self.shelf.clone());
+            let _ = peers.members.ensure_hub(false);
+        }
+        let paired = peers.is_some_and(|peers| {
+            let own = peers.members.own();
+            own.live()
+                && !peers.members.set_aside(&own.id)
+                && peers
+                    .members
+                    .list()
+                    .iter()
+                    .any(|record| record.live() && record.id != own.id)
+        });
+        if (cloud || paired) && self.hub.get().is_none() {
+            let weak = Arc::downgrade(self);
+            let shelf = self.shelf.clone();
+            let group = peers.map(Arc::downgrade).unwrap_or_default();
+            let clock_group = group.clone();
+            if let Ok(connection) = hub::Hub::start_group(
+                url.clone(),
+                self.shelf.clone(),
+                collections,
+                group,
+                move || {
+                    if let Some(service) = weak.upgrade() {
+                        if let Ok(state) = service.state.try_lock() {
+                            if let Some(job) = &state.job {
+                                job.wake.wake();
+                            }
+                        }
+                        if let Some(api) = service.runtime.upgrade().and_then(|rt| rt.shelf_api()) {
+                            api.notify_devices();
+                        }
+                    }
+                },
+                move |offset| {
+                    let _ = shelf.set_library_clock_offset(offset);
+                    if let Some(peers) = clock_group.upgrade() {
+                        let _ = peers.members.set_clock_offset(offset);
+                    }
+                },
+            ) {
+                let _ = self.hub.set(connection);
+            }
+        }
+        let Some(hub) = self.hub.get().map(hub::Hub::socket) else {
+            return;
+        };
+        hub.set_cloud(cloud, collections);
+        if !(paired || cloud) {
+            hub.clear_room();
+        } else if let Some(peers) = peers {
+            let own = peers.members.own();
+            if let Some(hub_key) = peers.members.hub_for(&own.id) {
+                if let Some(raw) = hub_key.open() {
+                    hub.set_room(Arc::new(hub::Room::new(&raw, &self.device)));
                 }
             }
+            hub.set_members(&peers.members.hub_records(false), &peers.members.accounts());
         }
     }
 
@@ -938,6 +1044,9 @@ impl<A: Login> Service<A> {
     pub(crate) fn shutdown(&self) {
         let mut state = self.state.lock().unwrap();
         state.closed = true;
+        if let Some(hub) = self.hub.get() {
+            hub.socket().stop();
+        }
         if let Some(auth) = &self.auth {
             auth.cancel();
         }
@@ -951,17 +1060,21 @@ impl<A: Login> Service<A> {
     }
 
     pub(crate) fn reconcile(self: &Arc<Self>) {
-        let Some(auth) = &self.auth else { return };
         let Some(rt) = self.runtime.upgrade() else {
             return;
         };
         let collections = rt.with_shelf_settings(|s| s.device_sync.collections);
         let mut state = self.state.lock().unwrap();
-        if state.closed || state.signing_in.is_some() || rt.is_shutdown() || state.replacing {
+        if state.closed || state.signing_in.is_some() || rt.is_shutdown() {
             return;
         }
-        let scope = auth.scope().ok();
+        if state.replacing {
+            self.update_hub(&rt, false, collections);
+            return;
+        }
+        let scope = self.auth.as_ref().and_then(|auth| auth.scope().ok());
         if self.switching_to(&state, scope.as_deref()) {
+            self.update_hub(&rt, false, collections);
             // Nothing syncs with the new account, or leaves for the old one, until the user
             // answers the warning.
             if state.job.is_some() {
@@ -984,9 +1097,6 @@ impl<A: Login> Service<A> {
             if !peers.members.own().live() && !pending_join {
                 state.signing_out = scope.is_some();
                 state.leaving = state.signing_out && leaving;
-                if let Some(job) = &state.job {
-                    job.disconnect_hub();
-                }
                 if !state.signing_out {
                     self.stop_job(&mut state);
                     return;
@@ -994,11 +1104,36 @@ impl<A: Login> Service<A> {
             }
         }
         let deleting = scope.is_some() && scope == state.prefs.deleting;
-        let sync = scope.is_some()
+        if let Some(peers) = rt.peers.get() {
+            let account =
+                if state.signing_out || matches!(self.sign_in_state().0, Account::SignedOut) {
+                    Some(None)
+                } else {
+                    self.auth
+                        .as_ref()
+                        .and_then(|auth| auth.group_account().ok())
+                        .map(Some)
+                };
+            if let Some(account) = account {
+                if peers.members.own_account() != account
+                    && peers.members.set_account(account).unwrap_or(false)
+                {
+                    peers.group_metadata_changed();
+                }
+            }
+        }
+        let set_aside = rt
+            .peers
+            .get()
+            .is_some_and(|peers| peers.members.set_aside(&peers.members.own().id));
+        let sync = !set_aside
+            && !state.signing_out
+            && scope.is_some()
             && state.prefs.deleting.is_none()
             && state.prefs.enabled
             && (collections || rt.peers.get().is_some() || self.hub_url.get().is_some());
-        if !(sync && self.hub_url.get().is_some()) && !state.signing_out {
+        self.update_hub(&rt, sync, collections);
+        if scope.is_none() || state.signing_out {
             // Nothing would notice any more that the clock has been set.
             let _ = self.shelf.set_library_clock_offset(0);
             if let Some(peers) = rt.peers.get() {
@@ -1030,6 +1165,9 @@ impl<A: Login> Service<A> {
                 rt.record_error("Could not save the Google account of this computer".into());
             }
         }
+        let Some(auth) = &self.auth else {
+            return;
+        };
         if let Err(error) = self.start(&mut state, auth, scope, deleting, collections) {
             if state.signing_out {
                 self.finish_sign_out(&mut state, auth, false);
@@ -1082,7 +1220,6 @@ impl<A: Login> Service<A> {
             deleting,
             collections,
             devices,
-            hub: OnceLock::new(),
         });
         let service = self.clone();
         let run = job.clone();
@@ -1150,6 +1287,14 @@ impl<A: Login> Service<A> {
     }
 
     fn sign_out(&self, store: &A::Store, scope: &str) {
+        if self
+            .runtime
+            .upgrade()
+            .and_then(|rt| rt.peers.get().cloned())
+            .is_some_and(|peers| !peers.members.own().live())
+        {
+            let _ = hub::KeySync::forget(&self.shelf, scope);
+        }
         let leaving = self.state.lock().unwrap().leaving;
         let removed = Publication::load(&self.shelf, scope)
             .and_then(|mut publication| {
@@ -1198,6 +1343,36 @@ impl<A: Login> Service<A> {
         Ok(())
     }
 
+    fn refresh_hub_key(
+        &self,
+        keys: &mut hub::KeySync,
+        store: &A::Store,
+        job: &Job,
+        socket: &hub::Socket,
+        rotate: bool,
+    ) -> anyhow::Result<()> {
+        let peers = job.devices.as_ref().map(|devices| &devices.peers);
+        let local = peers.and_then(|peers| peers.members.hub_for(&self.device));
+        let room =
+            keys.refresh_with_local(store, &self.shelf, &self.device, rotate, local, |key| {
+                socket.published(key)
+            })?;
+        if job.cancelled.load(Ordering::Relaxed) || self.state.lock().unwrap().signing_out {
+            return Ok(());
+        }
+        if let Some(peers) = peers {
+            if peers
+                .members
+                .accept_hub(&self.device, keys.selected_key(&self.shelf))?
+            {
+                peers.membership_changed(None)?;
+            }
+        } else {
+            socket.set_room(room);
+        }
+        Ok(())
+    }
+
     fn sync(&self, store: A::Store, scope: &str, job: &Arc<Job>) -> anyhow::Result<()> {
         if job.collections {
             self.shelf.cloud_bind_account(scope)?;
@@ -1217,59 +1392,17 @@ impl<A: Login> Service<A> {
         if !job.collections {
             engine.pause_library();
         }
-        let hub = self.hub_url.get().cloned().and_then(|url| {
-            let weak_job = Arc::downgrade(job);
-            let runtime = self.runtime.clone();
-            let peers = job
-                .devices
-                .as_ref()
-                .map(|devices| Arc::downgrade(&devices.peers));
-            let shelf = self.shelf.clone();
-            hub::Hub::start(
-                url,
-                self.shelf.clone(),
-                job.collections,
-                move || {
-                    if let Some(job) = weak_job.upgrade() {
-                        job.wake.wake();
-                    }
-                    if let Some(api) = runtime.upgrade().and_then(|rt| rt.shelf_api()) {
-                        api.notify_devices();
-                    }
-                },
-                move |offset| {
-                    let _ = shelf.set_library_clock_offset(offset);
-                    if let Some(peers) = peers.as_ref().and_then(Weak::upgrade) {
-                        let _ = peers.members.set_clock_offset(offset);
-                    }
-                },
-            )
-            .ok()
-        });
-        if let Some(hub) = &hub {
-            let state = self.state.lock().unwrap();
-            if state.signing_out || job.cancelled.load(Ordering::Relaxed) {
-                hub.socket().stop();
-            }
-            let _ = job.hub.set(hub.socket().clone());
-            engine.attach_hub(hub.socket().clone());
+        let socket = self.hub.get().map(hub::Hub::socket);
+        if let Some(socket) = socket {
+            engine.attach_hub(socket.clone());
         }
-        let socket = hub.as_ref().map(hub::Hub::socket);
-        let mut key_sync = hub.as_ref().map(|_| hub::KeySync::new(scope));
+        let mut key_sync = socket.map(|_| hub::KeySync::new(scope));
         let mut key_retry = key_sync.is_some();
         if let (Some(keys), Some(socket)) = (&mut key_sync, socket) {
-            if let Some(room) = keys.cached(&self.shelf, &self.device) {
-                socket.set_room(room);
-            }
             if !job.cancelled.load(Ordering::Relaxed) && !self.state.lock().unwrap().signing_out {
-                if let Ok(room) =
-                    keys.refresh(engine.store(), &self.shelf, &self.device, false, |key| {
-                        socket.published(key);
-                    })
-                {
-                    socket.set_room(room);
-                    key_retry = false;
-                }
+                key_retry = self
+                    .refresh_hub_key(keys, engine.store(), job, socket, false)
+                    .is_err();
                 engine.store().close_idle();
             }
         }
@@ -1355,7 +1488,6 @@ impl<A: Login> Service<A> {
                     )
                 };
                 if signing_out {
-                    job.disconnect_hub();
                     files.stop();
                     self.sign_out(engine.store(), scope);
                     return Ok(());
@@ -1373,6 +1505,8 @@ impl<A: Login> Service<A> {
                     let (connected_look, keys) = socket.take_looks();
                     if !keys.is_empty() {
                         engine.want_hub_keys(keys)?;
+                        looks.request(Instant::now());
+                    } else if connected_look && socket.awaiting_member() {
                         looks.request(Instant::now());
                     }
                     (
@@ -1486,27 +1620,32 @@ impl<A: Login> Service<A> {
                             && !job.cancelled.load(Ordering::Relaxed)
                             && (looked
                                 && (key_retry || engine.hub_key_changed || keys.needs_cleanup())
+                                || job
+                                    .devices
+                                    .as_ref()
+                                    .and_then(|d| d.peers.members.hub_name())
+                                    .as_deref()
+                                    .is_some_and(|name| keys.selected_name() != Some(name))
                                 || rotation && (looked || published != prior_publication))
                         {
                             engine.hub_key_changed = false;
-                            key_retry = match keys.refresh(
-                                engine.store(),
-                                &self.shelf,
-                                &self.device,
-                                !waiting_for_clock && result.is_ok(),
-                                |key| socket.published(key),
-                            ) {
-                                Ok(room) => {
-                                    socket.set_room(room);
-                                    false
-                                }
-                                Err(_) => true,
-                            };
+                            key_retry = self
+                                .refresh_hub_key(
+                                    keys,
+                                    engine.store(),
+                                    job,
+                                    socket,
+                                    !waiting_for_clock && result.is_ok(),
+                                )
+                                .is_err();
                             engine.store().close_idle();
                         }
                     }
                     if named_look && looked {
-                        looks.checked(!engine.hub_wanted.is_empty());
+                        looks.checked(
+                            !engine.hub_wanted.is_empty()
+                                || socket.is_some_and(|socket| socket.awaiting_member()),
+                        );
                         if looks.deadline().is_none() {
                             engine.hub_wanted.clear();
                         }

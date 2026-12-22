@@ -30,6 +30,18 @@ class CloudHubTest {
 
     private val fixture = groupJson.parseToJsonElement(File(System.getProperty("wireFixtures"), "hub.json").readText()).jsonObject
 
+    @Test fun sharedMembersFrameContainsOnlyDeviceMetadata() {
+        val example = fixture.getValue("members").jsonObject
+        val local = groupJson.decodeFromString(GroupHubKey.serializer(), fixture.getValue("local_key").toString())
+        val key = HubKey(local.bytes()!!)
+        val plain = key.open(example.getValue("from").jsonPrimitive.content, null, example.getValue("b").jsonPrimitive.content)
+        assertTrue(plain == example.getValue("plain").jsonPrimitive.content)
+        val note = HubWire.note(plain!!)!!
+        assertEquals("members", note.k)
+        assertTrue(note.members.isNotEmpty() && note.accounts.isNotEmpty() && !note.backup)
+        assertTrue(note.collections.isEmpty() && note.items.isEmpty() && note.keys.isEmpty())
+    }
+
     @Test fun sharedDerivationsSealedMessagesAndKeySelection() {
         val raw = GroupIdentity.decode(fixture.getValue("key").jsonPrimitive.content)
         val key = HubKey(raw)
@@ -139,6 +151,57 @@ class CloudHubTest {
         assertEquals(0, server.size())
     }
 
+    @Test fun pairedComputerAndPhoneSeePresenceWithoutRelayingLibraryContent() = runBlocking {
+        val groups = groupJson.parseToJsonElement(File(System.getProperty("wireFixtures"), "device_group.json").readText()).jsonObject
+        val example = groups.getValue("group_exchange").jsonObject.getValue("exchange")
+        val exchange = groupJson.decodeFromString(MemberList.serializer(), example.toString())
+        val computer = exchange.members.single { it.isComputer }
+        val mobile = exchange.members.single { !it.isComputer }
+        val local = assertNotNull(exchange.hub)
+        val key = HubKey(assertNotNull(local.bytes()))
+        val server = FakeHub(key)
+        val pc = CloudPhone(1, drive, root)
+        val phone = CloudPhone(2, drive, root)
+        val first = CloudHub.group(
+            "https://hub.example", computer.id, pc.device.db, pc.library, server, { null },
+            { DeviceList(computer.id, exchange.members, hub = local) }, { _, _ -> }, {},
+        )!!
+        val second = CloudHub.group(
+            "https://hub.example", mobile.id, phone.device.db, phone.library, server, { null },
+            { DeviceList(mobile.id, exchange.members, hub = local) }, { _, _ -> }, {},
+        )!!
+        val network = MutableStateFlow(0L)
+        val looks = LinkedBlockingQueue<List<String>>()
+        val a = launch { first.follow(network, { looks.add(it) }, {}) }
+        val b = launch { second.follow(network, { looks.add(it) }, {}) }
+        try {
+            first.update(local)
+            second.update(local)
+            until { first.presence.value.online(mobile.id) && second.presence.value.online(computer.id) }
+            until { server.messages.size >= 2 }
+            val collection = pc.library.createCollection("Private on this route")
+            pc.library.addText(collection, "text", "Stays on the local network", "Computer")
+            first.edited()
+            first.published(HubWire.PREFIX + local.name + ".json")
+            val from = key.address(computer.id)
+            val to = key.address(mobile.id)
+            val look = HubWire.Note("look", keys = listOf(CloudWire.BLOB + "0".repeat(64))).encode()
+            server.deliver(to, from, to, key.seal(from, to, look))
+            delay(400)
+            assertTrue(looks.isEmpty())
+            assertTrue(phone.library.viewSince(0).items.isEmpty())
+            for (frame in server.messages.toList()) {
+                val packet = assertNotNull(HubWire.packet(frame))
+                val plain = listOf(from, to).firstNotNullOf { key.open(it, packet.to, packet.b!!) }
+                assertEquals("members", HubWire.note(plain)?.k)
+                assertFalse(plain.contains("Stays on the local network"))
+            }
+        } finally {
+            a.cancelAndJoin()
+            b.cancelAndJoin()
+        }
+    }
+
     @Test fun reconnectBumpsBackoffAndAReplacementWaitsForTheNetwork() = runBlocking {
         val phone = CloudPhone(1, drive, root)
         val server = FakeHub()
@@ -188,14 +251,14 @@ class CloudHubTest {
 
     private suspend fun until(check: () -> Boolean) = withTimeout(8_000) { while (!check()) delay(10) }
 
-    private inner class FakeHub : HubConnector {
+    private inner class FakeHub(private val local: HubKey? = null) : HubConnector {
         val time = 1_900_000_000_000L
         var failures = 0
         @Volatile var dropMessages = false
         private val connected = LinkedHashMap<String, FakeSocket>()
         val messages = java.util.Collections.synchronizedList(ArrayList<String>())
 
-        fun key() = HubKey(HubWire.key(drive.objects.values.single { HubWire.generation(it.key) != null }.file.readBytes())!!)
+        fun key() = local ?: HubKey(HubWire.key(drive.objects.values.single { HubWire.generation(it.key) != null }.file.readBytes())!!)
         fun address(id: String) = key().address(id)
         @Synchronized fun size() = connected.size
         @Synchronized fun deliver(receiver: String, from: String, to: String?, body: String) {

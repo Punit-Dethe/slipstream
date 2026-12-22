@@ -160,11 +160,11 @@ fn serve(listener: TcpListener, network: Arc<FakeNetwork>) {
                     Ok(Message::Text(text)) => {
                         let wire: Value = serde_json::from_str(text.as_str()).unwrap();
                         network.forwarded.lock().unwrap().push(text.to_string());
-                        let outgoing = (
-                            client.room.clone(),
-                            client.address.clone(),
-                            json!({"t":"msg", "from":client.address, "b":wire["b"]}),
-                        );
+                        let mut frame = json!({"t":"msg", "from":client.address, "b":wire["b"]});
+                        if let Some(to) = wire.get("to") {
+                            frame["to"] = to.clone();
+                        }
+                        let outgoing = (client.room.clone(), client.address.clone(), frame);
                         match network.mode.load(Relaxed) {
                             1 => {}
                             2 => {
@@ -199,10 +199,11 @@ fn serve(listener: TcpListener, network: Arc<FakeNetwork>) {
             }
         }
         for (room, address, message) in messages {
-            for client in clients
-                .iter_mut()
-                .filter(|client| client.room == room && client.address != address)
-            {
+            for client in clients.iter_mut().filter(|client| {
+                client.room == room
+                    && client.address != address
+                    && message["to"].as_str().is_none_or(|to| to == client.address)
+            }) {
                 send(client, &message);
             }
         }
@@ -232,7 +233,7 @@ pub(in crate::cloud) fn deliver_records(from: &SqliteStore, to: &SqliteStore, du
     from.hub_take_records(|record| records.push(record))
         .unwrap();
     for message in records.finish().into_iter().rev() {
-        let sealed = sender.seal(&message).unwrap();
+        let sealed = sender.seal(&message, None).unwrap();
         let plain = receiver.open(&sender.address, None, &sealed).unwrap();
         for _ in 0..=usize::from(duplicate) {
             let Payload::Records { collections, items } = serde_json::from_slice(&plain).unwrap()
