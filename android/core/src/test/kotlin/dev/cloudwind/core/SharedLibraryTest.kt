@@ -177,6 +177,33 @@ class SharedLibraryTest {
         }
     }
 
+    @Test fun removingARevivedItemFromItsLastCollectionDeletesIt() {
+        val (a, b) = List(2) { TestDevice(it + 1) }
+        val ideas = a.library.createCollection("Ideas")
+        val work = a.library.createCollection("Work")
+        val item = a.library.addText(ideas, "text", "body", "Phone", includeInAll = false)
+        transfer(a, b)
+
+        a.time += 1000
+        a.library.deleteItem(item)
+        b.time += 2000
+        b.library.setTitle(item, "revived")
+        transfer(a, b)
+        transfer(b, a)
+        assertEquals("revived", a.library.item(item)?.custom_title)
+
+        // While B concurrently adds the revived item to a second collection, A removes it from its last known place later.
+        b.time += 500
+        b.library.addToCollection(item, work)
+        a.time += 3000
+        a.library.removeFromCollection(item, ideas)
+        assertTrue(a.library.viewSince(0).items.isEmpty())
+        transfer(a, b)
+        transfer(b, a)
+        assertTrue(a.library.viewSince(0).items.isEmpty(), "Last-place removal of a revived item must stamp deleted")
+        assertTrue(b.library.viewSince(0).items.isEmpty())
+    }
+
     // ==================== Identity ====================
 
     @Test fun sameNameMeetsOnceAndSideBySideCollectionsStayApart() {

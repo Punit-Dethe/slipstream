@@ -307,16 +307,18 @@ internal class LibraryChange(
      */
     fun removeFromCollection(id: String, collection: String, at: Long?) {
         val target = if (collection == SharedLibrary.ALL_UID) SharedLibrary.ALL_UID else db.shown(CATEGORY, collection)
-        editItem(id, at) { current ->
-            val isAll = target == SharedLibrary.ALL_UID
-            if (current[target]?.v != "true" && !(isAll && db.inAll(current))) return@editItem emptyMap()
-            val before = db.liveCollections(current)
-            // Drive may not say that an item is in All. Leaving the last collection known here is not a delete.
-            if ((before - target).isEmpty() && (isAll || db.neverInAll(current, before, state.device))) {
-                mapOf(target to "false", "deleted" to "true")
-            } else {
-                mapOf(target to "false")
-            }
+        val uid = db.shown(ITEM, id)
+        val current = db.fields(ITEM, uid)
+        if (current.isEmpty() || withdrawn(current)) return
+        val isAll = target == SharedLibrary.ALL_UID
+        if (current[target]?.v != "true" && !(isAll && db.inAll(current))) return
+        val before = db.liveCollections(current)
+        // Drive may not say that an item is in All. Leaving the last collection known here is not a delete.
+        if ((before - target).isEmpty() && (isAll || db.neverInAll(current, before, state.device))) {
+            // Always stamp deleted so an item previously deleted and revived by another edit is deleted again.
+            edit(ITEM, uid, current, mapOf(target to "false", "deleted" to "true"), at, always = true)
+        } else {
+            edit(ITEM, uid, current, mapOf(target to "false"), at)
         }
     }
 
