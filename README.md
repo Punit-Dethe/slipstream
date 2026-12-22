@@ -21,7 +21,7 @@
   <img src="docs/screenshots/readme/01_hero_shelf.png" width="100%" alt="Slipstream top-docked Shelf showing NASA's Cosmic Cliffs nebula photo, a coral colour swatch, a Linear link, a masked API key, a Coldplay Spotify link preview, and a JSON file">
 </p>
 
-No cloud account. No subscription. No compromises — **native speed, polished UI, tiny RAM footprint, and every feature you actually use**, completely local.
+Use Slipstream without an account or subscription — **native speed, polished UI, and a tiny RAM footprint**, with optional Google Drive backup.
 
 ---
 
@@ -73,7 +73,7 @@ Copy an API key, password, auth token, private key, or credit card and Slipstrea
 </p>
 
 ### Synced Across Your Devices & Quick Send (Android & iPhone)
-Keep your clipboard, saved clips, and collections synced two ways across your desktop, Android, and iPhone over your home Wi-Fi — no cloud account, no subscription, and no uploading your data to someone else's server. Pair once with a QR scan and your synced clips and collections stay up to date across your devices automatically, while **Private** collections and masked secrets stay strictly on your PC.
+Pair once with a QR scan to keep your clipboard, saved clips, and collections synced across your desktop, Android, and iPhone on the local network. To back up and sync your shared library between networks, you can sign in and use your own Google Drive. **Private** collections and masked secrets stay on your device.
 
 <p align="center">
   <img src="docs/screenshots/readme/05_phone_companion.png" width="820" alt="Slipstream Phone Companion showing Home and All Clips synced with the exact same collections and cards from the desktop Shelf">
@@ -130,7 +130,7 @@ Grab the latest builds from **[GitHub Releases](https://github.com/Punit-Dethe/s
 
 ## Privacy
 
-- **Local-first & LAN-only:** Your clipboard history, collections, and phone transfers stay on your devices over encrypted local Wi-Fi (pinned TLS). No account, no cloud storage of your files or clips.
+- **Local-first:** Clipboard, collections, and file transfers work without an account over an encrypted local connection (pinned TLS). A small relay helps paired devices find each other and carries no clips or files for people without Google sign-in. With Drive backup enabled, it also passes encrypted library changes, which can include clip text, and tells devices when to check Drive. File contents for cloud sync go through your Drive.
 - **Battery-friendly Android wake:** When your PC sends to a closed Android phone, only a tiny anonymous wake ping passes through Firebase to wake the app — the actual transfer still happens directly over your Wi-Fi.
 - **Opt-in & respectful:** Clipboard history and link previews are off by default, password managers are skipped automatically, and mobile apps never read your phone's clipboard in the background.
 
@@ -138,7 +138,7 @@ Grab the latest builds from **[GitHub Releases](https://github.com/Punit-Dethe/s
 
 ## License & Acknowledgments
 
-Dual-licensed under **MIT OR Apache-2.0**. Windows releases include `THIRD_PARTY_LICENSES.md`.
+Dual-licensed under **MIT OR Apache-2.0**. Desktop releases include `THIRD_PARTY_LICENSES.md`.
 
 **Shelf and Desktop UI built with [Slint](https://slint.dev).**
 

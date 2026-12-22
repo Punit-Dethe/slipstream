@@ -41,6 +41,8 @@ Requires `cargo-about` (`cargo install cargo-about --locked --features cli`) to 
 .\packaging\package-installer.ps1 -SkipStage
 ```
 
+See [Releasing](RELEASING.md) for the desktop packaging variables. For local development packages without those settings, set `SLIPSTREAM_DEV_PACKAGE=1`.
+
 > **Slint license requirement:** Any release that ships `cloudwind-desktop.exe` or the Shelf must include `THIRD_PARTY_LICENSES.md` and display the "Made with Slint" badge on its download / GitHub Release page.
 
 ### Android app
@@ -64,7 +66,7 @@ Never commit keystores or `keystore.properties` (`*.jks`, `*.keystore`, and `key
    - Add `slipstream.keystoreProperties=C:/path/to/keystore.properties` to `~/.gradle/gradle.properties`.
 2. **Environment variables directly:** `SLIPSTREAM_KEYSTORE_PATH`, `SLIPSTREAM_KEYSTORE_PASSWORD`, `SLIPSTREAM_KEY_ALIAS`, and `SLIPSTREAM_KEY_PASSWORD`.
 
-For push wake, also set `SLIPSTREAM_GOOGLE_SERVICES_JSON` (path outside the repo) and `SLIPSTREAM_WAKE_RELAY_URL` (the owner's relay is `https://slipstream-wake.slipstreamconnect.workers.dev`). Without them the APK builds with push wake off. `SLIPSTREAM_HUB_URL` sets the address of the hub ([HUB.md](HUB.md)) for the desktop build and both phone apps; without it they build without a hub. See [PUSH_WAKE_SETUP.md](PUSH_WAKE_SETUP.md).
+Release APKs require `SLIPSTREAM_GOOGLE_SERVICES_JSON` (path outside the repo), `SLIPSTREAM_WAKE_RELAY_URL` and `SLIPSTREAM_HUB_URL`. Debug builds can omit them. See [Releasing](RELEASING.md) for the URLs and [Push Wake Setup](PUSH_WAKE_SETUP.md) for Firebase.
 
 Then build and verify the release APK:
 
