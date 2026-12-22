@@ -910,6 +910,11 @@ actor CloudEngine {
         [store.awaiting(hash), store.blob(hash)].first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
+    private func canReleaseOriginals() async -> Bool {
+        guard let devices else { return true }
+        return await devices.allComputersSignedIn()
+    }
+
     func backupFiles(wifi: Bool) async throws -> Result {
         guard !backupRunning, !syncing else { return result() }
         backupRunning = true
@@ -993,10 +998,11 @@ actor CloudEngine {
                 mediaIndex = nil
                 try save()
             }
+            let releases = await canReleaseOriginals()
             for outcome in outcomes {
                 for upload in outcome.uploaded {
                     try Task.checkCancellation()
-                    if upload.key == CloudWire.blob + outcome.hash { try store.confirm(outcome.hash) }
+                    if releases, upload.key == CloudWire.blob + outcome.hash { try store.confirm(outcome.hash) }
                     await drive.finish(upload.key, id: upload.object.id, directory: directory)
                 }
             }
@@ -1013,6 +1019,7 @@ actor CloudEngine {
         var backed = known.contains { $0.sha256Checksum == row.hash && $0.bytes == row.size }
         // Reconfirm an existing object immediately before releasing an only-copy hold.
         if backed, FileManager.default.fileExists(atPath: store.awaiting(row.hash).path),
+           await canReleaseOriginals(),
            let object = known.first(where: { $0.sha256Checksum == row.hash && $0.bytes == row.size }) {
             let current: DriveObject?
             do { current = try await drive.metadata(object.id) }

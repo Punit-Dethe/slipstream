@@ -416,4 +416,11 @@ actor CloudDevices {
         journal.obsolete = []
         try save()
     }
+
+    /// True when every live computer in this device group has signed in to Google Drive.
+    func allComputersSignedIn() -> Bool {
+        guard let list = try? group.load() else { return false }
+        let signedIn = Set(journal.inbox.values.compactMap { $0.object.key.flatMap(CloudIntroduction.deviceID) })
+        return list.computers.allSatisfy { signedIn.contains($0.id) }
+    }
 }
