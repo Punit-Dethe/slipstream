@@ -772,11 +772,23 @@ impl PeerFeed for SyncFeed {
                         .and_then(FeedCursor::parse);
                     caught_up = false;
                 } else if last_listening.elapsed() >= PUSH_DELAY {
-                    if self.current_sender(&peer.id).is_some() && conn.remote().accepts {
-                        caught_up = self.push_step(&*conn, &mut cursor, caught_up)?;
-                    }
-                    if let Some(library) = self.library.as_ref().filter(|_| can_push_library) {
-                        library.push(&*conn)?;
+                    let result = (|| {
+                        if self.current_sender(&peer.id).is_some() && conn.remote().accepts {
+                            caught_up = self.push_step(&*conn, &mut cursor, caught_up)?;
+                        }
+                        if let Some(library) = self.library.as_ref().filter(|_| can_push_library) {
+                            library.push(&*conn)?;
+                        }
+                        Ok(())
+                    })();
+                    // A healthy incoming poll can keep this link open indefinitely. Retry an
+                    // interrupted push here so that the dial-only path can still make progress.
+                    match result {
+                        Err(PeerError::Offline(_)) if can_pull => {
+                            conn.wait_stopped(PUSH_DELAY);
+                            continue;
+                        }
+                        result => result?,
                     }
                 }
                 // The timed wake also probes a one-way peer after an interrupted push.

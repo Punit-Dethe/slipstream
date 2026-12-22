@@ -550,7 +550,7 @@ impl PeerManager {
     }
 
     pub(crate) fn maintenance(&self) {
-        if self.store.is_empty() && !self.browsing() {
+        if !self.browsing() && !self.members.has_live_phone() {
             self.refresh_network(false);
         }
     }
@@ -897,7 +897,10 @@ impl PeerManager {
                 return;
             }
         }
-        if !self.browsing() && self.pairing.lock().unwrap().active_until().is_none() {
+        if !self.browsing()
+            && !self.members.has_live_phone()
+            && self.pairing.lock().unwrap().active_until().is_none()
+        {
             return;
         }
         // Start browsing before returning the first local request so the deadline includes
@@ -1242,7 +1245,8 @@ fn discovery_loop(manager: Weak<PeerManager>, commands: flume::Receiver<()>) {
         manager.expire_pair();
         let browsing = manager.browsing();
         let now = Instant::now();
-        if browsing && now.saturating_duration_since(last_tick) >= NETWORK_TICK {
+        let watch_network = browsing || manager.members.has_live_phone();
+        if watch_network && now.saturating_duration_since(last_tick) >= NETWORK_TICK {
             let wall = SystemTime::now();
             let wake = wall.duration_since(last_wall).map_or(true, |elapsed| {
                 elapsed > now.saturating_duration_since(last_tick) + Duration::from_secs(2)
@@ -1258,7 +1262,7 @@ fn discovery_loop(manager: Weak<PeerManager>, commands: flume::Receiver<()>) {
             discovery.browse(browsing);
             discovery.events.clone()
         };
-        if !browsing && pairing_deadline.is_none() {
+        if !watch_network && pairing_deadline.is_none() {
             let mut worker = manager.discovery_task.lock().unwrap();
             if commands.try_recv().is_err() {
                 *worker = None;
@@ -1266,7 +1270,7 @@ fn discovery_loop(manager: Weak<PeerManager>, commands: flume::Receiver<()>) {
             }
             continue;
         }
-        let mut deadline = if browsing {
+        let mut deadline = if watch_network {
             last_tick + NETWORK_TICK
         } else {
             now + HEARTBEAT

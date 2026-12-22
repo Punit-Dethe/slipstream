@@ -809,6 +809,90 @@ fn library_tip_wakes_library_only_poll_and_routes_collection_blobs() {
 }
 
 #[test]
+fn a_failed_library_push_retries_while_the_incoming_poll_stays_open() {
+    use std::sync::mpsc;
+
+    struct LibraryPush {
+        done: mpsc::SyncSender<()>,
+        attempted: AtomicBool,
+    }
+    impl LibraryFeed for LibraryPush {
+        fn tip(&self, _: &Peer) -> Option<String> {
+            None
+        }
+
+        fn pull(&self, _: &dyn PeerConn, _: &str) -> Result<(), PeerError> {
+            unreachable!()
+        }
+
+        fn handle(&self, _: &Peer, _: &str, _: &mut Request<'_>) -> bool {
+            unreachable!()
+        }
+
+        fn push(&self, _: &dyn PeerConn) -> Result<(), PeerError> {
+            if !self.attempted.swap(true, Ordering::AcqRel) {
+                return Err(local_error("interrupted upload"));
+            }
+            let _ = self.done.try_send(());
+            Ok(())
+        }
+    }
+
+    struct OneWay(Peer, Mutex<mpsc::Receiver<()>>);
+    impl PeerConn for OneWay {
+        fn peer(&self) -> Peer {
+            self.0.clone()
+        }
+
+        fn remote(&self) -> RemoteStatus {
+            RemoteStatus {
+                collections: true,
+                ..RemoteStatus::default()
+            }
+        }
+
+        fn request(
+            &self,
+            method: &str,
+            path: &str,
+            _: PeerBody<'_>,
+            _: Duration,
+        ) -> Result<PeerResponse, PeerError> {
+            assert_eq!(method, "GET");
+            assert!(path.starts_with("peer/feed?"));
+            lock(&self.1)
+                .recv_timeout(PUSH_DELAY * 4)
+                .map_err(local_error)?;
+            Ok(PeerResponse {
+                status: 403,
+                content_length: Some(0),
+                content_range: None,
+                etag: None,
+                body: Box::new(io::empty()),
+            })
+        }
+
+        fn stopped(&self) -> bool {
+            false
+        }
+
+        fn wait_stopped(&self, duration: Duration) -> bool {
+            thread::sleep(duration);
+            false
+        }
+    }
+
+    let (mut a, b) = pair();
+    let (done, poll) = mpsc::sync_channel(1);
+    let feed = Arc::get_mut(&mut a.feed).unwrap();
+    feed.library = Some(Arc::new(LibraryPush {
+        done,
+        attempted: false.into(),
+    }));
+    assert!(feed.run(Arc::new(OneWay(b.id, Mutex::new(poll)))).is_ok());
+}
+
+#[test]
 fn principals_without_a_desktop_os_cannot_access_the_clip_feed() {
     let (a, mut b) = pair();
     a.text("desktop-only sample");
