@@ -1441,12 +1441,16 @@ impl<A: Login> Service<A> {
                                         }
                                     }
                                     let target = (devices.peers.members.revision(), since);
-                                    if published != Some(target) {
+                                    let present = publication
+                                        .current_key()
+                                        .is_some_and(|key| devices.has_own(key));
+                                    if published != Some(target) || !present {
                                         publication.publish_observed(
                                             engine.store(),
                                             &self.shelf,
                                             scope,
                                             &devices.peers.members,
+                                            Some(devices),
                                             now,
                                             |key| {
                                                 if let Some(socket) = socket {

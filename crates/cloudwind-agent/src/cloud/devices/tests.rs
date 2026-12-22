@@ -72,12 +72,14 @@ impl Computer {
         if let Some(since) = since {
             publication.since = since;
         }
-        publication.publish(
+        publication.publish_observed(
             self.engine.store(),
             &self.shelf,
             "test",
             &self.devices.peers.members,
+            Some(&self.devices),
             now_ms(),
+            |_| {},
         )
     }
 
@@ -582,4 +584,34 @@ fn paused_collections_still_check_for_your_devices() {
     a.check();
     assert!(a.known(b.id()));
     assert!(a.shelf.cloud_identity().unwrap().1.is_none());
+}
+
+#[test]
+fn republishes_own_introduction_after_backup_deleted_from_drive() {
+    let cloud = Fake::default();
+    let mut a = Computer::new(&cloud, "Studio");
+    let mut b = Computer::new(&cloud, "Laptop");
+    a.sign_in();
+    b.sign_in();
+    a.sync();
+    b.sync();
+    let a_prefix = format!("{PREFIX}{}/", a.id());
+    assert!(cloud.keys().iter().any(|k| k.starts_with(&a_prefix)));
+
+    // Another device deletes the entire backup from Google Drive (sign out + "delete it from Drive").
+    for key in cloud.keys() {
+        cloud.delete(&key).unwrap();
+    }
+    assert!(cloud.keys().is_empty());
+
+    // A stays signed in, notices Drive was wiped, and republishes its introduction so new devices find it.
+    a.sync();
+    assert!(
+        cloud.keys().iter().any(|k| k.starts_with(&a_prefix)),
+        "signed-in computer must republish its own introduction after Drive backup is deleted"
+    );
+    let mut c = Computer::new(&cloud, "Fresh");
+    c.sign_in();
+    c.sync();
+    assert!(c.known(a.id()));
 }

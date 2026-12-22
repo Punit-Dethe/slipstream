@@ -133,6 +133,8 @@ fn get_bytes(store: &impl ObjectStore, key: &str) -> io::Result<Zeroizing<Vec<u8
 struct Inbox {
     // Only path and ordering metadata are held in memory.
     objects: BTreeMap<String, u64>,
+    own_keys: BTreeSet<String>,
+    own_checked: bool,
     dirty: bool,
     initialized: bool,
     index_changed: bool,
@@ -210,10 +212,27 @@ impl Devices {
                 fs::remove_file(entry.path())?;
             }
         }
+        let own_keys = match fs::File::open(self.cache.join("own.json")) {
+            Ok(file) => {
+                let mut bytes = Vec::new();
+                file.take(64 * 1024).read_to_end(&mut bytes)?;
+                serde_json::from_slice::<BTreeSet<String>>(&bytes)
+                    .ok()
+                    .filter(|keys| {
+                        keys.len() <= MAX_OBJECTS && keys.iter().all(|key| path_id(key).is_some())
+                    })
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
         if let Some(index) = index {
             let inbox = self.inbox.get_mut().unwrap();
             inbox.objects = index;
-            inbox.initialized = true;
+            if let Some(own_keys) = own_keys {
+                inbox.own_keys = own_keys;
+                inbox.own_checked = true;
+                inbox.initialized = true;
+            }
             inbox.dirty = true;
         }
         Ok(())
@@ -231,6 +250,11 @@ impl Devices {
             file.as_file().sync_all()?;
             file.persist(self.cache.join("index.json"))
                 .map_err(|err| err.error)?;
+            let mut own = tempfile::NamedTempFile::new_in(&self.cache)?;
+            serde_json::to_writer(own.as_file_mut(), &inbox.own_keys)?;
+            own.as_file().sync_all()?;
+            own.persist(self.cache.join("own.json"))
+                .map_err(|err| err.error)?;
         }
         inbox.index_changed = false;
         inbox.initialized = true;
@@ -243,9 +267,24 @@ impl Devices {
             self.unlink(key)?;
         }
         inbox.objects.clear();
+        inbox.own_keys.clear();
+        inbox.own_checked = true;
         inbox.index_changed = true;
         inbox.dirty = true;
         Ok(())
+    }
+
+    pub fn has_own(&self, key: &str) -> bool {
+        let inbox = self.inbox.lock().unwrap();
+        !inbox.own_checked || inbox.own_keys.contains(key)
+    }
+
+    pub fn note_own_published(&self, key: &str) {
+        let mut inbox = self.inbox.lock().unwrap();
+        if inbox.own_keys.insert(key.to_owned()) {
+            inbox.own_checked = true;
+            inbox.index_changed = true;
+        }
     }
 
     fn unlink(&self, key: &str) -> io::Result<()> {
@@ -265,6 +304,15 @@ impl Devices {
             return Ok(key.starts_with(PREFIX));
         };
         if id == self.peers.members.id() {
+            let mut inbox = self.inbox.lock().unwrap();
+            inbox.own_checked = true;
+            let changed = match change {
+                Change::Put(object) => inbox.own_keys.insert(object.key.clone()),
+                Change::Delete(key) => inbox.own_keys.remove(key),
+            };
+            if changed {
+                inbox.index_changed = true;
+            }
             return Ok(true);
         }
 
@@ -464,6 +512,10 @@ impl Publication {
         self.save(shelf, scope)
     }
 
+    pub fn current_key(&self) -> Option<&str> {
+        self.current.as_ref().map(|old| old.key.as_str())
+    }
+
     pub fn publish(
         &mut self,
         store: &impl ObjectStore,
@@ -472,7 +524,7 @@ impl Publication {
         members: &crate::peer::members::Members,
         now: u64,
     ) -> Result<()> {
-        self.publish_observed(store, shelf, scope, members, now, |_| {})
+        self.publish_observed(store, shelf, scope, members, None, now, |_| {})
     }
 
     pub fn publish_observed(
@@ -481,6 +533,7 @@ impl Publication {
         shelf: &SqliteStore,
         scope: &str,
         members: &crate::peer::members::Members,
+        devices: Option<&Devices>,
         now: u64,
         published: impl Fn(&str),
     ) -> Result<()> {
@@ -503,6 +556,9 @@ impl Publication {
                         intro.at == pending.at && intro.digest == pending.digest
                     }) =>
                 {
+                    if let Some(devices) = devices {
+                        devices.note_own_published(&pending.key);
+                    }
                     published(&pending.key);
                     self.obsolete = self.current.replace(pending).map(|old| old.key);
                     self.save(shelf, scope)?;
@@ -523,7 +579,10 @@ impl Publication {
             }
         }
         if self.current.as_ref().is_some_and(|old| {
-            old.since == self.since && old.digest == digest && path_id(&old.key) == Some(id)
+            old.since == self.since
+                && old.digest == digest
+                && path_id(&old.key) == Some(id)
+                && devices.is_none_or(|devices| devices.has_own(&old.key))
         }) {
             return Ok(());
         }
@@ -566,6 +625,9 @@ impl Publication {
             None => hash(&get_bytes(store, &key)?) == expected,
         };
         ensure!(verified, "Could not verify device publication.");
+        if let Some(devices) = devices {
+            devices.note_own_published(&key);
+        }
         published(&key);
         self.obsolete = self.current.take().map(|old| old.key);
         self.current = self.pending.take();
