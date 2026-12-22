@@ -1,6 +1,6 @@
-# cargo-about configuration for the Windows release's THIRD_PARTY_LICENSES.md.
+# cargo-about configuration for the desktop releases' THIRD_PARTY_LICENSES.md.
 # Regenerate with packaging/third-party-licenses.ps1 (also run by packaging/package-windows.ps1).
-# Only permissive licenses are accepted. Slint is used under its Royalty-free license.
+# Slint is used under its Royalty-free license. The MPL exception is crate-specific.
 accepted = [
     "Apache-2.0",
     "MIT",
@@ -17,7 +17,16 @@ accepted = [
     "OpenSSL",
     "LicenseRef-Slint-Royalty-free-2.0",
 ]
-targets = ["x86_64-pc-windows-msvc"]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
 ignore-dev-dependencies = true
 ignore-build-dependencies = true
 workarounds = ["ring", "rustls"]
+
+[option-ext]
+accepted = ["MPL-2.0"]

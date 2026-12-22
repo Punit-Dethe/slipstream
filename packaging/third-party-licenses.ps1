@@ -1,10 +1,10 @@
-# Generates THIRD_PARTY_LICENSES.md for the Windows release with cargo-about.
+# Generates THIRD_PARTY_LICENSES.md for the desktop releases with cargo-about.
 #
 #   cargo install cargo-about --locked --features cli     # once
 #   .\packaging\third-party-licenses.ps1 [-Output <path>]
 #
-# Covers every crate the workspace compiles for x86_64-pc-windows-msvc with the agent's `shelf`
-# feature on (agent and Shelf UI), so it is a superset of what any single release build
+# Covers the desktop targets in packaging/about.toml with the agent's `shelf` feature on
+# (agent and Shelf UI), so it is a superset of what any single release build
 # contains. Only the permissive licenses accepted in packaging/about.toml pass; anything else
 # fails the run. cargo-about cannot read Slint's own license file (LicenseRef-*.md), so the Slint
 # Royalty-free License 2.0 section is appended here from packaging/licenses/ (the "has no license
@@ -32,9 +32,12 @@ try {
         packaging/about.hbs -o $generated
     if ($LASTEXITCODE -ne 0) { throw "cargo about generate failed" }
 
-    $slintCrates = & cargo tree --workspace --locked --features cloudwind-agent/shelf -e normal `
-        --target x86_64-pc-windows-msvc --prefix none -f "{p}|{l}|{r}"
-    if ($LASTEXITCODE -ne 0) { throw "cargo tree failed" }
+    $targets = [regex]::Match((Get-Content packaging/about.toml -Raw), '(?s)targets\s*=\s*\[([^\]]+)\]').Groups[1].Value
+    $slintCrates = foreach ($target in [regex]::Matches($targets, '"([^"]+)"')) {
+        & cargo tree --workspace --locked --features cloudwind-agent/shelf -e normal `
+            --target $target.Groups[1].Value --prefix none -f "{p}|{l}|{r}"
+        if ($LASTEXITCODE -ne 0) { throw "cargo tree failed" }
+    }
     $slintCrates = $slintCrates |
         Where-Object { $_ -match "LicenseRef-Slint-Royalty-free-2\.0" } |
         ForEach-Object { ($_ -replace " \((\*|proc-macro)\)", "") } |
@@ -58,6 +61,7 @@ try {
 
     $text = (Get-Content $generated -Raw -Encoding UTF8).TrimEnd() + "`n" + ($lines -join "`n") + "`n"
     $text = $text -replace "`r`n", "`n"
+    $text = $text -replace '(?m)[ \t]+$', ''
     [IO.File]::WriteAllText($Output, $text, (New-Object System.Text.UTF8Encoding $false))
     Remove-Item $generated
     Write-Host "Wrote $Output ($($slintCrates.Count) Slint crates)"

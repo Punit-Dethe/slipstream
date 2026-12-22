@@ -7,11 +7,13 @@ if [ "$(uname -s)" != Linux ]; then
 fi
 
 cd "$(dirname "$0")/.."
+. ./packaging/check-release-env.sh
 target_dir=${CARGO_TARGET_DIR:-target}
+export CARGO_TARGET_DIR="$target_dir"
 dist=${1:-dist}
 cargo build --locked --release -p cloudwind-agent --features shelf
 cargo build --locked --release -p cloudwind-desktop
-version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+version=$(sed -n 's/^version = "\([^"]*\)"[[:space:]]*$/\1/p' Cargo.toml | head -n 1)
 arch=$(uname -m)
 name="slipstream-$version-linux-$arch"
 work=$(mktemp -d)
@@ -25,6 +27,7 @@ fi
 install -Dm755 "$target_dir/release/cloudwind" "$stage/bin/cloudwind"
 install -Dm755 "$target_dir/release/cloudwind-app" "$stage/bin/cloudwind-app"
 install -Dm755 "$target_dir/release/cloudwind-desktop" "$stage/bin/cloudwind-desktop"
+install -Dm644 THIRD_PARTY_LICENSES.md "$stage/share/doc/slipstream/THIRD_PARTY_LICENSES.md"
 install -Dm644 packaging/app.slipstream.agent.desktop "$stage/share/applications/app.slipstream.agent.desktop"
 install -Dm644 assets/brand/slipstream-icon-1024.png "$stage/share/icons/hicolor/1024x1024/apps/app.slipstream.agent.png"
 install -Dm644 assets/brand/slipstream-icon-64.png "$stage/share/icons/hicolor/64x64/apps/app.slipstream.agent.png"
@@ -50,8 +53,8 @@ Version: $version
 Architecture: $(dpkg --print-architecture)
 Maintainer: Slipstream Contributors <slipstream@localhost>
 Installed-Size: $installed_size
-Depends: libc6, libgcc-s1, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libx11-6, libx11-xcb1, libxcursor1, libxrandr2, libxi6, libxcb1, libxcb-shape0, libxcb-xfixes0, xdg-utils
-Recommends: xdg-desktop-portal
+Depends: libc6, libgcc-s1, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libx11-6, libx11-xcb1, libxcursor1, libxrandr2, libxi6, libxcb1, libxcb-shape0, libxcb-xfixes0, xdg-utils, ca-certificates
+Recommends: xdg-desktop-portal, libsecret-tools
 Section: utils
 Priority: optional
 Description: Slipstream clipboard shelf and LAN transfer

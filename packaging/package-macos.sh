@@ -7,13 +7,15 @@ if [ "$(uname -s)" != Darwin ]; then
 fi
 
 cd "$(dirname "$0")/.."
+. ./packaging/check-release-env.sh
 target_dir=${CARGO_TARGET_DIR:-target}
+export CARGO_TARGET_DIR="$target_dir"
 app=${1:-"$target_dir/Slipstream.app"}
 universal=${MACOS_UNIVERSAL:-0}
 dmg_out=${MACOS_DMG_OUT:-}
 sign_identity=${SIGN_IDENTITY:--}
 export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-12.0}
-version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+version=$(sed -n 's/^version = "\([^"]*\)"[[:space:]]*$/\1/p' Cargo.toml | head -n 1)
 
 work_tmp=$(mktemp -d "${TMPDIR:-/tmp}/slipstream-macos-pkg.XXXXXXXX")
 cleanup() {
@@ -26,8 +28,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 if [ "$universal" = "1" ]; then
     for arch in aarch64-apple-darwin x86_64-apple-darwin; do
-        cargo build --release --target "$arch" -p cloudwind-agent --features shelf --bin cloudwind-app
-        cargo build --release --target "$arch" -p cloudwind-desktop
+        cargo build --release --locked --target "$arch" -p cloudwind-agent --features shelf --bin cloudwind-app
+        cargo build --release --locked --target "$arch" -p cloudwind-desktop
     done
     for bin in cloudwind-app cloudwind-desktop; do
         lipo -create \
@@ -37,11 +39,13 @@ if [ "$universal" = "1" ]; then
         chmod 755 "$app/Contents/MacOS/$bin"
     done
 else
-    cargo build --release -p cloudwind-agent --features shelf --bin cloudwind-app
-    cargo build --release -p cloudwind-desktop
+    cargo build --release --locked -p cloudwind-agent --features shelf --bin cloudwind-app
+    cargo build --release --locked -p cloudwind-desktop
     cp "$target_dir/release/cloudwind-app" "$target_dir/release/cloudwind-desktop" "$app/Contents/MacOS/"
     chmod 755 "$app/Contents/MacOS/cloudwind-app" "$app/Contents/MacOS/cloudwind-desktop"
 fi
+
+cp THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
 
 # Generate Slipstream.icns from the master 1024x1024 PNG using macOS built-in sips + iconutil.
 icon_src="assets/brand/slipstream-icon-1024.png"
@@ -74,7 +78,7 @@ cat > "$app/Contents/Info.plist" <<EOF
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSLocalNetworkUsageDescription</key><string>Slipstream connects to your paired phone over your local Wi-Fi network to send and receive files and clipboard items.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Slipstream finds your paired devices on your local network to sync the clipboard and transfer files.</string>
     <key>LSEnvironment</key><dict>
         <key>SLINT_DESTROY_WINDOW_ON_HIDE</key><string>1</string>
     </dict>

@@ -9,6 +9,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+& (Join-Path $PSScriptRoot "check-release-env.ps1")
 
 function Find-Iscc {
     $cmd = Get-Command iscc -ErrorAction SilentlyContinue

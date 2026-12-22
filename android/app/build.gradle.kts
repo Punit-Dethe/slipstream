@@ -24,34 +24,44 @@ fun signingProp(propName: String, vararg envNames: String): String? =
 // lives outside the repo and is read from a path in an env var (or Gradle property). Its values
 // become BuildConfig fields and the app initialises Firebase from them at startup: the same values
 // the google-services plugin would generate, without copying the file into the source tree.
-// Without the file (or without a relay URL) the app builds and runs with push wake off.
+// Debug builds can omit the file and relay URL to run with push wake off.
 val appPackage = "dev.cloudwind.app"
 val googleServicesFile: File? = run {
     val configured = System.getenv("SLIPSTREAM_GOOGLE_SERVICES_JSON")?.takeIf { it.isNotBlank() }
-        ?: (findProperty("slipstream.googleServicesJson") as String?)?.takeIf { it.isNotBlank() }
-    configured?.let { File(it) }?.also { require(it.isFile) { "SLIPSTREAM_GOOGLE_SERVICES_JSON points to a missing file: $it" } }
+        ?: (findProperty("slipstream.googleServicesJson") as? String)?.takeIf { it.isNotBlank() }
+    configured?.let { File(it) }?.also {
+        require(it.isFile) { "SLIPSTREAM_GOOGLE_SERVICES_JSON must point to an existing file" }
+    }
 }
 data class FirebaseValues(val appId: String, val apiKey: String, val projectId: String, val senderId: String)
+@Suppress("UNCHECKED_CAST")
 val firebaseValues: FirebaseValues? = googleServicesFile?.let { file ->
-    @Suppress("UNCHECKED_CAST")
-    val root = groovy.json.JsonSlurper().parse(file) as Map<String, Any?>
-    val project = root["project_info"] as Map<String, Any?>
-    val client = (root["client"] as List<Map<String, Any?>>).firstOrNull { c ->
-        val info = c["client_info"] as Map<String, Any?>
-        (info["android_client_info"] as Map<String, Any?>)["package_name"] == appPackage
-    } ?: error("google-services.json has no Android app for $appPackage")
-    val clientInfo = client["client_info"] as Map<String, Any?>
-    val apiKey = ((client["api_key"] as List<Map<String, Any?>>).first())["current_key"] as String
-    FirebaseValues(
-        appId = clientInfo["mobilesdk_app_id"] as String,
-        apiKey = apiKey,
-        projectId = project["project_id"] as String,
-        senderId = project["project_number"].toString(),
-    )
+    try {
+        val root = groovy.json.JsonSlurper().parse(file) as Map<String, Any?>
+        val project = root["project_info"] as Map<String, Any?>
+        val client = (root["client"] as List<Map<String, Any?>>).first { c ->
+            val info = c["client_info"] as Map<String, Any?>
+            (info["android_client_info"] as Map<String, Any?>)["package_name"] == appPackage
+        }
+        val clientInfo = client["client_info"] as Map<String, Any?>
+        val apiKey = ((client["api_key"] as List<Map<String, Any?>>).first())["current_key"] as String
+        FirebaseValues(
+            appId = clientInfo["mobilesdk_app_id"] as String,
+            apiKey = apiKey,
+            projectId = project["project_id"] as String,
+            senderId = requireNotNull(project["project_number"]).toString(),
+        ).also {
+            require(listOf(it.appId, it.apiKey, it.projectId, it.senderId).none(String::isBlank))
+        }
+    } catch (_: Exception) {
+        error("SLIPSTREAM_GOOGLE_SERVICES_JSON must contain a valid Firebase configuration for $appPackage")
+    }
 }
 val wakeRelayUrl: String = (System.getenv("SLIPSTREAM_WAKE_RELAY_URL")?.takeIf { it.isNotBlank() }
     ?: (findProperty("slipstream.wakeRelayUrl") as String?)?.takeIf { it.isNotBlank() }
     ?: "").trim()
+val hubUrl = (System.getenv("SLIPSTREAM_HUB_URL")?.takeIf { it.isNotBlank() }
+    ?: findProperty("slipstream.hubUrl") as? String).orEmpty().trim()
 fun buildConfigString(value: String): String = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 android {
@@ -72,9 +82,7 @@ android {
         buildConfigField("String", "SLIPSTREAM_FIREBASE_PROJECT_ID", buildConfigString(firebaseValues?.projectId.orEmpty()))
         buildConfigField("String", "SLIPSTREAM_FIREBASE_SENDER_ID", buildConfigString(firebaseValues?.senderId.orEmpty()))
         buildConfigField("String", "SLIPSTREAM_WAKE_RELAY_URL", buildConfigString(wakeRelayUrl))
-        buildConfigField("String", "SLIPSTREAM_HUB_URL", buildConfigString(
-            (System.getenv("SLIPSTREAM_HUB_URL") ?: findProperty("slipstream.hubUrl") as? String).orEmpty().trim(),
-        ))
+        buildConfigField("String", "SLIPSTREAM_HUB_URL", buildConfigString(hubUrl))
     }
 
     val releaseStorePath = signingProp("storeFile", "SLIPSTREAM_KEYSTORE_PATH", "CLOUDWIND_KEYSTORE_PATH")
@@ -119,6 +127,21 @@ android {
         compose = true
         buildConfig = true
     }
+}
+
+val releaseSettings = mapOf(
+    "SLIPSTREAM_GOOGLE_SERVICES_JSON" to (firebaseValues != null),
+    "SLIPSTREAM_WAKE_RELAY_URL" to wakeRelayUrl.isNotEmpty(),
+    "SLIPSTREAM_HUB_URL" to hubUrl.isNotEmpty(),
+)
+val checkReleaseSettings = tasks.register("checkReleaseSettings") {
+    doLast {
+        val missing = releaseSettings.filterValues { !it }.keys
+        check(missing.isEmpty()) { "Missing required release variables: ${missing.joinToString()}" }
+    }
+}
+tasks.matching { it.name in setOf("packageRelease", "packageReleaseBundle") }.configureEach {
+    dependsOn(checkReleaseSettings)
 }
 
 dependencies {

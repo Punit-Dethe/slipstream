@@ -34,7 +34,7 @@
         </dict>
     </array>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Slipstream connects to your paired PC to sync categories and transfer items.</string>
+    <string>Slipstream finds your paired devices on your local network to sync your library and transfer items.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_slipstream._tcp</string>
@@ -47,7 +47,7 @@
     <key>UIUserInterfaceStyle</key>
     <string>Dark</string>
     <key>NSCameraUsageDescription</key>
-    <string>Scan the pairing QR code shown on your PC.</string>
+    <string>Scan the pairing QR code shown on another device.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>Save photos and videos from your PC to Photos.</string>
     <key>UILaunchScreen</key>

@@ -4,10 +4,16 @@ on:
   push:
     paths:
       - "ios/**"
+      - "docs/fixtures/**"
+      - "crates/**"
+      - "Cargo.*"
       - ".github/workflows/ios.yml"
   pull_request:
     paths:
       - "ios/**"
+      - "docs/fixtures/**"
+      - "crates/**"
+      - "Cargo.*"
       - ".github/workflows/ios.yml"
   workflow_dispatch:
 
@@ -106,6 +112,12 @@ jobs:
             CODE_SIGNING_ALLOWED=NO ARCHS=arm64 build
           app=ios/build/device/Build/Products/Release-iphoneos/Slipstream.app
           test -d "$app/PlugIns/SlipstreamShare.appex"
+          for key in SlipstreamGoogleClientID SlipstreamHubURL CFBundleURLTypes:0:CFBundleURLSchemes:0; do
+            if ! value=$(/usr/libexec/PlistBuddy -c "Print :$key" "$app/Info.plist") || [[ -z "$value" ]]; then
+              echo "Missing required iOS release setting in Info.plist: $key" >&2
+              exit 1
+            fi
+          done
           mkdir -p ios/build/ipa/Payload ios/build/fallback/Payload
           ditto "$app" ios/build/ipa/Payload/Slipstream.app
           ditto "$app" ios/build/fallback/Payload/Slipstream.app

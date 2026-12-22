@@ -38,11 +38,14 @@ jobs:
 
       - name: Bundle Slipstream.app (universal) and DMG
         env:
+          SLIPSTREAM_DEV_PACKAGE: ${{ github.event_name == 'pull_request' && '1' || '0' }}
           SLIPSTREAM_GOOGLE_CLIENT_ID: ${{ secrets.SLIPSTREAM_GOOGLE_CLIENT_ID }}
           SLIPSTREAM_GOOGLE_CLIENT_SECRET: ${{ secrets.SLIPSTREAM_GOOGLE_CLIENT_SECRET }}
+          SLIPSTREAM_HUB_URL: https://slipstream-hub.slipstreamconnect.workers.dev
+          SLIPSTREAM_WAKE_RELAY_URL: https://slipstream-wake.slipstreamconnect.workers.dev
         run: |
           set -euo pipefail
-          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          version=$(sed -n 's/^version = "\([^"]*\)"[[:space:]]*$/\1/p' Cargo.toml | head -n 1)
           mkdir -p dist
           MACOS_UNIVERSAL=1 MACOS_DMG_OUT="dist/slipstream-${version}-macos-universal.dmg" \
             sh packaging/package-macos.sh target/Slipstream.app
@@ -311,6 +314,7 @@ jobs:
           path: shots/
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v5
+        if: github.event_name != 'pull_request'
         with:
           name: macos-app
           path: dist/*.dmg
@@ -335,18 +339,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --workspace --features cloudwind-agent/shelf --no-fail-fast
-      - name: Release build
-        env:
-          SLIPSTREAM_GOOGLE_CLIENT_ID: ${{ secrets.SLIPSTREAM_GOOGLE_CLIENT_ID }}
-          SLIPSTREAM_GOOGLE_CLIENT_SECRET: ${{ secrets.SLIPSTREAM_GOOGLE_CLIENT_SECRET }}
-        run: |
-          cargo build --release -p cloudwind-agent --features shelf --bins
-          cargo build --release -p cloudwind-desktop
-          cargo build --release -p cloudwind-platform --example grain_fake_dictation
       - name: Package (.tar.gz + .deb)
         env:
+          SLIPSTREAM_DEV_PACKAGE: ${{ github.event_name == 'pull_request' && '1' || '0' }}
           SLIPSTREAM_GOOGLE_CLIENT_ID: ${{ secrets.SLIPSTREAM_GOOGLE_CLIENT_ID }}
           SLIPSTREAM_GOOGLE_CLIENT_SECRET: ${{ secrets.SLIPSTREAM_GOOGLE_CLIENT_SECRET }}
+          SLIPSTREAM_HUB_URL: https://slipstream-hub.slipstreamconnect.workers.dev
+          SLIPSTREAM_WAKE_RELAY_URL: https://slipstream-wake.slipstreamconnect.workers.dev
         run: |
           set -euo pipefail
           desktop-file-validate packaging/app.slipstream.agent.desktop
@@ -364,6 +363,7 @@ jobs:
           test -x /usr/bin/cloudwind-desktop
           test -f /usr/share/icons/hicolor/256x256/apps/app.slipstream.agent.png
       - uses: actions/upload-artifact@v5
+        if: github.event_name != 'pull_request'
         with:
           name: linux-packages
           path: |
@@ -373,6 +373,7 @@ jobs:
         continue-on-error: true
         run: |
           set -x
+          cargo build --release -p cloudwind-platform --example grain_fake_dictation
           scratch="$RUNNER_TEMP/slipstream-linux-smoke"
           rm -rf "$scratch" shots
           mkdir -p "$scratch/receive" "$scratch/xdg" "$scratch/wayland-rt" shots

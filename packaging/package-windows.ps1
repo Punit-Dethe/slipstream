@@ -17,26 +17,23 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+& (Join-Path $PSScriptRoot "check-release-env.ps1")
 
 Push-Location $root
 try {
     $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
         Select-Object -First 1).Matches[0].Groups[1].Value
+    $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
 
     if (-not $SkipBuild) {
         $features = @()
         if ($Shelf) { $features = @("--features", "shelf") }
-        if ($Shelf -and -not $env:SLIPSTREAM_WAKE_RELAY_URL) {
-            # Compiled in as the push-wake default (docs/PUSH_WAKE_SETUP.md); config.json can still override.
-            Write-Warning "SLIPSTREAM_WAKE_RELAY_URL is not set: this build ships with Android push wake off."
-        }
-
         # Build cloudwind-agent and cloudwind-desktop separately so Cargo feature unification
         # does not leak winit/TLS/SQLite features across binaries (see docs/SIZE_MEMORY.md).
-        & cargo build --release --locked -p cloudwind-agent @features
+        & cargo build --release --locked --target-dir $targetDir -p cloudwind-agent @features
         if ($LASTEXITCODE -ne 0) { throw "cargo build (cloudwind-agent) failed" }
 
-        & cargo build --release --locked -p cloudwind-desktop
+        & cargo build --release --locked --target-dir $targetDir -p cloudwind-desktop
         if ($LASTEXITCODE -ne 0) { throw "cargo build (cloudwind-desktop) failed" }
     }
 
@@ -46,7 +43,11 @@ try {
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
     & (Join-Path $PSScriptRoot "third-party-licenses.ps1") -Output (Join-Path $stage "THIRD_PARTY_LICENSES.md")
-    Copy-Item target\release\cloudwind.exe, target\release\cloudwind-app.exe, target\release\cloudwind-desktop.exe, README.md -Destination $stage
+    $releaseDir = Join-Path $targetDir "release"
+    foreach ($binary in @("cloudwind.exe", "cloudwind-app.exe", "cloudwind-desktop.exe")) {
+        Copy-Item -LiteralPath (Join-Path $releaseDir $binary) -Destination $stage
+    }
+    Copy-Item -LiteralPath README.md -Destination $stage
 
     $zip = Join-Path $root "dist\$stageName-portable.zip"
     if (Test-Path $zip) { Remove-Item $zip -Force }
