@@ -2625,3 +2625,80 @@ fn removing_all_from_drive_keeps_items_that_other_collections_back_up() {
     assert!(a.get(&loose).is_some());
     assert!(remote_texts(&b).contains("only in all"));
 }
+
+#[test]
+fn removing_a_collection_from_drive_reaches_a_device_that_keeps_it_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let wifi = cat(&a, "Wi-Fi");
+    note(&a, &wifi, "guest password");
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    flush(&mut ca);
+    flush(&mut cb);
+    a.set_category_shared(&wifi, false).unwrap();
+    a.update_category(&wifi, Some("Only here"), None).unwrap();
+    flush(&mut ca);
+    assert!(cloud_text(&cloud).contains("guest password"));
+
+    let on_b = b.sync_categories()[0].id.clone();
+    b.set_category_backup(&on_b, false, true).unwrap();
+    for _ in 0..3 {
+        flush(&mut cb);
+        cloud.advance(301);
+        flush(&mut ca);
+        cloud.advance(301);
+    }
+    let text = cloud_text(&cloud);
+    assert!(!text.contains("guest password") && !text.contains("Wi-Fi"));
+    // The collection stays private, whole and under its own name here.
+    assert_eq!(a.category_shared(&wifi), Some(false));
+    assert_eq!(a.sync_category(&wifi).unwrap().name, "Only here");
+    assert!(remote_texts(&a).contains("guest password"));
+    assert_eq!(b.sync_categories()[0].name, "Wi-Fi");
+}
+
+#[test]
+fn a_collection_edit_does_not_wait_for_the_batch_of_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = shelf(dir.path(), 1);
+    let cloud = Fake::default();
+    a.set_category_cloud(&CategoryId("all".into()), true)
+        .unwrap();
+    let wifi = cat(&a, "Wi-Fi");
+    let filed = note(&a, &wifi, "filed");
+    let mut engine = computer(a.clone(), &cloud, 1);
+    flush(&mut engine);
+    // Something only in All, in the same shard as the filed item.
+    for n in 0.. {
+        let id = a
+            .insert_with_status(
+                NewItem::from_text(
+                    Lane::Clipboard,
+                    format!("only in all {n}"),
+                    Origin::pc(None),
+                    cloudwind_shelf_core::now_secs(),
+                ),
+                false,
+            )
+            .unwrap()
+            .0
+            .id;
+        if item_bucket(&id.0) == item_bucket(&filed.id.0) {
+            break;
+        }
+        a.delete(&id).unwrap();
+    }
+    flush(&mut engine);
+    a.set_favorite(&filed.id, true).unwrap();
+    flush(&mut engine);
+    assert!(
+        drive_items(&cloud)[&filed.id.0]
+            .favorite
+            .as_ref()
+            .unwrap()
+            .v
+    );
+}

@@ -2489,11 +2489,19 @@ impl SqliteStore {
         );
         let prior_rev = state(&tx)?.1;
         for c in &page.collections {
-            if c.uid == "all" && private(&tx, "all")? {
+            let mut incoming = category_fields(c)?;
+            advance_clock(&tx, &incoming, now)?;
+            let known = canonical(&tx, CATEGORY, &c.uid)?;
+            if private(&tx, &known)? {
+                // It stays as it is on this device. Only the backup switch counts, so that
+                // "Remove it from Drive" also reaches what this device wrote there earlier.
+                incoming.retain(|field, _| matches!(field.as_str(), "cloud" | "drive_removed"));
+                if merge_fields(&tx, CATEGORY, &known, &incoming)? {
+                    object(&tx, CATEGORY, &known)?;
+                    mark_revision(&tx, CATEGORY, &known, false)?;
+                }
                 continue;
             }
-            let incoming = category_fields(c)?;
-            advance_clock(&tx, &incoming, now)?;
             let mut uid_only_match = by_uid;
             if cloud && !by_uid {
                 if let Some(name) = &c.name {

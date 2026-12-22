@@ -381,13 +381,14 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 .filter(|write| write.phase == 3)
                 .map(|write| write.bucket),
         );
-        let (all_buckets, all_due) = self.shelf.cloud_all_batch(now)?;
+        let (batch, all_due) = self.shelf.cloud_all_batch(now)?;
+        let all_buckets: Vec<u8> = batch.iter().map(|&(bucket, _)| bucket).collect();
         self.all_batch_due = all_due;
         let all_batch_ready = all_due.is_some_and(|due| due <= now);
         if all_batch_ready {
             self.work.extend(all_buckets.iter().copied());
         } else {
-            for bucket in &all_buckets {
+            for (bucket, _) in batch.iter().filter(|(_, mixed)| !mixed) {
                 self.work.remove(bucket);
             }
         }
@@ -1071,6 +1072,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                     reclaimed |= wire::bucket(&local) == bucket
                         && !self.shelf.cloud_selected(kind, local.uid(), &digest)?
                         && self.shelf.cloud_claim_row(kind, local.uid(), &digest)?;
+                } else {
+                    // Kept so far, and now removed from Drive altogether.
+                    stripped = true;
                 }
                 Ok(())
             });

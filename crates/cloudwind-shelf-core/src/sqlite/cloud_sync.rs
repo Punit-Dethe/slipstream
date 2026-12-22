@@ -773,29 +773,41 @@ impl SqliteStore {
             .db()
     }
 
-    /// All-only changes share one publication schedule across the state shards.
-    pub fn cloud_all_batch(&self, now: i64) -> Result<(Vec<u8>, Option<i64>)> {
+    /// All-only changes share one publication schedule across the state shards. The flag tells
+    /// that the shard is due for another change as well, which does not wait for the batch.
+    pub fn cloud_all_batch(&self, now: i64) -> Result<(Vec<(u8, bool)>, Option<i64>)> {
         let conn = self.lock();
         let mut query = conn.prepare_cached(
-            "SELECT r.bucket, min(r.first) FROM cloud_rows r JOIN library_fields a
-               ON (a.kind, a.uid, a.field) = (r.kind, r.uid, 'all')
-             WHERE r.kind = 1 AND r.needs
-               AND EXISTS (SELECT 1 FROM library_fields WHERE kind = 0 AND uid = 'all'
-                           AND field = 'cloud' AND value = 'true')
-               AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'library_all_private')
-               AND NOT EXISTS (
-                 SELECT 1 FROM library_fields m JOIN categories c ON c.sync_uid = m.field
-                 LEFT JOIN library_fields cloud ON (cloud.kind, cloud.uid, cloud.field) = (0, m.field, 'cloud')
-                 WHERE m.kind = 1 AND m.uid = r.uid AND m.value = 'true' AND c.shared
-                   AND cloud.value IS NOT 'false')
-             GROUP BY r.bucket",
+            "WITH pending AS (
+               SELECT r.bucket, r.first,
+                 EXISTS (SELECT 1 FROM library_fields a
+                         WHERE (a.kind, a.uid, a.field) = (r.kind, r.uid, 'all'))
+                 AND NOT EXISTS (
+                   SELECT 1 FROM library_fields m JOIN categories c ON c.sync_uid = m.field
+                   LEFT JOIN library_fields cloud ON (cloud.kind, cloud.uid, cloud.field) = (0, m.field, 'cloud')
+                   WHERE m.kind = 1 AND m.uid = r.uid AND m.value = 'true' AND c.shared
+                     AND cloud.value IS NOT 'false') AS all_only,
+                 COALESCE(own.own, 0) OR r.local OR r.last <= ?1 - 300 AS due
+               FROM cloud_rows r LEFT JOIN cloud_coverage own USING(kind, uid)
+               WHERE r.kind = 1 AND r.needs
+                 AND EXISTS (SELECT 1 FROM library_fields WHERE kind = 0 AND uid = 'all'
+                             AND field = 'cloud' AND value = 'true')
+                 AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'library_all_private'))
+             SELECT bucket, min(CASE WHEN all_only THEN first END), max(due AND NOT all_only)
+             FROM pending GROUP BY bucket HAVING max(all_only)",
         ).db()?;
         let rows = query
-            .query_map([], |row| Ok((row.get::<_, u8>(0)?, row.get::<_, i64>(1)?)))
+            .query_map([now], |row| {
+                Ok((
+                    row.get::<_, u8>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            })
             .db()?
             .collect::<rusqlite::Result<Vec<_>>>()
             .db()?;
-        let Some(first) = rows.iter().map(|(_, first)| *first).min() else {
+        let Some(first) = rows.iter().map(|(_, first, _)| *first).min() else {
             return Ok((Vec::new(), None));
         };
         let latest = now.saturating_add(300);
@@ -805,7 +817,9 @@ impl SqliteStore {
             .and_then(|value| value.parse::<i64>().ok())
             .map_or(earliest, |gate| gate.clamp(earliest, latest));
         Ok((
-            rows.into_iter().map(|(bucket, _)| bucket).collect(),
+            rows.into_iter()
+                .map(|(bucket, _, mixed)| (bucket, mixed))
+                .collect(),
             Some(due),
         ))
     }
