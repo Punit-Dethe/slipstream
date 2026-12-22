@@ -1120,13 +1120,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val app = getApplication<Application>()
             val enrollment = try {
                 withContext(Dispatchers.IO) {
-                    LanSession.tryEnrollAtPair(app, p, settings.effectiveDeviceName())
+                    if (p.meeting != null) LanSession.enrollInvitation(app, p, settings.effectiveDeviceName())
+                    else LanSession.tryEnrollAtPair(app, p, settings.effectiveDeviceName())
                 }
             } catch (_: LanInvalidPairToken) {
                 _state.update {
                     it.copy(
                         busy = false,
-                        message = "That pairing code has already been used or expired. Open a new QR code on your PC and try again.",
+                        message = "That code is no longer shown. Open Add a device on the other computer again.",
                     )
                 }
                 return@launch
@@ -1138,11 +1139,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
                 return@launch
+            } catch (error: IOException) {
+                _state.update { it.copy(busy = false, message = error.message) }
+                return@launch
             }
             val enrolled = when (enrollment) {
-                LanSession.Enrollment.Joined -> {
+                is LanSession.Enrollment.Joined -> {
                     SlipstreamPush.ensureRegistered(app)
-                    _state.update { it.copy(busy = false) }
+                    val status = if (enrollment.offNetwork) "Added. They sync when both are on the same Wi-Fi. To sync from anywhere, sign in with Google on both."
+                        else enrollment.name?.let { "$it joined your devices" }
+                    _state.update { it.copy(busy = false, message = status) }
                     refresh()
                     return@launch
                 }
@@ -1153,6 +1159,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 LanSession.Enrollment.Unreachable -> {
+                    if (p.meeting != null) {
+                        _state.update { it.copy(busy = false, message = "Couldn't reach the other device. Check the internet connection, or connect both to the same Wi-Fi.") }
+                        return@launch
+                    }
                     val first = withContext(Dispatchers.IO) {
                         !store.hasPairing() && !shelfDb.library.active && settings.earlierComputer == null && !settings.revokedByPc
                     }

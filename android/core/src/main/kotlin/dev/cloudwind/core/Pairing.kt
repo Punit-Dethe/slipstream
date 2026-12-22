@@ -25,6 +25,7 @@ data class Pairing(
     val pcName: String? = null,
     /** Optional candidate LAN IPs advertised in the QR for immediate first-time enrollment. */
     val lanAddrs: List<String> = emptyList(),
+    val meeting: String? = null,
 ) {
 
     /** Token to send in `Authorization: Bearer ...` on the LAN link. */
@@ -34,7 +35,7 @@ data class Pairing(
         other is Pairing && key.contentEquals(other.key) &&
             lanFingerprint == other.lanFingerprint && lanPort == other.lanPort &&
             pairToken == other.pairToken && deviceId == other.deviceId &&
-            lanToken == other.lanToken && pcName == other.pcName && lanAddrs == other.lanAddrs
+            lanToken == other.lanToken && pcName == other.pcName && lanAddrs == other.lanAddrs && meeting == other.meeting
     override fun hashCode() = key.contentHashCode()
     override fun toString() = "Pairing(deviceId=$deviceId, pcName=$pcName)" // never print keys or tokens
 
@@ -53,6 +54,7 @@ data class Pairing(
         @SerialName("p") val port: Int = 47615,
         @SerialName("a") val addresses: String = "",
         @SerialName("k") val key: String? = null,
+        @SerialName("m") val meeting: String? = null,
     )
 
     companion object {
@@ -76,10 +78,35 @@ data class Pairing(
             )
         }
 
-        private fun parseCompact(p: CompactPayload): Pairing? {
+        private val CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+        /** Normalizes a typed 8-character add-device code per docs/ADD_DEVICE.md, or returns null. */
+        fun normalizeAddCode(raw: String): String? {
+            val out = StringBuilder(8)
+            for (ch in raw) {
+                if (ch == '-' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\u000B' || ch == '\u000C') continue
+                val mapped = when (val u = ch.uppercaseChar()) {
+                    'O' -> '0'
+                    'I', 'L' -> '1'
+                    else -> u
+                }
+                if (mapped !in CROCKFORD) return null
+                out.append(mapped)
+            }
+            return out.toString().takeIf { it.length == 8 }
+        }
+
+        private fun parseCompact(p: CompactPayload, current: Boolean = false): Pairing? {
             val fingerprint = base64.decode(p.fingerprint)
             val addresses = base64.decode(p.addresses)
-            if (fingerprint.size != 32 || base64.decode(p.offer).size != 16 ||
+            val validOffer = if (current) {
+                p.offer.isNotEmpty() && p.offer.none(Char::isWhitespace) &&
+                    base64.decode(p.offer).size >= 16 &&
+                    p.meeting?.matches(Regex("^[0-9ABCDEFGHJKMNPQRSTVWXYZ]{4}$")) == true
+            } else {
+                base64.decode(p.offer).size == 16
+            }
+            if (fingerprint.size != 32 || !validOffer ||
                 p.port !in 1..65535 || addresses.size % 4 != 0
             ) return null
 
@@ -87,7 +114,7 @@ data class Pairing(
 
             return Pairing(
                 key, lanFingerprint = fingerprint.joinToString("") { "%02x".format(it) },
-                lanPort = p.port, pairToken = p.offer, pcName = pcName(p.name),
+                lanPort = p.port, pairToken = p.offer, pcName = pcName(p.name), meeting = p.meeting.takeIf { current },
                 lanAddrs = addresses.asList().chunked(4).map { octets ->
                     octets.joinToString(".") { (it.toInt() and 0xff).toString() }
                 }.distinct(),
@@ -104,6 +131,7 @@ data class Pairing(
                 when (if (version == null) 1 else version.intOrNull) {
                     1 -> parseLegacy(json.decodeFromJsonElement<LegacyPayload>(payload))
                     2 -> parseCompact(json.decodeFromJsonElement<CompactPayload>(payload))
+                    3 -> parseCompact(json.decodeFromJsonElement<CompactPayload>(payload), current = true)
                     else -> null
                 }
             }

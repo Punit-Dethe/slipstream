@@ -73,7 +73,7 @@ fun lanAuthToken(key: ByteArray): String {
 ) {
     override fun toString() = "LanPairReply(v=$v)"
 }
-@Serializable private data class LanPairRequest(
+@Serializable internal data class LanPairRequest(
     val pair_token: String,
     val device_name: String? = null,
     /** Optional push-wake registration; older PCs ignore it. */
@@ -145,6 +145,8 @@ class LanUnauthorized(
 ) : LanUnavailable(message)
 
 /** `POST /lan/v1/pair` rejected an expired or already-used pairing token (`401 {"error":"invalid_pair_token"}`). */
+class LanPairConflict : IOException("These devices use different Google accounts. Sign in with the same one on both.")
+
 class LanInvalidPairToken(message: String = "Pairing code expired or already used") : IOException(message)
 
 /**
@@ -312,9 +314,16 @@ class LanClient(
                 revocation(r.code, text)?.let { throw it }
                 throw LanInvalidPairToken()
             }
+            410 -> throw LanInvalidPairToken()
+            409 -> {
+                val err = parseErrorCode(text)
+                if (err == "account_conflict") throw LanPairConflict()
+                throw IOException("PC refused pairing: HTTP 409${err?.let { " ($it)" } ?: ""}")
+            }
             else -> {
                 val err = parseErrorCode(text)
-                if (err == "account_conflict") throw IOException("These devices use different Google accounts. Sign in with the same one on both.")
+                if (err == "account_conflict") throw LanPairConflict()
+                if (err == "offer_closed" || err == "invalid_pair_token") throw LanInvalidPairToken()
                 throw IOException("PC refused pairing: HTTP ${r.code}${err?.let { " ($it)" } ?: ""}")
             }
         }

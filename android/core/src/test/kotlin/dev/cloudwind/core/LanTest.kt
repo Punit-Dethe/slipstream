@@ -123,7 +123,7 @@ class LanQuickSendIdempotencyTest {
         s.createContext("/") { ex ->
             try {
                 val reqBody = ex.requestBody.readBytes()
-                if (ex.requestHeaders.getFirst("Authorization") != "Bearer $token") {
+                if (ex.requestURI.path != "/lan/v1/pair" && ex.requestHeaders.getFirst("Authorization") != "Bearer $token") {
                     ex.sendResponseHeaders(401, -1)
                     return@createContext
                 }
@@ -269,6 +269,29 @@ class LanQuickSendIdempotencyTest {
             assertEquals(before404 + 1, quickHits)
         }
     }
+
+    @Test
+    fun pair_maps_410_offer_closed_and_409_account_conflict() {
+        var mode = 410
+        val pc = startPc { ex, _ ->
+            if (ex.requestURI.path != "/lan/v1/pair") {
+                ex.reply(404, """{"error":"not_found"}""")
+                return@startPc
+            }
+            when (mode) {
+                410 -> ex.reply(410, """{"error":"offer_closed"}""")
+                409 -> ex.reply(409, """{"error":"account_conflict"}""")
+                else -> ex.reply(401, """{"error":"invalid_pair_token"}""")
+            }
+        }
+        LanClient("127.0.0.1", pc.port, pc.pin, "").use { lan ->
+            assertFailsWith<LanInvalidPairToken> { lan.pair("offer-1", "Pixel 9") }
+            mode = 409
+            assertFailsWith<LanPairConflict> { lan.pair("offer-1", "Pixel 9") }
+            mode = 401
+            assertFailsWith<LanInvalidPairToken> { lan.pair("offer-1", "Pixel 9") }
+        }
+    }
 }
 
 /**
@@ -353,6 +376,51 @@ class LanEndToEndTest {
         assertFalse(File(pc.received, "bad.jpg").exists())
     }
 
+    private fun generatePhoneKey(): Pair<String, (String) -> String> {
+        val kp = java.security.KeyPairGenerator.getInstance("EC")
+            .apply { initialize(java.security.spec.ECGenParameterSpec("secp256r1")) }
+            .generateKeyPair()
+        val pub = GroupIdentity.encode(kp.public.encoded)
+        val sign: (String) -> String = { text ->
+            GroupIdentity.encode(java.security.Signature.getInstance("SHA256withECDSA").run {
+                initSign(kp.private)
+                update(text.toByteArray())
+                sign()
+            })
+        }
+        return pub to sign
+    }
+
+    private fun openInvitationQr(uiPort: Int): Pairing {
+        var qr: String? = null
+        for (i in 0 until 20) {
+            try {
+                val conn = java.net.URL("http://127.0.0.1:$uiPort/api/peers/add/open").openConnection() as java.net.HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.connectTimeout = 5000
+                conn.readTimeout = 5000
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { it.write("""{"fresh":true}""".toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode == 200) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    qr = Regex("\"qr\":\"([^\"]+)\"").find(body)?.groupValues?.get(1)
+                    if (qr != null) break
+                }
+            } catch (_: Exception) {}
+            Thread.sleep(150)
+        }
+        return checkNotNull(Pairing.parse(checkNotNull(qr) { "failed to open /api/peers/add/open" }))
+    }
+
+    private fun closeInvitation(uiPort: Int) {
+        val conn = java.net.URL("http://127.0.0.1:$uiPort/api/peers/add/close").openConnection() as java.net.HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+        conn.responseCode
+    }
+
     @Test
     fun protocol_hardening_against_live_agent() {
         if (bin.isNullOrEmpty()) return
@@ -410,34 +478,30 @@ class LanEndToEndTest {
             return code to text
         }
 
-        // Wait until local API is up and request a pairing code.
-        var pairCode: String? = null
-        for (i in 0 until 20) {
-            try {
-                val (code, body) = apiCall("GET", "/api/pair")
-                if (code == 200) {
-                    pairCode = Regex("\"code\":\"([^\"]+)\"").find(body)?.groupValues?.get(1)
-                    if (pairCode != null) break
-                }
-            } catch (_: Exception) {}
-            Thread.sleep(150)
-        }
-        val pairing = checkNotNull(Pairing.parse(checkNotNull(pairCode) { "failed to fetch /api/pair" }))
+        // Wait until local API is up and open an Add a device invitation.
+        val pairing = openInvitationQr(uiPort)
         val pairToken = checkNotNull(pairing.pairToken)
+        val (phoneKey, phoneSign) = generatePhoneKey()
 
-        // 1. Pair with single-use offer + verify invalid_pair_token is distinct from device_revoked.
+        // 1. Pair with single-use invitation + verify closed card refuses with LanInvalidPairToken.
         val pairReply = LanClient("127.0.0.1", lanPort, pin, "", deviceName = "Smoke Phone").use { probe ->
-            probe.pair(pairToken, "Smoke Phone")
+            probe.pair(pairToken, "Smoke Phone", key = phoneKey, members = emptyList())
         }
-        assertTrue(pairReply.device_id.isNotBlank() && pairReply.lan_token.isNotBlank())
+        val member = checkNotNull(pairReply.member)
+        closeInvitation(uiPort)
         LanClient("127.0.0.1", lanPort, pin, "").use { probe ->
-            assertFailsWith<LanInvalidPairToken> { probe.pair(pairToken, "Smoke Phone") }
+            assertFailsWith<LanInvalidPairToken> { probe.pair(pairToken, "Smoke Phone", key = phoneKey, members = emptyList()) }
         }
         LanClient("127.0.0.1", lanPort, pin, "wrong-bearer-token").use { bad ->
             assertFailsWith<LanUnauthorized> { bad.outbox(0) }
         }
 
-        LanClient("127.0.0.1", lanPort, pin, pairReply.lan_token, deviceName = "Smoke Phone").use { lan ->
+        val session = GroupSession(System::currentTimeMillis) {
+            LanClient("127.0.0.1", lanPort, pin, "", deviceName = "Smoke Phone").use {
+                it.openGroupSession(pin, member, phoneSign)
+            }
+        }
+        LanClient("127.0.0.1", lanPort, pin, "", deviceName = "Smoke Phone", computerId = pin, session = session).use { lan ->
             // 2. Quick Send idempotency: PUT with client_id -> replay returns duplicate=true -> /plan returns have.
             val qsBytes = "Quick Send payload from live smoke test".toByteArray()
             val qsSha = Crypto.hex(java.security.MessageDigest.getInstance("SHA-256").digest(qsBytes))
@@ -474,7 +538,7 @@ class LanEndToEndTest {
             // Send a file to this phone via PC local API -> /lan/v1/events wakes with hasOutbox.
             val outFile = File(dir, "from-pc.bin").apply { writeBytes(ByteArray(200_000) { (it * 17 % 251).toByte() }) }
             val expectedOutSha = Crypto.hex(java.security.MessageDigest.getInstance("SHA-256").digest(outFile.readBytes()))
-            val sendJson = """{"device_id":"${pairReply.device_id}","files":["${outFile.absolutePath.replace("\\", "\\\\")}"]}"""
+            val sendJson = """{"device_id":"${member.id}","files":["${outFile.absolutePath.replace("\\", "\\\\")}"]}"""
             val (sendCode, sendReply) = apiCall("POST", "/api/send", sendJson)
             assertEquals(200, sendCode, "POST /api/send failed: $sendReply")
 
@@ -508,10 +572,9 @@ class LanEndToEndTest {
             assertContentEquals(outFile.readBytes(), sink.toByteArray())
             assertTrue(lan.ackOutbox(fileItem.id))
 
-            // 4. Revoke this phone -> parked/subsequent calls immediately receive 401 device_revoked (LanRevoked).
-            val (unpairCode, unpairReply) = apiCall("POST", "/api/devices/phones/${pairReply.device_id}/unpair", "{}")
-            assertEquals(200, unpairCode, "unpair failed: $unpairReply")
-            assertFailsWith<LanRevoked> { lan.events(afterOutbox = outboxEv.outbox_generation, sinceShelf = appliedShelf, waitSecs = 5) }
+            // 4. Remove this phone -> subsequent calls receive 401 removed (LanRevoked).
+            val (unpairCode, unpairReply) = apiCall("POST", "/api/peers/${member.id}/remove", "{}")
+            assertEquals(200, unpairCode, "remove failed: $unpairReply")
             assertFailsWith<LanRevoked> { lan.outbox(0) }
             assertFailsWith<LanRevoked> { lan.hello() }
         }
@@ -556,27 +619,19 @@ class LanEndToEndTest {
         val pin = checkNotNull(fp) { "agent did not report listening certificate on port $lanPort" }
         Thread { while (reader.readLine() != null) {} }.apply { isDaemon = true; start() }
 
-        var pairCode: String? = null
-        for (i in 0 until 20) {
-            try {
-                val conn = java.net.URL("http://127.0.0.1:$uiPort/api/pair").openConnection() as java.net.HttpURLConnection
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                if (conn.responseCode == 200) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    pairCode = Regex("\"code\":\"([^\"]+)\"").find(body)?.groupValues?.get(1)
-                    if (pairCode != null) break
-                }
-            } catch (_: Exception) {}
-            Thread.sleep(150)
-        }
-        val pairing = checkNotNull(Pairing.parse(checkNotNull(pairCode) { "failed to fetch /api/pair" }))
+        val pairing = openInvitationQr(uiPort)
+        val (phoneKey, phoneSign) = generatePhoneKey()
         val pairReply = LanClient("127.0.0.1", lanPort, pin, "", deviceName = "Recovery Phone").use {
-            it.pair(checkNotNull(pairing.pairToken), "Recovery Phone")
+            it.pair(checkNotNull(pairing.pairToken), "Recovery Phone", key = phoneKey, members = emptyList())
+        }
+        closeInvitation(uiPort)
+        val member = checkNotNull(pairReply.member)
+        val sessionToken = LanClient("127.0.0.1", lanPort, pin, "", deviceName = "Recovery Phone").use {
+            it.openGroupSession(pin, member, phoneSign).token
         }
 
-        // Verify /lan/v1/hello returns valid private IPv4 addrs (if any) and passes pinned TLS + token auth.
-        val hello = LanClient("127.0.0.1", lanPort, pin, pairReply.lan_token, deviceName = "Recovery Phone").use {
+        // Verify /lan/v1/hello returns valid private IPv4 addrs (if any) and passes pinned TLS + session auth.
+        val hello = LanClient("127.0.0.1", lanPort, pin, sessionToken, deviceName = "Recovery Phone").use {
             checkNotNull(it.helloInfo())
         }
         for (addr in hello.addrs) {
@@ -604,20 +659,20 @@ class LanEndToEndTest {
             hosts = candidates,
             port = lanPort,
             pinSha256Hex = pin,
-            token = pairReply.lan_token,
+            token = sessionToken,
             deviceName = "Recovery Phone",
             openSocket = routedSocket,
         )
         assertNotNull(discovered)
         assertEquals("192.168.77.88", discovered.host)
-        assertEquals(pairReply.device_id, discovered.hello.device_id)
+        assertEquals(member.id, discovered.hello.device_id)
 
         // Wrong pin must NOT match the live release agent.
         val wrongPin = LanSubnetScanner.scanForVerifiedPc(
             hosts = listOf("192.168.77.88"),
             port = lanPort,
             pinSha256Hex = "00".repeat(32),
-            token = pairReply.lan_token,
+            token = sessionToken,
             openSocket = routedSocket,
         )
         assertNull(wrongPin)
@@ -671,23 +726,20 @@ class LanEndToEndTest {
             return code to stream.bufferedReader().use { it.readText() }
         }
 
-        var pairCode: String? = null
-        for (i in 0 until 20) {
-            try {
-                val (code, body) = apiGet("/api/pair")
-                if (code == 200) {
-                    pairCode = Regex("\"code\":\"([^\"]+)\"").find(body)?.groupValues?.get(1)
-                    if (pairCode != null) break
-                }
-            } catch (_: Exception) {}
-            Thread.sleep(150)
-        }
-        val pairing = checkNotNull(Pairing.parse(checkNotNull(pairCode) { "failed to fetch /api/pair" }))
+        val pairing = openInvitationQr(uiPort)
+        val (phoneKey, phoneSign) = generatePhoneKey()
         val pairReply = LanClient("127.0.0.1", lanPort, pin, "", deviceName = "Live Link Phone").use {
-            it.pair(checkNotNull(pairing.pairToken), "Live Link Phone")
+            it.pair(checkNotNull(pairing.pairToken), "Live Link Phone", key = phoneKey, members = emptyList())
+        }
+        closeInvitation(uiPort)
+        val member = checkNotNull(pairReply.member)
+        val session = GroupSession(System::currentTimeMillis) {
+            LanClient("127.0.0.1", lanPort, pin, "", deviceName = "Live Link Phone").use {
+                it.openGroupSession(pin, member, phoneSign)
+            }
         }
 
-        LanClient("127.0.0.1", lanPort, pin, pairReply.lan_token, deviceName = "Live Link Phone").use { lan ->
+        LanClient("127.0.0.1", lanPort, pin, "", deviceName = "Live Link Phone", computerId = pin, session = session).use { lan ->
             val hello = checkNotNull(lan.helloInfo())
             assertTrue(hello.quick_text, "shelf-enabled PC must advertise quick_text in /hello")
 

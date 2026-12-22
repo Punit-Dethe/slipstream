@@ -58,6 +58,39 @@ class ScreenshotTest {
     }
 
     @Test
+    fun pairing_connecting() = paparazzi.snapshot {
+        CloudwindTheme(dark = true, dynamic = false) {
+            Surface(Modifier.fillMaxSize()) { PairingScreen(UiState(busy = true), {}, {}) }
+        }
+    }
+
+    @Test
+    fun pairing_different_google() = paparazzi.snapshot {
+        CloudwindTheme(dark = true, dynamic = false) {
+            Surface(Modifier.fillMaxSize()) {
+                PairingScreen(
+                    UiState(message = "These devices use different Google accounts. Sign in with the same one on both."),
+                    {},
+                    {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun pairing_code_closed() = paparazzi.snapshot {
+        CloudwindTheme(dark = true, dynamic = false) {
+            Surface(Modifier.fillMaxSize()) {
+                PairingScreen(
+                    UiState(message = "That code is no longer shown. Open Add a device on the other computer again."),
+                    {},
+                    {},
+                )
+            }
+        }
+    }
+
+    @Test
     fun from_pc_card() = paparazzi.snapshot {
         val items = listOf(
             ReceivedEntry("1".repeat(32), "link", "https://example.com/recipes/pasta", "https://example.com/recipes/pasta", at = now - 40),

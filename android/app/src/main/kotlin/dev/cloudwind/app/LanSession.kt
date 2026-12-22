@@ -5,6 +5,9 @@ import android.net.Network
 import android.util.Log
 import dev.cloudwind.core.DeviceMember
 import dev.cloudwind.core.LanClient
+import dev.cloudwind.core.LanPairReply
+import dev.cloudwind.core.LanPairConflict
+import dev.cloudwind.core.ScanEnrollment
 import dev.cloudwind.core.LanDiscovery
 import dev.cloudwind.core.LanDiscoveryRateLimiter
 import dev.cloudwind.core.LanEndpoint
@@ -23,6 +26,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLSocketFactory
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Shared PC-finding logic and single cached keep-alive [LanClient] for the whole process.
@@ -73,7 +84,7 @@ object LanSession {
 
     internal sealed interface Enrollment {
         /** The phone is now one of the user's devices; everything else is done. */
-        data object Joined : Enrollment
+        data class Joined(val name: String? = null, val offNetwork: Boolean = false) : Enrollment
         /** The computer only has the older protocol and gave this phone a token of its own. */
         data class Single(val pairing: Pairing) : Enrollment
         /** The same, but this phone already has shared collections, which such a computer cannot take part in. */
@@ -116,7 +127,7 @@ object LanSession {
                 if (reply.member != null) {
                     settings.pcOnNetwork = true
                     onComputerFound(app)
-                    return Enrollment.Joined
+                    return Enrollment.Joined(reply.pc_name)
                 }
                 if (YourDevices.current(app) != null || ShelfDb(app).library.active) return Enrollment.TooOld
                 SlipstreamPush.onPaired(app, reply.device_id, reply.push_wake, push, reply.push_registered)
@@ -141,6 +152,73 @@ object LanSession {
             }
         }
         return Enrollment.Unreachable
+    }
+
+    /** Both routes offer the same membership request. Only the first accepted answer is installed. */
+    internal suspend fun enrollInvitation(ctx: Context, pairing: Pairing, name: String): Enrollment = coroutineScope {
+        val pin = pairing.lanFingerprint ?: return@coroutineScope Enrollment.Unreachable
+        val port = pairing.lanPort ?: return@coroutineScope Enrollment.Unreachable
+        val offer = pairing.pairToken ?: return@coroutineScope Enrollment.Unreachable
+        val identity = YourDevices.publicKey()
+        val list = YourDevices.current(ctx)
+        val push = SlipstreamPush.desiredRegistration(ctx)
+        val network = Device.localNetwork(ctx)
+        val candidates = network?.let {
+            LanDiscovery.orderKnownCandidates(
+                lastGood = emptyList(),
+                qrAddrs = pairing.lanAddrs,
+                subnet = Device.localIpv4Subnet(ctx, it),
+            ).take(4)
+        }.orEmpty()
+        val answers = Channel<Result<Pair<LanPairReply, Boolean>?>>(2)
+        val lanDone = CompletableDeferred<Unit>()
+        val lan = launch(Dispatchers.IO) {
+            val result = try {
+                runCatching {
+                    if (network == null) return@runCatching null
+                    val factory = LanClient.pinnedSslSocketFactory(pin)
+                    for (host in candidates) {
+                        ensureActive()
+                        val reply = try {
+                            LanClient(host, port, pin, "", connectTimeoutMs = 900, readTimeoutMs = 1500,
+                                deviceName = name, openSocket = { network.socketFactory.createSocket() },
+                                sslFactory = factory).use {
+                                it.pair(offer, name, push, identity, list?.records, list?.accounts.orEmpty())
+                            }
+                        } catch (error: LanPairConflict) { throw error }
+                        catch (error: LanInvalidPairToken) { throw error }
+                        catch (_: IOException) { continue }
+                        return@runCatching reply to false
+                    }
+                    null
+                }
+            } finally {
+                lanDone.complete(Unit)
+            }
+            answers.send(result)
+        }
+        val relay = launch(Dispatchers.IO) {
+            if (candidates.isNotEmpty()) withTimeoutOrNull(1_500) { lanDone.await() }
+            answers.send(runCatching {
+                ScanEnrollment.throughHub(BuildConfig.SLIPSTREAM_HUB_URL, pairing, name, push, identity, list)?.let { it to true }
+            })
+        }
+        try {
+            repeat(2) {
+                val (reply, remote) = answers.receive().getOrThrow() ?: return@repeat
+                if (!YourDevices.join(ctx, pin, identity, reply)) throw IOException("Invalid device enrollment")
+                if (!remote) {
+                    Settings(ctx).pcOnNetwork = true
+                    onComputerFound(ctx)
+                }
+                return@coroutineScope Enrollment.Joined(reply.pc_name ?: pairing.pcName,
+                    remote && YourDevices.current(ctx)?.cloudWith(pin.lowercase()) != true)
+            }
+            Enrollment.Unreachable
+        } finally {
+            lan.cancel()
+            relay.cancel()
+        }
     }
 
     /** Looks through the network for one of [computers], at most as often as for a single PC. */
