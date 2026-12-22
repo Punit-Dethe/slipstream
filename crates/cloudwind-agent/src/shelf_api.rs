@@ -1,5 +1,7 @@
 //! In-process Shelf actions and Quick Send transfer routing.
 
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::HashSet,
     io::{Cursor, Read},
@@ -7,8 +9,6 @@ use std::{
     sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
-#[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use cloudwind_shelf_core::{
     detect_kind, secrets::SecretKind, CategoryId, Device, DeviceId, DeviceType, DownloadState,
@@ -177,21 +177,31 @@ impl AgentShelfApi {
     /// Prompt once (unless auth is off or every concealed item is inside its 60 s window) and
     /// unlock all concealed items of this action together.
     fn authorize_secrets(&self, items: &[&Item]) -> Result<()> {
-        let concealed: Vec<&Item> = items.iter().copied().filter(|i| i.secret_concealed).collect();
+        let concealed: Vec<&Item> = items
+            .iter()
+            .copied()
+            .filter(|i| i.secret_concealed)
+            .collect();
         if concealed.is_empty() {
             return Ok(());
         }
         let ids: Vec<ItemId> = concealed.iter().map(|i| i.id.clone()).collect();
-        let require = self.runtime.with_shelf_settings(|s| s.require_auth_for_secrets);
+        let require = self
+            .runtime
+            .with_shelf_settings(|s| s.require_auth_for_secrets);
         let reason = match concealed.as_slice() {
             [one] => format!(
                 "Verify your identity to access this {}",
-                one.secret_kind.map(|k| k.label()).unwrap_or("concealed secret")
+                one.secret_kind
+                    .map(|k| k.label())
+                    .unwrap_or("concealed secret")
             ),
             many => format!("Verify your identity to access {} secrets", many.len()),
         };
         self.secret_sessions
-            .authorize(&ids, require, self.io.clock, || (self.authenticator)(&reason))
+            .authorize(&ids, require, self.io.clock, || {
+                (self.authenticator)(&reason)
+            })
     }
 
     /// Enforce the backend lock state for an action without prompting.
@@ -227,7 +237,10 @@ impl AgentShelfApi {
     /// and arm the TTL cleanup.
     fn unsealed_copy(&self, id: &ItemId) -> Result<PathBuf> {
         let dir = self.unsealed_dir();
-        let mut cleaning = self.unsealed_cleanup_armed.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cleaning = self
+            .unsealed_cleanup_armed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         cleanup_unsealed_dir(&dir, Some(UNSEALED_TTL));
         let path = self.store().decrypt_protected_file(id, &dir)?;
         if !*cleaning {
@@ -291,7 +304,9 @@ impl AgentShelfApi {
                 url.zeroize();
                 Ok(())
             }
-            _ => Err(ShelfError::InvalidInput("This secret has nothing to open".into())),
+            _ => Err(ShelfError::InvalidInput(
+                "This secret has nothing to open".into(),
+            )),
         }
     }
 
@@ -309,7 +324,9 @@ impl AgentShelfApi {
         self.device_subscribers
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .retain(|(tx, _)| !matches!(tx.try_send(()), Err(mpsc::TrySendError::Disconnected(()))));
+            .retain(|(tx, _)| {
+                !matches!(tx.try_send(()), Err(mpsc::TrySendError::Disconnected(())))
+            });
     }
 
     pub(crate) fn notify_devices(&self) {
@@ -319,7 +336,7 @@ impl AgentShelfApi {
             .retain(|(tx, wake)| {
                 match tx.try_send(()) {
                     Ok(()) => wake(),
-                    Err(mpsc::TrySendError::Full(())) => {},
+                    Err(mpsc::TrySendError::Full(())) => {}
                     Err(mpsc::TrySendError::Disconnected(())) => return false,
                 }
                 true
@@ -328,7 +345,11 @@ impl AgentShelfApi {
 
     fn resolve_target_devices(&self, dev: &DeviceId) -> Result<Vec<String>> {
         if dev.0.starts_with("peer:") {
-            return self.runtime.peers.get().filter(|peers| peers.quick_target(&dev.0))
+            return self
+                .runtime
+                .peers
+                .get()
+                .filter(|peers| peers.quick_target(&dev.0))
                 .map(|_| vec![dev.0.clone()])
                 .ok_or_else(|| ShelfError::DeviceNotFound(dev.0.clone()));
         }
@@ -361,11 +382,7 @@ impl AgentShelfApi {
         Err(ShelfError::DeviceNotFound(dev.0.clone()))
     }
 
-    pub(crate) fn send_items(
-        &self,
-        dev: &DeviceId,
-        items: Vec<Outgoing>,
-    ) -> Result<SendHandle> {
+    pub(crate) fn send_items(&self, dev: &DeviceId, items: Vec<Outgoing>) -> Result<SendHandle> {
         if items.is_empty() {
             return Err(ShelfError::InvalidInput("Nothing to send".into()));
         }
@@ -394,7 +411,11 @@ impl AgentShelfApi {
             })
             .unwrap_or_default();
         if let Some(pd) = self.runtime.paired_devices() {
-            sig.extend(pd.list().into_iter().map(|d| (d.id.clone(), d.is_online(now))));
+            sig.extend(
+                pd.list()
+                    .into_iter()
+                    .map(|d| (d.id.clone(), d.is_online(now))),
+            );
             return sig;
         }
         if let Some(online) = self.runtime.outbox.get().and_then(|o| o.phone_at(now)) {
@@ -437,7 +458,8 @@ impl AgentShelfApi {
         let is_drop = self.bridge.drop_id_for(&item.id).is_some();
         let path = self.file_path(&item.id, path.clone())?;
         if !is_drop
-            && self.bridge.store().file_provenance(&path) == cloudwind_shelf_core::FileProvenance::Owned
+            && self.bridge.store().file_provenance(&path)
+                == cloudwind_shelf_core::FileProvenance::Owned
         {
             return None;
         }
@@ -464,7 +486,10 @@ impl AgentShelfApi {
     }
 
     fn is_temporary_quick_send(&self, id: &ItemId) -> Result<bool> {
-        Ok(self.bridge.store().try_get_item(id)?
+        Ok(self
+            .bridge
+            .store()
+            .try_get_item(id)?
             .is_some_and(|item| item.lane == Lane::QuickSend && item.expires_at.is_some()))
     }
 
@@ -616,7 +641,9 @@ impl ShelfApi for AgentShelfApi {
 
     fn promote(&self, id: &ItemId) -> Result<()> {
         let _settings = self.runtime.lock_settings();
-        self.bridge.store().save_quick_send(id, None, cloudwind_shelf_core::now_secs())
+        self.bridge
+            .store()
+            .save_quick_send(id, None, cloudwind_shelf_core::now_secs())
     }
 
     fn has_library_copy(&self, item: &cloudwind_shelf_core::Item) -> bool {
@@ -634,28 +661,41 @@ impl ShelfApi for AgentShelfApi {
         if self.was_exported(id) {
             return Ok(());
         }
-        let item = self.bridge.store().try_get_item(id)?
+        let item = self
+            .bridge
+            .store()
+            .try_get_item(id)?
             .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
-        if !self.can_save(&item) || item.expires_at.is_some_and(|at| at <= cloudwind_shelf_core::now_secs()) {
-            return Err(ShelfError::InvalidInput("Temporary file is unavailable".into()));
+        if !self.can_save(&item)
+            || item
+                .expires_at
+                .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
+        {
+            return Err(ShelfError::InvalidInput(
+                "Temporary file is unavailable".into(),
+            ));
         }
         let receive_dir = self.runtime.receive_dir();
         if let Some(drop_id) = self.bridge.drop_id_for(id) {
-            self.drops.export_quick(&drop_id, &receive_dir, self.runtime.quick_send_ttl_secs())?;
+            self.drops
+                .export_quick(&drop_id, &receive_dir, self.runtime.quick_send_ttl_secs())?;
         } else if let Payload::File { path, name, .. } = item.payload {
-            self.drops.with_export(&format!("shelf:{}", id.0), || -> Result<()> {
-                let store = self.bridge.store();
-                if store.was_exported(id) {
-                    return Ok(());
-                }
-                let mut source = std::fs::File::open(path)?;
-                let output = self.drops.export_shelf_file(&mut source, &receive_dir, &name)?;
-                if let Err(err) = store.mark_exported(id) {
-                    let _ = std::fs::remove_file(output);
-                    return Err(err);
-                }
-                Ok(())
-            })?;
+            self.drops
+                .with_export(&format!("shelf:{}", id.0), || -> Result<()> {
+                    let store = self.bridge.store();
+                    if store.was_exported(id) {
+                        return Ok(());
+                    }
+                    let mut source = std::fs::File::open(path)?;
+                    let output = self
+                        .drops
+                        .export_shelf_file(&mut source, &receive_dir, &name)?;
+                    if let Err(err) = store.mark_exported(id) {
+                        let _ = std::fs::remove_file(output);
+                        return Err(err);
+                    }
+                    Ok(())
+                })?;
         }
         Ok(())
     }
@@ -669,7 +709,11 @@ impl ShelfApi for AgentShelfApi {
         let _settings = self.runtime.lock_settings();
         let store = self.bridge.store();
         if self.is_temporary_quick_send(id)? {
-            return store.save_quick_send(id, Some(category.clone()), cloudwind_shelf_core::now_secs());
+            return store.save_quick_send(
+                id,
+                Some(category.clone()),
+                cloudwind_shelf_core::now_secs(),
+            );
         }
         store.add_category(id, category)
     }
@@ -740,9 +784,7 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn set_category_color(&self, id: &CategoryId, color: Option<String>) -> Result<()> {
-        self.bridge
-            .store()
-            .set_category_color(id, color.as_deref())
+        self.bridge.store().set_category_color(id, color.as_deref())
     }
 
     fn delete_category(&self, id: &CategoryId) -> Result<()> {
@@ -759,11 +801,19 @@ impl ShelfApi for AgentShelfApi {
 
     fn devices(&self) -> Vec<Device> {
         let now = outbox::now_secs();
-        let mut devices = self.runtime.peers.get().map(|peers| peers.quick_targets()).unwrap_or_default();
+        let mut devices = self
+            .runtime
+            .peers
+            .get()
+            .map(|peers| peers.quick_targets())
+            .unwrap_or_default();
         if let Some(pd) = self.runtime.paired_devices() {
             let records = pd.list();
             for rec in records.iter().filter(|record| {
-                self.runtime.peers.get().is_none_or(|peers| peers.upgraded_phone(&record.id).is_none())
+                self.runtime
+                    .peers
+                    .get()
+                    .is_none_or(|peers| peers.upgraded_phone(&record.id).is_none())
             }) {
                 devices.push(Device {
                     id: DeviceId(rec.id.clone()),
@@ -773,12 +823,19 @@ impl ShelfApi for AgentShelfApi {
                     queues_offline: true,
                 });
             }
-            if devices.iter().filter(|device| device.device_type == DeviceType::Mobile).count() >= 2 {
+            if devices
+                .iter()
+                .filter(|device| device.device_type == DeviceType::Mobile)
+                .count()
+                >= 2
+            {
                 devices.push(Device {
                     id: DeviceId(ALL_PHONES_ID.into()),
                     alias: "All paired phones".into(),
                     device_type: DeviceType::Mobile,
-                    online: devices.iter().any(|device| device.device_type == DeviceType::Mobile && device.online),
+                    online: devices
+                        .iter()
+                        .any(|device| device.device_type == DeviceType::Mobile && device.online),
                     queues_offline: true,
                 });
             }
@@ -855,7 +912,10 @@ impl ShelfApi for AgentShelfApi {
         // Validate the target device and outbox BEFORE unsealing any secret payload or creating
         // a short-lived unsealed file copy.
         let targets = self.resolve_target_devices(dev)?;
-        let outbox = self.runtime.outbox.get()
+        let outbox = self
+            .runtime
+            .outbox
+            .get()
             .ok_or_else(|| ShelfError::DeviceNotFound(dev.0.clone()))?;
         let store = self.store();
         let live_items: Vec<Item> = items
@@ -871,7 +931,11 @@ impl ShelfApi for AgentShelfApi {
         }
         let mut outgoing = Vec::with_capacity(live_items.len());
         let mut remaining = outbox::MAX_PRIVATE_SEND_BYTES;
-        let too_large = || ShelfError::InvalidInput("Protected Quick Send is limited to 64 MiB per selection".into());
+        let too_large = || {
+            ShelfError::InvalidInput(
+                "Protected Quick Send is limited to 64 MiB per selection".into(),
+            )
+        };
         for item in live_items {
             let (bytes, file, link) = if item.secret_concealed {
                 let mut payload = store
@@ -881,21 +945,30 @@ impl ShelfApi for AgentShelfApi {
                     if payload.size > remaining {
                         return Err(too_large());
                     }
-                    let key = cloudwind_core::LibraryKey::from_base64(payload.file_key.as_deref().unwrap_or_default())
-                        .map_err(|err| ShelfError::Other(err.into()))?;
-                    let sealed = std::fs::File::open(self.bridge.store().sealed_blob_path(&item.id))?;
+                    let key = cloudwind_core::LibraryKey::from_base64(
+                        payload.file_key.as_deref().unwrap_or_default(),
+                    )
+                    .map_err(|err| ShelfError::Other(err.into()))?;
+                    let sealed =
+                        std::fs::File::open(self.bridge.store().sealed_blob_path(&item.id))?;
                     let mut bytes = Zeroizing::new(vec![0; payload.size as usize]);
                     let mut output = Cursor::new(bytes.as_mut_slice());
                     cloudwind_core::decrypt(&key, sealed, &mut output)
                         .map_err(|err| ShelfError::Other(err.into()))?;
                     if output.position() != payload.size {
-                        return Err(ShelfError::InvalidInput("Protected file size changed".into()));
+                        return Err(ShelfError::InvalidInput(
+                            "Protected file size changed".into(),
+                        ));
                     }
-                    let file = Some((std::mem::take(&mut payload.file_name), std::mem::take(&mut payload.mime)));
+                    let file = Some((
+                        std::mem::take(&mut payload.file_name),
+                        std::mem::take(&mut payload.mime),
+                    ));
                     (bytes, file, false)
                 } else {
                     let text = std::mem::take(&mut payload.text);
-                    let link = payload.ptype == ProtectedType::Url || detect_kind(&text) == Kind::Link;
+                    let link =
+                        payload.ptype == ProtectedType::Url || detect_kind(&text) == Kind::Link;
                     (Zeroizing::new(text.into_bytes()), None, link)
                 }
             } else {
@@ -908,14 +981,20 @@ impl ShelfApi for AgentShelfApi {
                             .file_path(&item.id, path)
                             .ok_or_else(|| ShelfError::ItemNotFound(item.id.0.clone()))?;
                         let mut bytes = Zeroizing::new(Vec::new());
-                        std::fs::File::open(path)?.take(remaining + 1).read_to_end(&mut bytes)?;
+                        std::fs::File::open(path)?
+                            .take(remaining + 1)
+                            .read_to_end(&mut bytes)?;
                         (bytes, Some((name, mime)), false)
                     }
                     Payload::Url(url) => (Zeroizing::new(url.into_bytes()), None, true),
-                    Payload::Text(text) | Payload::Hex(text) => (Zeroizing::new(text.into_bytes()), None, false),
+                    Payload::Text(text) | Payload::Hex(text) => {
+                        (Zeroizing::new(text.into_bytes()), None, false)
+                    }
                 }
             };
-            remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(too_large)?;
+            remaining = remaining
+                .checked_sub(bytes.len() as u64)
+                .ok_or_else(too_large)?;
             outgoing.push(Outgoing::Private { bytes, file, link });
         }
         let id = outbox.enqueue_for(&targets, outgoing)?;
@@ -982,7 +1061,11 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn reveal(&self, id: &ItemId) {
-        if let Some(path) = self.store().get(id).and_then(|item| self.reveal_path(&item)) {
+        if let Some(path) = self
+            .store()
+            .get(id)
+            .and_then(|item| self.reveal_path(&item))
+        {
             (self.io.reveal)(&path);
         }
     }
@@ -1033,7 +1116,9 @@ impl ShelfApi for AgentShelfApi {
             Payload::Hex(text) => cloudwind_platform::set_clipboard_text(&text),
         };
         result.map_err(clipboard_error)?;
-        let _ = self.store().touch_used(id, cloudwind_shelf_core::now_secs());
+        let _ = self
+            .store()
+            .touch_used(id, cloudwind_shelf_core::now_secs());
         Ok(())
     }
 
@@ -1064,7 +1149,9 @@ impl ShelfApi for AgentShelfApi {
             }
         };
         result.map_err(clipboard_error)?;
-        let _ = self.store().touch_used(id, cloudwind_shelf_core::now_secs());
+        let _ = self
+            .store()
+            .touch_used(id, cloudwind_shelf_core::now_secs());
         Ok(())
     }
 
@@ -1095,9 +1182,9 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn reveal_secret(&self, id: &ItemId) -> Result<String> {
-        let item = self.live_item(id).map_err(|_| {
-            ShelfError::Other(anyhow::anyhow!("Secret has expired or was removed"))
-        })?;
+        let item = self
+            .live_item(id)
+            .map_err(|_| ShelfError::Other(anyhow::anyhow!("Secret has expired or was removed")))?;
         if !item.secret_concealed {
             return Ok(item.payload.as_text().unwrap_or_default().to_owned());
         }
@@ -1118,7 +1205,10 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn authorize_protected_drag(&self, ids: &[ItemId]) -> Result<()> {
-        let items = ids.iter().map(|id| self.live_item(id)).collect::<Result<Vec<_>>>()?;
+        let items = ids
+            .iter()
+            .map(|id| self.live_item(id))
+            .collect::<Result<Vec<_>>>()?;
         let items: Vec<_> = items.iter().collect();
         self.authorize_secrets(&items)
     }
@@ -1126,7 +1216,9 @@ impl ShelfApi for AgentShelfApi {
     fn protected_drag_path(&self, id: &ItemId) -> Result<PathBuf> {
         let item = self.live_item(id)?;
         if item.secret_kind != Some(SecretKind::ProtectedFile) {
-            return Err(ShelfError::InvalidInput("Unlock the protected file before dragging it".into()));
+            return Err(ShelfError::InvalidInput(
+                "Unlock the protected file before dragging it".into(),
+            ));
         }
         self.require_unlocked(&item, ItemAction::DragExternal)?;
         self.unsealed_copy(id)
@@ -1146,7 +1238,9 @@ impl ShelfApi for AgentShelfApi {
     fn unprotect_item(&self, id: &ItemId) -> Result<Item> {
         let item = self.live_item(id)?;
         if !item.secret_concealed {
-            return Err(ShelfError::InvalidInput("This item is not protected".into()));
+            return Err(ShelfError::InvalidInput(
+                "This item is not protected".into(),
+            ));
         }
         self.authorize_secrets(&[&item])?;
         let _settings = self.runtime.lock_settings();
@@ -1163,19 +1257,25 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn secret_unlocked(&self, id: &ItemId) -> bool {
-        !self.runtime.with_shelf_settings(|s| s.require_auth_for_secrets)
+        !self
+            .runtime
+            .with_shelf_settings(|s| s.require_auth_for_secrets)
             || self.secret_sessions.is_unlocked(id, (self.io.clock)())
     }
 
     fn secret_unlock_remaining(&self, id: &ItemId) -> Option<Duration> {
-        if !self.runtime.with_shelf_settings(|s| s.require_auth_for_secrets) {
+        if !self
+            .runtime
+            .with_shelf_settings(|s| s.require_auth_for_secrets)
+        {
             return None;
         }
         self.secret_sessions.remaining(id, (self.io.clock)())
     }
 
     fn has_unlocked_secrets(&self) -> bool {
-        self.runtime.with_shelf_settings(|s| s.require_auth_for_secrets)
+        self.runtime
+            .with_shelf_settings(|s| s.require_auth_for_secrets)
             && self.secret_sessions.has_active((self.io.clock)())
     }
 
@@ -1256,7 +1356,9 @@ impl ShelfApi for AgentShelfApi {
         if result.is_ok() {
             let mut text = texts.join(cloudwind_shelf_core::MULTI_COPY_SEPARATOR);
             result = if text.len() > cloudwind_shelf_core::MAX_MULTI_COPY_TEXT_BYTES {
-                Err(ShelfError::Other(anyhow::anyhow!("Too much text to copy at once")))
+                Err(ShelfError::Other(anyhow::anyhow!(
+                    "Too much text to copy at once"
+                )))
             } else if files.is_empty() {
                 // Secret markers keep clipboard history / cloud clipboard from keeping it.
                 (self.io.secret_text)(&text).map_err(clipboard_error)
@@ -1347,7 +1449,6 @@ mod tests {
     use super::*;
     use crate::drops::DropMode;
     use cloudwind_shelf_core::{now_secs, sqlite::SqliteStore, NewItem, Origin};
-
 
     #[test]
     fn folder_actions_keep_other_places_and_protect_starred_search_results() {
@@ -1457,7 +1558,14 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let recv = dir.path().join("received");
             let runtime = Arc::new(Runtime::new(
-                None, recv.clone(), 3600, 0, 0, String::new(), None, String::new(),
+                None,
+                recv.clone(),
+                3600,
+                0,
+                0,
+                String::new(),
+                None,
+                String::new(),
             ));
             let store = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
             let drops = Arc::new(DropStore::load(dir.path()).unwrap());
@@ -1466,21 +1574,39 @@ mod tests {
             let api = AgentShelfApi::new(runtime, drops.clone(), bridge.clone());
             let category = target.map(CategoryId::from);
             if let Some(id) = &category {
-                store.upsert_category(cloudwind_shelf_core::Category {
-                    id: id.clone(), name: "Inbox".into(), position: 0, color: None,
-                }).unwrap();
+                store
+                    .upsert_category(cloudwind_shelf_core::Category {
+                        id: id.clone(),
+                        name: "Inbox".into(),
+                        position: 0,
+                        color: None,
+                    })
+                    .unwrap();
             }
 
             let source = dir.path().join("incoming");
             std::fs::write(&source, b"file data").unwrap();
-            let drop = drops.place(&recv, &source, "file.txt", DropMode::Quick, "direct", None, "").unwrap();
+            let drop = drops
+                .place(
+                    &recv,
+                    &source,
+                    "file.txt",
+                    DropMode::Quick,
+                    "direct",
+                    None,
+                    "",
+                )
+                .unwrap();
             let original = bridge.item_for_drop(&drop.id).unwrap();
             std::fs::write(&drop.path, b"short").unwrap();
-            assert!(api.promote(&original.id).is_err(), "failed copy must leave the original intact");
+            assert!(
+                api.promote(&original.id).is_err(),
+                "failed copy must leave the original intact"
+            );
             assert_eq!(store.get(&original.id).unwrap(), original);
-            assert!(std::fs::read_dir(store.shelf_dir()).unwrap().all(|entry| {
-                entry.unwrap().file_name() == "thumbs"
-            }));
+            assert!(std::fs::read_dir(store.shelf_dir())
+                .unwrap()
+                .all(|entry| { entry.unwrap().file_name() == "thumbs" }));
             std::fs::write(&drop.path, b"file data").unwrap();
 
             for _ in 0..2 {
@@ -1514,7 +1640,10 @@ mod tests {
                 clipboard_max_bytes: 0,
                 ..Default::default()
             };
-            assert_eq!(store.try_sweep(now_secs() + 90 * 86400, &policy).unwrap(), 0);
+            assert_eq!(
+                store.try_sweep(now_secs() + 90 * 86400, &policy).unwrap(),
+                0
+            );
             api.delete(&saved.id).unwrap();
             assert!(!path.exists());
         }
@@ -1559,7 +1688,15 @@ mod tests {
         let source = dir.path().join("star-source");
         std::fs::write(&source, b"starred").unwrap();
         let starred = drops
-            .place(&recv, &source, "star.txt", DropMode::Quick, "direct", None, "")
+            .place(
+                &recv,
+                &source,
+                "star.txt",
+                DropMode::Quick,
+                "direct",
+                None,
+                "",
+            )
             .unwrap();
         let id = bridge.item_for_drop(&starred.id).unwrap().id;
         assert!(api.set_favorite(&id, true).is_err());
@@ -1576,7 +1713,9 @@ mod tests {
         assert_eq!(drops.sweep_expired(3600, now_secs() + 3600), 1);
         assert!(saved.path.exists());
         assert!(api.store().get(&id).is_none());
-        let favorite = api.store().list(&cloudwind_shelf_core::Query::Favorites, 10, 0);
+        let favorite = api
+            .store()
+            .list(&cloudwind_shelf_core::Query::Favorites, 10, 0);
         assert!(favorite.is_empty());
 
         let now = now_secs();
@@ -1630,14 +1769,31 @@ mod tests {
                     .expiring_at(Some(now + api.settings().retention.quick_send_ttl_secs)),
             )
             .unwrap();
-        let history = api.store().insert(
-            NewItem::from_text(Lane::Clipboard, "#abc", Origin::device("Phone"), now),
-        ).unwrap();
+        let history = api
+            .store()
+            .insert(NewItem::from_text(
+                Lane::Clipboard,
+                "#abc",
+                Origin::device("Phone"),
+                now,
+            ))
+            .unwrap();
         api.promote(&text.id).unwrap();
-        let matches = api.store().list(&cloudwind_shelf_core::Query::Lane(Lane::Clipboard), 20, 0);
-        assert_eq!(matches.iter().filter(|item| item.payload == text.payload).count(), 1);
+        let matches = api
+            .store()
+            .list(&cloudwind_shelf_core::Query::Lane(Lane::Clipboard), 20, 0);
+        assert_eq!(
+            matches
+                .iter()
+                .filter(|item| item.payload == text.payload)
+                .count(),
+            1
+        );
         assert!(api.store().get(&history.id).is_some());
-        assert_eq!(api.store().get(&text.id).unwrap().expires_at, text.expires_at);
+        assert_eq!(
+            api.store().get(&text.id).unwrap().expires_at,
+            text.expires_at
+        );
         api.delete(&text.id).unwrap();
         assert!(api.store().get(&text.id).is_none());
         assert!(api.devices().is_empty());
@@ -1681,8 +1837,11 @@ mod tests {
         }
         fn fake_mixed(text: Option<&str>, paths: &[PathBuf]) -> PlatformResult {
             CLIPBOARD.with(|c| {
-                c.borrow_mut()
-                    .push(format!("mixed:{}:{}", text.unwrap_or_default(), paths.len()))
+                c.borrow_mut().push(format!(
+                    "mixed:{}:{}",
+                    text.unwrap_or_default(),
+                    paths.len()
+                ))
             });
             Ok(())
         }
@@ -1714,7 +1873,14 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let recv = dir.path().join("received");
             let runtime = Arc::new(Runtime::new(
-                None, recv, 3600, 0, 0, String::new(), None, String::new(),
+                None,
+                recv,
+                3600,
+                0,
+                0,
+                String::new(),
+                None,
+                String::new(),
             ));
             assert!(runtime.with_shelf_settings(|s| s.require_auth_for_secrets));
             let store = Arc::new(
@@ -1739,40 +1905,75 @@ mod tests {
             let count = || prompts.load(Ordering::SeqCst);
             let now = now_secs();
 
-            let mut detected = NewItem::from_text(Lane::Clipboard, "sk-test-XXXXdetected0001", Origin::pc(None), now);
+            let mut detected = NewItem::from_text(
+                Lane::Clipboard,
+                "sk-test-XXXXdetected0001",
+                Origin::pc(None),
+                now,
+            );
             detected.secret_kind = Some(SecretKind::ApiKey);
             detected.secret_concealed = true;
             let key = store.insert(detected).unwrap().id;
 
             api.copy_to_clipboard(&key).unwrap();
-            assert_eq!((count(), last_clip()), (1, "sk-test-XXXXdetected0001".to_owned()));
+            assert_eq!(
+                (count(), last_clip()),
+                (1, "sk-test-XXXXdetected0001".to_owned())
+            );
             // Edit: opening the editor reveals (no prompt), saving re-seals (no prompt).
             assert_eq!(api.reveal_secret(&key).unwrap(), "sk-test-XXXXdetected0001");
-            api.update_secret(&key, "sk-test-XXXXrotated0002".into()).unwrap();
+            api.update_secret(&key, "sk-test-XXXXrotated0002".into())
+                .unwrap();
             api.copy_as_plain_text(&key).unwrap();
-            assert_eq!((count(), last_clip()), (1, "sk-test-XXXXrotated0002".to_owned()));
+            assert_eq!(
+                (count(), last_clip()),
+                (1, "sk-test-XXXXrotated0002".to_owned())
+            );
             assert!(api.secret_unlocked(&key));
 
             // Protect a note and a file; one prompt for the multi-selection unlocks both.
             let note = store
-                .insert(NewItem::from_text(Lane::Clipboard, "wifi: sk-test-XXXXnote", Origin::pc(None), now))
+                .insert(NewItem::from_text(
+                    Lane::Clipboard,
+                    "wifi: sk-test-XXXXnote",
+                    Origin::pc(None),
+                    now,
+                ))
                 .unwrap()
                 .id;
-            let pdf = store.write_owned_file("plan.pdf", b"%PDF sk-test-XXXX", false).unwrap();
+            let pdf = store
+                .write_owned_file("plan.pdf", b"%PDF sk-test-XXXX", false)
+                .unwrap();
             let file = store
-                .insert(NewItem::from_file(Lane::Clipboard, &pdf, 17, "application/pdf", None, Origin::pc(None), now))
+                .insert(NewItem::from_file(
+                    Lane::Clipboard,
+                    &pdf,
+                    17,
+                    "application/pdf",
+                    None,
+                    Origin::pc(None),
+                    now,
+                ))
                 .unwrap()
                 .id;
             api.protect_item(&note).unwrap();
             api.protect_item(&file).unwrap();
             assert_eq!(count(), 1, "protecting never prompts");
-            api.copy_items_to_clipboard(&[note.clone(), file.clone()]).unwrap();
-            assert_eq!((count(), last_clip()), (2, "mixed:wifi: sk-test-XXXXnote:1".to_owned()));
+            api.copy_items_to_clipboard(&[note.clone(), file.clone()])
+                .unwrap();
+            assert_eq!(
+                (count(), last_clip()),
+                (2, "mixed:wifi: sk-test-XXXXnote:1".to_owned())
+            );
             api.copy_to_clipboard(&file).unwrap();
             api.copy_to_clipboard(&note).unwrap();
             assert_eq!(count(), 2);
             let unsealed = api.unsealed_dir();
-            assert_eq!(cleanup_unsealed_dir(&unsealed, Some(UNSEALED_TTL)), 2, "fresh copies stay");
+            assert_eq!(
+                cleanup_unsealed_dir(&unsealed, Some(UNSEALED_TTL)),
+                2,
+                "fresh copies stay"
+            );
 
             // Delete never prompts.
             api.delete(&note).unwrap();
@@ -1819,13 +2020,10 @@ mod tests {
             ));
             let outbox = Arc::new(crate::outbox::Outbox::open(dir.path()).unwrap());
             assert!(runtime.outbox.set(outbox).is_ok());
-            let paired = Arc::new(crate::paired_devices::PairedDevices::load(dir.path(), None).unwrap());
+            let paired =
+                Arc::new(crate::paired_devices::PairedDevices::load(dir.path(), None).unwrap());
             let now = now_secs();
-            let offer = paired.create_offer(now).unwrap();
-            let (dev_record, _) = paired
-                .redeem_offer(&offer, Some("Fake Pixel"), now)
-                .unwrap()
-                .unwrap();
+            let (dev_record, _) = paired.insert_device(Some("Fake Pixel"), now).unwrap();
             let dev_id = DeviceId(dev_record.id);
             runtime.set_paired_devices(paired);
 
@@ -1906,15 +2104,22 @@ mod tests {
             api.protect_item(&file_item).unwrap();
 
             // 1. Reveal -> double-click copy (`copy_items_to_clipboard(&[key])`) prompts once.
-            assert_eq!(api.reveal_secret(&key).unwrap(), "sk-test-XXXX-reveal-copy-0001");
+            assert_eq!(
+                api.reveal_secret(&key).unwrap(),
+                "sk-test-XXXX-reveal-copy-0001"
+            );
             assert_eq!(count(), 1);
             assert!(api.secret_unlocked(&key));
             assert!(!api.secret_unlocked(&other), "unlock is scoped per item");
             api.copy_items_to_clipboard(&[key.clone()]).unwrap();
-            assert_eq!((count(), last_clip()), (1, "sk-test-XXXX-reveal-copy-0001".to_owned()));
+            assert_eq!(
+                (count(), last_clip()),
+                (1, "sk-test-XXXX-reveal-copy-0001".to_owned())
+            );
 
             // 2. Category move keeps the secret sealed and requires only its ID (0 prompts).
-            api.set_category(&other, Some(CategoryId("vault".into()))).unwrap();
+            api.set_category(&other, Some(CategoryId("vault".into())))
+                .unwrap();
             assert_eq!(count(), 1);
             let moved = store.get(&other).unwrap();
             assert_eq!(moved.category, Some(CategoryId("vault".into())));
@@ -1923,9 +2128,17 @@ mod tests {
 
             // 3. Locked secrets (including protected files) cannot be sent via Quick Send drop,
             //    and validation fails before prompting or creating unsealed files.
-            assert!(api.send_unlocked_to_device(&dev_id, &[other.clone()]).is_err());
-            assert!(api.send_unlocked_to_device(&dev_id, &[file_item.clone()]).is_err());
-            assert_eq!(count(), 1, "send_unlocked_to_device never prompts on its own");
+            assert!(api
+                .send_unlocked_to_device(&dev_id, &[other.clone()])
+                .is_err());
+            assert!(api
+                .send_unlocked_to_device(&dev_id, &[file_item.clone()])
+                .is_err());
+            assert_eq!(
+                count(),
+                1,
+                "send_unlocked_to_device never prompts on its own"
+            );
             let unsealed = api.unsealed_dir();
             assert_eq!(
                 std::fs::read_dir(&unsealed).map(|d| d.count()).unwrap_or(0),
@@ -1948,28 +2161,43 @@ mod tests {
 
             // 6. Unlocked text, link, and protected file secrets send through the explicit
             //    Quick Send drop path.
-            let text_handle = api.send_unlocked_to_device(&dev_id, &[key.clone()]).unwrap();
+            let text_handle = api
+                .send_unlocked_to_device(&dev_id, &[key.clone()])
+                .unwrap();
             assert!(text_handle.0.starts_with(OUTBOX_HANDLE));
 
             assert!(api.reveal_secret(&url_item).is_ok());
             assert_eq!(count(), 2);
-            let link_handle = api.send_unlocked_to_device(&dev_id, &[url_item.clone()]).unwrap();
+            let link_handle = api
+                .send_unlocked_to_device(&dev_id, &[url_item.clone()])
+                .unwrap();
             assert!(link_handle.0.starts_with(OUTBOX_HANDLE));
 
             api.authorize_protected_drag(&[file_item.clone()]).unwrap();
             assert_eq!(count(), 3);
-            let file_handle = api.send_unlocked_to_device(&dev_id, &[file_item.clone()]).unwrap();
+            let file_handle = api
+                .send_unlocked_to_device(&dev_id, &[file_item.clone()])
+                .unwrap();
             assert!(file_handle.0.starts_with(OUTBOX_HANDLE));
 
             let outbox = api.runtime.outbox.get().unwrap();
             outbox.wait_staging_idle();
-            let listing = serde_json::to_value(outbox.list(&dev_id.0, Duration::ZERO).unwrap()).unwrap();
+            let listing =
+                serde_json::to_value(outbox.list(&dev_id.0, Duration::ZERO).unwrap()).unwrap();
             let queued = listing["items"].as_array().unwrap();
             assert_eq!(queued.len(), 3);
-            assert!(queued.iter().any(|entry| entry["text"] == "sk-test-XXXX-reveal-copy-0001"));
-            let file_id = queued.iter().find(|entry| entry["name"] == "secret-plan.pdf").unwrap()["id"]
-                .as_str().unwrap();
-            let crate::outbox::Download::Body { mut body, .. } = outbox.download(&dev_id.0, file_id, None).unwrap() else {
+            assert!(queued
+                .iter()
+                .any(|entry| entry["text"] == "sk-test-XXXX-reveal-copy-0001"));
+            let file_id = queued
+                .iter()
+                .find(|entry| entry["name"] == "secret-plan.pdf")
+                .unwrap()["id"]
+                .as_str()
+                .unwrap();
+            let crate::outbox::Download::Body { mut body, .. } =
+                outbox.download(&dev_id.0, file_id, None).unwrap()
+            else {
                 panic!("authorized recipient should be able to read the protected file");
             };
             let mut received = Vec::new();
@@ -1978,18 +2206,25 @@ mod tests {
             let durable = dir.path().join("outbox");
             assert_eq!(std::fs::read(durable.join("queue.json")).unwrap(), b"[]");
             assert_eq!(std::fs::read_dir(durable).unwrap().count(), 1);
-            assert!(!unsealed.exists(), "Quick Send must never stage a plaintext file on disk");
+            assert!(
+                !unsealed.exists(),
+                "Quick Send must never stage a plaintext file on disk"
+            );
 
             // 7. Expired grants and ended sessions block Quick Send drop again.
             OFFSET.with(|o| o.set(Duration::from_secs(61)));
             assert!(!api.secret_unlocked(&key));
-            assert!(api.send_unlocked_to_device(&dev_id, &[key.clone()]).is_err());
+            assert!(api
+                .send_unlocked_to_device(&dev_id, &[key.clone()])
+                .is_err());
 
             assert!(api.reveal_secret(&key).is_ok());
             assert_eq!(count(), 4);
             api.end_secret_sessions();
             assert!(!api.secret_unlocked(&key));
-            assert!(api.send_unlocked_to_device(&dev_id, &[key.clone()]).is_err());
+            assert!(api
+                .send_unlocked_to_device(&dev_id, &[key.clone()])
+                .is_err());
 
             assert_eq!(cleanup_unsealed_dir(&unsealed, None), 0);
         }
@@ -2074,9 +2309,15 @@ mod tests {
                 .id;
             api.protect_item(&protected_file_id).unwrap();
 
-            api.set_category(&key_id, Some(CategoryId("vault".into()))).unwrap();
-            api.set_category(&protected_file_id, Some(CategoryId("vault".into()))).unwrap();
-            assert_eq!(count(), 0, "moving secrets and protected files must never invoke auth");
+            api.set_category(&key_id, Some(CategoryId("vault".into())))
+                .unwrap();
+            api.set_category(&protected_file_id, Some(CategoryId("vault".into())))
+                .unwrap();
+            assert_eq!(
+                count(),
+                0,
+                "moving secrets and protected files must never invoke auth"
+            );
 
             let vault_items = store.list(
                 &cloudwind_shelf_core::Query::Category(CategoryId("vault".into())),
@@ -2155,7 +2396,15 @@ mod tests {
             let qs_src = dir.path().join("from-phone.jpg");
             std::fs::write(&qs_src, b"jpg").unwrap();
             let qs_drop = drops
-                .place(&recv, &qs_src, "from-phone.jpg", DropMode::Quick, "direct", None, "")
+                .place(
+                    &recv,
+                    &qs_src,
+                    "from-phone.jpg",
+                    DropMode::Quick,
+                    "direct",
+                    None,
+                    "",
+                )
                 .unwrap();
             let qs_id = bridge.item_for_drop(&qs_drop.id).unwrap().id;
             let missing_id = insert_file(&dir.path().join("gone.mp4"), "video/mp4");
@@ -2167,7 +2416,13 @@ mod tests {
             assert!(!can_reveal(&missing_id));
             assert!(!can_reveal(&protected_file_id));
             assert!(!can_reveal(&key_id));
-            for id in [&ref_img_id, &ref_video_id, &ref_audio_id, &ref_file_id, &qs_id] {
+            for id in [
+                &ref_img_id,
+                &ref_video_id,
+                &ref_audio_id,
+                &ref_file_id,
+                &qs_id,
+            ] {
                 assert!(can_reveal(id), "{id:?} should offer Show in folder");
             }
 
@@ -2240,7 +2495,14 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let recv = dir.path().join("Slipstream");
             let runtime = Arc::new(Runtime::new(
-                None, recv.clone(), 3600, 0, 0, String::new(), None, String::new(),
+                None,
+                recv.clone(),
+                3600,
+                0,
+                0,
+                String::new(),
+                None,
+                String::new(),
             ));
             let store = Arc::new(
                 SqliteStore::open_in_state_dir(dir.path())
@@ -2302,8 +2564,14 @@ mod tests {
             api.set_favorite(&key, true).unwrap();
             api.add_category(&key, &CategoryId("vault".into())).unwrap();
             assert_eq!(prompts.load(Ordering::SeqCst), 0);
-            assert!(api.delete(&key).is_err(), "locked secret must refuse delete");
-            assert!(api.update_secret(&key, "sk-test-new".into()).is_err(), "locked secret must refuse edit");
+            assert!(
+                api.delete(&key).is_err(),
+                "locked secret must refuse delete"
+            );
+            assert!(
+                api.update_secret(&key, "sk-test-new".into()).is_err(),
+                "locked secret must refuse edit"
+            );
             assert!(store.get(&key).is_some());
 
             // Unlock once -> backend timer starts; reveal, copy, edit, and delete all succeed with 0 extra prompts.
@@ -2315,9 +2583,16 @@ mod tests {
             assert!(rem0 <= Duration::from_secs(60) && rem0 >= Duration::from_secs(59));
 
             CLOCK_OFFSET_SECS.store(25, Ordering::SeqCst);
-            assert_eq!(api.reveal_secret(&key).unwrap(), "sk-test-XXXX-locked-state-check");
+            assert_eq!(
+                api.reveal_secret(&key).unwrap(),
+                "sk-test-XXXX-locked-state-check"
+            );
             api.copy_to_clipboard(&key).unwrap();
-            assert_eq!(prompts.load(Ordering::SeqCst), 1, "already unlocked: 0 extra prompts");
+            assert_eq!(
+                prompts.load(Ordering::SeqCst),
+                1,
+                "already unlocked: 0 extra prompts"
+            );
             let rem25 = api.secret_unlock_remaining(&key).unwrap();
             assert!(
                 rem25 <= Duration::from_secs(36),
@@ -2341,15 +2616,33 @@ mod tests {
             let s_src = dir.path().join("s.png");
             std::fs::write(&q_src, b"temp-img").unwrap();
             std::fs::write(&s_src, b"kept-img").unwrap();
-            let q_drop = drops.place(&recv, &q_src, "q.png", DropMode::Quick, "direct", None, "q1").unwrap();
-            let s_drop = drops.place(&recv, &s_src, "s.png", DropMode::Save, "direct", None, "s1").unwrap();
+            let q_drop = drops
+                .place(
+                    &recv,
+                    &q_src,
+                    "q.png",
+                    DropMode::Quick,
+                    "direct",
+                    None,
+                    "q1",
+                )
+                .unwrap();
+            let s_drop = drops
+                .place(&recv, &s_src, "s.png", DropMode::Save, "direct", None, "s1")
+                .unwrap();
             let q_id = bridge.item_for_drop(&q_drop.id).unwrap().id;
             let s_id = bridge.item_for_drop(&s_drop.id).unwrap().id;
             std::fs::remove_file(&q_drop.path).unwrap();
             std::fs::remove_file(&s_drop.path).unwrap();
             api.reconcile_drops();
-            assert!(store.get(&q_id).is_none(), "deleted temporary drop must vanish from shelf");
-            assert!(store.get(&s_id).is_none(), "deleted kept drop must vanish from shelf");
+            assert!(
+                store.get(&q_id).is_none(),
+                "deleted temporary drop must vanish from shelf"
+            );
+            assert!(
+                store.get(&s_id).is_none(),
+                "deleted kept drop must vanish from shelf"
+            );
         }
     }
 }

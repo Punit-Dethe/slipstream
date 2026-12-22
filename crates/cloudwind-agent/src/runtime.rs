@@ -16,9 +16,7 @@ use anyhow::{bail, Result};
 use cloudwind_shelf_core::ItemStore;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    drops::{temp_dir_for, MAX_QUICK_TTL_SECS, MIN_QUICK_TTL_SECS},
-};
+use crate::drops::{temp_dir_for, MAX_QUICK_TTL_SECS, MIN_QUICK_TTL_SECS};
 
 #[cfg(feature = "shelf")]
 use {
@@ -144,12 +142,17 @@ pub struct SettingsPatch {
     pub shelf: Option<ShelfSettingsPatch>,
 }
 
-#[cfg(all(feature = "shelf", any(windows, target_os = "macos", target_os = "linux")))]
+#[cfg(all(
+    feature = "shelf",
+    any(windows, target_os = "macos", target_os = "linux")
+))]
 impl SettingsPatch {
     /// Whether the patch changes the open-shelf shortcut itself.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn changes_open_hotkey(&self) -> bool {
-        self.shelf.as_ref().is_some_and(|patch| patch.hotkey.is_some())
+        self.shelf
+            .as_ref()
+            .is_some_and(|patch| patch.hotkey.is_some())
     }
 
     pub(crate) fn changes_hotkey(&self) -> bool {
@@ -209,7 +212,8 @@ pub struct ShelfSettingsPatch {
     paste_latest_local_hotkey: Option<String>,
     paste_latest_remote_hotkey: Option<String>,
     /// Replaces the per-collection shortcut map.
-    collection_shortcuts: Option<std::collections::BTreeMap<String, cloudwind_shelf_core::CollectionShortcuts>>,
+    collection_shortcuts:
+        Option<std::collections::BTreeMap<String, cloudwind_shelf_core::CollectionShortcuts>>,
     /// Wayland portal capture slots (collection IDs; empty = All).
     portal_capture_slots: Option<Vec<String>>,
     detect_secrets: Option<bool>,
@@ -236,7 +240,10 @@ struct ClipboardRetentionPatch {
 #[cfg(feature = "shelf")]
 impl ShelfSettingsPatch {
     pub(crate) fn for_device_sync(device_sync: crate::peer::DeviceSyncPatch) -> Self {
-        Self { device_sync: Some(device_sync), ..Self::default() }
+        Self {
+            device_sync: Some(device_sync),
+            ..Self::default()
+        }
     }
 
     fn apply(self, s: &mut ShelfSettings) -> Result<()> {
@@ -255,8 +262,14 @@ impl ShelfSettingsPatch {
             (self.paste_stack_hotkey, &mut s.paste_stack_hotkey),
             (self.paste_plain_hotkey, &mut s.paste_plain_hotkey),
             (self.paste_primary_hotkey, &mut s.paste_primary_hotkey),
-            (self.paste_latest_local_hotkey, &mut s.paste_latest_local_hotkey),
-            (self.paste_latest_remote_hotkey, &mut s.paste_latest_remote_hotkey),
+            (
+                self.paste_latest_local_hotkey,
+                &mut s.paste_latest_local_hotkey,
+            ),
+            (
+                self.paste_latest_remote_hotkey,
+                &mut s.paste_latest_remote_hotkey,
+            ),
         ] {
             if let Some(spec) = field {
                 *slot = checked_shortcut(&spec)?;
@@ -292,7 +305,9 @@ impl ShelfSettingsPatch {
         }
         s.auto_reveal = self.auto_reveal.unwrap_or(s.auto_reveal);
         s.clipboard_capture = self.clipboard_capture.unwrap_or(s.clipboard_capture);
-        s.keep_grain_out_of_all = self.keep_grain_out_of_all.unwrap_or(s.keep_grain_out_of_all);
+        s.keep_grain_out_of_all = self
+            .keep_grain_out_of_all
+            .unwrap_or(s.keep_grain_out_of_all);
         s.link_preview_opt_in = self.link_preview_opt_in.unwrap_or(s.link_preview_opt_in);
         s.card_size = self.card_size.unwrap_or(s.card_size);
         s.show_previews = self.show_previews.unwrap_or(s.show_previews);
@@ -393,25 +408,30 @@ pub struct PairingSource {
 }
 
 impl PairingSource {
-    pub fn encode(&self, pair_token: &str, pc_name: &str, addrs: &[String]) -> String {
+    pub fn encode_add(&self, token: &str, name: &str, addrs: &[String], meeting: &str) -> String {
         use cloudwind_core::base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
         use serde_json::json;
 
-        let address_bytes: Vec<u8> = addrs.iter()
+        let address_bytes: Vec<u8> = addrs
+            .iter()
             .filter_map(|addr| addr.parse::<std::net::Ipv4Addr>().ok())
             .flat_map(|addr| addr.octets())
             .collect();
         let mut payload = json!({
-            "v": 2,
+            "v": 3,
             "f": URL_SAFE_NO_PAD.encode(self.fingerprint),
-            "t": pair_token,
-            "n": pc_name,
+            "t": token,
+            "n": name,
             "a": URL_SAFE_NO_PAD.encode(address_bytes),
+            "m": meeting,
         });
         if self.lan_port != crate::lan::DEFAULT_PORT {
             payload["p"] = json!(self.lan_port);
         }
-        format!("cloudwind://pair/{}", URL_SAFE_NO_PAD.encode(payload.to_string()))
+        format!(
+            "cloudwind://pair/{}",
+            URL_SAFE_NO_PAD.encode(payload.to_string())
+        )
     }
 }
 
@@ -438,7 +458,6 @@ pub struct Runtime {
     pub(crate) item_files: std::sync::RwLock<Option<Arc<dyn crate::cloud::ItemFiles>>>,
     #[cfg(feature = "shelf")]
     pub(crate) cloud_backup: OnceLock<Arc<crate::cloud::service::Service>>,
-    pairing_source: OnceLock<PairingSource>,
     #[cfg(feature = "shelf")]
     settings_lock: Mutex<()>,
     /// Run after a settings change or a shutdown request; a hook returning `false` is dropped.
@@ -455,7 +474,10 @@ pub struct Runtime {
     pub(crate) outbox: OnceLock<Arc<crate::outbox::Outbox>>,
     #[cfg(feature = "shelf")]
     pub(crate) incoming_batches: Arc<crate::incoming_batch::IncomingBatchTracker>,
-    #[cfg(all(feature = "shelf", any(windows, target_os = "macos", target_os = "linux")))]
+    #[cfg(all(
+        feature = "shelf",
+        any(windows, target_os = "macos", target_os = "linux")
+    ))]
     pub(crate) shelf_ui: OnceLock<Arc<dyn crate::shelf_runtime::ShelfUiHandle>>,
 }
 
@@ -478,7 +500,10 @@ pub fn default_device_name() -> String {
             let mut bytes = [0u8; 256];
             let result = unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len()) };
             if result == 0 {
-                let len = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
+                let len = bytes
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .unwrap_or(bytes.len());
                 String::from_utf8_lossy(&bytes[..len]).into_owned()
             } else {
                 String::new()
@@ -487,7 +512,8 @@ pub fn default_device_name() -> String {
         #[cfg(not(any(windows, unix)))]
         let raw = String::new();
         clean_host_name(&raw)
-    }).clone()
+    })
+    .clone()
 }
 
 fn clean_host_name(raw: &str) -> String {
@@ -511,7 +537,10 @@ fn clean_host_name(raw: &str) -> String {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 impl Runtime {
@@ -533,7 +562,9 @@ impl Runtime {
             cert_fingerprint,
             pairing_code,
             ui_url,
-            quick_send_ttl_secs: AtomicU64::new(quick_send_ttl_secs.clamp(MIN_QUICK_TTL_SECS, MAX_QUICK_TTL_SECS)),
+            quick_send_ttl_secs: AtomicU64::new(
+                quick_send_ttl_secs.clamp(MIN_QUICK_TTL_SECS, MAX_QUICK_TTL_SECS),
+            ),
             live: Mutex::new(Live {
                 recent: VecDeque::new(),
                 receive_dir,
@@ -557,7 +588,6 @@ impl Runtime {
             item_files: std::sync::RwLock::new(None),
             #[cfg(feature = "shelf")]
             cloud_backup: OnceLock::new(),
-            pairing_source: OnceLock::new(),
             #[cfg(feature = "shelf")]
             settings_lock: Mutex::new(()),
             #[cfg(feature = "shelf")]
@@ -572,7 +602,10 @@ impl Runtime {
             outbox: OnceLock::new(),
             #[cfg(feature = "shelf")]
             incoming_batches: Arc::new(crate::incoming_batch::IncomingBatchTracker::new()),
-            #[cfg(all(feature = "shelf", any(windows, target_os = "macos", target_os = "linux")))]
+            #[cfg(all(
+                feature = "shelf",
+                any(windows, target_os = "macos", target_os = "linux")
+            ))]
             shelf_ui: OnceLock::new(),
         }
     }
@@ -588,9 +621,13 @@ impl Runtime {
     #[cfg(feature = "shelf")]
     pub(crate) fn paired_phone_ids(&self) -> Vec<String> {
         let peers = self.peers.get();
-        let mut ids: Vec<_> = self.paired_devices().into_iter().flat_map(|paired| paired.list())
+        let mut ids: Vec<_> = self
+            .paired_devices()
+            .into_iter()
+            .flat_map(|paired| paired.list())
             .filter(|phone| peers.is_none_or(|peers| peers.upgraded_phone(&phone.id).is_none()))
-            .map(|phone| phone.id).collect();
+            .map(|phone| phone.id)
+            .collect();
         if let Some(peers) = peers {
             ids.extend(
                 peers
@@ -603,26 +640,8 @@ impl Runtime {
         ids
     }
 
-    pub fn set_pairing_source(&self, source: PairingSource) {
-        let _ = self.pairing_source.set(source);
-    }
-
     pub fn has_pairing_code(&self) -> bool {
-        self.pairing_source.get().is_some() || self.pairing_code.is_some()
-    }
-
-    /// Build a fresh pairing code with a single-use `pair_token` (when `PairingSource` is set),
-    /// current PC name, and current LAN addresses.
-    pub fn generate_pairing_code(&self) -> Option<String> {
-        if let Some(src) = self.pairing_source.get() {
-            let pair_token = self
-                .paired_devices
-                .get()?
-                .create_offer(crate::paired_devices::now_secs())
-                .ok()?;
-            return Some(src.encode(&pair_token, &self.device_name(), &crate::local_addrs()));
-        }
-        self.pairing_code.clone()
+        self.pairing_code.is_some()
     }
 
     pub fn register_tray_thread(&self, tid: u32) {
@@ -662,7 +681,11 @@ impl Runtime {
     }
 
     pub fn receive_dir(&self) -> PathBuf {
-        self.live.lock().unwrap_or_else(|e| e.into_inner()).receive_dir.clone()
+        self.live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .receive_dir
+            .clone()
     }
 
     pub fn load_identity_prefs(&self, device_name: Option<String>) {
@@ -794,10 +817,15 @@ impl Runtime {
                 use cloudwind_platform::{native_shelf_edges, Edge};
 
                 let allowed = native_shelf_edges();
-                [(Edge::Top, "top"), (Edge::Bottom, "bottom"), (Edge::Left, "left"), (Edge::Right, "right")]
-                    .into_iter()
-                    .filter_map(|(edge, name)| allowed.allows(edge).then_some(name))
-                    .collect()
+                [
+                    (Edge::Top, "top"),
+                    (Edge::Bottom, "bottom"),
+                    (Edge::Left, "left"),
+                    (Edge::Right, "right"),
+                ]
+                .into_iter()
+                .filter_map(|(edge, name)| allowed.allows(edge).then_some(name))
+                .collect()
             },
             #[cfg(feature = "shelf")]
             accessibility_granted: {
@@ -821,12 +849,18 @@ impl Runtime {
     /// Ask the next Settings load to reveal `collection`'s shortcut row.
     #[cfg(feature = "shelf")]
     pub(crate) fn focus_shortcut_row(&self, collection: String) {
-        *self.shortcut_focus.lock().unwrap_or_else(|e| e.into_inner()) = Some(collection);
+        *self
+            .shortcut_focus
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(collection);
     }
 
     #[cfg(feature = "shelf")]
     pub(crate) fn take_shortcut_focus(&self) -> Option<String> {
-        self.shortcut_focus.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.shortcut_focus
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     /// Forget the shortcuts and Wayland portal slots of collections that no longer exist (call
@@ -852,7 +886,9 @@ impl Runtime {
             ..SettingsPatch::default()
         };
         if let Err(error) = self.update_settings(patch) {
-            self.record_error(format!("Could not remove a deleted collection's shortcuts: {error:#}"));
+            self.record_error(format!(
+                "Could not remove a deleted collection's shortcuts: {error:#}"
+            ));
         }
     }
 
@@ -905,7 +941,11 @@ impl Runtime {
     }
 
     pub fn update_settings(&self, patch: SettingsPatch) -> Result<SettingsSnapshot> {
-        self.update_settings_checked(patch, #[cfg(feature = "shelf")] |_| Ok(()))
+        self.update_settings_checked(
+            patch,
+            #[cfg(feature = "shelf")]
+            |_| Ok(()),
+        )
     }
 
     pub(crate) fn update_settings_checked(
@@ -1004,7 +1044,9 @@ impl Runtime {
             if let Some(ttl) = new_quick_ttl {
                 if let Some(bridge) = self.shelf_bridge.get() {
                     if let Err(err) = bridge.set_quick_ttl(ttl) {
-                        self.record_error(format!("Shelf could not update Quick Send expiry: {err:#}"));
+                        self.record_error(format!(
+                            "Shelf could not update Quick Send expiry: {err:#}"
+                        ));
                     }
                 }
                 self.quick_send_ttl_secs.store(ttl, Ordering::Relaxed);
@@ -1029,7 +1071,10 @@ impl Runtime {
         self.notify_settings_changed();
         #[cfg(feature = "shelf")]
         if let Some(peers) = self.peers.get() {
-            peers.preferences(self.device_name(), self.with_shelf_settings(|s| s.device_sync.clone()));
+            peers.preferences(
+                self.device_name(),
+                self.with_shelf_settings(|s| s.device_sync.clone()),
+            );
         }
         Ok(self.settings_snapshot())
     }
@@ -1188,7 +1233,10 @@ impl Runtime {
             *w = false;
             return !self.is_shutdown();
         }
-        let (mut w, _) = self.wake_cv.wait_timeout(w, dur).unwrap_or_else(|e| e.into_inner());
+        let (mut w, _) = self
+            .wake_cv
+            .wait_timeout(w, dur)
+            .unwrap_or_else(|e| e.into_inner());
         *w = false;
         !self.is_shutdown()
     }
@@ -1226,20 +1274,28 @@ pub fn trim_memory_when_idle() {
     static LAST: AtomicU64 = AtomicU64::new(0);
     static PENDING: AtomicBool = AtomicBool::new(false);
     const QUIET_MS: u64 = 3000;
-    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    };
     LAST.store(now(), Ordering::Relaxed);
     if PENDING.swap(true, Ordering::AcqRel) {
         return;
     }
-    let spawned = std::thread::Builder::new().name("trim-idle".into()).stack_size(64 * 1024).spawn(move || loop {
-        let quiet = now().saturating_sub(LAST.load(Ordering::Relaxed));
-        if quiet >= QUIET_MS {
-            PENDING.store(false, Ordering::Release);
-            trim_memory();
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(QUIET_MS - quiet));
-    });
+    let spawned = std::thread::Builder::new()
+        .name("trim-idle".into())
+        .stack_size(64 * 1024)
+        .spawn(move || loop {
+            let quiet = now().saturating_sub(LAST.load(Ordering::Relaxed));
+            if quiet >= QUIET_MS {
+                PENDING.store(false, Ordering::Release);
+                trim_memory();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(QUIET_MS - quiet));
+        });
     if spawned.is_err() {
         PENDING.store(false, Ordering::Release);
     }
@@ -1271,7 +1327,10 @@ pub(crate) fn normalize_windows_path_str(raw: &str) -> String {
         (true, rest)
     } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
         (false, rest)
-    } else if let Some(rest) = trimmed.strip_prefix(r"\\").or_else(|| trimmed.strip_prefix("//")) {
+    } else if let Some(rest) = trimmed
+        .strip_prefix(r"\\")
+        .or_else(|| trimmed.strip_prefix("//"))
+    {
         (true, rest)
     } else {
         (false, trimmed)
@@ -1452,8 +1511,7 @@ fn run_os_call(call: OsCall) {
         OsCall::ShellOpen { file } => {
             use std::iter::once;
             use windows_sys::Win32::UI::{
-                Shell::ShellExecuteW,
-                WindowsAndMessaging::SW_SHOWNORMAL,
+                Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL,
             };
             allow_foreground_handoff();
             let op: Vec<u16> = "open".encode_utf16().chain(once(0)).collect();
@@ -1554,7 +1612,10 @@ fn dbus_show_item(uri: &str) -> bool {
         .await
         .ok()?;
         let uris = [uri];
-        proxy.call::<_, _, ()>("ShowItems", &(&uris[..], "")).await.ok()?;
+        proxy
+            .call::<_, _, ()>("ShowItems", &(&uris[..], ""))
+            .await
+            .ok()?;
         Some(())
     })
     .is_some()
@@ -1649,7 +1710,10 @@ mod tests {
 
         rt.set_shelf_open(true);
         assert!(!rt.release_closed_memory());
-        assert_eq!(rt.poll_idle_release(Instant::now() + IDLE_RELEASE_QUIET), None);
+        assert_eq!(
+            rt.poll_idle_release(Instant::now() + IDLE_RELEASE_QUIET),
+            None
+        );
 
         // Activity while open does not arm a release.
         let g = rt.begin_background_work();
@@ -1703,12 +1767,14 @@ mod tests {
             r"\\fileserver\share\nested\日本語 — café.png"
         );
         assert_eq!(normalize_windows_path_str(r"C:\"), r"C:\");
-        assert_eq!(normalize_windows_path_str(r"C:\Users\alice\"), r"C:\Users\alice");
+        assert_eq!(
+            normalize_windows_path_str(r"C:\Users\alice\"),
+            r"C:\Users\alice"
+        );
         assert_eq!(
             windows_explorer_select_arg(r"C:\Users\alice\My Videos\demo, clip (1).mp4"),
             r#"/select,"C:\Users\alice\My Videos\demo, clip (1).mp4""#
         );
-
     }
 
     #[test]
@@ -1722,7 +1788,9 @@ mod tests {
         );
         assert_eq!(
             windows_open_call("https://example.org/docs/guide"),
-            OsCall::ShellOpen { file: "https://example.org/docs/guide".into() }
+            OsCall::ShellOpen {
+                file: "https://example.org/docs/guide".into()
+            }
         );
         // Windows: SHOpenFolderAndSelectItems on the path; explorer.exe /select,"…" fallback.
         assert_eq!(
@@ -1766,18 +1834,31 @@ mod tests {
         #[cfg(windows)]
         {
             // A mixed-slash path like the old default_config_path() produced on Windows.
-            let mixed =
-                PathBuf::from(format!("{}/My Folder\\café, shot (1).png", dir.path().display()));
+            let mixed = PathBuf::from(format!(
+                "{}/My Folder\\café, shot (1).png",
+                dir.path().display()
+            ));
             let Some(OsCall::ShellSelect { path, explorer_arg }) = reveal_call(&mixed) else {
                 panic!("expected ShellSelect");
             };
-            assert!(!path.starts_with(r"\\?\"), "must strip verbatim prefix: {path}");
-            assert!(!path.contains('/'), "must contain no forward slashes: {path}");
-            assert!(path.ends_with(r"\My Folder\café, shot (1).png"), "got {path}");
+            assert!(
+                !path.starts_with(r"\\?\"),
+                "must strip verbatim prefix: {path}"
+            );
+            assert!(
+                !path.contains('/'),
+                "must contain no forward slashes: {path}"
+            );
+            assert!(
+                path.ends_with(r"\My Folder\café, shot (1).png"),
+                "got {path}"
+            );
             assert_eq!(explorer_arg, format!("/select,\"{path}\""));
             assert_eq!(
                 open_call(&mixed.to_string_lossy()),
-                OsCall::ShellOpen { file: normalize_windows_path_str(&mixed.to_string_lossy()) }
+                OsCall::ShellOpen {
+                    file: normalize_windows_path_str(&mixed.to_string_lossy())
+                }
             );
         }
         #[cfg(target_os = "macos")]

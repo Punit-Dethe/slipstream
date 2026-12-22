@@ -70,12 +70,18 @@ pub fn serve(runtime: Arc<Runtime>, drops: Arc<DropStore>, server: Arc<WebServer
 fn is_local_app_request(host: Option<&str>, origin: Option<&str>, port: u16) -> bool {
     let Some(host) = host else { return false };
     let local_host = ["127.0.0.1", "localhost"].iter().any(|name| {
-        host.eq_ignore_ascii_case(&format!("{name}:{port}")) || (port == 80 && host.eq_ignore_ascii_case(name))
+        host.eq_ignore_ascii_case(&format!("{name}:{port}"))
+            || (port == 80 && host.eq_ignore_ascii_case(name))
     });
     local_host && origin.is_none()
 }
 
-pub(crate) fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
+pub(crate) fn write_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) {
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
@@ -188,7 +194,10 @@ fn build_devices_response(runtime: &Runtime) -> DevicesResponse {
         cert_fingerprint: runtime.cert_fingerprint.clone(),
     };
 
-    let paired_records = runtime.paired_devices().map(|pd| pd.list()).unwrap_or_default();
+    let paired_records = runtime
+        .paired_devices()
+        .map(|pd| pd.list())
+        .unwrap_or_default();
     let paired_phones: Vec<PairedPhoneRecordView> = paired_records
         .iter()
         .map(|d| PairedPhoneRecordView {
@@ -237,8 +246,7 @@ fn build_devices_response(runtime: &Runtime) -> DevicesResponse {
     let (phone, shelf_available) = {
         let outbox = runtime.outbox.get();
         let phone_online_opt = outbox.and_then(|o| o.phone_at(crate::outbox::now_secs()));
-        let last_seen = records_last_seen
-            .or_else(|| outbox.and_then(|o| o.last_seen()));
+        let last_seen = records_last_seen.or_else(|| outbox.and_then(|o| o.last_seen()));
         let phone_name = records_primary_name
             .clone()
             .or_else(|| outbox.and_then(|o| o.phone_name()))
@@ -285,15 +293,17 @@ fn build_devices_response(runtime: &Runtime) -> DevicesResponse {
     }
 }
 
-
 fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropStore>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
-    let mut reader = BufReader::with_capacity(4096, match stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return,
-    });
+    let mut reader = BufReader::with_capacity(
+        4096,
+        match stream.try_clone() {
+            Ok(s) => s,
+            Err(_) => return,
+        },
+    );
 
     let mut req_line = String::new();
     if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
@@ -329,34 +339,48 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
     let max_body = {
         #[cfg(feature = "shelf")]
         {
-            if path == "/api/send" { MAX_SEND_BODY } else { MAX_POST_BODY }
+            if path == "/api/send" {
+                MAX_SEND_BODY
+            } else {
+                MAX_POST_BODY
+            }
         }
         #[cfg(not(feature = "shelf"))]
         {
             MAX_POST_BODY
         }
     };
-    let body = zeroize::Zeroizing::new(if method == "POST" && content_len > 0 && content_len <= max_body {
-        let mut buf = vec![0u8; content_len];
-        if reader.read_exact(&mut buf).is_ok() {
-            buf
+    let body = zeroize::Zeroizing::new(
+        if method == "POST" && content_len > 0 && content_len <= max_body {
+            let mut buf = vec![0u8; content_len];
+            if reader.read_exact(&mut buf).is_ok() {
+                buf
+            } else {
+                Vec::new()
+            }
         } else {
             Vec::new()
-        }
-    } else {
-        Vec::new()
-    });
+        },
+    );
     drop(reader);
 
     let local_app = stream
         .local_addr()
         .is_ok_and(|addr| is_local_app_request(host.as_deref(), origin.as_deref(), addr.port()));
     if !local_app {
-        write_response(&mut stream, "403 Forbidden", "application/json; charset=utf-8", br#"{"error":"forbidden_origin"}"#);
+        write_response(
+            &mut stream,
+            "403 Forbidden",
+            "application/json; charset=utf-8",
+            br#"{"error":"forbidden_origin"}"#,
+        );
         return;
     }
     #[cfg(feature = "shelf")]
-    if let Some(route) = path.strip_prefix("/api/peers").filter(|route| route.is_empty() || route.starts_with('/')) {
+    if let Some(route) = path
+        .strip_prefix("/api/peers")
+        .filter(|route| route.is_empty() || route.starts_with('/'))
+    {
         crate::peer::handle_local(&mut stream, runtime, method, route, &body);
         return;
     }
@@ -385,16 +409,31 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
             let quick_n = drops.quick_count(runtime.quick_send_ttl_secs());
             let snap = runtime.snapshot(quick_n, crate::local_addrs());
             let body = serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec());
-            write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body);
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                &body,
+            );
         }
         ("GET", "/api/drops") => {
             let snap = drops.snapshot(&runtime.receive_dir(), runtime.quick_send_ttl_secs());
             let body = serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec());
-            write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body);
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                &body,
+            );
         }
         ("POST", "/api/drops/save") => {
             let Ok(req) = serde_json::from_slice::<DropIdReq>(&body) else {
-                write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", br#"{"error":"invalid_json"}"#);
+                write_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"invalid_json"}"#,
+                );
                 return;
             };
             let runtime = Arc::clone(runtime);
@@ -407,61 +446,117 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
                     Ok(_) => {
                         let snap = drops.snapshot(&recv, ttl);
                         let out = serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec());
-                        write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &out);
+                        write_response(
+                            &mut stream,
+                            "200 OK",
+                            "application/json; charset=utf-8",
+                            &out,
+                        );
                     }
                     Err(e) => {
                         let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
-                        write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", err.as_bytes());
+                        write_response(
+                            &mut stream,
+                            "400 Bad Request",
+                            "application/json; charset=utf-8",
+                            err.as_bytes(),
+                        );
                     }
                 }
             });
         }
         ("POST", "/api/drops/delete") => {
             let Ok(req) = serde_json::from_slice::<DropIdReq>(&body) else {
-                write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", br#"{"error":"invalid_json"}"#);
+                write_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"invalid_json"}"#,
+                );
                 return;
             };
             match drops.delete_quick(&req.id) {
                 Ok(_) => {
-                    let snap = drops.snapshot(&runtime.receive_dir(), runtime.quick_send_ttl_secs());
+                    let snap =
+                        drops.snapshot(&runtime.receive_dir(), runtime.quick_send_ttl_secs());
                     let out = serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec());
-                    write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &out);
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        &out,
+                    );
                 }
                 Err(e) => {
                     let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
-                    write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", err.as_bytes());
+                    write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        err.as_bytes(),
+                    );
                 }
             }
         }
         ("POST", "/api/drops/open") => {
             let Ok(req) = serde_json::from_slice::<DropIdReq>(&body) else {
-                write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", br#"{"error":"invalid_json"}"#);
+                write_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"invalid_json"}"#,
+                );
                 return;
             };
             match drops.existing_path(&req.id) {
                 Ok(path) => {
                     open_target(&path.display().to_string());
-                    write_response(&mut stream, "200 OK", "application/json; charset=utf-8", br#"{"ok":true}"#);
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        br#"{"ok":true}"#,
+                    );
                 }
                 Err(e) => {
                     let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
-                    write_response(&mut stream, "404 Not Found", "application/json; charset=utf-8", err.as_bytes());
+                    write_response(
+                        &mut stream,
+                        "404 Not Found",
+                        "application/json; charset=utf-8",
+                        err.as_bytes(),
+                    );
                 }
             }
         }
         ("POST", "/api/drops/reveal") => {
             let Ok(req) = serde_json::from_slice::<DropIdReq>(&body) else {
-                write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", br#"{"error":"invalid_json"}"#);
+                write_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"invalid_json"}"#,
+                );
                 return;
             };
             match drops.existing_path(&req.id) {
                 Ok(path) => {
                     reveal_in_folder(&path);
-                    write_response(&mut stream, "200 OK", "application/json; charset=utf-8", br#"{"ok":true}"#);
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        br#"{"ok":true}"#,
+                    );
                 }
                 Err(e) => {
                     let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
-                    write_response(&mut stream, "404 Not Found", "application/json; charset=utf-8", err.as_bytes());
+                    write_response(
+                        &mut stream,
+                        "404 Not Found",
+                        "application/json; charset=utf-8",
+                        err.as_bytes(),
+                    );
                 }
             }
         }
@@ -474,7 +569,12 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
             };
             let _ = std::fs::create_dir_all(&dir);
             open_target(&dir.display().to_string());
-            write_response(&mut stream, "200 OK", "application/json; charset=utf-8", br#"{"ok":true}"#);
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                br#"{"ok":true}"#,
+            );
         }
         ("GET", "/api/settings") => {
             #[allow(unused_mut)]
@@ -484,51 +584,103 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
                 snap.shortcut_focus = runtime.take_shortcut_focus();
             }
             let body = serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec());
-            write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body);
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                &body,
+            );
         }
         ("POST", "/api/settings") => {
             let patch: SettingsPatch = match serde_json::from_slice(&body) {
                 Ok(p) => p,
                 Err(_) => {
-                    write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", br#"{"error":"invalid_json"}"#);
+                    write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        br#"{"error":"invalid_json"}"#,
+                    );
                     return;
                 }
             };
-            #[cfg(all(feature = "shelf", any(windows, target_os = "macos", target_os = "linux")))]
+            #[cfg(all(
+                feature = "shelf",
+                any(windows, target_os = "macos", target_os = "linux")
+            ))]
             let updated = if patch.changes_hotkey() && runtime.shelf_ui.get().is_some() {
                 crate::shelf_ui::update_hotkey(patch)
             } else {
                 runtime.update_settings(patch)
             };
-            #[cfg(not(all(feature = "shelf", any(windows, target_os = "macos", target_os = "linux"))))]
+            #[cfg(not(all(
+                feature = "shelf",
+                any(windows, target_os = "macos", target_os = "linux")
+            )))]
             let updated = runtime.update_settings(patch);
             match updated {
                 Ok(snap) => {
                     let out = serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec());
-                    write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &out);
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        &out,
+                    );
                 }
                 Err(e) => {
                     let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
-                    write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", err.as_bytes());
+                    write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        err.as_bytes(),
+                    );
                 }
             }
         }
         // Shared / private categories (docs/SHELF_SYNC.md); the desktop app surfaces the toggle.
         #[cfg(feature = "shelf")]
         ("GET", SHELF_CATEGORIES) if runtime.shelf_bridge.get().is_some() => {
-            let body = crate::shelf_sync::web_categories(runtime.shelf_bridge.get().unwrap().store());
-            write_response(&mut stream, "200 OK", "application/json; charset=utf-8", body.as_bytes());
+            let body =
+                crate::shelf_sync::web_categories(runtime.shelf_bridge.get().unwrap().store());
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                body.as_bytes(),
+            );
         }
         #[cfg(feature = "shelf")]
-        ("POST", p) if p.starts_with(SHELF_CATEGORIES) && p.ends_with("/shared") && runtime.shelf_bridge.get().is_some() => {
+        ("POST", p)
+            if p.starts_with(SHELF_CATEGORIES)
+                && p.ends_with("/shared")
+                && runtime.shelf_bridge.get().is_some() =>
+        {
             let id = &p[SHELF_CATEGORIES.len()..p.len() - "/shared".len()];
-            let id = id.strip_prefix('/').filter(|id| !id.is_empty() && !id.contains('/'));
+            let id = id
+                .strip_prefix('/')
+                .filter(|id| !id.is_empty() && !id.contains('/'));
             let (status, json) = match id {
-                Some(id) => crate::shelf_sync::web_set_shared(runtime.shelf_bridge.get().unwrap().store(), id, &body),
+                Some(id) => crate::shelf_sync::web_set_shared(
+                    runtime.shelf_bridge.get().unwrap().store(),
+                    id,
+                    &body,
+                ),
                 None => (404, r#"{"error":"not_found"}"#.to_owned()),
             };
-            let status = match status { 200 => "200 OK", 400 => "400 Bad Request", 404 => "404 Not Found", _ => "500 Internal Server Error" };
-            write_response(&mut stream, status, "application/json; charset=utf-8", json.as_bytes());
+            let status = match status {
+                200 => "200 OK",
+                400 => "400 Bad Request",
+                404 => "404 Not Found",
+                _ => "500 Internal Server Error",
+            };
+            write_response(
+                &mut stream,
+                status,
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+            );
         }
         #[cfg(feature = "shelf")]
         ("GET", PHONE_OUTBOX) if runtime.outbox.get().is_some() => {
@@ -536,26 +688,55 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
             match outbox.summaries() {
                 Ok(items) => {
                     let body = serde_json::to_vec(&items).unwrap();
-                    write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body);
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        &body,
+                    );
                 }
-                Err(_) => write_response(&mut stream, "500 Internal Server Error", "application/json; charset=utf-8", br#"{"error":"outbox_unavailable"}"#),
+                Err(_) => write_response(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"outbox_unavailable"}"#,
+                ),
             }
         }
         #[cfg(feature = "shelf")]
         ("POST", path) if path.starts_with("/api/outbox/") && runtime.outbox.get().is_some() => {
             let outbox = runtime.outbox.get().unwrap();
-            let id = path.strip_prefix("/api/outbox/").and_then(|p| p.strip_suffix("/cancel"))
+            let id = path
+                .strip_prefix("/api/outbox/")
+                .and_then(|p| p.strip_suffix("/cancel"))
                 .filter(|id| !id.is_empty() && !id.contains('/'));
             match id {
-                Some(id) if outbox.cancel_item(id).is_ok() => write_response(&mut stream, "204 No Content", "application/json", b""),
-                Some(_) => write_response(&mut stream, "500 Internal Server Error", "application/json; charset=utf-8", br#"{"error":"outbox_unavailable"}"#),
-                None => write_response(&mut stream, "404 Not Found", "application/json; charset=utf-8", br#"{"error":"not_found"}"#),
+                Some(id) if outbox.cancel_item(id).is_ok() => {
+                    write_response(&mut stream, "204 No Content", "application/json", b"")
+                }
+                Some(_) => write_response(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"outbox_unavailable"}"#,
+                ),
+                None => write_response(
+                    &mut stream,
+                    "404 Not Found",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"not_found"}"#,
+                ),
             }
         }
         ("GET", "/api/devices") => {
             let resp = build_devices_response(runtime);
             let body = serde_json::to_vec(&resp).unwrap_or_else(|_| b"{}".to_vec());
-            write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body);
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                &body,
+            );
         }
         ("POST", p) if p.starts_with("/api/devices/phones/") && p.ends_with("/unpair") => {
             let Some(id) = p
@@ -563,16 +744,30 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
                 .and_then(|s| s.strip_suffix("/unpair"))
                 .filter(|id| !id.is_empty() && !id.contains('/'))
             else {
-                write_response(&mut stream, "404 Not Found", "application/json; charset=utf-8", br#"{"error":"not_found"}"#);
+                write_response(
+                    &mut stream,
+                    "404 Not Found",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"not_found"}"#,
+                );
                 return;
             };
             let Some(pd) = runtime.paired_devices() else {
-                write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", br#"{"error":"pairing_store_unavailable"}"#);
+                write_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"pairing_store_unavailable"}"#,
+                );
                 return;
             };
             let revoke = || {
                 #[cfg(feature = "shelf")]
-                if let Some(peers) = runtime.peers.get().filter(|peers| peers.group_phone(id).is_some()) {
+                if let Some(peers) = runtime
+                    .peers
+                    .get()
+                    .filter(|peers| peers.group_phone(id).is_some())
+                {
                     return peers.remove_member(id);
                 }
                 pd.revoke(id)
@@ -594,14 +789,29 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
                     }
                     let resp = build_devices_response(runtime);
                     let out = serde_json::to_vec(&resp).unwrap_or_else(|_| b"{}".to_vec());
-                    write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &out);
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        &out,
+                    );
                 }
                 Ok(false) => {
-                    write_response(&mut stream, "404 Not Found", "application/json; charset=utf-8", br#"{"error":"device_not_found"}"#);
+                    write_response(
+                        &mut stream,
+                        "404 Not Found",
+                        "application/json; charset=utf-8",
+                        br#"{"error":"device_not_found"}"#,
+                    );
                 }
                 Err(e) => {
                     let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
-                    write_response(&mut stream, "500 Internal Server Error", "application/json; charset=utf-8", err.as_bytes());
+                    write_response(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        "application/json; charset=utf-8",
+                        err.as_bytes(),
+                    );
                 }
             }
         }
@@ -612,19 +822,35 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
             use cloudwind_shelf_core::{detect_kind, DeviceId, Kind};
 
             if content_len > MAX_SEND_BODY {
-                write_response(&mut stream, "413 Payload Too Large", "application/json; charset=utf-8", br#"{"error":"payload_too_large"}"#);
+                write_response(
+                    &mut stream,
+                    "413 Payload Too Large",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"payload_too_large"}"#,
+                );
                 return;
             }
             let Ok(req) = serde_json::from_slice::<SendReq>(&body) else {
-                write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", br#"{"error":"invalid_json"}"#);
+                write_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"invalid_json"}"#,
+                );
                 return;
             };
             let mut outgoing = Vec::new();
             for raw_path in &req.files {
                 let path = std::path::PathBuf::from(raw_path.trim());
                 if !path.is_file() {
-                    let err = serde_json::json!({ "error": "Selected file is not accessible" }).to_string();
-                    write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", err.as_bytes());
+                    let err = serde_json::json!({ "error": "Selected file is not accessible" })
+                        .to_string();
+                    write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        err.as_bytes(),
+                    );
                     return;
                 }
                 let name = path
@@ -644,7 +870,12 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
                 }
             }
             if outgoing.is_empty() {
-                write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", br#"{"error":"Nothing to send"}"#);
+                write_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"Nothing to send"}"#,
+                );
                 return;
             }
             let send_result = if let Some(api) = runtime.shelf_api() {
@@ -653,8 +884,12 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
                     .map_err(|e| e.to_string())
             } else if let Some(outbox) = runtime.outbox.get() {
                 let targets: Result<Vec<String>, String> = if req.device_id.starts_with("peer:") {
-                    runtime.peers.get().filter(|peers| peers.quick_target(&req.device_id))
-                        .map(|_| vec![req.device_id.clone()]).ok_or_else(|| "Target computer not found".into())
+                    runtime
+                        .peers
+                        .get()
+                        .filter(|peers| peers.quick_target(&req.device_id))
+                        .map(|_| vec![req.device_id.clone()])
+                        .ok_or_else(|| "Target computer not found".into())
                 } else if runtime.paired_devices().is_some() || runtime.peers.get().is_some() {
                     let records = runtime.paired_phone_ids();
                     if records.is_empty() {
@@ -689,11 +924,21 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
             match send_result {
                 Ok(handle) => {
                     let out = serde_json::json!({ "ok": true, "handle": handle }).to_string();
-                    write_response(&mut stream, "200 OK", "application/json; charset=utf-8", out.as_bytes());
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        out.as_bytes(),
+                    );
                 }
                 Err(msg) => {
                     let out = serde_json::json!({ "error": msg }).to_string();
-                    write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", out.as_bytes());
+                    write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        out.as_bytes(),
+                    );
                 }
             }
         }
@@ -701,48 +946,70 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
         ("POST", "/api/send/cancel") => {
             use cloudwind_shelf_core::{SendHandle, ShelfApi};
             let Ok(req) = serde_json::from_slice::<HandleReq>(&body) else {
-                write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", br#"{"error":"invalid_json"}"#);
+                write_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    br#"{"error":"invalid_json"}"#,
+                );
                 return;
             };
             let res = if let Some(api) = runtime.shelf_api() {
-                api.cancel_send(&SendHandle(req.handle)).map_err(|e| e.to_string())
+                api.cancel_send(&SendHandle(req.handle))
+                    .map_err(|e| e.to_string())
             } else {
                 Err("Sending is unavailable".into())
             };
             match res {
-                Ok(()) => write_response(&mut stream, "200 OK", "application/json; charset=utf-8", br#"{"ok":true}"#),
+                Ok(()) => write_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    br#"{"ok":true}"#,
+                ),
                 Err(msg) => {
                     let out = serde_json::json!({ "error": msg }).to_string();
-                    write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", out.as_bytes());
+                    write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        out.as_bytes(),
+                    );
                 }
             }
         }
-        ("GET", "/api/pair") => {
-            let Some(code) = runtime.generate_pairing_code() else {
-                write_response(&mut stream, "404 Not Found", "application/json; charset=utf-8", br#"{"error":"no_pairing_code"}"#);
-                return;
-            };
-            let body = serde_json::json!({ "code": code }).to_string();
-            write_response(&mut stream, "200 OK", "application/json; charset=utf-8", body.as_bytes());
-        }
-        ("POST", "/api/install") => {
-            match crate::install::install(false, runtime.lan_port) {
-                Ok(warning) => {
-                    let mut snap = serde_json::to_value(runtime.settings_snapshot()).unwrap_or_default();
-                    if let Some(warning) = warning {
-                        snap["firewall_warning"] = serde_json::Value::String(warning);
-                    }
-                    let out = snap.to_string().into_bytes();
-                    write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &out);
+        ("POST", "/api/install") => match crate::install::install(false, runtime.lan_port) {
+            Ok(warning) => {
+                let mut snap =
+                    serde_json::to_value(runtime.settings_snapshot()).unwrap_or_default();
+                if let Some(warning) = warning {
+                    snap["firewall_warning"] = serde_json::Value::String(warning);
                 }
-                Err(e) => {
-                    let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
-                    write_response(&mut stream, "500 Internal Server Error", "application/json; charset=utf-8", err.as_bytes());
-                }
+                let out = snap.to_string().into_bytes();
+                write_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    &out,
+                );
             }
-        }
+            Err(e) => {
+                let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
+                write_response(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    "application/json; charset=utf-8",
+                    err.as_bytes(),
+                );
+            }
+        },
         _ => {
-            write_response(&mut stream, "404 Not Found", "application/json; charset=utf-8", br#"{"error":"not_found"}"#);
+            write_response(
+                &mut stream,
+                "404 Not Found",
+                "application/json; charset=utf-8",
+                br#"{"error":"not_found"}"#,
+            );
         }
     }
 }
@@ -758,23 +1025,39 @@ mod tests {
 
         let d = tempfile::tempdir().unwrap();
         let config = d.path().join("config.json");
-        std::fs::write(&config, json!({
-            "key": cloudwind_core::LibraryKey::generate().to_base64(),
-            "library": d.path().join("photos"),
-        }).to_string()).unwrap();
+        std::fs::write(
+            &config,
+            json!({
+                "key": cloudwind_core::LibraryKey::generate().to_base64(),
+                "library": d.path().join("photos"),
+            })
+            .to_string(),
+        )
+        .unwrap();
         let (old_config, _) = crate::load(&config).unwrap();
-        assert_eq!(old_config.shelf, cloudwind_shelf_core::ShelfSettings::default());
+        assert_eq!(
+            old_config.shelf,
+            cloudwind_shelf_core::ShelfSettings::default()
+        );
         let drops = Arc::new(DropStore::load(d.path()).unwrap());
         let runtime = Arc::new(Runtime::new(
             Some(config.clone()),
-            d.path().join("received"), 86_400, 0, 0, String::new(), None,
+            d.path().join("received"),
+            86_400,
+            0,
+            0,
+            String::new(),
+            None,
             String::new(),
         ));
         let rejected = serde_json::from_value(json!({"shelf": {"hotkey": "Alt+K"}})).unwrap();
         let error = runtime.update_settings_checked(rejected, |_| anyhow::bail!("shortcut in use"));
         assert!(error.is_err());
         assert_eq!(runtime.shelf_settings().hotkey, old_config.shelf.hotkey);
-        assert_eq!(crate::load(&config).unwrap().0.shelf.hotkey, old_config.shelf.hotkey);
+        assert_eq!(
+            crate::load(&config).unwrap().0.shelf.hotkey,
+            old_config.shelf.hotkey
+        );
         let server = start(0).unwrap();
         let base = format!("http://{}", server.addr());
         let serve_runtime = runtime.clone();
@@ -830,8 +1113,14 @@ mod tests {
         assert_eq!(reloaded.card_size, cloudwind_shelf_core::CardSize::Large);
         assert!(!reloaded.show_previews);
         assert_eq!(reloaded.style, cloudwind_shelf_core::ShelfStyle::Floating);
-        assert_eq!(reloaded.appearance, cloudwind_shelf_core::ShelfAppearance::System);
-        assert_eq!(reloaded.shelf_size, cloudwind_shelf_core::ShelfSize::ExtraLarge);
+        assert_eq!(
+            reloaded.appearance,
+            cloudwind_shelf_core::ShelfAppearance::System
+        );
+        assert_eq!(
+            reloaded.shelf_size,
+            cloudwind_shelf_core::ShelfSize::ExtraLarge
+        );
         assert_eq!(reloaded.hover_open_delay_ms, 50);
         assert_eq!(reloaded.position, cloudwind_shelf_core::ShelfEdge::Top);
         let moved = patch()
@@ -911,7 +1200,15 @@ mod tests {
         let tmp = d.path().join("q.tmp");
         std::fs::write(&tmp, b"quick bytes").unwrap();
         let q_item = drops
-            .place(&recv, &tmp, "invoice.pdf", crate::drops::DropMode::Quick, "direct", None, "11")
+            .place(
+                &recv,
+                &tmp,
+                "invoice.pdf",
+                crate::drops::DropMode::Quick,
+                "direct",
+                None,
+                "11",
+            )
             .unwrap();
 
         let server = start(0).unwrap();
@@ -930,12 +1227,20 @@ mod tests {
             Err(ureq::Error::Status(404, _))
         ));
 
-        let status: serde_json::Value = ureq::get(&format!("{base}/api/status")).call().unwrap().into_json().unwrap();
+        let status: serde_json::Value = ureq::get(&format!("{base}/api/status"))
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap();
         assert_eq!(status["quick_send_count"], 1);
         assert_eq!(status["recent"][0]["message"], "Quick Send / IMG_0001.jpg");
 
         // Drops API: list -> save -> keeps the drop in place in the unified folder (no Temp subdir, no duplicate).
-        let listed: serde_json::Value = ureq::get(&format!("{base}/api/drops")).call().unwrap().into_json().unwrap();
+        let listed: serde_json::Value = ureq::get(&format!("{base}/api/drops"))
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap();
         assert_eq!(listed["quick"].as_array().unwrap().len(), 1);
         assert_eq!(listed["saved"].as_array().unwrap().len(), 0);
 
@@ -949,28 +1254,38 @@ mod tests {
         assert!(recv.join("invoice.pdf").exists());
         assert!(!recv.join("Temp").exists());
 
-        let settings: serde_json::Value = ureq::get(&format!("{base}/api/settings")).call().unwrap().into_json().unwrap();
+        let settings: serde_json::Value = ureq::get(&format!("{base}/api/settings"))
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap();
         assert_eq!(settings["quick_send_ttl_secs"], 86_400);
 
         let updated: serde_json::Value = ureq::post(&format!("{base}/api/settings"))
-            .send_json(serde_json::json!({ "sync_interval_secs": 120, "quick_send_ttl_secs": 43_200 }))
+            .send_json(
+                serde_json::json!({ "sync_interval_secs": 120, "quick_send_ttl_secs": 43_200 }),
+            )
             .unwrap()
             .into_json()
             .unwrap();
         assert_eq!(updated["quick_send_ttl_secs"], 43_200);
         assert_eq!(rt.quick_send_ttl_secs(), 43_200);
 
-        let pair: serde_json::Value = ureq::get(&format!("{base}/api/pair")).call().unwrap().into_json().unwrap();
-        assert_eq!(pair["code"], "cloudwind://pair/testpayload");
-        assert!(pair.get("svg").is_none());
+        let pair = ureq::get(&format!("{base}/api/pair")).call();
+        assert!(matches!(pair, Err(ureq::Error::Status(404, _))));
 
-
-        let bad_origin = ureq::post(&format!("{base}/api/settings")).set("Origin", "https://evil.example").call();
+        let bad_origin = ureq::post(&format!("{base}/api/settings"))
+            .set("Origin", "https://evil.example")
+            .call();
         assert!(matches!(bad_origin, Err(ureq::Error::Status(403, _))));
         // With no browser page left, even a localhost Origin (another local web app) is refused.
-        let local_page = ureq::get(&format!("{base}/api/settings")).set("Origin", &base).call();
+        let local_page = ureq::get(&format!("{base}/api/settings"))
+            .set("Origin", &base)
+            .call();
         assert!(matches!(local_page, Err(ureq::Error::Status(403, _))));
-        let rebinding = ureq::get(&format!("{base}/api/status")).set("Host", "attacker.example").call();
+        let rebinding = ureq::get(&format!("{base}/api/status"))
+            .set("Host", "attacker.example")
+            .call();
         assert!(matches!(rebinding, Err(ureq::Error::Status(403, _))));
 
         rt.request_shutdown();
@@ -1042,8 +1357,9 @@ mod tests {
 
         // Attach paired_devices store and test unpair endpoints + origin guards
         let pd = Arc::new(crate::paired_devices::PairedDevices::load(d.path(), None).unwrap());
-        let offer = pd.create_offer(crate::paired_devices::now_secs()).unwrap();
-        let (dev, tok) = pd.redeem_offer(&offer, Some("Pixel 9"), crate::paired_devices::now_secs()).unwrap().unwrap();
+        let (dev, tok) = pd
+            .insert_device(Some("Pixel 9"), crate::paired_devices::now_secs())
+            .unwrap();
         rt.set_paired_devices(pd.clone());
 
         let with_phone: serde_json::Value = ureq::get(&format!("{base}/api/devices"))
@@ -1055,17 +1371,20 @@ mod tests {
         assert_eq!(with_phone["paired_phones"].as_array().unwrap().len(), 1);
         assert_eq!(with_phone["paired_phones"][0]["name"], "Pixel 9");
 
-
         let bad_unpair_origin = ureq::post(&format!("{base}/api/devices/phones/{}/unpair", dev.id))
             .set("Origin", "https://evil.example")
             .call();
-        assert!(matches!(bad_unpair_origin, Err(ureq::Error::Status(403, _))));
+        assert!(matches!(
+            bad_unpair_origin,
+            Err(ureq::Error::Status(403, _))
+        ));
 
-        let unpaired: serde_json::Value = ureq::post(&format!("{base}/api/devices/phones/{}/unpair", dev.id))
-            .call()
-            .unwrap()
-            .into_json()
-            .unwrap();
+        let unpaired: serde_json::Value =
+            ureq::post(&format!("{base}/api/devices/phones/{}/unpair", dev.id))
+                .call()
+                .unwrap()
+                .into_json()
+                .unwrap();
         assert!(unpaired["paired_phones"].as_array().unwrap().is_empty());
         assert_eq!(
             pd.authenticate(&tok, "legacy", crate::paired_devices::now_secs()),
@@ -1146,7 +1465,9 @@ mod tests {
         // Cancel both items via /api/outbox/<id>/cancel
         for entry in queued.as_array().unwrap() {
             let id = entry["id"].as_str().unwrap();
-            let resp = ureq::post(&format!("{base}/api/outbox/{id}/cancel")).call().unwrap();
+            let resp = ureq::post(&format!("{base}/api/outbox/{id}/cancel"))
+                .call()
+                .unwrap();
             assert_eq!(resp.status(), 204);
         }
         let after: serde_json::Value = ureq::get(&format!("{base}/api/outbox"))

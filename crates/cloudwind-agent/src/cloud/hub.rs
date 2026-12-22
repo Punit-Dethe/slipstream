@@ -1,6 +1,6 @@
 //! Group presence and membership, with optional acceleration of Drive sync.
 mod keys;
-mod net;
+pub(crate) mod net;
 mod network;
 #[cfg(test)]
 pub(super) mod tests;
@@ -34,6 +34,7 @@ use crate::peer::{
 use self::net::{blocked, Poller, Stream};
 use super::{devices, wire};
 
+pub(crate) use keys::SealingKey;
 pub(super) use keys::{KeySync, Room};
 pub(super) const KEY_PREFIX: &str = keys::PREFIX;
 const MAX_FRAME: usize = 262_144;
@@ -386,7 +387,14 @@ impl Socket {
                 continue;
             }
             let cancelled = || self.stop.load(Relaxed) || self.network.load(Relaxed) != sequence;
-            if let Some((socket, requested)) = poller.connect(&url, &room, &mut tls, cancelled) {
+            if let Some((socket, requested)) = poller.connect(
+                &url,
+                room.secret.as_str(),
+                &room.address,
+                &mut tls,
+                cancelled,
+                net::TIMEOUT,
+            ) {
                 let mut connection = Connection {
                     room: &room,
                     transport: socket,
@@ -866,7 +874,7 @@ fn apply_records(
 
 #[derive(Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
-enum Frame<'a> {
+pub(crate) enum Frame<'a> {
     Hello {
         v: u32,
         now: i64,

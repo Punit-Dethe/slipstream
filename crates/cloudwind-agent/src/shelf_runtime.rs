@@ -60,7 +60,10 @@ pub(crate) struct CaptureFeedback {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CaptureResult {
-    Saved { count: u32, screenshot: bool },
+    Saved {
+        count: u32,
+        screenshot: bool,
+    },
     /// Nothing selected and nothing usable on the clipboard.
     Nothing,
     /// A password manager or a privacy marker: deliberately not saved.
@@ -89,23 +92,6 @@ pub(crate) enum BatchTransferUpdate {
     },
 }
 
-/// Another computer wants to pair: what to show here until the session ends.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct IncomingPairNotice {
-    /// The other computer's name.
-    pub(crate) name: String,
-    /// The 6-digit code to type on the other computer.
-    pub(crate) code: String,
-    pub(crate) expires_in: Duration,
-}
-
-/// Never shows the code.
-impl std::fmt::Debug for IncomingPairNotice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("IncomingPairNotice").field("name", &self.name).finish_non_exhaustive()
-    }
-}
-
 /// These calls may come from the registration thread or the tray. Implementations should
 /// queue work and return promptly.
 pub(crate) trait ShelfUiHandle: Send + Sync {
@@ -119,9 +105,7 @@ pub(crate) trait ShelfUiHandle: Send + Sync {
     fn batch_update(&self, _update: BatchTransferUpdate) {}
     /// Show the result of a capture / screenshot shortcut (status notch).
     fn capture_feedback(&self, _feedback: CaptureFeedback) {}
-    /// Show the code of an incoming pairing until the session ends (`None`, or it expires).
-    fn incoming_pair(&self, _notice: Option<IncomingPairNotice>) {}
-    /// A device signed in to the same account and is now one of your devices.
+    /// A device joined your devices.
     fn device_joined(&self, _name: String) {}
     /// The Paste Stack shortcut: stack the shelf selection when the shelf is open, otherwise
     /// start or stop collect mode.
@@ -445,7 +429,9 @@ impl ShelfRuntime {
                                 let recovery_ok = match recovery {
                                     Ok(()) => true,
                                     Err(err) => {
-                                        eprintln!("warning: shelf drop reconciliation deferred: {err}");
+                                        eprintln!(
+                                            "warning: shelf drop reconciliation deferred: {err}"
+                                        );
                                         false
                                     }
                                 };
@@ -453,7 +439,9 @@ impl ShelfRuntime {
                                     match store.maintain_idle(policy.preview_max_bytes) {
                                         Ok(()) => true,
                                         Err(err) => {
-                                            eprintln!("warning: shelf idle maintenance deferred: {err}");
+                                            eprintln!(
+                                                "warning: shelf idle maintenance deferred: {err}"
+                                            );
                                             false
                                         }
                                     }
@@ -481,8 +469,7 @@ impl ShelfRuntime {
                             }
                         } else if idle_due {
                             idle_sweep = Instant::now() + RETENTION_INTERVAL;
-                            idle_sweep_wall =
-                                now_wall.saturating_add(RETENTION_INTERVAL.as_secs());
+                            idle_sweep_wall = now_wall.saturating_add(RETENTION_INTERVAL.as_secs());
                         }
                         let _ = (clean_ok, idle_dirty);
                         if policy.clipboard_max_age_secs != retention.clipboard_max_age_secs {
@@ -496,7 +483,8 @@ impl ShelfRuntime {
                     if !worker_stop.load(Ordering::Relaxed) {
                         let mut next_check = idle_sweep.max(quiet_until);
                         if let Some(start) = burst_start {
-                            next_check = next_check.min(quiet_until.min(start + RETENTION_MAX_DELAY));
+                            next_check =
+                                next_check.min(quiet_until.min(start + RETENTION_MAX_DELAY));
                         }
                         let mut timeout = next_check.saturating_duration_since(Instant::now());
                         // Poll phone presence at 500 ms only while a subscriber (open shelf) is
@@ -558,8 +546,8 @@ mod windows {
     use std::{sync::Arc, time::Duration};
 
     use cloudwind_platform::{
-        create_hot_zone, create_hover_zone, Edge, HotZone,
-        HoverWindowState, HoverZone, HoverZoneConfig, HoverZoneHost, Point, ShelfWindowHandle,
+        create_hot_zone, create_hover_zone, Edge, HotZone, HoverWindowState, HoverZone,
+        HoverZoneConfig, HoverZoneHost, Point, ShelfWindowHandle,
     };
     use cloudwind_shelf_core::{clamp_hover_open_delay_ms, ShelfEdge};
     use windows_sys::Win32::{

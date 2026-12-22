@@ -1,0 +1,93 @@
+{
+  "v": 1,
+  "codes": [
+    {
+      "input": "K7MP-4XQ2",
+      "normalized": "K7MP4XQ2"
+    },
+    {
+      "input": "  k7mp 4xq2 \n",
+      "normalized": "K7MP4XQ2"
+    },
+    {
+      "input": "oOil-1234",
+      "normalized": "00111234"
+    },
+    {
+      "input": "k7mp--4xq2",
+      "normalized": "K7MP4XQ2"
+    },
+    {
+      "input": "K7MP-4XQU",
+      "normalized": null
+    },
+    {
+      "input": "K7MP-4XQ",
+      "normalized": null
+    },
+    {
+      "input": "K7MP-4XQ29",
+      "normalized": null
+    },
+    {
+      "input": "",
+      "normalized": null
+    }
+  ],
+  "meeting": "K7MP",
+  "room_secret": "V8MtYqrNsFQP3Kn-XFmMPA02MrXndm0bWknRvISNHQI",
+  "room": "2f661104203fdda893e99f0cb2651992a4d7ff22f2b4a37c49f2c86f009d3c54",
+  "mdns_add": "2f661104203fdda8",
+  "offer": "EBESExQVFhcYGRobHB0eHyAhIiMkJSYn",
+  "scan_seal_key": "bEaEAAyNQjKiSJIAX1yb+tOp9Kr59kzE66kBvSLdqcA=",
+  "payloads": {
+    "clear": {
+      "plain": "{\"k\":\"find\"}",
+      "padded": "{\"k\":\"find\"}                            ",
+      "b": "AHsiayI6ImZpbmQifSAgICAgICAgICAgICAgICAgICAgICAgICAgICA="
+    },
+    "code_sealed": {
+      "key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+      "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "to": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "nonce": "AQEBAQEBAQEBAQEB",
+      "plain": "{\"k\":\"refused\",\"error\":\"account_conflict\"}",
+      "b": "AQEBAQEBAQEBAQEBAVybtWOsFsx1aKoCL92mN0KQNMlY+kFopep4KaOQL6uRcFda8pBbbczSaxwJNmmHouGFNkeWViMR6so="
+    },
+    "scan_broadcast": {
+      "from": "cccccccccccccccccccccccccccccccc",
+      "to": null,
+      "nonce": "AgICAgICAgICAgIC",
+      "plain": "{\"k\":\"pair\",\"body\":{\"pair_token\":\"EBESExQVFhcYGRobHB0eHyAhIiMkJSYn\",\"device_name\":\"Pixel 9\",\"os\":\"android\"}}",
+      "b": "AgICAgICAgICAgICAtLnCuHO+ixr64D35qyVyM2WrC8hg3w/9k9wusD51mYM9aTU012svEVrpKz1G9lW2gaDFAq4ssMc5DVhN83K9yQxJZQiLsce/19qwgpcIOnDcbGUIEBYOOMJ2Ijmif6m7I5dWm4B1CzZVqvyhEy+FoGuVH0WlAWCEpI/28o="
+    },
+    "scan_reply": {
+      "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "to": "cccccccccccccccccccccccccccccccc",
+      "nonce": "AwMDAwMDAwMDAwMD",
+      "plain": "{\"k\":\"paired\",\"status\":409,\"body\":{\"error\":\"account_conflict\"}}",
+      "b": "AgMDAwMDAwMDAwMDA1r8HdCH+XUKpgsYAplt9wNDKT1h0stEj8QH7Q8NPWP2K2q1cQbmXjx2JyTEYXsbciIgnQXnOpXLBKkylxne7DP2AzytO+zZRmxERGr5HJI="
+    }
+  },
+  "qr": {
+    "fingerprint": "abababababababababababababababababababababababababababababababab",
+    "offer": "EBESExQVFhcYGRobHB0eHyAhIiMkJSYn",
+    "name": "Studio PC",
+    "addrs": [
+      "192.168.1.5",
+      "10.0.0.2"
+    ],
+    "port": 47615,
+    "meeting": "K7MP",
+    "uri": "cloudwind://pair/eyJ2IjozLCJmIjoicTZ1cnE2dXJxNnVycTZ1cnE2dXJxNnVycTZ1cnE2dXJxNnVycTZ1cnE2cyIsInQiOiJFQkVTRXhRVkZoY1lHUm9iSEIwZUh5QWhJaU1rSlNZbiIsIm4iOiJTdHVkaW8gUEMiLCJhIjoid0tnQkJRb0FBQUkiLCJtIjoiSzdNUCJ9",
+    "custom_port": 48415,
+    "custom_port_uri": "cloudwind://pair/eyJ2IjozLCJmIjoicTZ1cnE2dXJxNnVycTZ1cnE2dXJxNnVycTZ1cnE2dXJxNnVycTZ1cnE2cyIsInQiOiJFQkVTRXhRVkZoY1lHUm9iSEIwZUh5QWhJaU1rSlNZbiIsIm4iOiJTdHVkaW8gUEMiLCJhIjoid0tnQkJRb0FBQUkiLCJtIjoiSzdNUCIsInAiOjQ4NDE1fQ",
+    "invalid": [
+      "hello",
+      "cloudwind://pair/eyJ2IjozLCJmIjoicTZ1cnE2dXJxNnVycTZ1cnE2dXJxNnVycTZ1cnE2dXJxNnVycTZ1cnE2cyIsInQiOiJFQkVTRXhRVkZoY1lHUm9iSEIwZUh5QWhJaU1rSlNZbiIsIm4iOiJTdHVkaW8gUEMiLCJhIjoid0tnQkJRb0FBQUkifQ",
+      "cloudwind://pair/eyJ2IjozLCJmIjoicTZ1cnE2dXJxNnVycTZ1cnE2dXJxNnVycTZ1cnE2dXJxNnVycTZ1cnE2cyIsInQiOiJFQkVTRXhRVkZoY1lHUm9iSEIwZUh5QWhJaU1rSlNZbiIsIm4iOiJTdHVkaW8gUEMiLCJhIjoid0tnQkJRb0FBQUkiLCJtIjoiSzdNVSJ9",
+      "cloudwind://pair/eyJ2IjozLCJmIjoicTZ1cnE2dXJxNnVycTZ1cnE2dXJxNnVycTZ1cnE2dXJxNnVycTZ1cnE2cyIsInQiOiJBUUVCQVFFQkFRRUJBUUVCQVFFQiIsIm4iOiJTdHVkaW8gUEMiLCJhIjoid0tnQkJRb0FBQUkiLCJtIjoiSzdNUCJ9",
+      "cloudwind://pair/eyJ2IjozLCJmIjoicTZ1cnE2dXJxNnVycTZ1cnE2dXJxNnVycTZ1cnE2dXJxNnVycTZ1cnE2cyIsInQiOiJFQkVTRXhRVkZoY1lHUm9iSEIwZUh5QWhJaU1rSlNZbiIsIm4iOiJTdHVkaW8gUEMiLCJhIjoiQVFJRCIsIm0iOiJLN01QIn0"
+    ]
+  }
+}

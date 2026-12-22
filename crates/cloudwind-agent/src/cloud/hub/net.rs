@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mio::{net::TcpStream, Events, Interest, Poll, Token};
+use mio::{net::TcpStream, Events, Interest, Poll, Token, Waker};
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use rustls_platform_verifier::BuilderVerifierExt;
 use tungstenite::{
@@ -16,12 +16,13 @@ use tungstenite::{
 };
 use url::Url;
 
-use super::{keys::Room, MAX_FRAME};
+use super::MAX_FRAME;
 
+const WAKE: Token = Token(0);
 const SOCKET: Token = Token(1);
-const TIMEOUT: Duration = Duration::from_secs(12);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(12);
 
-pub(super) struct Poller {
+pub(crate) struct Poller {
     pub poll: Poll,
     events: Events,
     #[cfg(unix)]
@@ -45,7 +46,11 @@ impl Poller {
         })
     }
 
-    pub fn wait(&mut self, until: Option<Instant>) {
+    pub fn waker(&self) -> io::Result<Arc<Waker>> {
+        Waker::new(self.poll.registry(), WAKE).map(Arc::new)
+    }
+
+    pub fn wait(&mut self, until: Option<Instant>) -> bool {
         let timeout = until.map(|until| until.saturating_duration_since(Instant::now()));
         let _ = self.poll.poll(&mut self.events, timeout);
         #[cfg(unix)]
@@ -58,16 +63,19 @@ impl Poller {
                 network.changed();
             }
         }
+        self.events.iter().any(|event| event.token() == WAKE)
     }
 
     pub fn connect(
         &mut self,
         url: &Url,
-        room: &Room,
+        secret: &str,
+        address: &str,
         tls: &mut Option<Arc<ClientConfig>>,
         cancelled: impl Fn() -> bool,
+        timeout: Duration,
     ) -> Option<(WebSocket<Stream>, Instant)> {
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = Instant::now() + timeout;
         let host = url.host_str()?.trim_matches(['[', ']']);
         let port = url
             .port()
@@ -151,14 +159,14 @@ impl Poller {
         // The socket is already registered. Retain write readiness for the request.
         self.interest(stream.socket(), true).ok()?;
         let mut request = url.as_str().into_client_request().ok()?;
-        let mut bearer = format!("Bearer {}", room.secret.as_str());
+        let mut bearer = format!("Bearer {secret}");
         let mut header = bearer.parse::<tungstenite::http::HeaderValue>().ok()?;
         zeroize::Zeroize::zeroize(&mut bearer);
         header.set_sensitive(true);
         request.headers_mut().insert("Authorization", header);
         request
             .headers_mut()
-            .insert("X-Slipstream-Address", room.address.parse().ok()?);
+            .insert("X-Slipstream-Address", address.parse().ok()?);
         let config = WebSocketConfig::default()
             .read_buffer_size(4096)
             .write_buffer_size(0)
@@ -192,11 +200,11 @@ impl Poller {
     }
 }
 
-pub(super) fn blocked(error: &Error) -> bool {
+pub(crate) fn blocked(error: &Error) -> bool {
     matches!(error, Error::Io(error) if error.kind() == io::ErrorKind::WouldBlock)
 }
 
-pub(super) enum Stream {
+pub(crate) enum Stream {
     Plain(TcpStream),
     Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
 }

@@ -47,14 +47,13 @@ use crate::{
     runtime::{BackgroundWorkGuard, Runtime},
     shelf_api::AgentShelfApi,
     shelf_runtime::{
-        arrival_suppressed, BatchTransferUpdate, CaptureFeedback, HoverStateSnapshot,
-        IncomingPairNotice, NativeInputs, ShelfUiHandle, ShowReason,
+        arrival_suppressed, BatchTransferUpdate, CaptureFeedback, HoverStateSnapshot, NativeInputs,
+        ShelfUiHandle, ShowReason,
     },
 };
 
 use super::{
-    default_edge_gap_logical, drop_input, finish_hide,
-    paste_stack_host::StackShelfStatus,
+    default_edge_gap_logical, drop_input, finish_hide, paste_stack_host::StackShelfStatus,
     platform_edge, resolve_theme, send_drop, CaptureTargets, Command, SlintShelfUi, Visibility,
 };
 
@@ -99,8 +98,13 @@ pub(crate) fn select_backend() -> Result<()> {
 pub(super) fn update_hotkey(
     patch: crate::runtime::SettingsPatch,
 ) -> Result<crate::runtime::SettingsSnapshot> {
-    with_host(|host| host.inputs.borrow_mut().hotkey.update_settings(&host.runtime, patch))
-        .ok_or_else(|| anyhow::anyhow!("Shelf is not ready"))?
+    with_host(|host| {
+        host.inputs
+            .borrow_mut()
+            .hotkey
+            .update_settings(&host.runtime, patch)
+    })
+    .ok_or_else(|| anyhow::anyhow!("Shelf is not ready"))?
 }
 
 pub(super) fn dispatch(command: Command) {
@@ -175,14 +179,6 @@ pub(super) fn dispatch_device_joined(name: String) {
             host.apply_notch_action(action, reduced);
         }
     });
-}
-
-pub(super) fn dispatch_pair(notice: Option<IncomingPairNotice>) {
-    queue(move |host| host.incoming_pair(notice));
-}
-
-pub(super) fn resume_pair() {
-    queue(Host::resume_pair);
 }
 
 pub(super) fn hover_window_state() -> HoverWindowState {
@@ -286,11 +282,18 @@ impl Drop for DesktopShelf {
 
 enum Reveal {
     /// Tray or programmatic open: shown on top, focus stays with the user's app.
-    Browse { open_drop: bool },
+    Browse {
+        open_drop: bool,
+    },
     /// The shelf hotkey: shown on top and focused for keyboard navigation. `WM_HOTKEY` grants
     /// this process the foreground right.
-    Hotkey { open_drop: bool },
-    Hover { point: Point, open_drop: bool },
+    Hotkey {
+        open_drop: bool,
+    },
+    Hover {
+        point: Point,
+        open_drop: bool,
+    },
     Drag,
     Arrival(ItemId),
     /// A click on the status notch: like `Browse`, and a "Received from" notch also shows the
@@ -350,7 +353,11 @@ impl Host {
         let position = self.runtime.with_shelf_settings(|s| s.position);
         HOVER_STATE.set_edge(position);
         let moved = self.window.borrow().as_ref().is_some_and(|window| {
-            window.visibility.is_open() && window.placed_edge.get().is_some_and(|edge| edge != position)
+            window.visibility.is_open()
+                && window
+                    .placed_edge
+                    .get()
+                    .is_some_and(|edge| edge != position)
         });
         if moved {
             self.hide();
@@ -592,7 +599,11 @@ impl Host {
     fn open_collection(&self, target: Option<CategoryId>) {
         // Explicit collection shortcut always overrides any temporary post-receive Drop redirect.
         self.recent_receive_until.set(None);
-        let shown = self.window.borrow().clone().filter(|window| window.visibility.is_open());
+        let shown = self
+            .window
+            .borrow()
+            .clone()
+            .filter(|window| window.visibility.is_open());
         match shown {
             Some(window) => {
                 window.select_collection(target.as_ref());
@@ -605,7 +616,11 @@ impl Host {
     /// Open the shelf directly on Drop (Quick Send), or switch an open shelf to it.
     fn open_drop(&self) {
         self.recent_receive_until.set(None);
-        let shown = self.window.borrow().clone().filter(|window| window.visibility.is_open());
+        let shown = self
+            .window
+            .borrow()
+            .clone()
+            .filter(|window| window.visibility.is_open());
         match shown {
             Some(window) => {
                 window.select_quick_send();
@@ -633,46 +648,6 @@ impl Host {
             device,
             item: None,
         });
-    }
-
-    /// Another computer wants to pair: its code stays down until the session ends, also with the
-    /// shelf switched off. An open shelf shows a toast, and the notch once it closes.
-    fn incoming_pair(&self, notice: Option<IncomingPairNotice>) {
-        let pair = super::pair_for_notch(notice.as_ref());
-        if let Some(pair) = pair.as_ref().filter(|_| self.is_shown()) {
-            with_window(|window| window.controller.show_toast(super::pair_toast(pair)));
-        }
-        let reduced = !client_area_animations();
-        if pair.is_some() && self.pair_blocked() {
-            // Keep the code; `resume_pair` shows it when the way is free.
-            self.notch_scheduler.borrow_mut().hold_pair(pair, Instant::now());
-            self.dismiss_notch();
-            self.resume_pair();
-            return;
-        }
-        let action = self.notch_scheduler.borrow_mut().set_pair(pair, Instant::now(), reduced);
-        self.apply_notch_action(action, reduced);
-    }
-
-    fn pair_blocked(&self) -> bool {
-        self.is_shown() || self.pending.borrow().is_some() || arrival_suppressed()
-    }
-
-    /// Show a pending pairing code that had to wait for the shelf or a full-screen app.
-    fn resume_pair(&self) {
-        if !self.notch_scheduler.borrow().pair_pending(Instant::now())
-            || self.is_shown()
-            || self.pending.borrow().is_some()
-        {
-            return;
-        }
-        if arrival_suppressed() {
-            Timer::single_shot(Duration::from_secs(1), resume_pair);
-            return;
-        }
-        let reduced = !client_area_animations();
-        let action = self.notch_scheduler.borrow_mut().resume_pair(Instant::now(), reduced);
-        self.apply_notch_action(action, reduced);
     }
 
     /// A Quick Send update from the shelf controller. With the shelf open its own status pill
@@ -765,8 +740,7 @@ impl Host {
                         notch.item.replace(presentation.item);
                         notch.failed.set(matches!(
                             presentation.notice,
-                            StatusNotice::Failed
-                                | StatusNotice::BatchComplete { failed: 1.., .. }
+                            StatusNotice::Failed | StatusNotice::BatchComplete { failed: 1.., .. }
                         ));
                         self.notch.replace(Some(notch));
                         self.hold_notch(hold);
@@ -868,13 +842,12 @@ impl Host {
 
     /// Notices belong to the shelf; a pairing code shows even with the shelf off.
     fn notch_enabled(&self) -> bool {
-        self.runtime.with_shelf_settings(|s| s.enabled) || {
-            let scheduler = self.notch_scheduler.borrow();
-            scheduler.pair_pending(Instant::now())
-                || scheduler
-                    .active_presentation()
-                    .is_some_and(|shown| shown.notice == StatusNotice::DeviceJoined)
-        }
+        self.runtime.with_shelf_settings(|s| s.enabled)
+            || self
+                .notch_scheduler
+                .borrow()
+                .active_presentation()
+                .is_some_and(|shown| shown.notice == StatusNotice::DeviceJoined)
     }
 
     fn on_notch_close_finished(&self) {
@@ -883,9 +856,12 @@ impl Host {
             notch.motion.stop();
             let _ = notch.ui.hide();
         }
-        if !self.notch_enabled() || self.pair_blocked() {
+        if !self.notch_enabled()
+            || self.is_shown()
+            || self.pending.borrow().is_some()
+            || arrival_suppressed()
+        {
             self.notch_scheduler.borrow_mut().dismiss_all();
-            self.resume_pair();
             return;
         }
         let reduced = !client_area_animations();
@@ -1389,7 +1365,10 @@ impl DesktopWindow {
         }
         let drag = matches!(reason, Reveal::Drag);
         let stack = matches!(reason, Reveal::Stack(_));
-        let hotkey = matches!(reason, Reveal::Hotkey { .. } | Reveal::Collection(_) | Reveal::Drop);
+        let hotkey = matches!(
+            reason,
+            Reveal::Hotkey { .. } | Reveal::Collection(_) | Reveal::Drop
+        );
         let send_failure = matches!(reason, Reveal::SendFailure);
         // An arrival can update the model while the user is already working in the shelf.
         if matches!(reason, Reveal::Arrival(_))
@@ -1584,8 +1563,8 @@ impl DesktopWindow {
     /// Mount the shelf on the configured edge of the chosen monitor: size the UI for that
     /// monitor's work area first, then move the canvas flush with that edge of the work area.
     fn place(&self, choice: MonitorChoice) -> Result<()> {
-        let position = with_host(|host| host.runtime.with_shelf_settings(|s| s.position))
-            .unwrap_or_default();
+        let position =
+            with_host(|host| host.runtime.with_shelf_settings(|s| s.position)).unwrap_or_default();
         let edge = platform_edge(position);
         let metrics = shelf_monitor(choice)?;
         let (along, depth) = metrics.work_extent_logical(edge);
@@ -1646,8 +1625,9 @@ impl DesktopWindow {
         }
         if let Err(error) = self.place(MonitorChoice::ContainingPoint(anchor)) {
             with_host(|host| {
-                host.runtime
-                    .record_error(format!("Shelf could not adapt to display change: {error:#}"))
+                host.runtime.record_error(format!(
+                    "Shelf could not adapt to display change: {error:#}"
+                ))
             });
             return;
         }
@@ -1662,7 +1642,8 @@ impl DesktopWindow {
     fn fit_canvas(&self) {
         let ui = self.ui();
         let logical = (ui.get_shelf_canvas_width(), ui.get_shelf_canvas_height());
-        let (Some(metrics), Some(edge)) = (self.placed_metrics.get(), self.placed_edge.get()) else {
+        let (Some(metrics), Some(edge)) = (self.placed_metrics.get(), self.placed_edge.get())
+        else {
             ui.window()
                 .set_size(slint::LogicalSize::new(logical.0, logical.1));
             return;
@@ -1701,7 +1682,8 @@ impl DesktopWindow {
             return;
         }
         let ui = self.ui();
-        let (Some(metrics), Some(edge)) = (self.placed_metrics.get(), self.placed_edge.get()) else {
+        let (Some(metrics), Some(edge)) = (self.placed_metrics.get(), self.placed_edge.get())
+        else {
             return;
         };
         let size = Size {
@@ -1858,12 +1840,17 @@ impl DesktopWindow {
             });
         }
         perf_probe::event("hidden", 0);
-        finish_hide(&self.controller, &*self.api, || self.surface.release_buffer(), || {
-            // Closed shelf: drop the open-shelf device subscriptions so `shelf-runtime`
-            // stops its 500 ms phone poll.
-            self.api.prune_device_subscribers();
-            with_host(Host::refresh_inputs);
-        });
+        finish_hide(
+            &self.controller,
+            &*self.api,
+            || self.surface.release_buffer(),
+            || {
+                // Closed shelf: drop the open-shelf device subscriptions so `shelf-runtime`
+                // stops its 500 ms phone poll.
+                self.api.prune_device_subscribers();
+                with_host(Host::refresh_inputs);
+            },
+        );
         with_host(|host| host.runtime.set_shelf_open(false));
         // Collect mode: the stack panel comes back down.
         queue(|_| super::paste_stack_host::shelf_closed());
@@ -1989,7 +1976,9 @@ impl DesktopWindow {
                 Box::new(|| {
                     queue(|_| {
                         with_window(|window| {
-                            if window.visibility.is_open() && window.ui().get_mode() == UiShelfMode::Normal {
+                            if window.visibility.is_open()
+                                && window.ui().get_mode() == UiShelfMode::Normal
+                            {
                                 window.focus_search();
                             }
                         });
@@ -2056,10 +2045,7 @@ impl DesktopWindow {
             return;
         }
         let now = Instant::now();
-        let in_auth_grace = self
-            .auth_grace_until
-            .get()
-            .is_some_and(|until| now < until);
+        let in_auth_grace = self.auth_grace_until.get().is_some_and(|until| now < until);
         if in_auth_grace {
             if input.mouse == 0 && foreground() != self.hwnd() {
                 let current = foreground();
@@ -2200,7 +2186,7 @@ impl DesktopWindow {
         if self.ui().get_mode() == UiShelfMode::Normal {
             self.drag_over_open.set(true);
             self.arrival_idle.set(None);
-        self.auth_grace_until.set(None);
+            self.auth_grace_until.set(None);
             self.ui().set_show_about(false);
             self.ui().set_category_menu_open(false);
             self.ui().set_pill_menu_open(false);
@@ -2567,7 +2553,11 @@ mod tests {
         assert!(can_retry_hover_activation(true, previous, previous));
         assert!(!can_retry_hover_activation(true, previous, other));
         assert!(!can_retry_hover_activation(false, previous, previous));
-        assert!(!can_retry_hover_activation(true, ptr::null_mut(), ptr::null_mut()));
+        assert!(!can_retry_hover_activation(
+            true,
+            ptr::null_mut(),
+            ptr::null_mut()
+        ));
     }
 
     #[test]

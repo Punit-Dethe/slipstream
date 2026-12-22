@@ -19,7 +19,7 @@ use super::{
     client::{read_json, Client, Stop},
     discovery::Discovery,
     members::{Kind, LocalKey, Member, Members},
-    pairing::{Device, IncomingPair, Pairing, MAX_CONTROL_BODY},
+    pairing::{Device, MAX_CONTROL_BODY},
     sessions::{MemberList, Sessions},
     store::{Record, Store},
     Peer, PeerBody, PeerConn, PeerError, PeerFeed, PeerOs, PeerResponse, PeerState, RemoteStatus,
@@ -29,10 +29,8 @@ use super::{
 const HEARTBEAT: Duration = Duration::from_secs(60);
 const NETWORK_TICK: Duration = Duration::from_secs(5);
 const CONTROL_IDLE: Duration = Duration::from_secs(3);
-const BROWSE_LEASE: Duration = Duration::from_secs(15);
 const MAX_ADDRESSES: usize = 8;
 
-type PairHook = Arc<dyn Fn(Option<IncomingPair>) + Send + Sync>;
 type ChangeHook = Arc<dyn Fn() + Send + Sync>;
 
 pub(crate) struct PeerManager {
@@ -40,7 +38,7 @@ pub(crate) struct PeerManager {
     pub(crate) members: Members,
     pub(super) sessions: Sessions,
     phone_seen: Mutex<BTreeMap<String, u64>>,
-    pub(super) pairing: Mutex<Pairing>,
+    pub(crate) add: super::add::AddDevices,
     pub(super) discovery: Mutex<Discovery>,
     pub(super) feed: Arc<dyn PeerFeed>,
     local: Mutex<Local>,
@@ -48,9 +46,7 @@ pub(crate) struct PeerManager {
     polls: Mutex<HashSet<String>>,
     outbox: OnceLock<Weak<crate::outbox::Outbox>>,
     quick_send: OnceLock<Arc<super::quick_send::PeerQuickSend>>,
-    pair_hook: Mutex<Option<PairHook>>,
     change_hook: Mutex<Option<ChangeHook>>,
-    browse_until: Mutex<Option<Instant>>,
     discovery_task: Mutex<Option<flume::Sender<()>>>,
     stopping: AtomicBool,
     cloud_departed: AtomicBool,
@@ -283,7 +279,7 @@ impl PeerManager {
             members,
             sessions: Sessions::default(),
             phone_seen: Mutex::default(),
-            pairing: Mutex::default(),
+            add: Default::default(),
             discovery: Mutex::new(Discovery::new(multicast)),
             feed,
             local: Mutex::new(Local {
@@ -296,9 +292,7 @@ impl PeerManager {
             polls: Mutex::default(),
             outbox: OnceLock::new(),
             quick_send: OnceLock::new(),
-            pair_hook: Mutex::default(),
             change_hook: Mutex::default(),
-            browse_until: Mutex::default(),
             discovery_task: Mutex::default(),
             stopping: AtomicBool::new(false),
             cloud_departed: AtomicBool::new(departed),
@@ -315,14 +309,6 @@ impl PeerManager {
         Ok(manager)
     }
 
-    pub(crate) fn set_incoming_pair_hook(
-        &self,
-        hook: impl Fn(Option<IncomingPair>) + Send + Sync + 'static,
-    ) {
-        *self.pair_hook.lock().unwrap() = Some(Arc::new(hook));
-        self.notify_pair();
-    }
-
     pub(crate) fn set_changed_hook(&self, hook: impl Fn() + Send + Sync + 'static) {
         *self.change_hook.lock().unwrap() = Some(Arc::new(hook));
     }
@@ -334,15 +320,6 @@ impl PeerManager {
         network: impl Fn() + Send + Sync + 'static,
     ) {
         let _ = self.cloud_hooks.set((Arc::new(removed), Arc::new(network)));
-    }
-
-    pub(super) fn notify_pair(&self) {
-        let hook = self.pair_hook.lock().unwrap().clone();
-        if let Some(hook) = hook {
-            let incoming = self.pairing.lock().unwrap().incoming();
-            hook(incoming);
-        }
-        self.notify();
     }
 
     fn notify(&self) {
@@ -434,6 +411,10 @@ impl PeerManager {
 
     pub(crate) fn set_outbox(&self, outbox: &Arc<crate::outbox::Outbox>) {
         let _ = self.outbox.set(Arc::downgrade(outbox));
+    }
+
+    pub(super) fn has_outbox(&self) -> bool {
+        self.outbox.get().and_then(Weak::upgrade).is_some()
     }
 
     pub(crate) fn set_quick_send(&self, quick_send: Arc<super::quick_send::PeerQuickSend>) {
@@ -570,7 +551,7 @@ impl PeerManager {
         if let Some(qs) = self.quick_send.get() {
             qs.shutdown();
         }
-        self.pairing.lock().unwrap().cancel_all();
+        self.add.close(self);
         self.discovery.lock().unwrap().close();
         if let Some(sender) = self.discovery_task.lock().unwrap().as_ref() {
             let _ = sender.try_send(());
@@ -589,7 +570,7 @@ impl PeerManager {
         for worker in workers {
             let _ = worker.handle.join();
         }
-        self.notify_pair();
+        self.notify();
     }
 
     #[cfg(feature = "shelf")]
@@ -645,7 +626,6 @@ impl PeerManager {
             .into_iter()
             .filter(|record| !current.contains(record.id.as_str()))
         {
-            self.pairing.lock().unwrap().forget(&record.id);
             self.feed.forget(&record.id);
             if let Some(quick) = self.quick_send.get() {
                 quick.forget(&record.id);
@@ -882,32 +862,8 @@ impl PeerManager {
         Some(PollSlot { manager: self, id })
     }
 
-    pub(super) fn keep_browsing(self: &Arc<Self>) {
-        let now = Instant::now();
-        let mut until = self.browse_until.lock().unwrap();
-        let opened = until.is_none_or(|until| until <= now);
-        *until = Some(now + BROWSE_LEASE);
-        drop(until);
-        if opened {
-            self.pairing.lock().unwrap().open_devices();
-        }
-        self.kick_discovery();
-    }
-
     fn browsing(&self) -> bool {
-        let open = self
-            .browse_until
-            .lock()
-            .unwrap()
-            .is_some_and(|until| until > Instant::now());
-        open || !self.store.is_empty() || self.pairing.lock().unwrap().is_active()
-    }
-
-    pub(super) fn expire_pair(&self) {
-        let expired = self.pairing.lock().unwrap().expire(Instant::now());
-        if expired {
-            self.notify_pair();
-        }
+        !self.store.is_empty() || self.add.searching()
     }
 
     pub(super) fn kick_discovery(self: &Arc<Self>) {
@@ -923,14 +879,11 @@ impl PeerManager {
                 return;
             }
         }
-        if !self.browsing()
-            && !self.members.has_live_phone()
-            && self.pairing.lock().unwrap().active_until().is_none()
+        if !self.browsing() && !self.members.has_live_phone() && self.add.next_deadline().is_none()
         {
             return;
         }
-        // Start browsing before returning the first local request so the deadline includes
-        // the initial discovery query, even when this is the only request in the lease.
+        // Start browsing before returning so LAN fallback finds cards immediately.
         self.discovery.lock().unwrap().browse(self.browsing());
         let (sender, receiver) = flume::bounded(1);
         let manager = Arc::downgrade(self);
@@ -944,6 +897,30 @@ impl PeerManager {
         }
     }
 
+    pub(super) fn add_endpoints(self: &Arc<Self>, marker: &str, wait: Duration) -> Vec<SocketAddr> {
+        let deadline = Instant::now() + wait;
+        loop {
+            let (endpoints, available) = {
+                let discovery = self.discovery.lock().unwrap();
+                let endpoints: Vec<_> = discovery
+                    .nearby
+                    .values()
+                    .filter(|entry| entry.add.as_deref() == Some(marker))
+                    .flat_map(|entry| entry.endpoints.iter().copied())
+                    .collect();
+                (endpoints, discovery.available())
+            };
+            if !endpoints.is_empty() || !available || Instant::now() >= deadline {
+                return endpoints;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    pub(super) fn refresh_add_discovery(&self) {
+        self.refresh_network(false);
+    }
+
     fn refresh_network(&self, wake: bool) {
         if self.stopping.load(Ordering::Acquire) {
             return;
@@ -955,10 +932,11 @@ impl PeerManager {
             local.addrs.clone_from(&addrs);
             (changed, local.device.clone(), local.port)
         };
+        let add = self.add.marker();
         self.discovery
             .lock()
             .unwrap()
-            .refresh(&device, port, &addrs, wake);
+            .refresh(&device, port, &addrs, wake, add);
         if changed || wake {
             for entry in self.entries.lock().unwrap().values() {
                 if let Some(worker) = &entry.worker {
@@ -1291,7 +1269,7 @@ fn discovery_loop(manager: Weak<PeerManager>, commands: flume::Receiver<()>) {
         if manager.stopping.load(Ordering::Acquire) {
             break;
         }
-        manager.expire_pair();
+        manager.add.tick(&manager);
         let browsing = manager.browsing();
         let now = Instant::now();
         let watch_network = browsing || manager.members.has_live_phone();
@@ -1305,13 +1283,13 @@ fn discovery_loop(manager: Weak<PeerManager>, commands: flume::Receiver<()>) {
             last_wall = wall;
             manager.refresh_network(wake);
         }
-        let pairing_deadline = manager.pairing.lock().unwrap().active_until();
+        let add_deadline = manager.add.next_deadline();
         let events = {
             let mut discovery = manager.discovery.lock().unwrap();
             discovery.browse(browsing);
             discovery.events.clone()
         };
-        if !watch_network && pairing_deadline.is_none() {
+        if !watch_network && add_deadline.is_none() {
             let mut worker = manager.discovery_task.lock().unwrap();
             if commands.try_recv().is_err() {
                 *worker = None;
@@ -1324,11 +1302,7 @@ fn discovery_loop(manager: Weak<PeerManager>, commands: flume::Receiver<()>) {
         } else {
             now + HEARTBEAT
         };
-        if let Some(time) = pairing_deadline {
-            deadline = deadline.min(time);
-        }
-        let lease = *manager.browse_until.lock().unwrap();
-        if let Some(time) = lease.filter(|time| *time > now) {
+        if let Some(time) = add_deadline {
             deadline = deadline.min(time);
         }
         let mut selector = flume::Selector::new().recv(&commands, |_| None);

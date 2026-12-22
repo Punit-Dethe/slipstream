@@ -10,7 +10,7 @@ use crate::{
     outbox::Outgoing,
     runtime::trim_memory,
     shelf_api::AgentShelfApi,
-    shelf_runtime::{BatchTransferUpdate, IncomingPairNotice, ShelfUiHandle, ShowReason},
+    shelf_runtime::{BatchTransferUpdate, ShelfUiHandle, ShowReason},
 };
 
 #[cfg(windows)]
@@ -30,9 +30,9 @@ mod notch_presenter;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod paste_stack_host;
 #[cfg(target_os = "linux")]
-pub(crate) use linux_portal::portal_screenshot;
-#[cfg(target_os = "linux")]
 use linux as native;
+#[cfg(target_os = "linux")]
+pub(crate) use linux_portal::portal_screenshot;
 
 pub(crate) use native::{select_backend, DesktopShelf};
 
@@ -88,10 +88,6 @@ impl ShelfUiHandle for SlintShelfUi {
 
     fn capture_feedback(&self, feedback: crate::shelf_runtime::CaptureFeedback) {
         native::dispatch_feedback(feedback);
-    }
-
-    fn incoming_pair(&self, notice: Option<IncomingPairNotice>) {
-        native::dispatch_pair(notice);
     }
 
     fn device_joined(&self, name: String) {
@@ -171,24 +167,6 @@ fn finish_hide(
     api.store().release_memory();
     refresh_inputs();
     trim_memory();
-    // A pairing code made way for the shelf: show it again.
-    native::resume_pair();
-}
-
-/// What the notch scheduler needs for `notice`; `None` also for a malformed code.
-fn pair_for_notch(
-    notice: Option<&IncomingPairNotice>,
-) -> Option<(String, cloudwind_shelf_ui::PairCode, std::time::Duration)> {
-    let notice = notice?;
-    let code = cloudwind_shelf_ui::PairCode::parse(&notice.code)?;
-    Some((notice.name.clone(), code, notice.expires_in))
-}
-
-/// With the shelf open the code is a toast; the notch takes over once the shelf closes.
-fn pair_toast(pair: &(String, cloudwind_shelf_ui::PairCode, std::time::Duration)) -> String {
-    let notice = cloudwind_shelf_ui::StatusNotice::PairCode(pair.1);
-    let (text, _) = cloudwind_shelf_ui::status_notch_text(notice, &pair.0);
-    format!("{text}: {}", pair.1.grouped())
 }
 
 fn platform_edge(edge: ShelfEdge) -> Edge {
@@ -355,11 +333,18 @@ fn capture_notice(
             },
             feedback.target_name.clone(),
         ),
-        CaptureResult::Nothing => (StatusNotice::CaptureNote(CaptureNote::Nothing), String::new()),
-        CaptureResult::Private => (StatusNotice::CaptureNote(CaptureNote::Private), String::new()),
-        CaptureResult::Failed(message) => {
-            (StatusNotice::CaptureNote(CaptureNote::Failed), message.clone())
-        }
+        CaptureResult::Nothing => (
+            StatusNotice::CaptureNote(CaptureNote::Nothing),
+            String::new(),
+        ),
+        CaptureResult::Private => (
+            StatusNotice::CaptureNote(CaptureNote::Private),
+            String::new(),
+        ),
+        CaptureResult::Failed(message) => (
+            StatusNotice::CaptureNote(CaptureNote::Failed),
+            message.clone(),
+        ),
     }
 }
 
@@ -390,21 +375,6 @@ mod capture_feedback_tests {
     use crate::shelf_runtime::{CaptureFeedback, CaptureResult};
 
     #[test]
-    fn incoming_pair_becomes_notch_text_and_never_logs_the_code() {
-        let mut notice = IncomingPairNotice {
-            name: "Studio Mac".into(),
-            code: "482193".into(),
-            expires_in: std::time::Duration::from_secs(97),
-        };
-        let pair = pair_for_notch(Some(&notice)).unwrap();
-        assert_eq!(pair_toast(&pair), "Studio Mac wants to pair: 482 193");
-        assert!(!format!("{notice:?} {pair:?}").contains("482"));
-        notice.code = "48219".into();
-        assert!(pair_for_notch(Some(&notice)).is_none());
-        assert!(pair_for_notch(None).is_none());
-    }
-
-    #[test]
     fn capture_results_become_notch_text_and_click_targets() {
         let saved = CaptureFeedback {
             target: Some(CategoryId("insp".into())),
@@ -428,7 +398,10 @@ mod capture_feedback_tests {
         };
         let (notice, device) = capture_notice(&failed);
         assert_eq!(notice, StatusNotice::CaptureNote(CaptureNote::Failed));
-        assert_eq!(status_notch_text(notice, &device).0, "Snipping Tool unavailable");
+        assert_eq!(
+            status_notch_text(notice, &device).0,
+            "Snipping Tool unavailable"
+        );
 
         let mut targets = CaptureTargets::default();
         targets.remember("Inspiration", Some(CategoryId("insp".into())));

@@ -1,6 +1,11 @@
 #[cfg(all(windows, feature = "exp-alloc-trace"))]
 pub mod alloc_trace;
 mod autostart;
+#[cfg(all(
+    any(windows, target_os = "macos", target_os = "linux"),
+    feature = "shelf"
+))]
+mod capture_flow;
 #[cfg(feature = "shelf")]
 pub mod cloud;
 mod desktop_launch;
@@ -32,13 +37,17 @@ mod shelf_runtime;
 mod shelf_services;
 #[cfg(feature = "shelf")]
 mod shelf_sync;
+#[cfg(all(
+    any(windows, target_os = "macos", target_os = "linux"),
+    feature = "shelf"
+))]
+mod shelf_ui;
 #[cfg(feature = "shelf")]
 pub mod shell_thumbs;
-#[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
-mod shelf_ui;
-#[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
-mod capture_flow;
-#[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
+#[cfg(all(
+    any(windows, target_os = "macos", target_os = "linux"),
+    feature = "shelf"
+))]
 mod shortcuts;
 mod state;
 mod tray;
@@ -60,7 +69,6 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use cloudwind_core::LibraryKey;
 use serde::{Deserialize, Serialize};
-
 
 #[derive(Parser)]
 #[command(name = "cloudwind", version, about = "Slipstream PC agent")]
@@ -102,18 +110,6 @@ enum Cmd {
     },
     /// Remove Slipstream from Windows Apps, Start Menu, and Startup (keeps your received files and config).
     Uninstall,
-    /// Show a single-use LAN pairing QR code for the phone.
-    Pair {
-        /// LAN port to advertise if the agent runs with a port override.
-        #[arg(long)]
-        port: Option<u16>,
-        /// Your terminal has a light background (the default assumes a dark one).
-        #[arg(long)]
-        light: bool,
-        /// Also write the QR code as an image (open it in a browser) for consoles that garble it.
-        #[arg(long, value_name = "FILE")]
-        svg: Option<PathBuf>,
-    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -180,7 +176,10 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         if !dir.exists() {
-            fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
         } else {
             let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
         }
@@ -196,7 +195,10 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 /// if it did. An existing config is never touched, even one that fails to parse (`load` reports
 /// that instead of replacing the key).
 fn ensure_default_config(path: &Path) -> Result<bool> {
-    if path.try_exists().with_context(|| format!("could not check {path:?}"))? {
+    if path
+        .try_exists()
+        .with_context(|| format!("could not check {path:?}"))?
+    {
         return Ok(false);
     }
     let created = create_config(path, &Config::new());
@@ -292,7 +294,14 @@ fn old_config_drops_retired_interop_and_backup_keys_on_save() {
 
     let saved: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-    for retired in ["library", "files_dir", "worker", "inbox", "sync_interval_secs", "organize_by_folder"] {
+    for retired in [
+        "library",
+        "files_dir",
+        "worker",
+        "inbox",
+        "sync_interval_secs",
+        "organize_by_folder",
+    ] {
         assert!(saved.get(retired).is_none());
     }
     let shelf = saved["shelf"].as_object().unwrap();
@@ -355,7 +364,10 @@ fn persist_config(path: &Path, cfg: &Config) -> Result<()> {
 }
 
 fn state_dir(config: &Path) -> Result<PathBuf> {
-    Ok(config.parent().context("config has no parent dir")?.join("state"))
+    Ok(config
+        .parent()
+        .context("config has no parent dir")?
+        .join("state"))
 }
 
 fn state_dir_for(config: &Path, custom_config: bool) -> Result<PathBuf> {
@@ -420,9 +432,9 @@ fn is_virtual_or_vpn_interface(name: &str) -> bool {
         return true;
     }
     const VIRTUAL_PREFIXES: &[&str] = &[
-        "tap", "tun", "utun", "wg", "br-", "cni", "flannel", "calico", "ppp", "lo",
-        "dummy", "vnet", "p2p-", "awdl", "llw", "bridge", "anpi", "ap", "ipsec", "feth",
-        "gif", "stf", "xhc", "vmenet",
+        "tap", "tun", "utun", "wg", "br-", "cni", "flannel", "calico", "ppp", "lo", "dummy",
+        "vnet", "p2p-", "awdl", "llw", "bridge", "anpi", "ap", "ipsec", "feth", "gif", "stf",
+        "xhc", "vmenet",
     ];
     VIRTUAL_PREFIXES.iter().any(|p| {
         n == *p
@@ -514,7 +526,11 @@ fn windows_virtual_adapter(index: u32) -> bool {
     if unsafe { GetIfEntry2(&mut row) } != 0 {
         return false;
     }
-    let len = row.Description.iter().position(|&ch| ch == 0).unwrap_or(row.Description.len());
+    let len = row
+        .Description
+        .iter()
+        .position(|&ch| ch == 0)
+        .unwrap_or(row.Description.len());
     is_virtual_or_vpn_interface(&String::from_utf16_lossy(&row.Description[..len]))
 }
 
@@ -537,32 +553,6 @@ pub(crate) fn local_addrs() -> Vec<String> {
         })
         .collect();
     select_lan_addrs(&candidates, default_route_ipv4())
-}
-
-impl Config {
-    fn pairing_source(&self, identity: &lan::Identity, port: u16) -> runtime::PairingSource {
-        runtime::PairingSource {
-            lan_port: port,
-            fingerprint: identity.fingerprint_bytes,
-        }
-    }
-}
-
-fn pairing_code_for_cli(
-    cfg: &Config,
-    identity: &lan::Identity,
-    port: Option<u16>,
-    pair_token: &str,
-) -> String {
-    let source = cfg.pairing_source(identity, port.or(cfg.lan_port).unwrap_or(lan::DEFAULT_PORT));
-    let pc_name = cfg
-        .device_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(runtime::default_device_name);
-    source.encode(pair_token, &pc_name, &local_addrs())
 }
 
 /// Holds an OS single-instance lock (Windows named mutex, Unix `flock` in the per-user runtime
@@ -623,7 +613,12 @@ fn try_agent_mutex(name: &str) -> Option<SingleInstanceGuard> {
     let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         // Read-only access allows a non-elevated launch to see an elevated peer.
-        let handle = CreateMutexExW(std::ptr::null(), name.as_ptr(), 0, SYNCHRONIZATION_SYNCHRONIZE);
+        let handle = CreateMutexExW(
+            std::ptr::null(),
+            name.as_ptr(),
+            0,
+            SYNCHRONIZATION_SYNCHRONIZE,
+        );
         if handle.is_null() {
             return None;
         }
@@ -646,13 +641,17 @@ fn try_acquire_single_instance() -> Option<SingleInstanceGuard> {
         let dir = xdg::runtime_dir().ok()?;
         #[cfg(target_os = "macos")]
         let dir = macos_paths::runtime_dir().ok()?;
-        try_flock_path(&dir.join(AGENT_LOCK_FILE)).ok().flatten()
+        try_flock_path(&dir.join(AGENT_LOCK_FILE))
+            .ok()
+            .flatten()
             .map(|file| SingleInstanceGuard { _lock: file })
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         #[cfg(unix)]
-        return try_flock_path(&std::env::temp_dir().join(AGENT_LOCK_FILE)).ok().flatten()
+        return try_flock_path(&std::env::temp_dir().join(AGENT_LOCK_FILE))
+            .ok()
+            .flatten()
             .map(|file| SingleInstanceGuard { _lock: file });
         #[cfg(not(unix))]
         Some(SingleInstanceGuard {})
@@ -706,8 +705,13 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
 
     let state = Arc::new(state::State::load(&state_dir)?);
     let drop_store = Arc::new(drops::DropStore::load(&state_dir)?);
-    let receive_dir = cfg.receive_dir.clone().unwrap_or_else(drops::default_receive_dir);
-    let quick_ttl = cfg.quick_send_ttl_secs.unwrap_or(drops::DEFAULT_QUICK_TTL_SECS);
+    let receive_dir = cfg
+        .receive_dir
+        .clone()
+        .unwrap_or_else(drops::default_receive_dir);
+    let quick_ttl = cfg
+        .quick_send_ttl_secs
+        .unwrap_or(drops::DEFAULT_QUICK_TTL_SECS);
     let identity = lan::load_or_create_identity(&state_dir)?;
 
     let port = opts.port.or(cfg.lan_port).unwrap_or(lan::DEFAULT_PORT);
@@ -755,32 +759,43 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
     #[cfg(windows)]
     handle_console_ctrl(&rt);
     rt.load_identity_prefs(cfg.device_name.clone());
-    // The port actually bound (e.g. `run --port`), not just the configured default.
-    rt.set_pairing_source(cfg.pairing_source(&identity, addr.port()));
     rt.record_info(format!("Listening on port {}", addr.port()));
 
     #[cfg(feature = "shelf")]
     match outbox::Outbox::open(&state_dir) {
-        Ok(outbox) => { let _ = rt.outbox.set(Arc::new(outbox)); }
+        Ok(outbox) => {
+            let _ = rt.outbox.set(Arc::new(outbox));
+        }
         Err(_) => rt.record_error("Phone outbox could not open".into()),
     }
 
-    #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
-    let use_shelf_ui = !opts.no_tray && match shelf_ui::select_backend() {
-        Ok(()) => true,
-        Err(err) => {
-            rt.record_error(format!("Shelf window backend unavailable: {err:#}"));
-            false
-        }
-    };
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        feature = "shelf"
+    ))]
+    let use_shelf_ui = !opts.no_tray
+        && match shelf_ui::select_backend() {
+            Ok(()) => true,
+            Err(err) => {
+                rt.record_error(format!("Shelf window backend unavailable: {err:#}"));
+                false
+            }
+        };
 
     #[cfg(feature = "shelf")]
     let shelf = {
         rt.load_shelf_settings(cfg.shelf);
-        let ui: Arc<dyn shelf_runtime::ShelfUiHandle> = Arc::new(shelf_runtime::LogShelfUi::new(&rt));
-        #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
         let ui: Arc<dyn shelf_runtime::ShelfUiHandle> =
-            if use_shelf_ui { Arc::new(shelf_ui::SlintShelfUi) } else { ui };
+            Arc::new(shelf_runtime::LogShelfUi::new(&rt));
+        #[cfg(all(
+            any(windows, target_os = "macos", target_os = "linux"),
+            feature = "shelf"
+        ))]
+        let ui: Arc<dyn shelf_runtime::ShelfUiHandle> = if use_shelf_ui {
+            Arc::new(shelf_ui::SlintShelfUi)
+        } else {
+            ui
+        };
         match shelf_runtime::ShelfRuntime::start(&state_dir, rt.clone(), drop_store.clone(), ui) {
             Ok(shelf) => Some(shelf),
             Err(err) => {
@@ -790,19 +805,29 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
         }
     };
     // Clean up any expired Quick Send files on startup.
-    let now_s = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now_s = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let _ = drop_store.sweep_expired(quick_ttl, now_s);
-    #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
-    let desktop_shelf = shelf.as_ref().filter(|_| use_shelf_ui).map(|shelf| {
-        shelf_ui::DesktopShelf::install(rt.clone(), shelf.api())
-    });
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        feature = "shelf"
+    ))]
+    let desktop_shelf = shelf
+        .as_ref()
+        .filter(|_| use_shelf_ui)
+        .map(|shelf| shelf_ui::DesktopShelf::install(rt.clone(), shelf.api()));
 
     #[cfg(feature = "shelf")]
     let legacy_phone_name = shelf.as_ref().and_then(|s| s.sync().device_name());
     #[cfg(not(feature = "shelf"))]
     let legacy_phone_name: Option<String> = None;
 
-    let paired_devices = Arc::new(paired_devices::PairedDevices::load(&state_dir, legacy_phone_name)?);
+    let paired_devices = Arc::new(paired_devices::PairedDevices::load(
+        &state_dir,
+        legacy_phone_name,
+    )?);
     rt.set_paired_devices(paired_devices.clone());
     #[cfg(feature = "shelf")]
     let library = match &shelf {
@@ -814,8 +839,14 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                 move |peer| {
                     let rt = library_runtime.upgrade()?;
                     let current = rt.peers.get()?.feed_peer(&peer.id)?;
-                    if !current.sync_collections { return None; }
-                    rt.with_shelf_settings(|s| s.device_sync.collections.then(|| s.device_sync.max_file_bytes()))
+                    if !current.sync_collections {
+                        return None;
+                    }
+                    rt.with_shelf_settings(|s| {
+                        s.device_sync
+                            .collections
+                            .then(|| s.device_sync.max_file_bytes())
+                    })
                 },
             )?);
             let wake_store = Arc::downgrade(shelf.sync().store());
@@ -829,55 +860,66 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
         None => None,
     };
     #[cfg(feature = "shelf")]
-    let sync_feed: Option<Arc<peer::feed::SyncFeed>> = shelf.as_ref().zip(library.clone()).map(|(shelf, library)| {
-        let policy_runtime = Arc::downgrade(&rt);
-        let lookup_runtime = policy_runtime.clone();
-        let directory_runtime = policy_runtime.clone();
-        let progress_runtime = policy_runtime.clone();
-        let outbox_runtime = policy_runtime.clone();
-        let received_dir = rt.receive_dir();
-        Arc::new(
-            peer::feed::SyncFeed::new(
-                shelf.sync().store().clone(),
-                move || {
-                    policy_runtime.upgrade().map_or_else(
-                        || peer::feed::FeedPolicy {
-                            settings: cloudwind_shelf_core::DeviceSyncSettings {
-                                enabled: false, collections: false, ..Default::default()
+    let sync_feed: Option<Arc<peer::feed::SyncFeed>> =
+        shelf.as_ref().zip(library.clone()).map(|(shelf, library)| {
+            let policy_runtime = Arc::downgrade(&rt);
+            let lookup_runtime = policy_runtime.clone();
+            let directory_runtime = policy_runtime.clone();
+            let progress_runtime = policy_runtime.clone();
+            let outbox_runtime = policy_runtime.clone();
+            let received_dir = rt.receive_dir();
+            Arc::new(
+                peer::feed::SyncFeed::new(
+                    shelf.sync().store().clone(),
+                    move || {
+                        policy_runtime.upgrade().map_or_else(
+                            || peer::feed::FeedPolicy {
+                                settings: cloudwind_shelf_core::DeviceSyncSettings {
+                                    enabled: false,
+                                    collections: false,
+                                    ..Default::default()
+                                },
+                                capture: Default::default(),
                             },
-                            capture: Default::default(),
-                        },
-                        |rt| rt.with_shelf_settings(|s| peer::feed::FeedPolicy {
-                            settings: s.device_sync.clone(),
-                            capture: cloudwind_shelf_core::CapturePolicy {
-                                blocklist: cloudwind_shelf_core::effective_blocklist(&s.excluded_apps),
-                                ..Default::default()
+                            |rt| {
+                                rt.with_shelf_settings(|s| peer::feed::FeedPolicy {
+                                    settings: s.device_sync.clone(),
+                                    capture: cloudwind_shelf_core::CapturePolicy {
+                                        blocklist: cloudwind_shelf_core::effective_blocklist(
+                                            &s.excluded_apps,
+                                        ),
+                                        ..Default::default()
+                                    },
+                                })
                             },
-                        }),
-                    )
-                },
-                move |id| lookup_runtime.upgrade()?.peers.get()?.feed_peer(id),
-                Arc::new(peer::receive::PlatformClipboard),
-                move || directory_runtime.upgrade().map_or_else(|| received_dir.clone(), |rt| rt.receive_dir()),
-                move |update| {
-                    if let Some(rt) = progress_runtime.upgrade() {
-                        if let Some(ui) = rt.shelf_ui.get() {
-                            ui.batch_update(update);
+                        )
+                    },
+                    move |id| lookup_runtime.upgrade()?.peers.get()?.feed_peer(id),
+                    Arc::new(peer::receive::PlatformClipboard),
+                    move || {
+                        directory_runtime
+                            .upgrade()
+                            .map_or_else(|| received_dir.clone(), |rt| rt.receive_dir())
+                    },
+                    move |update| {
+                        if let Some(rt) = progress_runtime.upgrade() {
+                            if let Some(ui) = rt.shelf_ui.get() {
+                                ui.batch_update(update);
+                            }
                         }
-                    }
-                },
-                |_| false,
+                    },
+                    |_| false,
+                )
+                .with_library(library)
+                .with_outbox_signal(move |id| {
+                    outbox_runtime
+                        .upgrade()?
+                        .outbox
+                        .get()?
+                        .pending_generation_for(&format!("peer:{id}"))
+                }),
             )
-            .with_library(library)
-            .with_outbox_signal(move |id| {
-                outbox_runtime
-                    .upgrade()?
-                    .outbox
-                    .get()?
-                    .pending_generation_for(&format!("peer:{id}"))
-            }),
-        )
-    });
+        });
     #[cfg(feature = "shelf")]
     {
         let feed: Arc<dyn peer::PeerFeed> = match &sync_feed {
@@ -885,8 +927,12 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
             None => Arc::new(peer::NoopFeed),
         };
         let peers = peer::PeerManager::start(
-            &state_dir, &identity, rt.device_name(), addr,
-            rt.with_shelf_settings(|settings| settings.device_sync.clone()), feed,
+            &state_dir,
+            &identity,
+            rt.device_name(),
+            addr,
+            rt.with_shelf_settings(|settings| settings.device_sync.clone()),
+            feed,
         )?;
         if let Some(outbox) = rt.outbox.get() {
             peers.set_outbox(outbox);
@@ -904,25 +950,19 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                 }
             });
         }
-        {
-            let rt_pair = Arc::downgrade(&rt);
-            peers.set_incoming_pair_hook(move |incoming| {
-                let Some(rt) = rt_pair.upgrade() else { return };
-                if let Some(ui) = rt.shelf_ui.get() {
-                    ui.incoming_pair(incoming.map(|pair| shelf_runtime::IncomingPairNotice {
-                        name: pair.name.clone(),
-                        code: pair.code.to_string(),
-                        expires_in: std::time::Duration::from_secs(pair.expires_in),
-                    }));
-                }
-            });
-        }
+        peers
+            .add
+            .set_url(cloud::hub::resolve_url(cfg.slipstream_hub_url.as_deref()));
         let _ = rt.peers.set(peers);
     }
     #[cfg(feature = "shelf")]
     if let Some((shelf, library)) = shelf.as_ref().zip(library) {
         if let Err(err) = cloud::service::Service::install(
-            &rt, &state_dir, shelf.sync().store().clone(), library, identity.fingerprint.clone(),
+            &rt,
+            &state_dir,
+            shelf.sync().store().clone(),
+            library,
+            identity.fingerprint.clone(),
             cloud::hub::resolve_url(cfg.slipstream_hub_url.as_deref()),
         ) {
             rt.record_error(format!("Could not open cloud backup: {err:#}"));
@@ -945,16 +985,19 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
         .with_outbox(rt.outbox.get().cloned())
         .with_shelf_store(rt.shelf_bridge.get().map(|b| b.store().clone()))
         .with_shelf_sync(shelf.as_ref().map(|shelf| shelf.sync()))
-        .with_push_wake(push_wake::resolve_relay_url(cfg.slipstream_wake_relay_url.as_deref()));
+        .with_push_wake(push_wake::resolve_relay_url(
+            cfg.slipstream_wake_relay_url.as_deref(),
+        ));
     let receiver = Arc::new(receiver);
     #[cfg(feature = "shelf")]
     if let (Some(peers), Some(outbox)) = (rt.peers.get(), rt.outbox.get()) {
         let listener_feed = sync_feed.clone();
-        let quick_send = peer::quick_send::PeerQuickSend::new(
-            receiver.clone(),
-            outbox.clone(),
-            move |id| listener_feed.as_ref().is_some_and(|feed| feed.has_listener(id)),
-        );
+        let quick_send =
+            peer::quick_send::PeerQuickSend::new(receiver.clone(), outbox.clone(), move |id| {
+                listener_feed
+                    .as_ref()
+                    .is_some_and(|feed| feed.has_listener(id))
+            });
         peers.set_quick_send(quick_send.clone());
         let wake_store = shelf.as_ref().map(|s| s.sync().store().clone());
         let weak_qs = Arc::downgrade(&quick_send);
@@ -1027,7 +1070,9 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                 if now >= next_periodic || resumed {
                     let mut did_work = false;
                     if resumed || last_partial_sweep.elapsed() >= Duration::from_secs(3600) {
-                        if let Err(err) = receiver.sweep_expired_partials(std::time::SystemTime::now()) {
+                        if let Err(err) =
+                            receiver.sweep_expired_partials(std::time::SystemTime::now())
+                        {
                             eprintln!("warning: LAN upload cleanup deferred ({:?})", err.kind());
                         }
                         last_partial_sweep = std::time::Instant::now();
@@ -1057,7 +1102,10 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                     };
                     if swept > 0 {
                         did_work = true;
-                        rt_maintenance.record_info(format!("Auto-deleted {swept} expired Quick Send file{}", if swept == 1 { "" } else { "s" }));
+                        rt_maintenance.record_info(format!(
+                            "Auto-deleted {swept} expired Quick Send file{}",
+                            if swept == 1 { "" } else { "s" }
+                        ));
                     }
                     // OS thread-pool workers started or exited since the last tick (minutes
                     // after the activity that needed them, often after the 65 s settle): their
@@ -1094,7 +1142,10 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
             let _ = h.join();
         }
     }
-    #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        feature = "shelf"
+    ))]
     drop(desktop_shelf);
     rt.request_shutdown();
     drop_store.close_exports();
@@ -1142,7 +1193,9 @@ where
         match arg.to_str() {
             Some("--uninstall") => return Ok(DesktopAppAction::Uninstall),
             Some("--config") => {
-                config = Some(PathBuf::from(args.next().context("--config requires a path")?));
+                config = Some(PathBuf::from(
+                    args.next().context("--config requires a path")?,
+                ));
             }
             // Ignore unknown flags (including legacy `--open` from older shortcuts): launching the
             // agent always starts only the background agent and shelf, never the desktop window.
@@ -1269,39 +1322,22 @@ pub fn run_cli() -> Result<()> {
         Cmd::Uninstall => {
             install::uninstall()?;
         }
-        Cmd::Pair { port, light, svg } => {
-            let (cfg, _) = load(&path)?;
-            let st_dir = state_dir_for(&path, cli.config.is_some())?;
-            let identity = lan::load_or_create_identity(&st_dir)?;
-            let paired = paired_devices::PairedDevices::load(&st_dir, None)?;
-            let offer = paired.create_offer(paired_devices::now_secs())?;
-            let code = pairing_code_for_cli(&cfg, &identity, port, &offer);
-            use qrcode::render::unicode::Dense1x2;
-            let (dark, bg) = if light { (Dense1x2::Dark, Dense1x2::Light) } else { (Dense1x2::Light, Dense1x2::Dark) };
-            let qr = qrcode::QrCode::new(code.as_bytes())?
-                .render::<Dense1x2>()
-                .dark_color(dark)
-                .light_color(bg)
-                .quiet_zone(true)
-                .build();
-            if let Some(svg_path) = svg {
-                let image = qrcode::QrCode::new(code.as_bytes())?
-                    .render::<qrcode::render::svg::Color>()
-                    .min_dimensions(400, 400)
-                    .build();
-                fs::write(&svg_path, image)?;
-                eprintln!("Wrote {} (delete it after pairing).", svg_path.display());
-            }
-            println!("{qr}\nScan this with the Slipstream app (if it won't scan, try `cloudwind pair --light`). Keep this pairing code private.\n\nOr paste this code into the app:\n{code}");
-        }
-        Cmd::Run { bind, port, ui_port, no_ui, no_tray } => {
+        Cmd::Run {
+            bind,
+            port,
+            ui_port,
+            no_ui,
+            no_tray,
+        } => {
             let custom_ports = port.is_some() || ui_port.is_some();
             let custom_config = cli.config.is_some();
             // Explicit CLI profiles support isolated diagnostics.
             let _single_guard = if custom_ports || custom_config {
                 None
             } else {
-                let Some(guard) = try_acquire_single_instance() else { return Ok(()) };
+                let Some(guard) = try_acquire_single_instance() else {
+                    return Ok(());
+                };
                 Some(guard)
             };
             let (cfg, key) = load(&path)?;
@@ -1359,12 +1395,18 @@ mod tests {
     fn first_run_leaves_existing_config_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        for existing in [&b"{ not json"[..], &br#"{"key":"x","library":"D:\\Photos"}"#[..]] {
+        for existing in [
+            &b"{ not json"[..],
+            &br#"{"key":"x","library":"D:\\Photos"}"#[..],
+        ] {
             fs::write(&path, existing).unwrap();
             assert!(!ensure_default_config(&path).unwrap());
             assert_eq!(fs::read(&path).unwrap(), existing);
         }
-        assert!(load(&path).is_err(), "a broken config is reported, not replaced");
+        assert!(
+            load(&path).is_err(),
+            "a broken config is reported, not replaced"
+        );
         let err = create_config(&path, &Config::new()).unwrap_err();
         assert!(is_already_exists(&err), "{err:#}");
     }
@@ -1374,7 +1416,10 @@ mod tests {
         use std::net::Ipv4Addr;
         let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
         let candidates = vec![
-            ("vEthernet (WSL (Hyper-V firewall))".into(), ip("172.24.16.1")),
+            (
+                "vEthernet (WSL (Hyper-V firewall))".into(),
+                ip("172.24.16.1"),
+            ),
             ("vEthernet (Default Switch)".into(), ip("172.29.112.1")),
             ("VirtualBox Host-Only Network".into(), ip("192.168.56.1")),
             ("VMware Network Adapter VMnet8".into(), ip("192.168.184.1")),
@@ -1488,14 +1533,15 @@ mod tests {
         #[cfg(unix)]
         let acquire = || {
             assert_eq!(AGENT_LOCK_FILE, "agent.lock");
-            try_flock_path(&dir.path().join(AGENT_LOCK_FILE)).unwrap()
+            try_flock_path(&dir.path().join(AGENT_LOCK_FILE))
+                .unwrap()
                 .map(|file| SingleInstanceGuard { _lock: file })
         };
         let primary = acquire().expect("primary acquires the lock");
         let missing = dir.path().join("missing-config.json");
-        let action = parse_desktop_app_args([
-            std::ffi::OsStr::new("--config"), missing.as_os_str(),
-        ]).unwrap();
+        let action =
+            parse_desktop_app_args([std::ffi::OsStr::new("--config"), missing.as_os_str()])
+                .unwrap();
         run_app_action(action, acquire).unwrap();
         assert!(!missing.exists());
         drop(primary);
@@ -1519,8 +1565,14 @@ mod tests {
         let cfg_path = cfg_dir.join("config.json");
         let cfg = Config::new();
         create_config(&cfg_path, &cfg).unwrap();
-        assert_eq!(fs::metadata(&cfg_dir).unwrap().permissions().mode() & 0o777, 0o700);
-        assert_eq!(fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&cfg_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
 
         persist_config(&cfg_path, &cfg).unwrap();
         assert_eq!(
@@ -1530,10 +1582,18 @@ mod tests {
         );
 
         let lock_path = dir.path().join("agent.lock");
-        let first = try_flock_path(&lock_path).unwrap().expect("first lock succeeds");
-        assert!(try_flock_path(&lock_path).unwrap().is_none(), "second lock must fail while held");
+        let first = try_flock_path(&lock_path)
+            .unwrap()
+            .expect("first lock succeeds");
+        assert!(
+            try_flock_path(&lock_path).unwrap().is_none(),
+            "second lock must fail while held"
+        );
         drop(first);
-        assert!(try_flock_path(&lock_path).unwrap().is_some(), "lock succeeds after release");
+        assert!(
+            try_flock_path(&lock_path).unwrap().is_some(),
+            "lock succeeds after release"
+        );
     }
 
     #[cfg(unix)]
@@ -1550,7 +1610,16 @@ mod tests {
         let src1 = dir.path().join("open.bin");
         fs::write(&src1, b"still-readable-while-unlinked").unwrap();
         let item1 = store
-            .place_at(&recv, &src1, "open.bin", drops::DropMode::Quick, "direct", None, "", 100)
+            .place_at(
+                &recv,
+                &src1,
+                "open.bin",
+                drops::DropMode::Quick,
+                "direct",
+                None,
+                "",
+                100,
+            )
             .unwrap();
         // Hold an open file descriptor (simulating VLC / Evince viewing the Quick Send file).
         let mut open_fd = fs::File::open(&item1.path).unwrap();
@@ -1558,7 +1627,16 @@ mod tests {
         let src2 = dir.path().join("readonly.bin");
         fs::write(&src2, b"readonly-payload").unwrap();
         let item2 = store
-            .place_at(&recv, &src2, "readonly.bin", drops::DropMode::Quick, "direct", None, "", 100)
+            .place_at(
+                &recv,
+                &src2,
+                "readonly.bin",
+                drops::DropMode::Quick,
+                "direct",
+                None,
+                "",
+                100,
+            )
             .unwrap();
         fs::set_permissions(&item2.path, fs::Permissions::from_mode(0o444)).unwrap();
 
@@ -1576,7 +1654,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod pairing_tests {
     use super::*;
@@ -1589,14 +1666,24 @@ mod pairing_tests {
             lan_port: lan::DEFAULT_PORT,
             fingerprint: [0xab; 32],
         };
-        let offer = URL_SAFE_NO_PAD.encode([0xcd; 16]);
-        let code = source.encode(&offer, "Studio PC", &["192.168.1.5".into(), "10.0.0.2".into()]);
-        assert!(code.len() < 200, "LAN-only QR length: {}", code.len());
+        let offer = URL_SAFE_NO_PAD.encode([0xcd; 24]);
+        let code = source.encode_add(
+            &offer,
+            "Studio PC",
+            &["192.168.1.5".into(), "10.0.0.2".into()],
+            "K7MP",
+        );
+        assert!(code.len() < 230, "v3 QR length: {}", code.len());
 
         let encoded = code.strip_prefix("cloudwind://pair/").unwrap();
-        let payload: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
+        let payload: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
+        assert_eq!(payload["v"], 3);
+        assert_eq!(payload["m"], "K7MP");
         assert!(payload.get("p").is_none());
-        assert_eq!(payload["a"], URL_SAFE_NO_PAD.encode([192, 168, 1, 5, 10, 0, 0, 2]));
+        assert_eq!(
+            payload["a"],
+            URL_SAFE_NO_PAD.encode([192, 168, 1, 5, 10, 0, 0, 2])
+        );
     }
-
 }

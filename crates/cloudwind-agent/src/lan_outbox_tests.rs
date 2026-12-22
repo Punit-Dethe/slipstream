@@ -195,12 +195,19 @@ fn phone_outbox_over_pinned_tls() {
             thread::sleep(Duration::from_millis(5));
         }
     }
-    let snapshot: Value = request("GET", "/outbox/events").call().unwrap().into_json().unwrap();
+    let snapshot: Value = request("GET", "/outbox/events")
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap();
     let generation = snapshot["generation"].as_str().unwrap();
     let event_path = format!("/outbox/events?after={generation}");
     let heartbeat_start = Instant::now();
     let heartbeat: Value = request("GET", &format!("{event_path}&wait=1"))
-        .call().unwrap().into_json().unwrap();
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap();
     assert_eq!(heartbeat, snapshot);
     assert!(heartbeat_start.elapsed() >= Duration::from_secs(1));
     let event_req = request("GET", &event_path);
@@ -210,7 +217,10 @@ fn phone_outbox_over_pinned_tls() {
         assert!(start.elapsed() < Duration::from_secs(3));
         thread::sleep(Duration::from_millis(5));
     }
-    assert!(matches!(request("GET", &event_path).call(), Err(ureq::Error::Status(409, _))));
+    assert!(matches!(
+        request("GET", &event_path).call(),
+        Err(ureq::Error::Status(409, _))
+    ));
 
     // While the two polls are held, the third responds promptly and Send to PC still works.
     let start = Instant::now();
@@ -231,7 +241,9 @@ fn phone_outbox_over_pinned_tls() {
             })),
             Err(ureq::Error::Status(404, _))
         ));
-        let mode = delivery.as_str().map_or_else(String::new, |mode| format!("&delivery={mode}"));
+        let mode = delivery
+            .as_str()
+            .map_or_else(String::new, |mode| format!("&delivery={mode}"));
         assert!(matches!(
             request("PUT", &format!("/file/{sha}?size=6&offset=0{mode}")).send_bytes(b"upload"),
             Err(ureq::Error::Status(404, _))
@@ -244,10 +256,7 @@ fn phone_outbox_over_pinned_tls() {
         .unwrap()
         .into_json::<Value>()
         .unwrap();
-    assert_eq!(
-        plan,
-        json!({"have":[],"want":[{"id":"upload","offset":0}]})
-    );
+    assert_eq!(plan, json!({"have":[],"want":[{"id":"upload","offset":0}]}));
     let upload = request(
         "PUT",
         &format!("/file/{sha}?size=6&offset=0&name=upload.jpg&delivery=save"),
@@ -442,7 +451,6 @@ fn per_phone_pairing_rename_and_revocation_across_all_lan_routes() {
         local_api.clone(),
     ));
     runtime.load_identity_prefs(cfg.device_name.clone());
-    runtime.set_pairing_source(cfg.pairing_source(&identity, addr.port()));
     let paired_devices = Arc::new(PairedDevices::load(&state_dir, None).unwrap());
     runtime.set_paired_devices(paired_devices.clone());
 
@@ -491,42 +499,11 @@ fn per_phone_pairing_rename_and_revocation_across_all_lan_routes() {
         .build();
     let lan_base = format!("https://cloudwind.local:{}/lan/v1", addr.port());
 
-    // Helper: mint a pairing QR from GET /api/pair, decode pair_token & pc_name, and redeem via POST /lan/v1/pair.
     let pair_phone = |phone_name: &str| -> (String, String) {
-        let pair_resp: Value = local
-            .get(&format!("{local_api}/api/pair"))
-            .call()
-            .unwrap()
-            .into_json()
+        let (dev, tok) = paired_devices
+            .insert_device(Some(phone_name), crate::paired_devices::now_secs())
             .unwrap();
-        let code = pair_resp["code"].as_str().unwrap();
-        let b64 = code.strip_prefix("cloudwind://pair/").unwrap();
-        use cloudwind_core::base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-        let payload: Value =
-            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(b64).unwrap()).unwrap();
-        assert_eq!(payload["v"], 2);
-        assert_eq!(payload["n"], "Studio PC");
-        assert_eq!(payload["f"], URL_SAFE_NO_PAD.encode(identity.fingerprint_bytes));
-        assert_eq!(payload["p"], addr.port());
-        assert!(payload["a"].is_string());
-        assert!(payload.get("k").is_none());
-        assert!(payload.get("u").is_none());
-        assert!(payload.get("b").is_none());
-        let pair_token = payload["t"].as_str().unwrap().to_string();
-        assert_eq!(pair_token.len(), 22);
-
-        let enrolled: Value = lan_client
-            .post(&format!("{lan_base}/pair"))
-            .send_json(json!({ "pair_token": pair_token, "device_name": phone_name }))
-            .unwrap()
-            .into_json()
-            .unwrap();
-        assert_eq!(enrolled["pc_name"], "Studio PC");
-        assert!(enrolled["addrs"].is_array(), "pair reply must include addrs array");
-        (
-            enrolled["device_id"].as_str().unwrap().to_string(),
-            enrolled["lan_token"].as_str().unwrap().to_string(),
-        )
+        (dev.id, tok)
     };
 
     let (id_a, tok_a) = pair_phone("Pixel 8 Pro");
@@ -590,18 +567,26 @@ fn per_phone_pairing_rename_and_revocation_across_all_lan_routes() {
         .set("X-Cloudwind-Device-Name", "Pixel%208%20Renamed")
         .call()
         .unwrap();
-    assert_eq!(hello_resp.header("X-Cloudwind-Pc-Name"), Some("Studio%20PC"));
+    assert_eq!(
+        hello_resp.header("X-Cloudwind-Pc-Name"),
+        Some("Studio%20PC")
+    );
     let hello_json: Value = hello_resp.into_json().unwrap();
     assert_eq!(hello_json["pc_name"], "Studio PC");
     assert_eq!(hello_json["device_id"], id_a);
-    let addrs = hello_json["addrs"].as_array().expect("hello must include addrs array");
+    let addrs = hello_json["addrs"]
+        .as_array()
+        .expect("hello must include addrs array");
     for addr in addrs {
         let ip: std::net::Ipv4Addr = addr
             .as_str()
             .expect("hello addr must be a string")
             .parse()
             .expect("hello addr must be valid IPv4");
-        assert!(ip.is_private(), "hello addr must be a private LAN IPv4, got {ip}");
+        assert!(
+            ip.is_private(),
+            "hello addr must be a private LAN IPv4, got {ip}"
+        );
     }
 
     // GET /api/devices lists both phones with updated reported name.
@@ -666,48 +651,72 @@ fn per_phone_pairing_rename_and_revocation_across_all_lan_routes() {
     let auth_a = format!("Bearer {tok_a}");
     let sha_a = hash_reader(&b"blocked"[..]).unwrap().0;
     assert_revoked(
-        lan_client.get(&format!("{lan_base}/hello")).set("Authorization", &auth_a).call(),
+        lan_client
+            .get(&format!("{lan_base}/hello"))
+            .set("Authorization", &auth_a)
+            .call(),
         "GET /hello",
     );
     assert_revoked(
         lan_client
             .post(&format!("{lan_base}/plan"))
             .set("Authorization", &auth_a)
-            .send_json(json!({"items": [{"id": "1", "sha256": sha_a, "size": 7, "delivery": "save"}]})),
+            .send_json(
+                json!({"items": [{"id": "1", "sha256": sha_a, "size": 7, "delivery": "save"}]}),
+            ),
         "POST /plan",
     );
     assert_revoked(
         lan_client
-            .put(&format!("{lan_base}/file/{sha_a}?size=7&offset=0&name=a.bin"))
+            .put(&format!(
+                "{lan_base}/file/{sha_a}?size=7&offset=0&name=a.bin"
+            ))
             .set("Authorization", &auth_a)
             .send_bytes(b"blocked"),
         "PUT /file",
     );
     assert_revoked(
-        lan_client.get(&format!("{lan_base}/outbox/events")).set("Authorization", &auth_a).call(),
+        lan_client
+            .get(&format!("{lan_base}/outbox/events"))
+            .set("Authorization", &auth_a)
+            .call(),
         "GET /outbox/events",
     );
     assert_revoked(
-        lan_client.get(&format!("{lan_base}/outbox?wait=0")).set("Authorization", &auth_a).call(),
+        lan_client
+            .get(&format!("{lan_base}/outbox?wait=0"))
+            .set("Authorization", &auth_a)
+            .call(),
         "GET /outbox",
     );
     assert_revoked(
-        lan_client.get(&format!("{lan_base}/outbox/{outbox_id}")).set("Authorization", &auth_a).call(),
+        lan_client
+            .get(&format!("{lan_base}/outbox/{outbox_id}"))
+            .set("Authorization", &auth_a)
+            .call(),
         "GET /outbox/{id}",
     );
     assert_revoked(
-        lan_client.post(&format!("{lan_base}/outbox/{outbox_id}/ack")).set("Authorization", &auth_a).call(),
+        lan_client
+            .post(&format!("{lan_base}/outbox/{outbox_id}/ack"))
+            .set("Authorization", &auth_a)
+            .call(),
         "POST /outbox/{id}/ack",
     );
     assert_revoked(
-        lan_client.get(&format!("{lan_base}/shelf/changes?wait=0")).set("Authorization", &auth_a).call(),
+        lan_client
+            .get(&format!("{lan_base}/shelf/changes?wait=0"))
+            .set("Authorization", &auth_a)
+            .call(),
         "GET /shelf/changes",
     );
     assert_revoked(
         lan_client
             .post(&format!("{lan_base}/shelf/items"))
             .set("Authorization", &auth_a)
-            .send_json(json!({"client_id": "c-rev", "category": cat_id, "kind": "text", "text": "nope"})),
+            .send_json(
+                json!({"client_id": "c-rev", "category": cat_id, "kind": "text", "text": "nope"}),
+            ),
         "POST /shelf/items",
     );
     assert_revoked(
@@ -730,21 +739,30 @@ fn per_phone_pairing_rename_and_revocation_across_all_lan_routes() {
     // Meanwhile Phone B keeps working on EVERY route!
     let auth_b = format!("Bearer {tok_b}");
     assert_eq!(
-        lan_client.get(&format!("{lan_base}/hello")).set("Authorization", &auth_b).call().unwrap().status(),
-        200
-    );
-    assert_eq!(
         lan_client
-            .post(&format!("{lan_base}/plan"))
+            .get(&format!("{lan_base}/hello"))
             .set("Authorization", &auth_b)
-            .send_json(json!({"items": [{"id": "1", "sha256": sha_a, "size": 7, "delivery": "save"}]}))
+            .call()
             .unwrap()
             .status(),
         200
     );
     assert_eq!(
         lan_client
-            .put(&format!("{lan_base}/file/{sha_a}?size=7&offset=0&name=ok.bin&delivery=save"))
+            .post(&format!("{lan_base}/plan"))
+            .set("Authorization", &auth_b)
+            .send_json(
+                json!({"items": [{"id": "1", "sha256": sha_a, "size": 7, "delivery": "save"}]})
+            )
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        lan_client
+            .put(&format!(
+                "{lan_base}/file/{sha_a}?size=7&offset=0&name=ok.bin&delivery=save"
+            ))
             .set("Authorization", &auth_b)
             .send_bytes(b"blocked")
             .unwrap()
@@ -752,17 +770,29 @@ fn per_phone_pairing_rename_and_revocation_across_all_lan_routes() {
         200
     );
     assert_eq!(
-        lan_client.get(&format!("{lan_base}/outbox?wait=0")).set("Authorization", &auth_b).call().unwrap().status(),
+        lan_client
+            .get(&format!("{lan_base}/outbox?wait=0"))
+            .set("Authorization", &auth_b)
+            .call()
+            .unwrap()
+            .status(),
         200
     );
     assert_eq!(
-        lan_client.get(&format!("{lan_base}/shelf/changes?wait=0")).set("Authorization", &auth_b).call().unwrap().status(),
+        lan_client
+            .get(&format!("{lan_base}/shelf/changes?wait=0"))
+            .set("Authorization", &auth_b)
+            .call()
+            .unwrap()
+            .status(),
         200
     );
     let added: Value = lan_client
         .post(&format!("{lan_base}/shelf/items"))
         .set("Authorization", &auth_b)
-        .send_json(json!({"client_id": "c-ok", "category": cat_id, "kind": "text", "text": "from B"}))
+        .send_json(
+            json!({"client_id": "c-ok", "category": cat_id, "kind": "text", "text": "from B"}),
+        )
         .unwrap()
         .into_json()
         .unwrap();
@@ -798,7 +828,7 @@ fn revoking_device_immediately_wakes_long_polls_and_aborts_active_upload() {
         json!({ "key": key.to_base64(), "library": library }).to_string(),
     )
     .unwrap();
-    let (cfg, key) = crate::load(&config).unwrap();
+    let (_cfg, key) = crate::load(&config).unwrap();
     let state_dir = crate::state_dir(&config).unwrap();
     let state = Arc::new(State::load(&state_dir).unwrap());
     let drops = Arc::new(DropStore::load(&state_dir).unwrap());
@@ -817,7 +847,6 @@ fn revoking_device_immediately_wakes_long_polls_and_aborts_active_upload() {
         None,
         dashboard.clone(),
     ));
-    runtime.set_pairing_source(cfg.pairing_source(&identity, addr.port()));
     let paired_devices = Arc::new(PairedDevices::load(&state_dir, None).unwrap());
     runtime.set_paired_devices(paired_devices.clone());
 
@@ -868,12 +897,8 @@ fn revoking_device_immediately_wakes_long_polls_and_aborts_active_upload() {
         .build();
     let lan_base = format!("https://cloudwind.local:{}/lan/v1", addr.port());
 
-    let offer = paired_devices
-        .create_offer(crate::paired_devices::now_secs())
-        .unwrap();
     let (dev, tok) = paired_devices
-        .redeem_offer(&offer, Some("Pixel Revoke"), crate::paired_devices::now_secs())
-        .unwrap()
+        .insert_device(Some("Pixel Revoke"), crate::paired_devices::now_secs())
         .unwrap();
     let auth = format!("Bearer {tok}");
 
@@ -899,19 +924,37 @@ fn revoking_device_immediately_wakes_long_polls_and_aborts_active_upload() {
         let client = lan_client.clone();
         let url = format!("{lan_base}/outbox/events?after={ev_gen}&wait=30");
         let auth = auth.clone();
-        thread::spawn(move || client.get(&url).set("Authorization", &auth).call().map_err(Box::new))
+        thread::spawn(move || {
+            client
+                .get(&url)
+                .set("Authorization", &auth)
+                .call()
+                .map_err(Box::new)
+        })
     };
     let t_outbox = {
         let client = lan_client.clone();
         let url = format!("{lan_base}/outbox?wait=25");
         let auth = auth.clone();
-        thread::spawn(move || client.get(&url).set("Authorization", &auth).call().map_err(Box::new))
+        thread::spawn(move || {
+            client
+                .get(&url)
+                .set("Authorization", &auth)
+                .call()
+                .map_err(Box::new)
+        })
     };
     let t_shelf = {
         let client = lan_client.clone();
         let url = format!("{lan_base}/shelf/changes?since={shelf_cursor}&wait=25");
         let auth = auth.clone();
-        thread::spawn(move || client.get(&url).set("Authorization", &auth).call().map_err(Box::new))
+        thread::spawn(move || {
+            client
+                .get(&url)
+                .set("Authorization", &auth)
+                .call()
+                .map_err(Box::new)
+        })
     };
 
     let sync = shelf.sync();
@@ -978,17 +1021,17 @@ fn revoking_device_immediately_wakes_long_polls_and_aborts_active_upload() {
         .unwrap();
     allow_second_chunk.store(true, std::sync::atomic::Ordering::Release);
 
-    let assert_revoked =
-        |res: std::result::Result<ureq::Response, Box<ureq::Error>>, label: &str| {
-            let Err(err) = res else {
-                panic!("{label}: expected 401 device_revoked, got {res:?}");
-            };
-            let ureq::Error::Status(401, resp) = *err else {
-                panic!("{label}: expected 401 device_revoked, got {err:?}");
-            };
-            let v: Value = resp.into_json().unwrap();
-            assert_eq!(v["error"], "device_revoked", "{label}: body={v}");
+    let assert_revoked = |res: std::result::Result<ureq::Response, Box<ureq::Error>>,
+                          label: &str| {
+        let Err(err) = res else {
+            panic!("{label}: expected 401 device_revoked, got {res:?}");
         };
+        let ureq::Error::Status(401, resp) = *err else {
+            panic!("{label}: expected 401 device_revoked, got {err:?}");
+        };
+        let v: Value = resp.into_json().unwrap();
+        assert_eq!(v["error"], "device_revoked", "{label}: body={v}");
+    };
 
     assert_revoked(t_events.join().unwrap(), "/outbox/events");
     assert_revoked(t_outbox.join().unwrap(), "/outbox?wait=25");
@@ -1154,7 +1197,15 @@ fn instant_receive_events_wake_on_shared_category_changes_and_coalesce_bursts() 
         let client = client.clone();
         let url = format!("{base}/outbox/events?after={gen0}&wait=10");
         let auth = auth.clone();
-        thread::spawn(move || client.get(&url).set("Authorization", &auth).call().unwrap().into_json::<Value>().unwrap())
+        thread::spawn(move || {
+            client
+                .get(&url)
+                .set("Authorization", &auth)
+                .call()
+                .unwrap()
+                .into_json::<Value>()
+                .unwrap()
+        })
     };
     let wait_park = Instant::now();
     while outbox.event_waiters() != 1 {
@@ -1187,7 +1238,9 @@ fn instant_receive_events_wake_on_shared_category_changes_and_coalesce_bursts() 
     let shelf1 = woken["shelf_cursor"].as_str().unwrap().to_string();
     // A subsequent listener with both cursors can attribute a preexisting change.
     let cursor_reply: Value = client
-        .get(&format!("{base}/events?after_outbox={outbox0}&since_shelf={shelf0}&wait=0"))
+        .get(&format!(
+            "{base}/events?after_outbox={outbox0}&since_shelf={shelf0}&wait=0"
+        ))
         .set("Authorization", &auth)
         .call()
         .unwrap()
@@ -1205,7 +1258,9 @@ fn instant_receive_events_wake_on_shared_category_changes_and_coalesce_bursts() 
     // All 50 items should already be covered by the coalesced cursor (no extra wake needed).
     let gen1 = woken["generation"].as_str().unwrap().to_string();
     let after_burst: Value = client
-        .get(&format!("{base}/events?after={gen1}&since_shelf={shelf1}&wait=0"))
+        .get(&format!(
+            "{base}/events?after={gen1}&since_shelf={shelf1}&wait=0"
+        ))
         .set("Authorization", &auth)
         .call()
         .unwrap()
@@ -1216,7 +1271,9 @@ fn instant_receive_events_wake_on_shared_category_changes_and_coalesce_bursts() 
 
     // 4. Passing an older `since_shelf` cursor on `/lan/v1/events` returns immediately with kind == "shelf".
     let missed: Value = client
-        .get(&format!("{base}/events?after={gen1}&since_shelf={shelf0}&wait=5"))
+        .get(&format!(
+            "{base}/events?after={gen1}&since_shelf={shelf0}&wait=5"
+        ))
         .set("Authorization", &auth)
         .call()
         .unwrap()
@@ -1281,7 +1338,8 @@ fn lan_batch_transfers_emit_one_batch_stream_and_preserve_backward_compat() {
         batches: Mutex::new(Vec::new()),
     });
     let _ = runtime.shelf_ui.set(ui.clone());
-    let _shelf = ShelfRuntime::start(&state_dir, runtime.clone(), drops.clone(), ui.clone()).unwrap();
+    let _shelf =
+        ShelfRuntime::start(&state_dir, runtime.clone(), drops.clone(), ui.clone()).unwrap();
     let receiver = Arc::new(
         Lan::new(state, &key)
             .with_runtime(runtime.clone())
@@ -1437,7 +1495,10 @@ fn lan_batch_transfers_emit_one_batch_stream_and_preserve_backward_compat() {
 
     // 3. PC -> Phone outbox: multi-item batch includes batch_id/batch_total/batch_bytes, single omits them.
     let single_id = outbox
-        .enqueue_for(&[LEGACY_DEVICE_ID.to_string()], vec![outbox::Outgoing::Text("solo".into())])
+        .enqueue_for(
+            &[LEGACY_DEVICE_ID.to_string()],
+            vec![outbox::Outgoing::Text("solo".into())],
+        )
         .unwrap();
     let _ = single_id;
     let multi_items: Vec<outbox::Outgoing> = (0..4)
@@ -1490,7 +1551,9 @@ fn push_wake_registration_and_wake_over_pinned_tls() {
     let wakes: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
     let log = wakes.clone();
     let sender: WakeSender = Arc::new(move |relay, reg, pc| {
-        log.lock().unwrap().push((relay.to_owned(), reg.fcm_token.clone(), pc.to_owned()));
+        log.lock()
+            .unwrap()
+            .push((relay.to_owned(), reg.fcm_token.clone(), pc.to_owned()));
         WakeOutcome::Sent
     });
     let timing = Timing {
@@ -1510,7 +1573,9 @@ fn push_wake_registration_and_wake_over_pinned_tls() {
     };
 
     let mut roots = rustls::RootCertStore::empty();
-    roots.add(pem_to_der(&identity.cert_pem).unwrap().into()).unwrap();
+    roots
+        .add(pem_to_der(&identity.cert_pem).unwrap().into())
+        .unwrap();
     let tls = rustls::ClientConfig::builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
@@ -1522,22 +1587,19 @@ fn push_wake_registration_and_wake_over_pinned_tls() {
     let base = format!("https://cloudwind.local:{}/lan/v1", addr.port());
     let ticket = "T".repeat(43);
 
-    // A new phone registers during pairing.
-    let offer = paired.create_offer(outbox::now_secs()).unwrap();
-    let reply: Value = client
-        .post(&format!("{base}/pair"))
-        .send_json(json!({
-            "pair_token": offer,
-            "device_name": "Test phone",
-            "push": { "v": 1, "fcm_token": "token-at-pairing-0123456789", "ticket": ticket },
-        }))
-        .unwrap()
-        .into_json()
+    // A paired phone registers push wake.
+    let (dev_rec, tok) = paired
+        .insert_device(Some("Test phone"), outbox::now_secs())
         .unwrap();
-    assert_eq!(reply["push_wake"], 1);
-    assert_eq!(reply["push_registered"], true);
-    let dev = reply["device_id"].as_str().unwrap().to_owned();
-    let auth = format!("Bearer {}", reply["lan_token"].as_str().unwrap());
+    let dev = dev_rec.id;
+    let auth = format!("Bearer {tok}");
+    let reg = crate::paired_devices::PushRegistration::new(
+        "token-at-pairing-0123456789",
+        &ticket,
+        outbox::now_secs(),
+    )
+    .unwrap();
+    assert!(paired.set_push(&dev, Some(reg)));
     assert_eq!(
         paired.push_registration(&dev).unwrap().fcm_token,
         "token-at-pairing-0123456789"
@@ -1586,10 +1648,16 @@ fn push_wake_registration_and_wake_over_pinned_tls() {
 
     // A send to a silent phone produces exactly one wake carrying only the pairing id.
     outbox
-        .enqueue_for(&[dev.clone()], vec![outbox::Outgoing::Text("for the phone".into())])
+        .enqueue_for(
+            &[dev.clone()],
+            vec![outbox::Outgoing::Text("for the phone".into())],
+        )
         .unwrap();
     outbox
-        .enqueue_for(&[dev.clone()], vec![outbox::Outgoing::Text("same burst".into())])
+        .enqueue_for(
+            &[dev.clone()],
+            vec![outbox::Outgoing::Text("same burst".into())],
+        )
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while wakes.lock().unwrap().is_empty() {
@@ -1624,7 +1692,10 @@ fn push_wake_registration_and_wake_over_pinned_tls() {
 
     // A phone that is already draining (app open) gets no wake.
     outbox
-        .enqueue_for(&[dev.clone()], vec![outbox::Outgoing::Text("while open".into())])
+        .enqueue_for(
+            &[dev.clone()],
+            vec![outbox::Outgoing::Text("while open".into())],
+        )
         .unwrap();
     let listing: Value = client
         .get(&format!("{base}/outbox"))
@@ -1651,34 +1722,14 @@ fn push_wake_registration_and_wake_over_pinned_tls() {
     assert_eq!(deleted.status(), 204);
     assert!(paired.push_registration(&dev).is_none());
 
-    // An older phone pairs without `push`: same reply as before plus the capability flag.
-    let offer = paired.create_offer(outbox::now_secs()).unwrap();
-    let old: Value = client
-        .post(&format!("{base}/pair"))
-        .send_json(json!({ "pair_token": offer, "device_name": "Old phone" }))
-        .unwrap()
-        .into_json()
+    // A paired phone whose registration never reached the PC: a send cannot wake it,
+    // the decision log says why, and `/hello` tells the phone the PC holds nothing.
+    let (old_rec, old_tok) = paired
+        .insert_device(Some("Old phone"), outbox::now_secs())
         .unwrap();
-    assert!(old.get("push_registered").is_none());
-    assert!(paired
-        .push_registration(old["device_id"].as_str().unwrap())
-        .is_none());
-
-    // A malformed `push` value never fails pairing.
-    let offer = paired.create_offer(outbox::now_secs()).unwrap();
-    let odd: Value = client
-        .post(&format!("{base}/pair"))
-        .send_json(json!({ "pair_token": offer, "push": "nope" }))
-        .unwrap()
-        .into_json()
-        .unwrap();
-    assert!(odd["lan_token"].is_string());
-    assert!(odd.get("push_registered").is_none());
-
-    // The owner's report: a paired phone whose registration never reached the PC. A send cannot
-    // wake it; the decision log says why, and `/hello` tells the phone the PC holds nothing.
-    let old_dev = old["device_id"].as_str().unwrap().to_owned();
-    let old_auth = format!("Bearer {}", old["lan_token"].as_str().unwrap());
+    let old_dev = old_rec.id;
+    let old_auth = format!("Bearer {old_tok}");
+    assert!(paired.push_registration(&old_dev).is_none());
     let hello_of = |auth: &str| -> Value {
         client
             .get(&format!("{base}/hello"))
@@ -1691,7 +1742,10 @@ fn push_wake_registration_and_wake_over_pinned_tls() {
     assert_eq!(hello_of(&old_auth)["push_registered"], false);
     assert_eq!(hello_of(&auth)["push_registered"], false, "withdrawn above");
     outbox
-        .enqueue_for(&[old_dev.clone()], vec![outbox::Outgoing::Text("unwakeable".into())])
+        .enqueue_for(
+            &[old_dev.clone()],
+            vec![outbox::Outgoing::Text("unwakeable".into())],
+        )
         .unwrap();
     let log_path = state_dir.join("lan").join(crate::push_wake::LOG_FILE);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1699,7 +1753,10 @@ fn push_wake_registration_and_wake_over_pinned_tls() {
         .unwrap_or_default()
         .contains("no push registration")
     {
-        assert!(Instant::now() < deadline, "missing registration was not logged");
+        assert!(
+            Instant::now() < deadline,
+            "missing registration was not logged"
+        );
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(wakes.lock().unwrap().len(), 1, "nothing to wake with");
@@ -1730,7 +1787,13 @@ fn push_wake_registration_and_wake_over_pinned_tls() {
             format!("{base}/events?after_outbox={cursor}&wait=60"),
             old_auth.clone(),
         );
-        thread::spawn(move || client.get(&url).set("Authorization", &auth).call().map(|_| ()))
+        thread::spawn(move || {
+            client
+                .get(&url)
+                .set("Authorization", &auth)
+                .call()
+                .map(|_| ())
+        })
     };
     let deadline = Instant::now() + Duration::from_secs(5);
     while !outbox.has_event_listener(&old_dev) {
@@ -1738,11 +1801,17 @@ fn push_wake_registration_and_wake_over_pinned_tls() {
         thread::sleep(Duration::from_millis(10));
     }
     outbox
-        .enqueue_for(&[old_dev.clone()], vec![outbox::Outgoing::Text("wake me".into())])
+        .enqueue_for(
+            &[old_dev.clone()],
+            vec![outbox::Outgoing::Text("wake me".into())],
+        )
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while wakes.lock().unwrap().len() < 2 {
-        assert!(Instant::now() < deadline, "the stale listener blocked the wake");
+        assert!(
+            Instant::now() < deadline,
+            "the stale listener blocked the wake"
+        );
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(wakes.lock().unwrap()[1].2, old_dev);
@@ -1764,7 +1833,10 @@ fn push_wake_registration_and_wake_over_pinned_tls() {
     };
     assert!(log.contains("push registration stored"), "{log}");
     assert!(log.contains("wake sent"), "{log}");
-    assert!(!log.contains("late-token") && !log.contains(&old_dev), "{log}");
+    assert!(
+        !log.contains("late-token") && !log.contains(&old_dev),
+        "{log}"
+    );
 
     outbox.shutdown();
     lan_server.unblock();

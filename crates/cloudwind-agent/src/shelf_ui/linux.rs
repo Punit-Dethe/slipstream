@@ -46,14 +46,13 @@ use winit::{
 
 use super::linux_portal::{read_portal_color_scheme, Activation, Portal, PortalBinding};
 use super::{
-    default_edge_gap_logical, drop_input, finish_hide,
-    paste_stack_host::StackShelfStatus,
+    default_edge_gap_logical, drop_input, finish_hide, paste_stack_host::StackShelfStatus,
     platform_edge, resolve_theme, send_drop, Command, SlintShelfUi, Visibility,
 };
 use crate::{
     runtime::Runtime,
     shelf_api::AgentShelfApi,
-    shelf_runtime::{CaptureFeedback, IncomingPairNotice, ShelfUiHandle, ShowReason},
+    shelf_runtime::{CaptureFeedback, ShelfUiHandle, ShowReason},
     shortcuts::{self, Binding, Wanted},
 };
 
@@ -136,9 +135,9 @@ pub(super) fn dispatch(command: Command) {
                 Command::Show(ShowReason::Collection(id)) => host
                     .show(ShowReason::Collection(id))
                     .and_then(|()| host.focus(false)),
-                Command::Show(ShowReason::Drop) => host
-                    .show(ShowReason::Drop)
-                    .and_then(|()| host.focus(false)),
+                Command::Show(ShowReason::Drop) => {
+                    host.show(ShowReason::Drop).and_then(|()| host.focus(false))
+                }
                 Command::Show(reason) => host.show(reason),
                 Command::Toggle => host.show(ShowReason::Hotkey),
                 Command::Drag => host.show(ShowReason::Hotkey).map(|()| {
@@ -202,32 +201,6 @@ pub(super) fn dispatch_device_joined(name: String) {
             });
         });
     });
-}
-
-pub(super) fn dispatch_pair(notice: Option<IncomingPairNotice>) {
-    let _ = slint::invoke_from_event_loop(move || {
-        if linux::is_wayland() {
-            // No positioned overlay windows here: the desktop app's Send page has the code.
-            if let Some(notice) = notice {
-                with_host(|host| {
-                    let name = &notice.name;
-                    host.runtime.record_info(format!("{name} wants to pair. Open Send to see the code."));
-                });
-            }
-            return;
-        }
-        super::notch_presenter::incoming_pair(notice, |message| {
-            with_host(|host| {
-                if let Some(controller) = host.controller.borrow().as_ref() {
-                    controller.show_toast(message);
-                }
-            });
-        });
-    });
-}
-
-pub(super) fn resume_pair() {
-    let _ = slint::invoke_from_event_loop(super::notch_presenter::resume_pair);
 }
 
 pub(super) fn hover_window_state() -> HoverWindowState {
@@ -353,7 +326,10 @@ impl Host {
         }
     }
 
-    fn update_hotkey(&self, patch: crate::runtime::SettingsPatch) -> Result<crate::runtime::SettingsSnapshot> {
+    fn update_hotkey(
+        &self,
+        patch: crate::runtime::SettingsPatch,
+    ) -> Result<crate::runtime::SettingsSnapshot> {
         if linux::is_wayland() {
             if patch.changes_open_hotkey() {
                 anyhow::bail!("Change this shortcut in your desktop's global shortcut settings");
@@ -380,10 +356,7 @@ impl Host {
             let specs: Vec<_> = wanted.iter().map(|wanted| wanted.spec.clone()).collect();
             let (_trial, failures) = X11Inputs::start(&specs, None, |_| {})?;
             if let Some((Some(index), error)) = failures.into_iter().next() {
-                anyhow::bail!(
-                    "{} is already used by another app ({error})",
-                    specs[index]
-                );
+                anyhow::bail!("{} is already used by another app ({error})", specs[index]);
             }
             Ok(())
         });
@@ -405,8 +378,8 @@ impl Host {
         } else if let Some(controller) = self.controller.borrow().clone() {
             let settings = self.runtime.shelf_settings();
             let placement = self.placement.get();
-            let edge_changed = placement
-                .is_some_and(|(_, edge)| edge != platform_edge(settings.position));
+            let edge_changed =
+                placement.is_some_and(|(_, edge)| edge != platform_edge(settings.position));
             if self.visibility.is_open() && edge_changed {
                 self.report(self.hide());
             } else {
@@ -418,7 +391,7 @@ impl Host {
                     settings.effective_card_text_weight(),
                 );
                 controller.set_card_tone(settings.effective_card_tone());
-        controller.set_shelf_bg_tone(settings.effective_shelf_bg_tone());
+                controller.set_shelf_bg_tone(settings.effective_shelf_bg_tone());
                 controller.set_theme(self.resolve_linux_theme(settings.appearance, false));
                 controller.set_card_size(settings.card_size);
                 controller.set_previews_enabled(settings.show_previews);
@@ -488,15 +461,17 @@ impl Host {
                         });
                     }
                 },
-                move |error| {
-                    failed.record_error(format!("Global shortcut unavailable: {error:#}"))
-                },
+                move |error| failed.record_error(format!("Global shortcut unavailable: {error:#}")),
             )?;
             *self.portal.borrow_mut() = Some(portal);
             return Ok(());
         }
         let motion_queued = Arc::new(AtomicBool::new(false));
-        let specs: Vec<_> = config.shortcuts.iter().map(|wanted| wanted.spec.clone()).collect();
+        let specs: Vec<_> = config
+            .shortcuts
+            .iter()
+            .map(|wanted| wanted.spec.clone())
+            .collect();
         let bindings = config.shortcuts.clone();
         let runtime = self.runtime.clone();
         let pointer = if config.hover || config.drag {
@@ -504,28 +479,29 @@ impl Host {
         } else {
             PointerWatch::Buttons
         };
-        let (guard, failures) = X11Inputs::start(&specs, Some(pointer), move |event| match event {
-            // On the X11 worker: everything `run` does is queued or on its own thread.
-            Input::Shortcut(index) => {
-                if let Some(wanted) = bindings.get(index) {
-                    shortcuts::run(&wanted.binding, &wanted.spec, &runtime, &ui);
+        let (guard, failures) =
+            X11Inputs::start(&specs, Some(pointer), move |event| match event {
+                // On the X11 worker: everything `run` does is queued or on its own thread.
+                Input::Shortcut(index) => {
+                    if let Some(wanted) = bindings.get(index) {
+                        shortcuts::run(&wanted.binding, &wanted.spec, &runtime, &ui);
+                    }
                 }
-            }
-            Input::Motion => {
-                if !motion_queued.swap(true, Ordering::Relaxed) {
-                    let queued = motion_queued.clone();
+                Input::Motion => {
+                    if !motion_queued.swap(true, Ordering::Relaxed) {
+                        let queued = motion_queued.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            queued.store(false, Ordering::Relaxed);
+                            with_host(|host| host.pointer_changed(None));
+                        });
+                    }
+                }
+                Input::Button { pressed } => {
                     let _ = slint::invoke_from_event_loop(move || {
-                        queued.store(false, Ordering::Relaxed);
-                        with_host(|host| host.pointer_changed(None));
+                        with_host(|host| host.pointer_button(pressed));
                     });
                 }
-            }
-            Input::Button { pressed } => {
-                let _ = slint::invoke_from_event_loop(move || {
-                    with_host(|host| host.pointer_button(pressed));
-                });
-            }
-        })?;
+            })?;
         *self.x11.borrow_mut() = Some(guard);
         for (_, failure) in failures {
             self.runtime.record_error(failure);
@@ -568,19 +544,20 @@ impl Host {
                 return;
             }
             let mut machine = self.auto_close.borrow_mut();
-            let engaged = self.keep_open.get() || self.paste_in_flight.get() > 0
+            let engaged = self.keep_open.get()
+                || self.paste_in_flight.get() > 0
                 || self.controller.borrow().as_ref().is_some_and(|controller| {
-                let ui = controller.window();
-                controller.is_dragging()
-                    || ui.get_keyboard_active()
-                    || ui.get_category_menu_open()
-                    || ui.get_pill_menu_open()
-                    || ui.get_secret_auth_in_flight()
-                    || ui.get_show_about()
-                    || ui.get_preview().editing
-                    || ui.get_mode() == UiShelfMode::Drag
-                    || ui.get_mode() == UiShelfMode::Stack
-            });
+                    let ui = controller.window();
+                    controller.is_dragging()
+                        || ui.get_keyboard_active()
+                        || ui.get_category_menu_open()
+                        || ui.get_pill_menu_open()
+                        || ui.get_secret_auth_in_flight()
+                        || ui.get_show_about()
+                        || ui.get_preview().editing
+                        || ui.get_mode() == UiShelfMode::Drag
+                        || ui.get_mode() == UiShelfMode::Stack
+                });
             let action = machine.step(
                 AutoCloseSample {
                     cursor: sample.point,
@@ -682,9 +659,10 @@ impl Host {
     fn schedule_drag_close(&self) {
         if !self.drag_close_timer.running() {
             // Give winit time to deliver DroppedFile after the X11 button release.
-            self.drag_close_timer.start(TimerMode::SingleShot, Duration::from_millis(250), || {
-                with_host(|host| host.report(host.hide()));
-            });
+            self.drag_close_timer
+                .start(TimerMode::SingleShot, Duration::from_millis(250), || {
+                    with_host(|host| host.report(host.hide()));
+                });
         }
     }
 
@@ -709,7 +687,10 @@ impl Host {
             return;
         };
         if self.can_dismiss() {
-            let outside = self.bounds.get().is_some_and(|bounds| !bounds.contains(sample.point));
+            let outside = self
+                .bounds
+                .get()
+                .is_some_and(|bounds| !bounds.contains(sample.point));
             if pressed {
                 self.outside_press.set(outside);
             } else if !sample.button_down && self.outside_press.replace(false) && outside {
@@ -728,7 +709,9 @@ impl Host {
             was_active
         });
         // On X11, an outside press can become a drag into the shelf. Wait for button release.
-        if !focused && was_active && self.can_dismiss()
+        if !focused
+            && was_active
+            && self.can_dismiss()
             && (linux::is_wayland() || !linux::sample_pointer().is_ok_and(|p| p.button_down))
         {
             self.report(self.hide());
@@ -736,9 +719,11 @@ impl Host {
     }
 
     fn scale(&self, x11_hint: Option<f32>) -> f32 {
-        let win_scale = self.controller.borrow().as_ref().map(|controller| {
-            controller.window().window().scale_factor()
-        });
+        let win_scale = self
+            .controller
+            .borrow()
+            .as_ref()
+            .map(|controller| controller.window().window().scale_factor());
         match (win_scale, x11_hint) {
             // Prefer the live winit scale once a window exists and differs from the 1.0 default
             // (or when no X11 DPI hint is supplied, such as Wayland).
@@ -763,7 +748,9 @@ impl Host {
         // The session's one Paste Stack: it outlives this controller (dropped on every hide).
         controller.set_paste_stack(super::paste_stack_host::shared_stack());
         controller.on_closed_download(|event| {
-            let _ = slint::invoke_from_event_loop(move || super::notch_presenter::download_notice(event));
+            let _ = slint::invoke_from_event_loop(move || {
+                super::notch_presenter::download_notice(event)
+            });
         });
         let ui = controller.window();
         ui.on_request_close(|| SlintShelfUi.hide());
@@ -1065,7 +1052,9 @@ impl Host {
                 .unwrap_or_default();
             self.pick_keys.set(initial);
             if let Some(controller) = self.controller.borrow().as_ref() {
-                controller.window().set_os_pick_modifier_held(initial.modifier);
+                controller
+                    .window()
+                    .set_os_pick_modifier_held(initial.modifier);
             }
             self.pick_timer
                 .start(TimerMode::Repeated, Duration::from_millis(32), || {
@@ -1119,7 +1108,7 @@ impl Host {
         controller.set_theme(self.resolve_linux_theme(settings.appearance, true));
         controller.set_card_size(settings.card_size);
         controller.set_previews_enabled(settings.show_previews);
-                controller.set_link_previews_enabled(settings.link_preview_opt_in);
+        controller.set_link_previews_enabled(settings.link_preview_opt_in);
         controller.set_stack_status(status.can_advance, &status.note);
         controller.set_mode(ShelfMode::Stack);
         controller.resume();
@@ -1257,7 +1246,7 @@ impl Host {
         controller.set_theme(self.resolve_linux_theme(settings.appearance, true));
         controller.set_card_size(settings.card_size);
         controller.set_previews_enabled(settings.show_previews);
-                controller.set_link_previews_enabled(settings.link_preview_opt_in);
+        controller.set_link_previews_enabled(settings.link_preview_opt_in);
         controller.resume();
         if let ShowReason::Collection(id) = &reason {
             match id {
@@ -1295,9 +1284,10 @@ impl Host {
                 .unwrap_or_default();
             self.pick_keys.set(initial);
             ui.set_os_pick_modifier_held(initial.modifier);
-            self.pick_timer.start(TimerMode::Repeated, Duration::from_millis(32), || {
-                with_host(Host::sync_pick_keys);
-            });
+            self.pick_timer
+                .start(TimerMode::Repeated, Duration::from_millis(32), || {
+                    with_host(Host::sync_pick_keys);
+                });
         }
         self.runtime.set_shelf_open(true);
         let result = (|| {
@@ -1345,15 +1335,16 @@ impl Host {
     fn layout(&self, controller: &ShelfController, work: Option<Rect>, scale_hint: Option<f32>) {
         let ui = controller.window();
         let win_scale = ui.window().scale_factor();
-        let scale = if win_scale.is_finite() && (win_scale - 1.0).abs() > f32::EPSILON && win_scale > 0.0 {
-            win_scale
-        } else if let Some(hint) = scale_hint.filter(|s| s.is_finite() && *s > 0.0) {
-            hint
-        } else if win_scale.is_finite() && win_scale > 0.0 {
-            win_scale
-        } else {
-            1.0
-        };
+        let scale =
+            if win_scale.is_finite() && (win_scale - 1.0).abs() > f32::EPSILON && win_scale > 0.0 {
+                win_scale
+            } else if let Some(hint) = scale_hint.filter(|s| s.is_finite() && *s > 0.0) {
+                hint
+            } else if win_scale.is_finite() && win_scale > 0.0 {
+                win_scale
+            } else {
+                1.0
+            };
         let (edge, along, depth) = self
             .placement
             .get()
@@ -1385,14 +1376,17 @@ impl Host {
         };
         let ui = controller.window();
         let (work, scale_hint) = if linux::is_wayland() {
-            let work = ui.window().with_winit_window(|native| {
-                let monitor = native
-                    .current_monitor()
-                    .or_else(|| native.available_monitors().next())?;
-                let pos = monitor.position();
-                let size = monitor.size();
-                Some(Rect::new(pos.x, pos.y, size.width, size.height))
-            }).flatten();
+            let work = ui
+                .window()
+                .with_winit_window(|native| {
+                    let monitor = native
+                        .current_monitor()
+                        .or_else(|| native.available_monitors().next())?;
+                    let pos = monitor.position();
+                    let size = monitor.size();
+                    Some(Rect::new(pos.x, pos.y, size.width, size.height))
+                })
+                .flatten();
             (work, None)
         } else if let Ok(sample) = linux::sample_pointer() {
             let preferred = platform_edge(self.runtime.with_shelf_settings(|s| s.position));
@@ -1515,10 +1509,8 @@ impl Host {
                 let alias = controller.window().get_selected_device_alias().to_string();
                 controller.track_send(alias, send_drop(&self.api, incoming, device));
             } else {
-                controller.show_toast_kind(
-                    cloudwind_shelf_ui::ToastKind::Error,
-                    "Add a device to send",
-                );
+                controller
+                    .show_toast_kind(cloudwind_shelf_ui::ToastKind::Error, "Add a device to send");
             }
             return;
         }
@@ -1621,11 +1613,10 @@ impl Host {
     /// or stop collect mode.
     fn paste_stack_shortcut(&self) -> Result<()> {
         use super::paste_stack_host::{self as stack, ShortcutAction};
-        let controller = self
-            .controller
-            .borrow()
-            .clone()
-            .filter(|c| self.visibility.is_open() && c.window().get_mode() == UiShelfMode::Normal);
+        let controller =
+            self.controller.borrow().clone().filter(|c| {
+                self.visibility.is_open() && c.window().get_mode() == UiShelfMode::Normal
+            });
         let action = stack::shortcut_action(controller.is_some(), stack::is_collecting(), || {
             controller
                 .as_ref()

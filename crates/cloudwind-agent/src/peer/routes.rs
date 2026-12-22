@@ -18,10 +18,7 @@ use crate::{
 use super::{
     link::{Hello, PeerManager},
     members::{Kind, Member, MAX_LIST_BODY},
-    pairing::{
-        self, Confirm, Device, Exchange, Failure, IncomingPair, Join, Session, Start,
-        MAX_CONTROL_BODY,
-    },
+    pairing::{self, Device, Failure, Session, MAX_CONTROL_BODY},
     sessions::{self, ChallengeRequest, Login, MemberList},
     store::Record,
     PROTOCOL,
@@ -299,15 +296,6 @@ impl PeerManager {
     }
 
     pub(crate) fn handle_lan(self: &Arc<Self>, route: &str, req: &mut Request<'_>) {
-        if let Some(pair) = route.strip_prefix("pair/") {
-            let result = if req.method == "POST" {
-                self.handle_pair(pair, req)
-            } else {
-                Err(not_found())
-            };
-            reply(req, result);
-            return;
-        }
         let member = match self
             .mesh_session(req)
             .unwrap_or_else(|| Err(Failure::new(401, "session_expired")))
@@ -404,76 +392,6 @@ impl PeerManager {
         }
     }
 
-    fn handle_pair(
-        self: &Arc<Self>,
-        route: &str,
-        req: &mut Request<'_>,
-    ) -> Result<Option<Value>, Failure> {
-        self.expire_pair();
-        match route {
-            "start" => {
-                let start: Start = lan_json(req)?;
-                let ip = remote_ip(req).ok_or_else(bad_request)?;
-                let device = self.device();
-                let started = self.pairing.lock().unwrap().start(
-                    start,
-                    ip,
-                    &device,
-                    &self.members.key.key,
-                    Instant::now(),
-                )?;
-                self.kick_discovery();
-                self.notify_pair();
-                Ok(Some(json!(started)))
-            }
-            "exchange" => {
-                let exchange: Exchange = lan_json(req)?;
-                let id = self.device().id;
-                self.pairing
-                    .lock()
-                    .unwrap()
-                    .exchange(exchange, &id)
-                    .map(|reply| Some(json!(reply)))
-            }
-            "confirm" => {
-                let confirm: Confirm = lan_json(req)?;
-                let mut pairing = self.pairing.lock().unwrap();
-                let had_incoming = pairing.incoming().is_some();
-                let result = pairing.confirm(confirm, &self.members);
-                let ended = had_incoming && pairing.incoming().is_none();
-                drop(pairing);
-                if ended {
-                    self.kick_discovery();
-                    self.notify_pair();
-                }
-                result.map(|reply| Some(json!(reply)))
-            }
-            "join" => {
-                let join: Join = bounded_json(req, MAX_LIST_BODY)?;
-                let id = join.member.id.clone();
-                let members = self.pairing.lock().unwrap().join(join, &self.members)?;
-                self.membership_changed(None)
-                    .map_err(|_| store_unavailable())?;
-                Ok(Some(json!(MemberList::for_device(
-                    &self.members,
-                    &id,
-                    members
-                ))))
-            }
-            "cancel" => {
-                let session: Session = lan_json(req)?;
-                self.pairing
-                    .lock()
-                    .unwrap()
-                    .cancel_incoming(&session.session);
-                self.kick_discovery();
-                self.notify_pair();
-                Ok(None)
-            }
-            _ => Err(not_found()),
-        }
-    }
-
     fn snapshot(&self, runtime: &Runtime) -> Snapshot {
         let hub_online = |id: &str| {
             #[cfg(feature = "shelf")]
@@ -533,27 +451,16 @@ impl PeerManager {
                 }));
             }
         }
-        let discovery = self.discovery.lock().unwrap();
-        let nearby: Vec<_> = discovery
-            .nearby
-            .values()
-            .filter(|entry| !records.iter().any(|record| record.id == entry.id))
-            .map(|entry| json!({ "id": entry.id, "name": entry.name, "os": entry.os }))
-            .collect();
-        let availability = if discovery.available() {
+        let availability = if self.discovery.lock().unwrap().available() {
             "on"
         } else {
             "unavailable"
         };
-        drop(discovery);
-        let incoming = self.pairing.lock().unwrap().incoming();
         Snapshot {
             this: self.device(),
             discovery: availability,
             settings: self.settings(),
-            nearby,
             peers,
-            incoming_pair: incoming,
         }
     }
 }
@@ -563,9 +470,7 @@ struct Snapshot {
     this: Device,
     discovery: &'static str,
     settings: DeviceSyncSettings,
-    nearby: Vec<Value>,
     peers: Vec<Value>,
-    incoming_pair: Option<IncomingPair>,
 }
 
 fn remote_ip(req: &Request<'_>) -> Option<Ipv4Addr> {
@@ -573,12 +478,6 @@ fn remote_ip(req: &Request<'_>) -> Option<Ipv4Addr> {
         SocketAddr::V4(addr) => Some(*addr.ip()),
         SocketAddr::V6(addr) => addr.ip().to_ipv4_mapped(),
     }
-}
-
-#[derive(Deserialize)]
-struct PairTarget {
-    id: Option<String>,
-    address: Option<String>,
 }
 
 fn pair_address(address: &str, default_port: u16) -> Option<SocketAddr> {
@@ -590,13 +489,6 @@ fn pair_address(address: &str, default_port: u16) -> Option<SocketAddr> {
     })?;
     (endpoint.port() != 0 && (endpoint.ip().is_private() || endpoint.ip().is_loopback()))
         .then_some(endpoint.into())
-}
-
-#[derive(Deserialize)]
-struct Code {
-    code: Zeroizing<String>,
-    #[serde(default)]
-    preview: bool,
 }
 
 #[derive(Deserialize)]
@@ -620,12 +512,61 @@ fn local(
     fn encoded(value: impl Serialize) -> Option<Zeroizing<String>> {
         Some(Zeroizing::new(serde_json::to_string(&value).unwrap()))
     }
-    manager.expire_pair();
+    manager.add.tick(manager);
     match (method, route) {
-        ("GET", "") => {
-            manager.keep_browsing();
-            Ok(encoded(manager.snapshot(runtime)))
+        ("POST", "/add/open") => {
+            #[derive(Deserialize, Default)]
+            struct Open {
+                #[serde(default)]
+                fresh: bool,
+            }
+            let open: Open = if body.is_empty() {
+                Open::default()
+            } else {
+                parse(body)?
+            };
+            manager.add.open(manager, open.fresh).map(encoded)
         }
+        ("GET", "/add") => manager
+            .add
+            .status(manager)
+            .map(encoded)
+            .ok_or_else(not_found),
+        ("POST", "/add/close") => {
+            manager.add.close(manager);
+            Ok(None)
+        }
+        ("POST", "/add/enter") => {
+            #[derive(Deserialize)]
+            struct Enter {
+                code: Zeroizing<String>,
+                address: Option<String>,
+            }
+            let request: Enter = parse(body)?;
+            let address = request
+                .address
+                .as_deref()
+                .map(|value| pair_address(value, crate::lan::DEFAULT_PORT).ok_or_else(bad_request))
+                .transpose()?;
+            manager
+                .add
+                .enter(manager, &request.code, address)
+                .map(encoded)
+        }
+        ("POST", "/add/join") => {
+            let request: Session = parse(body)?;
+            let (id, off_network) = manager.add.finish(manager, &request.session)?;
+            let record = manager.store.get(&id).ok_or_else(not_found)?;
+            Ok(encoded(json!({
+                "peer": manager.view(&record),
+                "off_network": off_network && !manager.members.cloud_with(&id),
+            })))
+        }
+        ("POST", "/add/cancel") => {
+            manager.add.cancel();
+            Ok(None)
+        }
+        ("GET", "") => Ok(encoded(manager.snapshot(runtime))),
         ("POST", "/settings") => {
             runtime
                 .update_settings(SettingsPatch {
@@ -635,88 +576,9 @@ fn local(
                 .map_err(|_| Failure::new(400, "invalid_settings"))?;
             Ok(encoded(manager.settings()))
         }
-        ("POST", "/pair") => {
-            let target: PairTarget = parse(body)?;
-            let (endpoints, pin) = match (target.id, target.address) {
-                (Some(id), None) => {
-                    if id == manager.device().id {
-                        return Err(Failure::new(400, "self"));
-                    }
-                    let discovery = manager.discovery.lock().unwrap();
-                    let nearby = discovery.nearby.get(&id).ok_or_else(pairing::unreachable)?;
-                    (nearby.endpoints.clone(), Some(id))
-                }
-                (None, Some(address)) => (
-                    vec![pair_address(&address, crate::lan::DEFAULT_PORT).ok_or_else(bad_request)?],
-                    None,
-                ),
-                _ => return Err(bad_request()),
-            };
-            let started = pairing::start_outgoing(
-                &manager.pairing,
-                &endpoints,
-                pin.as_deref(),
-                &manager.device(),
-                manager.port(),
-                &manager.members.key.key,
-            );
-            manager.kick_discovery();
-            started.map(|started| {
-                encoded(json!({
-                    "session": started.session,
-                    "name": started.name,
-                    "os": started.os,
-                    "expires_in": started.expires_in,
-                    "also_joining": [],
-                }))
-            })
-        }
         ("POST", path) => {
             let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
             match parts.as_slice() {
-                ["pair", session, "code"] => {
-                    let code: Code = parse(body)?;
-                    let result = pairing::submit_code(
-                        &manager.pairing,
-                        &manager.members,
-                        session,
-                        &code.code,
-                    );
-                    manager.kick_discovery();
-                    let members = result?;
-                    let remote =
-                        pairing::outgoing_id(&manager.pairing, session).ok_or_else(not_found)?;
-                    let also_joining: Vec<_> = members
-                        .iter()
-                        .filter(|member| {
-                            member.id != remote
-                                && member.id != manager.members.key.id
-                                && !manager
-                                    .members
-                                    .get(&member.id)
-                                    .is_some_and(|member| member.live())
-                        })
-                        .map(|member| json!({ "name": member.name, "os": member.os }))
-                        .collect();
-                    if code.preview {
-                        return Ok(encoded(
-                            json!({ "session": session, "also_joining": also_joining }),
-                        ));
-                    }
-                    let remote = complete_join(manager, session)?;
-                    Ok(encoded(
-                        json!({ "peer": remote, "also_joining": also_joining }),
-                    ))
-                }
-                ["pair", session, "join"] => {
-                    Ok(encoded(json!({ "peer": complete_join(manager, session)? })))
-                }
-                ["pair", session, "cancel"] => {
-                    pairing::cancel(&manager.pairing, session);
-                    manager.kick_discovery();
-                    manager.notify_pair();
-                    Ok(None)
-                }
                 [id] if pairing::valid_hex(id, 64) => {
                     let permissions: Permissions = parse(body)?;
                     manager
@@ -753,15 +615,6 @@ fn local(
         }
         _ => Err(not_found()),
     }
-}
-
-fn complete_join(manager: &Arc<PeerManager>, session: &str) -> Result<super::link::View, Failure> {
-    let id = pairing::finish_join(&manager.pairing, &manager.members, session)?;
-    manager
-        .membership_changed(None)
-        .map_err(|_| store_unavailable())?;
-    let record = manager.store.get(&id).ok_or_else(not_found)?;
-    Ok(manager.view(&record))
 }
 
 pub(crate) fn handle_local(

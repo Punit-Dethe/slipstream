@@ -19,13 +19,10 @@ use cloudwind_shelf_core::{
     fake::{FakeShelfApi, FakeStore, CAT_ASSETS, CAT_COLORS, CAT_INSPIRATIONS, CAT_PROMPTS},
     Lane, LinkMeta, NewItem, Origin, SendProgress, SendState, ShelfApi, ShelfEdge, SourceApp,
 };
-use cloudwind_shelf_core::{
-    CardSize, CategoryId, ItemId, ItemStore, SecretKind, ShelfSize,
-};
+use cloudwind_shelf_core::{CardSize, CategoryId, ItemId, ItemStore, SecretKind, ShelfSize};
 use cloudwind_shelf_ui::{
-    configure_status_notch, configure_status_notch_theme,
-    CardMetrics, ShelfController, ShelfMode, ShelfWindow, StatusNotch, StatusNotchMotion,
-    StatusNotice, ThemeMode,
+    configure_status_notch, configure_status_notch_theme, CardMetrics, ShelfController, ShelfMode,
+    ShelfWindow, StatusNotch, StatusNotchMotion, StatusNotice, ThemeMode,
 };
 use slint::{
     platform::{
@@ -153,9 +150,19 @@ fn render_edge_to_png(path: &Path, light_backdrop: bool, edge: ShelfEdge) -> any
     // Composite the notch against a desktop backdrop, flush with its mounted edge.
     let (out_w, out_h, off_x, off_y) = match edge {
         ShelfEdge::Top => (panel.width + PAD_X * 2, panel.height + PAD_BOTTOM, PAD_X, 0),
-        ShelfEdge::Bottom => (panel.width + PAD_X * 2, panel.height + PAD_BOTTOM, PAD_X, PAD_BOTTOM),
+        ShelfEdge::Bottom => (
+            panel.width + PAD_X * 2,
+            panel.height + PAD_BOTTOM,
+            PAD_X,
+            PAD_BOTTOM,
+        ),
         ShelfEdge::Left => (panel.width + PAD_BOTTOM, panel.height + PAD_X * 2, 0, PAD_X),
-        ShelfEdge::Right => (panel.width + PAD_BOTTOM, panel.height + PAD_X * 2, PAD_BOTTOM, PAD_X),
+        ShelfEdge::Right => (
+            panel.width + PAD_BOTTOM,
+            panel.height + PAD_X * 2,
+            PAD_BOTTOM,
+            PAD_X,
+        ),
     };
     let mut out_rgba = vec![0u8; (out_w * out_h * 4) as usize];
 
@@ -428,11 +435,19 @@ fn main() -> anyhow::Result<()> {
             let api = Arc::new(FakeShelfApi::with_now(FIXED_NOW));
             let mut origin = Origin::pc(None);
             origin.grain_dictation_id = Some("3f2b9c1e-1b14-4ccd-8d6f-9bb73fdf4cf9".into());
-            let clip = api.fake_store().insert_grain_dictation(NewItem::from_text(
-                Lane::Clipboard, "Pick up the artwork on Thursday.", origin, FIXED_NOW,
-            ))?.expect("fresh dictation");
+            let clip = api
+                .fake_store()
+                .insert_grain_dictation(NewItem::from_text(
+                    Lane::Clipboard,
+                    "Pick up the artwork on Thursday.",
+                    origin,
+                    FIXED_NOW,
+                ))?
+                .expect("fresh dictation");
             let ctrl = ShelfController::attach_deterministic(
-                screenshot_window()?, api as Arc<dyn ShelfApi>, FIXED_NOW,
+                screenshot_window()?,
+                api as Arc<dyn ShelfApi>,
+                FIXED_NOW,
             );
             ctrl.set_reduced_motion(true);
             ctrl.window().show()?;
@@ -486,7 +501,10 @@ fn main() -> anyhow::Result<()> {
 
     // A received card can be dropped on All while its inbox timer is visible.
     let w = ctrl.window();
-    let card = w.get_visible_cards().row_data(0).expect("visible Quick Send card");
+    let card = w
+        .get_visible_cards()
+        .row_data(0)
+        .expect("visible Quick Send card");
     ctrl.set_dragged_card_for_test(Some(&ItemId(card.id.to_string())));
     let y = w.get_tab_row_y() + w.get_tab_row_height() / 2.0;
     let x = (0..w.get_tab_clip_width() as u32)
@@ -642,8 +660,16 @@ fn main() -> anyhow::Result<()> {
     {
         use cloudwind_shelf_ui::{slint::Model, slint::ModelRc, slint::VecModel, TabChipData};
         let names = [
-            "Prompts", "Colors", "Assets", "Inspirations", "Invoices", "Recipes", "Snippets",
-            "Travel", "Screenshots", "Reading list",
+            "Prompts",
+            "Colors",
+            "Assets",
+            "Inspirations",
+            "Invoices",
+            "Recipes",
+            "Snippets",
+            "Travel",
+            "Screenshots",
+            "Reading list",
         ];
         let saved = ctrl.window().get_tabs();
         let mut tabs: Vec<TabChipData> = saved.iter().take(1).collect();
@@ -692,7 +718,10 @@ fn main() -> anyhow::Result<()> {
         ctrl.window().set_active_tab_id("cat-shot-1".into());
         ctrl.window().set_tabs(ModelRc::new(VecModel::from(tabs)));
         ctrl.window().set_card_drop_tab("cat-shot-3".into());
-        render_window_to_png(&out_dir.join("15f_tab_overflow_selected_card_drop.png"), false)?;
+        render_window_to_png(
+            &out_dir.join("15f_tab_overflow_selected_card_drop.png"),
+            false,
+        )?;
         ctrl.window().set_card_drop_tab("".into());
         ctrl.window().set_tabs(saved);
         ctrl.select_tab("history");
@@ -961,10 +990,7 @@ fn main() -> anyhow::Result<()> {
         });
         for step in 1..=10 {
             win.dispatch_event(WindowEvent::PointerMoved {
-                position: at(
-                    400.0 - step as f32 * 20.0,
-                    card_y + step as f32 * 3.0,
-                ),
+                position: at(400.0 - step as f32 * 20.0, card_y + step as f32 * 3.0),
             });
         }
         win.dispatch_event(WindowEvent::PointerReleased {
@@ -1064,18 +1090,41 @@ fn main() -> anyhow::Result<()> {
             }))
         };
         let file = |path: PathBuf, mime: &str, app: &str, age: u64| {
-            NewItem::from_file(Lane::Clipboard, path, 2_831_155, mime, None, origin(app), FIXED_NOW - age)
+            NewItem::from_file(
+                Lane::Clipboard,
+                path,
+                2_831_155,
+                mime,
+                None,
+                origin(app),
+                FIXED_NOW - age,
+            )
         };
         // Oldest first: the shelf lists newest on the left.
-        store.insert(file(PathBuf::from("Quarterly report.pdf"), "application/pdf", "Explorer", 3600))?;
+        store.insert(file(
+            PathBuf::from("Quarterly report.pdf"),
+            "application/pdf",
+            "Explorer",
+            3600,
+        ))?;
         store.insert(NewItem::from_text(
             Lane::Clipboard,
             "Pick up the prints before six and send the final layout to the printer.",
             origin("Notepad"),
             FIXED_NOW - 1500,
         ))?;
-        store.insert(NewItem::from_text(Lane::Clipboard, "#FFFFFF", origin("Figma"), FIXED_NOW - 900))?;
-        store.insert(NewItem::from_text(Lane::Clipboard, "#F5A353", origin("Figma"), FIXED_NOW - 600))?;
+        store.insert(NewItem::from_text(
+            Lane::Clipboard,
+            "#FFFFFF",
+            origin("Figma"),
+            FIXED_NOW - 900,
+        ))?;
+        store.insert(NewItem::from_text(
+            Lane::Clipboard,
+            "#F5A353",
+            origin("Figma"),
+            FIXED_NOW - 600,
+        ))?;
         store.insert(file(dark, "image/png", "Photos", 420))?;
         store.insert(file(light, "image/png", "Photos", 120))?;
 
@@ -1092,7 +1141,10 @@ fn main() -> anyhow::Result<()> {
         footer_ctrl.select_tab("history");
         render_window_to_png(&out_dir.join("25_card_footers.png"), false)?;
         footer_ctrl.set_force_hover_index(Some(0));
-        render_window_to_png(&out_dir.join("25b_card_footers_hover_light_photo.png"), false)?;
+        render_window_to_png(
+            &out_dir.join("25b_card_footers_hover_light_photo.png"),
+            false,
+        )?;
         if source_icons.is_some() {
             footer_ctrl.set_force_hover_index(Some(4));
             render_window_to_png(&out_dir.join("26_source_app.png"), false)?;
@@ -1108,11 +1160,8 @@ fn main() -> anyhow::Result<()> {
     {
         let pos_api = Arc::new(FakeShelfApi::with_now(FIXED_NOW));
         let pos_win = screenshot_window()?;
-        let pos = ShelfController::attach_deterministic(
-            pos_win,
-            pos_api as Arc<dyn ShelfApi>,
-            FIXED_NOW,
-        );
+        let pos =
+            ShelfController::attach_deterministic(pos_win, pos_api as Arc<dyn ShelfApi>, FIXED_NOW);
         pos.set_reduced_motion(true);
         pos.set_theme(ThemeMode::Dark);
         pos.window().show()?;
@@ -1179,15 +1228,28 @@ fn main() -> anyhow::Result<()> {
             }))
         };
         let clip = || Origin::pc(None);
-        let link_with = |store: &FakeStore, url: &str, title: Option<&str>, image: Option<&PathBuf>, age: u64| -> anyhow::Result<()> {
-            let it = store.insert(NewItem::from_text(Lane::Clipboard, url, app("Microsoft Edge"), FIXED_NOW - age))?;
+        let link_with = |store: &FakeStore,
+                         url: &str,
+                         title: Option<&str>,
+                         image: Option<&PathBuf>,
+                         age: u64|
+         -> anyhow::Result<()> {
+            let it = store.insert(NewItem::from_text(
+                Lane::Clipboard,
+                url,
+                app("Microsoft Edge"),
+                FIXED_NOW - age,
+            ))?;
             if title.is_some() || image.is_some() {
-                store.set_link_meta(&it.id, Some(LinkMeta {
-                    title: title.map(str::to_owned),
-                    image: image.cloned(),
-                    fetched_at: FIXED_NOW,
-                    ..Default::default()
-                }))?;
+                store.set_link_meta(
+                    &it.id,
+                    Some(LinkMeta {
+                        title: title.map(str::to_owned),
+                        image: image.cloned(),
+                        fetched_at: FIXED_NOW,
+                        ..Default::default()
+                    }),
+                )?;
             }
             Ok(())
         };
@@ -1195,11 +1257,44 @@ fn main() -> anyhow::Result<()> {
         // 28. The same mix at each card size (oldest first; newest shows on the left).
         let mixed = || -> anyhow::Result<Arc<FakeStore>> {
             let store = Arc::new(FakeStore::new());
-            store.insert(NewItem::from_text(Lane::Clipboard, "#F5A353", app("Figma"), FIXED_NOW - 4000))?;
-            store.insert(NewItem::from_file(Lane::Clipboard, PathBuf::from("Q3 board deck final.pptx"), 8_400_000, "application/vnd.openxmlformats-officedocument.presentationml.presentation", None, app("File Explorer"), FIXED_NOW - 3000))?;
-            store.insert(NewItem::from_file(Lane::Clipboard, dusk.clone(), 2_831_155, "image/png", None, app("Photos"), FIXED_NOW - 2400))?;
-            link_with(&store, "https://github.com/slint-ui/slint/blob/master/docs/reference/text.md", None, None, 1800)?;
-            link_with(&store, "https://www.dock.cool/", Some("A useful Dock for live widgets."), Some(&bright), 900)?;
+            store.insert(NewItem::from_text(
+                Lane::Clipboard,
+                "#F5A353",
+                app("Figma"),
+                FIXED_NOW - 4000,
+            ))?;
+            store.insert(NewItem::from_file(
+                Lane::Clipboard,
+                PathBuf::from("Q3 board deck final.pptx"),
+                8_400_000,
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                None,
+                app("File Explorer"),
+                FIXED_NOW - 3000,
+            ))?;
+            store.insert(NewItem::from_file(
+                Lane::Clipboard,
+                dusk.clone(),
+                2_831_155,
+                "image/png",
+                None,
+                app("Photos"),
+                FIXED_NOW - 2400,
+            ))?;
+            link_with(
+                &store,
+                "https://github.com/slint-ui/slint/blob/master/docs/reference/text.md",
+                None,
+                None,
+                1800,
+            )?;
+            link_with(
+                &store,
+                "https://www.dock.cool/",
+                Some("A useful Dock for live widgets."),
+                Some(&bright),
+                900,
+            )?;
             store.insert(NewItem::from_text(Lane::Clipboard, "Tasks, Notes & Calendar. One beautiful app for planning the week, with reminders that follow you between devices.", clip(), FIXED_NOW - 45))?;
             Ok(store)
         };
@@ -1233,7 +1328,15 @@ fn main() -> anyhow::Result<()> {
                 ("dataset.parquet", 512_000_000),
             ];
             for (i, (name, size)) in files.iter().enumerate() {
-                store.insert(NewItem::from_file(Lane::Clipboard, PathBuf::from(name), *size, "application/octet-stream", None, app("File Explorer"), FIXED_NOW - 6000 + i as u64 * 300))?;
+                store.insert(NewItem::from_file(
+                    Lane::Clipboard,
+                    PathBuf::from(name),
+                    *size,
+                    "application/octet-stream",
+                    None,
+                    app("File Explorer"),
+                    FIXED_NOW - 6000 + i as u64 * 300,
+                ))?;
             }
             let ctrl = showcase(store, CardSize::Default)?;
             render_window_to_png(&out_dir.join("29a_file_families.png"), false)?;
@@ -1247,21 +1350,65 @@ fn main() -> anyhow::Result<()> {
         {
             let store = Arc::new(FakeStore::new());
             link_with(&store, "https://example.com", None, None, 2400)?;
-            link_with(&store, "https://docs.rs/slint/latest/slint/struct.Timer.html", None, None, 1800)?;
-            link_with(&store, "https://revone.app/pricing", None, Some(&dusk), 1200)?;
-            link_with(&store, "https://linear.app/method", Some("The Linear Method: practices for building software that people love"), None, 600)?;
-            link_with(&store, "https://www.dock.cool/", Some("A useful Dock for live widgets."), Some(&bright), 60)?;
+            link_with(
+                &store,
+                "https://docs.rs/slint/latest/slint/struct.Timer.html",
+                None,
+                None,
+                1800,
+            )?;
+            link_with(
+                &store,
+                "https://revone.app/pricing",
+                None,
+                Some(&dusk),
+                1200,
+            )?;
+            link_with(
+                &store,
+                "https://linear.app/method",
+                Some("The Linear Method: practices for building software that people love"),
+                None,
+                600,
+            )?;
+            link_with(
+                &store,
+                "https://www.dock.cool/",
+                Some("A useful Dock for live widgets."),
+                Some(&bright),
+                60,
+            )?;
             let ctrl = showcase(store, CardSize::Default)?;
             render_window_to_png(&out_dir.join("30_links_previewed_and_plain.png"), false)?;
             ctrl.set_theme(ThemeMode::Light);
-            render_window_to_png(&out_dir.join("30_links_previewed_and_plain_light.png"), true)?;
+            render_window_to_png(
+                &out_dir.join("30_links_previewed_and_plain_light.png"),
+                true,
+            )?;
         }
 
         // 31. Colour cards: hex where every card starts its text; a favorite on a light swatch.
         {
             let store = Arc::new(FakeStore::new());
-            for (i, hex) in ["#1E1E2E", "#FFFFFF", "#0A84FF", "#F2C14E", "#34C75980", "#FF453A", "#D3D3D3", "#BABABA"].iter().enumerate() {
-                let it = store.insert(NewItem::from_text(Lane::Clipboard, *hex, app("Figma"), FIXED_NOW - 3000 + i as u64 * 400))?;
+            for (i, hex) in [
+                "#1E1E2E",
+                "#FFFFFF",
+                "#0A84FF",
+                "#F2C14E",
+                "#34C75980",
+                "#FF453A",
+                "#D3D3D3",
+                "#BABABA",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let it = store.insert(NewItem::from_text(
+                    Lane::Clipboard,
+                    *hex,
+                    app("Figma"),
+                    FIXED_NOW - 3000 + i as u64 * 400,
+                ))?;
                 if *hex == "#FFFFFF" || *hex == "#0A84FF" {
                     store.set_favorite(&it.id, true)?;
                 }
@@ -1274,21 +1421,45 @@ fn main() -> anyhow::Result<()> {
 
         {
             let store = Arc::new(FakeStore::new());
-            link_with(&store, "https://youtu.be/AAAAAAAAAAA", Some("A walk through the city at dusk"), Some(&dusk), 60)?;
-            link_with(&store, "https://youtube.com/playlist?list=PLsample", Some("Weekend photography playlist"), Some(&bright), 120)?;
+            link_with(
+                &store,
+                "https://youtu.be/AAAAAAAAAAA",
+                Some("A walk through the city at dusk"),
+                Some(&dusk),
+                60,
+            )?;
+            link_with(
+                &store,
+                "https://youtube.com/playlist?list=PLsample",
+                Some("Weekend photography playlist"),
+                Some(&bright),
+                120,
+            )?;
             let favicon = dir.join("card-favicon.png");
             write_favicon(&favicon, 64)?;
             let icon = store.insert(NewItem::from_text(
-                Lane::Clipboard, "https://example.com", app("Microsoft Edge"), FIXED_NOW - 180,
+                Lane::Clipboard,
+                "https://example.com",
+                app("Microsoft Edge"),
+                FIXED_NOW - 180,
             ))?;
-            store.set_link_meta(&icon.id, Some(LinkMeta {
-                title: Some("Example Site".into()),
-                image: Some(favicon),
-                image_kind: cloudwind_shelf_core::LinkImageKind::Favicon,
-                fetched_at: FIXED_NOW,
-                ..Default::default()
-            }))?;
-            link_with(&store, "https://docs.rs/slint/latest/slint/struct.Timer.html", None, None, 240)?;
+            store.set_link_meta(
+                &icon.id,
+                Some(LinkMeta {
+                    title: Some("Example Site".into()),
+                    image: Some(favicon),
+                    image_kind: cloudwind_shelf_core::LinkImageKind::Favicon,
+                    fetched_at: FIXED_NOW,
+                    ..Default::default()
+                }),
+            )?;
+            link_with(
+                &store,
+                "https://docs.rs/slint/latest/slint/struct.Timer.html",
+                None,
+                None,
+                240,
+            )?;
             let ctrl = showcase(store, CardSize::Default)?;
             render_window_to_png(&out_dir.join("30b_youtube_video_playlist.png"), false)?;
             for (edge, edge_name) in [
@@ -1323,10 +1494,43 @@ fn main() -> anyhow::Result<()> {
             let store = Arc::new(FakeStore::new());
             let phone = || Origin::device("Pixel 8");
             let ttl = |age: u64| Some(FIXED_NOW - age + 86_400);
-            store.insert(NewItem::from_file(Lane::QuickSend, PathBuf::from("Boarding pass.pdf"), 178_000, "application/pdf", None, phone(), FIXED_NOW - 85_000).expiring_at(ttl(85_000)))?;
-            store.insert(NewItem::from_text(Lane::QuickSend, "#FF6B35", phone(), FIXED_NOW - 60_000).expiring_at(ttl(60_000)))?;
-            store.insert(NewItem::from_file(Lane::QuickSend, dusk.clone(), 3_500_000, "image/png", None, phone(), FIXED_NOW - 7200).expiring_at(ttl(7200)))?;
-            store.insert(NewItem::from_text(Lane::QuickSend, "Wi-Fi password for the guest network is on the fridge", phone(), FIXED_NOW - 600).expiring_at(ttl(600)))?;
+            store.insert(
+                NewItem::from_file(
+                    Lane::QuickSend,
+                    PathBuf::from("Boarding pass.pdf"),
+                    178_000,
+                    "application/pdf",
+                    None,
+                    phone(),
+                    FIXED_NOW - 85_000,
+                )
+                .expiring_at(ttl(85_000)),
+            )?;
+            store.insert(
+                NewItem::from_text(Lane::QuickSend, "#FF6B35", phone(), FIXED_NOW - 60_000)
+                    .expiring_at(ttl(60_000)),
+            )?;
+            store.insert(
+                NewItem::from_file(
+                    Lane::QuickSend,
+                    dusk.clone(),
+                    3_500_000,
+                    "image/png",
+                    None,
+                    phone(),
+                    FIXED_NOW - 7200,
+                )
+                .expiring_at(ttl(7200)),
+            )?;
+            store.insert(
+                NewItem::from_text(
+                    Lane::QuickSend,
+                    "Wi-Fi password for the guest network is on the fridge",
+                    phone(),
+                    FIXED_NOW - 600,
+                )
+                .expiring_at(ttl(600)),
+            )?;
             let ctrl = showcase(store, CardSize::Default)?;
             ctrl.select_tab("quick-send");
             render_window_to_png(&out_dir.join("32_quick_send_timer.png"), false)?;
@@ -1335,11 +1539,42 @@ fn main() -> anyhow::Result<()> {
         // 33. Favorites: filled stars in place over artwork, swatches and text; hover star.
         let fav_store = || -> anyhow::Result<Arc<FakeStore>> {
             let store = Arc::new(FakeStore::new());
-            let a = store.insert(NewItem::from_file(Lane::Clipboard, bright.clone(), 2_100_000, "image/png", None, app("Photos"), FIXED_NOW - 4000))?;
-            let b = store.insert(NewItem::from_text(Lane::Clipboard, "#FFFFFF", app("Figma"), FIXED_NOW - 3000))?;
-            let c = store.insert(NewItem::from_text(Lane::Clipboard, "You are a senior Rust reviewer. Point out bugs first, style last.", clip(), FIXED_NOW - 2000))?;
-            store.insert(NewItem::from_text(Lane::Clipboard, "Meeting moved to Thursday 3pm, same room.", app("Outlook"), FIXED_NOW - 1000))?;
-            store.insert(NewItem::from_file(Lane::Clipboard, dusk.clone(), 2_831_155, "image/png", None, app("Photos"), FIXED_NOW - 500))?;
+            let a = store.insert(NewItem::from_file(
+                Lane::Clipboard,
+                bright.clone(),
+                2_100_000,
+                "image/png",
+                None,
+                app("Photos"),
+                FIXED_NOW - 4000,
+            ))?;
+            let b = store.insert(NewItem::from_text(
+                Lane::Clipboard,
+                "#FFFFFF",
+                app("Figma"),
+                FIXED_NOW - 3000,
+            ))?;
+            let c = store.insert(NewItem::from_text(
+                Lane::Clipboard,
+                "You are a senior Rust reviewer. Point out bugs first, style last.",
+                clip(),
+                FIXED_NOW - 2000,
+            ))?;
+            store.insert(NewItem::from_text(
+                Lane::Clipboard,
+                "Meeting moved to Thursday 3pm, same room.",
+                app("Outlook"),
+                FIXED_NOW - 1000,
+            ))?;
+            store.insert(NewItem::from_file(
+                Lane::Clipboard,
+                dusk.clone(),
+                2_831_155,
+                "image/png",
+                None,
+                app("Photos"),
+                FIXED_NOW - 500,
+            ))?;
             for id in [&a.id, &b.id, &c.id] {
                 store.set_favorite(id, true)?;
             }
@@ -1369,21 +1604,50 @@ fn main() -> anyhow::Result<()> {
         {
             let store = fav_store()?;
             let prompts = CategoryId(CAT_PROMPTS.into());
-            store.upsert_category(cloudwind_shelf_core::Category { id: prompts.clone(), name: "Prompts".into(), position: 0, color: None })?;
+            store.upsert_category(cloudwind_shelf_core::Category {
+                id: prompts.clone(),
+                name: "Prompts".into(),
+                position: 0,
+                color: None,
+            })?;
             let ctrl = showcase(store.clone(), CardSize::Default)?;
-            let first = ctrl.window().get_visible_cards().row_data(0).expect("a card").id;
+            let first = ctrl
+                .window()
+                .get_visible_cards()
+                .row_data(0)
+                .expect("a card")
+                .id;
             ctrl.window().invoke_card_delete(first.clone());
             assert!(ctrl.undo_pending(), "delete waits out the Undo window");
-            assert_eq!(ctrl.window().get_total_card_count(), 4, "the deleted card hides at once");
+            assert_eq!(
+                ctrl.window().get_total_card_count(),
+                4,
+                "the deleted card hides at once"
+            );
             render_window_to_png(&out_dir.join("34a_toast_deleted_undo.png"), false)?;
             ctrl.window().invoke_toast_action_clicked();
             assert!(!ctrl.undo_pending());
-            assert_eq!(ctrl.window().get_total_card_count(), 5, "Undo brings the card back");
-            assert!(store.get(&cloudwind_shelf_core::ItemId(first.to_string())).is_some());
-            let second = ctrl.window().get_visible_cards().row_data(1).expect("a card").id;
-            ctrl.window().invoke_card_move_to_category(second, CAT_PROMPTS.into());
+            assert_eq!(
+                ctrl.window().get_total_card_count(),
+                5,
+                "Undo brings the card back"
+            );
+            assert!(store
+                .get(&cloudwind_shelf_core::ItemId(first.to_string()))
+                .is_some());
+            let second = ctrl
+                .window()
+                .get_visible_cards()
+                .row_data(1)
+                .expect("a card")
+                .id;
+            ctrl.window()
+                .invoke_card_move_to_category(second, CAT_PROMPTS.into());
             render_window_to_png(&out_dir.join("34b_toast_moved.png"), false)?;
-            ctrl.show_toast_kind(cloudwind_shelf_ui::ToastKind::Error, "Couldn't copy: the file was moved or deleted");
+            ctrl.show_toast_kind(
+                cloudwind_shelf_ui::ToastKind::Error,
+                "Couldn't copy: the file was moved or deleted",
+            );
             render_window_to_png(&out_dir.join("34c_toast_error.png"), false)?;
         }
 
@@ -1607,15 +1871,46 @@ fn main() -> anyhow::Result<()> {
             let overflow_store = Arc::new(FakeStore::new());
             cloudwind_shelf_core::fake::seed(&overflow_store, FIXED_NOW);
             let extras = [
-                ("cat-email", "Email templates", Some(CATEGORY_COLORS_MUTED[1].hex), false),
+                (
+                    "cat-email",
+                    "Email templates",
+                    Some(CATEGORY_COLORS_MUTED[1].hex),
+                    false,
+                ),
                 ("cat-invoices", "Invoices", None, true),
-                ("cat-recipes", "Recipes", Some(CATEGORY_COLORS_TONAL[3].hex), false),
-                ("cat-snippets", "Snippets", Some(CATEGORY_COLORS_MUTED[4].hex), false),
-                ("cat-travel", "Travel", Some(CATEGORY_COLORS_TONAL[4].hex), false),
-                ("cat-reading", "Reading list", Some(CATEGORY_COLORS_TONAL[0].hex), false),
+                (
+                    "cat-recipes",
+                    "Recipes",
+                    Some(CATEGORY_COLORS_TONAL[3].hex),
+                    false,
+                ),
+                (
+                    "cat-snippets",
+                    "Snippets",
+                    Some(CATEGORY_COLORS_MUTED[4].hex),
+                    false,
+                ),
+                (
+                    "cat-travel",
+                    "Travel",
+                    Some(CATEGORY_COLORS_TONAL[4].hex),
+                    false,
+                ),
+                (
+                    "cat-reading",
+                    "Reading list",
+                    Some(CATEGORY_COLORS_TONAL[0].hex),
+                    false,
+                ),
             ];
-            overflow_store.set_category_color(&CategoryId(CAT_COLORS.into()), Some(CATEGORY_COLORS_MUTED[0].hex))?;
-            overflow_store.set_category_color(&CategoryId(CAT_ASSETS.into()), Some(CATEGORY_COLORS_MUTED[2].hex))?;
+            overflow_store.set_category_color(
+                &CategoryId(CAT_COLORS.into()),
+                Some(CATEGORY_COLORS_MUTED[0].hex),
+            )?;
+            overflow_store.set_category_color(
+                &CategoryId(CAT_ASSETS.into()),
+                Some(CATEGORY_COLORS_MUTED[2].hex),
+            )?;
             for (i, (id, name, color, is_private)) in extras.iter().enumerate() {
                 let cid = CategoryId((*id).into());
                 overflow_store.upsert_category(Category {
@@ -1642,12 +1937,18 @@ fn main() -> anyhow::Result<()> {
             ctrl.window().show()?;
             ctrl.select_tab("history");
             mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-            render_window_to_png(&out_dir.join("46a_category_overflow_pinned_plus.png"), false)?;
+            render_window_to_png(
+                &out_dir.join("46a_category_overflow_pinned_plus.png"),
+                false,
+            )?;
 
             // Expand "+" leftward in place over the overflowing pills (no scrolling).
             ctrl.window().set_adding_category(true);
             ctrl.window().set_new_category_name("Design Specs".into());
-            render_window_to_png(&out_dir.join("46b_category_overflow_add_expanded.png"), false)?;
+            render_window_to_png(
+                &out_dir.join("46b_category_overflow_add_expanded.png"),
+                false,
+            )?;
             ctrl.window().set_adding_category(false);
             ctrl.window().set_new_category_name("".into());
 
@@ -1680,7 +1981,10 @@ fn main() -> anyhow::Result<()> {
                     muted_store.set_category_cloud(&cid, false)?;
                 }
             }
-            for (i, hex) in ["#1A2B45", "#0A84FF", "#3E1D24", "#1B3526"].iter().enumerate() {
+            for (i, hex) in ["#1A2B45", "#0A84FF", "#3E1D24", "#1B3526"]
+                .iter()
+                .enumerate()
+            {
                 muted_store.insert(
                     NewItem::from_text(
                         Lane::Clipboard,
@@ -1715,8 +2019,9 @@ fn main() -> anyhow::Result<()> {
             // collapsed, expanded inline swatch drawer, Grain Slate swatch, and delete confirm),
             // captured on `muted_ctrl` while it is the active software window.
             muted_ctrl.select_tab("history");
-            let menu_y =
-                muted_ctrl.window().get_tab_row_y() + muted_ctrl.window().get_tab_row_height() + 4.0;
+            let menu_y = muted_ctrl.window().get_tab_row_y()
+                + muted_ctrl.window().get_tab_row_height()
+                + 4.0;
             let menu_x = muted_ctrl.window().get_tab_clip_x() + 410.0;
             muted_ctrl
                 .window()
@@ -1774,7 +2079,10 @@ fn main() -> anyhow::Result<()> {
                     tonal_store.set_category_shared(&cid, false)?;
                 }
             }
-            for (i, hex) in ["#1E6B42", "#1E56A0", "#8F2838", "#6038A0"].iter().enumerate() {
+            for (i, hex) in ["#1E6B42", "#1E56A0", "#8F2838", "#6038A0"]
+                .iter()
+                .enumerate()
+            {
                 tonal_store.insert(
                     NewItem::from_text(
                         Lane::Clipboard,
@@ -1874,7 +2182,8 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             let zoom_path = out_dir.join("42_clipboard_glyph_zoom.png");
-            let mut enc = png::Encoder::new(BufWriter::new(File::create(&zoom_path)?), crop_w, crop_h);
+            let mut enc =
+                png::Encoder::new(BufWriter::new(File::create(&zoom_path)?), crop_w, crop_h);
             enc.set_color(png::ColorType::Rgba);
             enc.set_depth(png::BitDepth::Eight);
             enc.write_header()?.write_image_data(&out_rgba)?;
@@ -1941,36 +2250,20 @@ fn pill_reorder_shot(
 /// (D2), settled with the tick drawn at the top centre.
 fn status_notch_shots(out_dir: &Path, right_only: bool) -> anyhow::Result<()> {
     let shots = [
-        (
-            "60_notch_received.png",
-            StatusNotice::Received,
-            "Pixel 8",
-        ),
-        (
-            "61_notch_sent.png",
-            StatusNotice::Sent,
-            "Pixel 8",
-        ),
+        ("60_notch_received.png", StatusNotice::Received, "Pixel 8"),
+        ("61_notch_sent.png", StatusNotice::Sent, "Pixel 8"),
         (
             "62_notch_received_right.png",
             StatusNotice::Received,
             "Galaxy S25 Ultra",
         ),
-        (
-            "63_notch_queued.png",
-            StatusNotice::Queued(2),
-            "",
-        ),
+        ("63_notch_queued.png", StatusNotice::Queued(2), ""),
         (
             "64_notch_sent_batch.png",
             StatusNotice::SentItems(3),
             "Pixel 8",
         ),
-        (
-            "65_notch_failed.png",
-            StatusNotice::Failed,
-            "Pixel 8",
-        ),
+        ("65_notch_failed.png", StatusNotice::Failed, "Pixel 8"),
         (
             "66_notch_batch_receiving.png",
             StatusNotice::BatchProgress {
@@ -2015,17 +2308,26 @@ fn status_notch_shots(out_dir: &Path, right_only: bool) -> anyhow::Result<()> {
     let captured = [
         (
             "70_notch_saved_collection.png",
-            StatusNotice::Captured { count: 1, screenshot: false },
+            StatusNotice::Captured {
+                count: 1,
+                screenshot: false,
+            },
             "Inspiration",
         ),
         (
             "71_notch_saved_screenshot.png",
-            StatusNotice::Captured { count: 1, screenshot: true },
+            StatusNotice::Captured {
+                count: 1,
+                screenshot: true,
+            },
             "",
         ),
         (
             "72_notch_saved_items.png",
-            StatusNotice::Captured { count: 3, screenshot: false },
+            StatusNotice::Captured {
+                count: 3,
+                screenshot: false,
+            },
             "Inspiration",
         ),
         (
@@ -2064,42 +2366,17 @@ fn status_notch_shots(out_dir: &Path, right_only: bool) -> anyhow::Result<()> {
         motion.open(false);
         notch.show()?;
         motion.step(std::time::Duration::from_millis(70));
-        render_edge_to_png(&out_dir.join("60b_notch_received_mid_open.png"), false, ShelfEdge::Top)?;
+        render_edge_to_png(
+            &out_dir.join("60b_notch_received_mid_open.png"),
+            false,
+            ShelfEdge::Top,
+        )?;
     }
     Ok(())
 }
 
-/// The incoming pairing code on the top and left edges, light and dark, and cards synced from
-/// another computer next to a phone's.
+/// Device-joined notch and cards synced from another computer next to a phone's.
 fn pair_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
-    let code = cloudwind_shelf_ui::PairCode::parse("482193").expect("six digits");
-    for (name, device, theme, edge) in [
-        ("83_notch_pair_dark.png", "Studio Mac", ThemeMode::Dark, ShelfEdge::Top),
-        ("84_notch_pair_light.png", "Studio Mac", ThemeMode::Light, ShelfEdge::Top),
-        ("85_notch_pair_left_dark.png", "Studio Mac", ThemeMode::Dark, ShelfEdge::Left),
-        ("86_notch_pair_left_light.png", "Studio Mac", ThemeMode::Light, ShelfEdge::Left),
-        (
-            "87_notch_pair_long_name.png",
-            "Accounting department front desk computer",
-            ThemeMode::Dark,
-            ShelfEdge::Top,
-        ),
-    ] {
-        let notch = StatusNotch::new()?;
-        configure_status_notch(&notch, StatusNotice::PairCode(code), device, true);
-        configure_status_notch_theme(&notch, theme);
-        if edge == ShelfEdge::Left {
-            notch.set_edge(cloudwind_shelf_ui::NotchEdge::Left);
-        }
-        notch.window().set_size(LogicalSize::new(
-            notch.get_canvas_width(),
-            notch.get_canvas_height(),
-        ));
-        notch.show()?;
-        notch.set_shown(true);
-        render_edge_to_png(&out_dir.join(name), theme == ThemeMode::Light, edge)?;
-    }
-
     {
         let notch = StatusNotch::new()?;
         configure_status_notch(&notch, StatusNotice::DeviceJoined, "Studio Mac", true);
@@ -2128,10 +2405,14 @@ fn pair_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
     };
     for (text, origin) in [
         ("Sent from a phone", Origin::device("Pixel 8")),
-        ("Copied on the laptop, app unknown", from_computer("Clipboard")),
+        (
+            "Copied on the laptop, app unknown",
+            from_computer("Clipboard"),
+        ),
         ("Copied in Firefox on the laptop", from_computer("Firefox")),
     ] {
-        api.fake_store().insert(NewItem::from_text(Lane::Clipboard, text, origin, FIXED_NOW))?;
+        api.fake_store()
+            .insert(NewItem::from_text(Lane::Clipboard, text, origin, FIXED_NOW))?;
     }
     let ctrl = ShelfController::attach_deterministic(
         screenshot_window()?,
@@ -2159,7 +2440,11 @@ fn write_landscape(path: &Path, w: u32, h: u32) -> anyhow::Result<()> {
             let fx = x as f32 / w as f32;
             // Sky: deep blue at the top to a warm haze at the horizon, plus a soft sun glow.
             let t = (fy / 0.62).min(1.0);
-            let mut c = [lerp(70.0, 236.0, t), lerp(126.0, 214.0, t), lerp(196.0, 170.0, t)];
+            let mut c = [
+                lerp(70.0, 236.0, t),
+                lerp(126.0, 214.0, t),
+                lerp(196.0, 170.0, t),
+            ];
             let d = ((fx - 0.72).powi(2) + (fy - 0.42).powi(2)).sqrt();
             let glow = (1.0 - d / 0.35).max(0.0).powi(2) * 60.0;
             c = [c[0] + glow, c[1] + glow * 0.8, c[2] + glow * 0.3];
@@ -2170,12 +2455,17 @@ fn write_landscape(path: &Path, w: u32, h: u32) -> anyhow::Result<()> {
                 (0.80, 0.06, 1.1, 3.1, [60.0, 116.0, 44.0]),
             ];
             for (base, amp, freq, phase, col) in layers {
-                let ridge = base + amp * (fx * std::f32::consts::TAU * freq + phase).sin()
+                let ridge = base
+                    + amp * (fx * std::f32::consts::TAU * freq + phase).sin()
                     + amp * 0.4 * (fx * std::f32::consts::TAU * freq * 3.1 + phase * 2.0).sin();
                 if fy >= ridge {
                     let shade = 1.0 - ((fy - ridge) * 0.9).min(0.35);
                     let light = 1.0 + 0.18 * (1.0 - (fx - 0.72).abs() * 1.6).max(0.0);
-                    c = [col[0] * shade * light, col[1] * shade * light, col[2] * shade * light];
+                    c = [
+                        col[0] * shade * light,
+                        col[1] * shade * light,
+                        col[2] * shade * light,
+                    ];
                 }
             }
             let i = (x * 3) as usize;
@@ -2207,7 +2497,10 @@ fn write_favicon(path: &Path, side: u32) -> anyhow::Result<()> {
             let d = ((fx - s / 2.0).powi(2) + (fy - s / 2.0).powi(2)).sqrt();
             let ring = (1.0 - ((d - s * 0.24).abs() - s * 0.07)).clamp(0.0, 1.0);
             let base = [46.0, 108.0, 230.0];
-            let c: Vec<u8> = base.iter().map(|b| (b + (255.0 - b) * ring).round() as u8).collect();
+            let c: Vec<u8> = base
+                .iter()
+                .map(|b| (b + (255.0 - b) * ring).round() as u8)
+                .collect();
             px.extend_from_slice(&[c[0], c[1], c[2], (a * 255.0).round() as u8]);
         }
     }
@@ -2233,7 +2526,8 @@ fn fit_canvas(ctrl: &ShelfController) {
 /// duration (the docs shots use a synthetic 1080p clip); otherwise the "video" is a PNG named
 /// .mp4, which still exercises the poster path.
 fn preview_shots(out_dir: &Path, scale: f32) -> anyhow::Result<()> {
-    let media = std::env::temp_dir().join(format!("cloudwind-preview-shots-{}", std::process::id()));
+    let media =
+        std::env::temp_dir().join(format!("cloudwind-preview-shots-{}", std::process::id()));
     fs::create_dir_all(&media)?;
     let landscape = media.join("rolling-hills-2400x1340.png");
     write_landscape(&landscape, 2400, 1340)?;
@@ -2335,7 +2629,9 @@ fn preview_shots(out_dir: &Path, scale: f32) -> anyhow::Result<()> {
     let ctrl = showcase(store, CardSize::Default)?;
     ctrl.window()
         .window()
-        .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale });
+        .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
     ctrl.set_preview_double_click_interval(std::time::Duration::ZERO);
     // Video cards get a scripted player (no helper process in this example).
     let fake_video = Rc::new(RefCell::new(FakeVideo::default()));
@@ -2378,7 +2674,8 @@ fn preview_shots(out_dir: &Path, scale: f32) -> anyhow::Result<()> {
         position: point,
         button: PointerEventButton::Left,
     });
-    ui.window().dispatch_event(WindowEvent::PointerMoved { position: panned });
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: panned });
     ui.window().dispatch_event(WindowEvent::PointerReleased {
         position: panned,
         button: PointerEventButton::Left,
@@ -2392,14 +2689,22 @@ fn preview_shots(out_dir: &Path, scale: f32) -> anyhow::Result<()> {
     mount(&ctrl, ShelfEdge::Bottom, 1920.0, 1032.0);
     ctrl.preview_card(0);
     fit_canvas(&ctrl);
-    render_edge_to_png(&out_dir.join("56_preview_bottom.png"), false, ShelfEdge::Bottom)?;
+    render_edge_to_png(
+        &out_dir.join("56_preview_bottom.png"),
+        false,
+        ShelfEdge::Bottom,
+    )?;
     ctrl.preview_card(0);
 
     // Right mount: the panel opens beside the column, toward the screen centre.
     mount(&ctrl, ShelfEdge::Right, 1032.0, 1920.0);
     ctrl.preview_card(2);
     fit_canvas(&ctrl);
-    render_edge_to_png(&out_dir.join("57_preview_right.png"), false, ShelfEdge::Right)?;
+    render_edge_to_png(
+        &out_dir.join("57_preview_right.png"),
+        false,
+        ShelfEdge::Right,
+    )?;
     ctrl.preview_card(2);
 
     // Mid-animation: ~80 ms into the open (slide, expand and fade), in 16 ms frames as the
@@ -2505,7 +2810,11 @@ fn install_fake_player(shared: &Rc<RefCell<FakeVideo>>) {
             return None;
         }
         let size = cloudwind_platform::video::fit_frame(1920, 1080, w, h);
-        Some(Box::new(FakePlayer { shared: shared.clone(), size }) as Box<dyn cloudwind_platform::video::VideoPlayer>)
+        Some(Box::new(FakePlayer {
+            shared: shared.clone(),
+            size,
+        })
+            as Box<dyn cloudwind_platform::video::VideoPlayer>)
     })));
 }
 
@@ -2534,7 +2843,11 @@ fn fake_recording_frame(w: u32, h: u32) -> Vec<u8> {
                 // The highlight (last) is an outline only.
                 let inside = u >= x0 && u < x1 && v >= y0 && v < y1;
                 if i == rects.len() - 1 {
-                    let edge = inside && !(u >= x0 + 0.004 && u < x1 - 0.004 && v >= y0 + 0.007 && v < y1 - 0.007);
+                    let edge = inside
+                        && !(u >= x0 + 0.004
+                            && u < x1 - 0.004
+                            && v >= y0 + 0.007
+                            && v < y1 - 0.007);
                     if edge {
                         c = col;
                     }
@@ -2551,7 +2864,11 @@ fn fake_recording_frame(w: u32, h: u32) -> Vec<u8> {
 
 /// Inline playback states: playing with the control bar (pointer over the video), paused, Play
 /// pressed while the file is still loading, and a file Windows can't decode.
-fn video_shots(ctrl: &ShelfController, fake: &Rc<RefCell<FakeVideo>>, out_dir: &Path) -> anyhow::Result<()> {
+fn video_shots(
+    ctrl: &ShelfController,
+    fake: &Rc<RefCell<FakeVideo>>,
+    out_dir: &Path,
+) -> anyhow::Result<()> {
     use slint::platform::WindowEvent;
     ctrl.preview_card(5);
     fit_canvas(ctrl);
@@ -2566,7 +2883,9 @@ fn video_shots(ctrl: &ShelfController, fake: &Rc<RefCell<FakeVideo>>, out_dir: &
         ui.get_shelf_canvas_width() * 0.5,
         ui.get_shelf_depth() + 8.0 + ui.get_preview_panel_height() * 0.45,
     );
-    ui.window().dispatch_event(WindowEvent::PointerMoved { position: over_video });
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: over_video,
+    });
     render_window_to_png(&out_dir.join("55b_preview_video_playing.png"), false)?;
 
     ctrl.toggle_preview_video();
@@ -2575,7 +2894,10 @@ fn video_shots(ctrl: &ShelfController, fake: &Rc<RefCell<FakeVideo>>, out_dir: &
     render_window_to_png(&out_dir.join("55c_preview_video_paused.png"), false)?;
 
     ctrl.preview_card(4);
-    *fake.borrow_mut() = FakeVideo { loading: true, ..Default::default() };
+    *fake.borrow_mut() = FakeVideo {
+        loading: true,
+        ..Default::default()
+    };
     ctrl.preview_card(5);
     fit_canvas(ctrl);
     ctrl.step_preview_video();
@@ -2584,7 +2906,10 @@ fn video_shots(ctrl: &ShelfController, fake: &Rc<RefCell<FakeVideo>>, out_dir: &
     render_window_to_png(&out_dir.join("55e_preview_video_loading.png"), false)?;
 
     ctrl.preview_card(4);
-    *fake.borrow_mut() = FakeVideo { unsupported: true, ..Default::default() };
+    *fake.borrow_mut() = FakeVideo {
+        unsupported: true,
+        ..Default::default()
+    };
     ctrl.preview_card(5);
     fit_canvas(ctrl);
     render_window_to_png(&out_dir.join("55d_preview_video_unsupported.png"), false)?;
@@ -2633,21 +2958,19 @@ fn appearance_shots(out_dir: &Path) -> anyhow::Result<()> {
         color: Some(CATEGORY_COLORS_MUTED[2].hex.into()),
     })?;
     // Seed a landscape photo so media scrims & preview show cleanly in light mode too.
-    store.insert(
-        NewItem::from_file(
-            Lane::Clipboard,
-            landscape.clone(),
-            148_200,
-            "image/png",
-            Some("alpine-dawn.png".into()),
-            Origin::pc(Some(SourceApp {
-                name: "Photos".into(),
-                key: None,
-                icon_png: None,
-            })),
-            FIXED_NOW - 15,
-        ),
-    )?;
+    store.insert(NewItem::from_file(
+        Lane::Clipboard,
+        landscape.clone(),
+        148_200,
+        "image/png",
+        Some("alpine-dawn.png".into()),
+        Origin::pc(Some(SourceApp {
+            name: "Photos".into(),
+            key: None,
+            icon_png: None,
+        })),
+        FIXED_NOW - 15,
+    ))?;
 
     let api = Arc::new(FakeShelfApi::with_store(
         store,
@@ -2667,35 +2990,59 @@ fn appearance_shots(out_dir: &Path) -> anyhow::Result<()> {
     ctrl.set_shelf_style(false, 0.0);
     ctrl.set_shelf_size(ShelfSize::Medium);
     mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-    render_edge_to_png(&out_dir.join("70_light_docked_top.png"), true, ShelfEdge::Top)?;
+    render_edge_to_png(
+        &out_dir.join("70_light_docked_top.png"),
+        true,
+        ShelfEdge::Top,
+    )?;
 
     // 71: Light + Floating + Top (Medium)
     ctrl.set_shelf_style(true, 12.0);
     mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-    render_edge_to_png(&out_dir.join("71_light_floating_top.png"), true, ShelfEdge::Top)?;
+    render_edge_to_png(
+        &out_dir.join("71_light_floating_top.png"),
+        true,
+        ShelfEdge::Top,
+    )?;
 
     // 72: Dark + Floating + Top (Medium)
     ctrl.set_theme(ThemeMode::Dark);
     ctrl.set_shelf_style(true, 12.0);
     mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-    render_edge_to_png(&out_dir.join("72_dark_floating_top.png"), false, ShelfEdge::Top)?;
+    render_edge_to_png(
+        &out_dir.join("72_dark_floating_top.png"),
+        false,
+        ShelfEdge::Top,
+    )?;
 
     // 73: Light + Docked + Left (Medium)
     ctrl.set_theme(ThemeMode::Light);
     ctrl.set_shelf_style(false, 0.0);
     mount(&ctrl, ShelfEdge::Left, 1032.0, 1920.0);
-    render_edge_to_png(&out_dir.join("73_light_docked_left.png"), true, ShelfEdge::Left)?;
+    render_edge_to_png(
+        &out_dir.join("73_light_docked_left.png"),
+        true,
+        ShelfEdge::Left,
+    )?;
 
     // 74: Light + Floating + Left (Medium)
     ctrl.set_shelf_style(true, 12.0);
     mount(&ctrl, ShelfEdge::Left, 1032.0, 1920.0);
-    render_edge_to_png(&out_dir.join("74_light_floating_left.png"), true, ShelfEdge::Left)?;
+    render_edge_to_png(
+        &out_dir.join("74_light_floating_left.png"),
+        true,
+        ShelfEdge::Left,
+    )?;
 
     // 75: Dark + Floating + Left (Medium)
     ctrl.set_theme(ThemeMode::Dark);
     ctrl.set_shelf_style(true, 12.0);
     mount(&ctrl, ShelfEdge::Left, 1032.0, 1920.0);
-    render_edge_to_png(&out_dir.join("75_dark_floating_left.png"), false, ShelfEdge::Left)?;
+    render_edge_to_png(
+        &out_dir.join("75_dark_floating_left.png"),
+        false,
+        ShelfEdge::Left,
+    )?;
 
     // 76 & 77: Size tiers XS and XL on Top (Dark Docked)
     ctrl.set_theme(ThemeMode::Dark);
@@ -2726,13 +3073,21 @@ fn appearance_shots(out_dir: &Path) -> anyhow::Result<()> {
     mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
     ctrl.preview_card(0);
     fit_canvas(&ctrl);
-    render_edge_to_png(&out_dir.join("80_light_floating_preview.png"), true, ShelfEdge::Top)?;
+    render_edge_to_png(
+        &out_dir.join("80_light_floating_preview.png"),
+        true,
+        ShelfEdge::Top,
+    )?;
     ctrl.close_preview();
 
     // 81: Light + Floating + Top in Drag mode (DropZone + QuickSendBox)
     ctrl.set_mode(ShelfMode::Drag);
     mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-    render_edge_to_png(&out_dir.join("81_light_floating_drag.png"), true, ShelfEdge::Top)?;
+    render_edge_to_png(
+        &out_dir.join("81_light_floating_drag.png"),
+        true,
+        ShelfEdge::Top,
+    )?;
     ctrl.set_mode(ShelfMode::Normal);
 
     // 82: Light StatusNotch (docked top-centre; status notch stays top-centre regardless of shelf style)
@@ -2745,7 +3100,11 @@ fn appearance_shots(out_dir: &Path) -> anyhow::Result<()> {
     ));
     notch.show()?;
     notch.set_shown(true);
-    render_edge_to_png(&out_dir.join("82_light_status_notch.png"), true, ShelfEdge::Top)?;
+    render_edge_to_png(
+        &out_dir.join("82_light_status_notch.png"),
+        true,
+        ShelfEdge::Top,
+    )?;
 
     pair_notch_shots(&out_dir)?;
     secret_shots(&out_dir)?;
@@ -2760,13 +3119,19 @@ fn appearance_shots(out_dir: &Path) -> anyhow::Result<()> {
 /// Uses obviously fake placeholder values only (`sk-test-XXXX...`).
 fn stack_pill_shots(ctrl: &ShelfController, out_dir: &Path) -> anyhow::Result<()> {
     let w = ctrl.window();
-    for (theme, suffix, light) in [(ThemeMode::Dark, "dark", false), (ThemeMode::Light, "light", true)] {
+    for (theme, suffix, light) in [
+        (ThemeMode::Dark, "dark", false),
+        (ThemeMode::Light, "light", true),
+    ] {
         ctrl.set_theme(theme);
         w.set_toast_shown(false);
         render_window_to_png(&out_dir.join(format!("15j_stack_pill_{suffix}.png")), light)?;
         w.invoke_stack_arm();
         w.set_toast_shown(false);
-        render_window_to_png(&out_dir.join(format!("15j_stack_pill_armed_{suffix}.png")), light)?;
+        render_window_to_png(
+            &out_dir.join(format!("15j_stack_pill_armed_{suffix}.png")),
+            light,
+        )?;
         w.invoke_stack_disarm();
     }
     Ok(())
@@ -2775,19 +3140,30 @@ fn stack_pill_shots(ctrl: &ShelfController, out_dir: &Path) -> anyhow::Result<()
 fn stack_shots(out_dir: &Path, include_pill: bool) -> anyhow::Result<()> {
     let store = Arc::new(FakeStore::new());
     let mut ids = Vec::new();
-    for (index, text) in ["Release checklist", "Design review notes", "https://example.org/roadmap"]
-        .into_iter()
-        .enumerate()
+    for (index, text) in [
+        "Release checklist",
+        "Design review notes",
+        "https://example.org/roadmap",
+    ]
+    .into_iter()
+    .enumerate()
     {
-        ids.push(store.insert(NewItem::from_text(
-            Lane::Clipboard,
-            text,
-            Origin::pc(None),
-            FIXED_NOW - 60 + index as u64,
-        ))?.id);
+        ids.push(
+            store
+                .insert(NewItem::from_text(
+                    Lane::Clipboard,
+                    text,
+                    Origin::pc(None),
+                    FIXED_NOW - 60 + index as u64,
+                ))?
+                .id,
+        );
     }
     let mut secret = NewItem::from_text(
-        Lane::Clipboard, "synthetic secret fixture", Origin::pc(None), FIXED_NOW,
+        Lane::Clipboard,
+        "synthetic secret fixture",
+        Origin::pc(None),
+        FIXED_NOW,
     );
     secret.secret_kind = Some(SecretKind::Password);
     secret.secret_concealed = true;
@@ -2804,7 +3180,10 @@ fn stack_shots(out_dir: &Path, include_pill: bool) -> anyhow::Result<()> {
     let ctrl = showcase(store, CardSize::Default)?;
     let stack = ctrl.paste_stack();
     let with_secret = [ids[0].clone(), secret, ids[2].clone()];
-    for (theme, suffix, light) in [(ThemeMode::Dark, "dark", false), (ThemeMode::Light, "light", true)] {
+    for (theme, suffix, light) in [
+        (ThemeMode::Dark, "dark", false),
+        (ThemeMode::Light, "light", true),
+    ] {
         ctrl.set_theme(theme);
         for (state, items) in [
             ("empty", &[][..]),
@@ -2820,7 +3199,10 @@ fn stack_shots(out_dir: &Path, include_pill: bool) -> anyhow::Result<()> {
             ctrl.set_mode(ShelfMode::Stack);
             ctrl.sync_paste_stack();
             mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-            render_window_to_png(&out_dir.join(format!("97_stack_shelf_{state}_{suffix}.png")), light)?;
+            render_window_to_png(
+                &out_dir.join(format!("97_stack_shelf_{state}_{suffix}.png")),
+                light,
+            )?;
         }
     }
     Ok(())
@@ -2903,12 +3285,20 @@ fn secret_shots(out_dir: &Path) -> anyhow::Result<()> {
     // 83: Secret cards in Dark theme (resting)
     ctrl.set_theme(ThemeMode::Dark);
     mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-    render_edge_to_png(&out_dir.join("83_secrets_cards_dark.png"), false, ShelfEdge::Top)?;
+    render_edge_to_png(
+        &out_dir.join("83_secrets_cards_dark.png"),
+        false,
+        ShelfEdge::Top,
+    )?;
 
     // 84: Secret cards in Light theme (resting)
     ctrl.set_theme(ThemeMode::Light);
     mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-    render_edge_to_png(&out_dir.join("84_secrets_cards_light.png"), true, ShelfEdge::Top)?;
+    render_edge_to_png(
+        &out_dir.join("84_secrets_cards_light.png"),
+        true,
+        ShelfEdge::Top,
+    )?;
 
     // 85: Secret preview hidden (Dark theme)
     ctrl.set_theme(ThemeMode::Dark);
@@ -2962,7 +3352,10 @@ fn secret_shots(out_dir: &Path) -> anyhow::Result<()> {
     )?;
 
     // 97: Renaming a secret in the preview editor: title field only, the value stays hidden.
-    for (theme, suffix, light_bg) in [(ThemeMode::Light, "light", true), (ThemeMode::Dark, "dark", false)] {
+    for (theme, suffix, light_bg) in [
+        (ThemeMode::Light, "light", true),
+        (ThemeMode::Dark, "dark", false),
+    ] {
         ctrl.set_theme(theme);
         ctrl.window().invoke_preview_edit(true);
         fit_canvas(&ctrl);
@@ -2977,9 +3370,15 @@ fn secret_shots(out_dir: &Path) -> anyhow::Result<()> {
 
     // 98: Editing a secret's value: after OS auth (or inside the 60 s window) the preview
     // editor opens with the decrypted value below the title. Fake value only.
-    for (theme, suffix, light_bg) in [(ThemeMode::Dark, "dark", false), (ThemeMode::Light, "light", true)] {
+    for (theme, suffix, light_bg) in [
+        (ThemeMode::Dark, "dark", false),
+        (ThemeMode::Light, "light", true),
+    ] {
         ctrl.set_theme(theme);
-        ctrl.edit_secret_for_test(&google_key.id, "sk-test-XXXX-0000-FAKE-ROTATED-KEY".to_owned());
+        ctrl.edit_secret_for_test(
+            &google_key.id,
+            "sk-test-XXXX-0000-FAKE-ROTATED-KEY".to_owned(),
+        );
         fit_canvas(&ctrl);
         slint::platform::update_timers_and_animations();
         render_edge_to_png(
@@ -3004,10 +3403,18 @@ fn secret_shots(out_dir: &Path) -> anyhow::Result<()> {
         }
     });
     ctrl.window().invoke_open_menu_for_slot(4, 920.0, 120.0);
-    render_edge_to_png(&out_dir.join("99_protect_menu_dark.png"), false, ShelfEdge::Top)?;
+    render_edge_to_png(
+        &out_dir.join("99_protect_menu_dark.png"),
+        false,
+        ShelfEdge::Top,
+    )?;
     ctrl.window().set_category_menu_open(false);
     ctrl.window().invoke_open_menu_for_slot(0, 640.0, 120.0);
-    render_edge_to_png(&out_dir.join("99b_unprotect_menu_dark.png"), false, ShelfEdge::Top)?;
+    render_edge_to_png(
+        &out_dir.join("99b_unprotect_menu_dark.png"),
+        false,
+        ShelfEdge::Top,
+    )?;
     ctrl.window().set_category_menu_open(false);
     mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
 
@@ -3026,7 +3433,10 @@ fn secret_shots(out_dir: &Path) -> anyhow::Result<()> {
     ctrl.select_tab("history");
     ctrl.preview_card(0);
     fit_canvas(&ctrl);
-    for (theme, suffix, light_bg) in [(ThemeMode::Dark, "dark", false), (ThemeMode::Light, "light", true)] {
+    for (theme, suffix, light_bg) in [
+        (ThemeMode::Dark, "dark", false),
+        (ThemeMode::Light, "light", true),
+    ] {
         ctrl.set_theme(theme);
         render_edge_to_png(
             &out_dir.join(format!("100_protected_file_preview_{suffix}.png")),
@@ -3043,8 +3453,10 @@ fn secret_shots(out_dir: &Path) -> anyhow::Result<()> {
 /// light), and Quick Send white saved tick.
 fn preview_edit_shots(out_dir: &Path) -> anyhow::Result<()> {
     use slint::Model as _;
-    let media =
-        std::env::temp_dir().join(format!("cloudwind-preview-edit-shots-{}", std::process::id()));
+    let media = std::env::temp_dir().join(format!(
+        "cloudwind-preview-edit-shots-{}",
+        std::process::id()
+    ));
     fs::create_dir_all(&media)?;
     let landscape = media.join("alpine-sunrise.png");
     write_landscape(&landscape, 2400, 1340)?;
@@ -3159,7 +3571,10 @@ fn preview_edit_shots(out_dir: &Path) -> anyhow::Result<()> {
     ctrl.set_preview_double_click_interval(std::time::Duration::ZERO);
     let ui = ctrl.window();
 
-    for (theme, suffix, light_bg) in [(ThemeMode::Dark, "dark", false), (ThemeMode::Light, "light", true)] {
+    for (theme, suffix, light_bg) in [
+        (ThemeMode::Dark, "dark", false),
+        (ThemeMode::Light, "light", true),
+    ] {
         ctrl.set_theme(theme);
         ctrl.select_tab("history");
         ctrl.close_preview();
@@ -3167,13 +3582,19 @@ fn preview_edit_shots(out_dir: &Path) -> anyhow::Result<()> {
         // Text preview: View mode
         ctrl.preview_card(1);
         fit_canvas(&ctrl);
-        render_window_to_png(&out_dir.join(format!("90_preview_text_view_{suffix}.png")), light_bg)?;
+        render_window_to_png(
+            &out_dir.join(format!("90_preview_text_view_{suffix}.png")),
+            light_bg,
+        )?;
 
         // Text preview: Edit mode (focus body so focus border is clearly visible)
         ui.invoke_preview_edit(false);
         fit_canvas(&ctrl);
         slint::platform::update_timers_and_animations();
-        render_window_to_png(&out_dir.join(format!("91_preview_text_edit_{suffix}.png")), light_bg)?;
+        render_window_to_png(
+            &out_dir.join(format!("91_preview_text_edit_{suffix}.png")),
+            light_bg,
+        )?;
         ui.invoke_preview_edit_cancel();
 
         // Image preview: Title above media
@@ -3209,7 +3630,10 @@ fn preview_edit_shots(out_dir: &Path) -> anyhow::Result<()> {
         ui.invoke_open_new_clip();
         fit_canvas(&ctrl);
         slint::platform::update_timers_and_animations();
-        render_window_to_png(&out_dir.join(format!("94_preview_new_clip_{suffix}.png")), light_bg)?;
+        render_window_to_png(
+            &out_dir.join(format!("94_preview_new_clip_{suffix}.png")),
+            light_bg,
+        )?;
         ui.invoke_preview_edit_cancel();
     }
 
@@ -3218,7 +3642,10 @@ fn preview_edit_shots(out_dir: &Path) -> anyhow::Result<()> {
     ctrl.select_tab("history");
     ctrl.preview_card(3);
     fit_canvas(&ctrl);
-    render_window_to_png(&out_dir.join("95_preview_link_thumb_title_above_dark.png"), false)?;
+    render_window_to_png(
+        &out_dir.join("95_preview_link_thumb_title_above_dark.png"),
+        false,
+    )?;
     ctrl.close_preview();
 
     // Quick Send card with saved tick (white!)
@@ -3246,7 +3673,12 @@ fn card_redesign_shots(out_dir: &Path) -> anyhow::Result<()> {
     fs::create_dir_all(&tmp)?;
     let photo = write_photo(&tmp, "alpine-dawn.png", [72, 118, 176], [234, 186, 138])?;
     let video = write_photo(&tmp, "demo-walkthrough.mp4", [44, 58, 92], [18, 22, 34])?;
-    let link_og = write_photo(&tmp, "design-system-og.png", [228, 236, 248], [188, 206, 232])?;
+    let link_og = write_photo(
+        &tmp,
+        "design-system-og.png",
+        [228, 236, 248],
+        [188, 206, 232],
+    )?;
     let app = |name: &str| {
         Origin::pc(Some(SourceApp {
             name: name.into(),
@@ -3257,8 +3689,13 @@ fn card_redesign_shots(out_dir: &Path) -> anyhow::Result<()> {
 
     // Renamed cards across text, rich text, link with preview, link without preview, file, colour, secret.
     let renamed_store = Arc::new(FakeStore::new());
-    let mut sec = NewItem::from_text(Lane::Clipboard, "sk-test-XXXX-0000-FAKE", app("Chrome"), FIXED_NOW - 700)
-        .with_custom_title(Some("Google Maps API key".into()));
+    let mut sec = NewItem::from_text(
+        Lane::Clipboard,
+        "sk-test-XXXX-0000-FAKE",
+        app("Chrome"),
+        FIXED_NOW - 700,
+    )
+    .with_custom_title(Some("Google Maps API key".into()));
     sec.secret_kind = Some(SecretKind::ApiKey);
     sec.secret_concealed = true;
     renamed_store.insert(sec)?;
@@ -3338,39 +3775,112 @@ fn card_redesign_shots(out_dir: &Path) -> anyhow::Result<()> {
     let ctrl = showcase(renamed_store, CardSize::Default)?;
     ctrl.set_shelf_size(ShelfSize::ExtraLarge);
     mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-    for (theme, suffix, light_bg) in [(ThemeMode::Dark, "dark", false), (ThemeMode::Light, "light", true)] {
+    for (theme, suffix, light_bg) in [
+        (ThemeMode::Dark, "dark", false),
+        (ThemeMode::Light, "light", true),
+    ] {
         ctrl.set_theme(theme);
-        render_edge_to_png(&out_dir.join(format!("98a_renamed_cards_{suffix}.png")), light_bg, ShelfEdge::Top)?;
+        render_edge_to_png(
+            &out_dir.join(format!("98a_renamed_cards_{suffix}.png")),
+            light_bg,
+            ShelfEdge::Top,
+        )?;
     }
 
     // All-types strip: text, rich, link+thumb, link-plain, image, video, audio, json, zip, colour, secret.
     let all_store = Arc::new(FakeStore::new());
-    let mut s_pw = NewItem::from_text(Lane::Clipboard, "FakeTestPw!0000", app("Browser"), FIXED_NOW - 1100);
+    let mut s_pw = NewItem::from_text(
+        Lane::Clipboard,
+        "FakeTestPw!0000",
+        app("Browser"),
+        FIXED_NOW - 1100,
+    );
     s_pw.secret_kind = Some(SecretKind::Password);
     s_pw.secret_concealed = true;
     s_pw.expires_at = Some(FIXED_NOW + 3000);
     all_store.insert(s_pw)?;
-    all_store.insert(NewItem::from_text(Lane::Clipboard, "#F5A353", app("Figma"), FIXED_NOW - 1000))?;
-    all_store.insert(NewItem::from_file(Lane::Clipboard, PathBuf::from("release-bundle.zip"), 18_874_368, "application/zip", None, app("File Explorer"), FIXED_NOW - 900))?;
-    all_store.insert(NewItem::from_file(Lane::Clipboard, PathBuf::from("settings-schema.json"), 14_336, "application/json", None, app("Visual Studio Code"), FIXED_NOW - 800))?;
-    all_store.insert(NewItem::from_file(Lane::Clipboard, PathBuf::from("podcast-intro.mp3"), 4_404_019, "audio/mpeg", None, app("File Explorer"), FIXED_NOW - 700))?;
-    all_store.insert(NewItem::from_file(Lane::Clipboard, video.clone(), 13_002_342, "video/mp4", None, app("Photos"), FIXED_NOW - 600))?;
-    all_store.insert(NewItem::from_file(Lane::Clipboard, photo.clone(), 295_000, "image/png", None, app("Photos"), FIXED_NOW - 500))?;
-    let l_plain = all_store.insert(NewItem::from_text(Lane::Clipboard, "https://github.com/slint-ui/slint/releases", app("Firefox"), FIXED_NOW - 400))?;
-    all_store.set_link_meta(&l_plain.id, Some(LinkMeta {
-        title: Some("Slint releases and migration notes".into()),
-        image: None,
-        fetched_at: FIXED_NOW,
-        ..Default::default()
-    }))?;
-    let l_thumb = all_store.insert(NewItem::from_text(Lane::Clipboard, "https://slint.dev/docs", app("Firefox"), FIXED_NOW - 300))?;
-    all_store.set_link_meta(&l_thumb.id, Some(LinkMeta {
-        title: Some("Slint 1.19 Documentation and UI Reference".into()),
-        image: Some(link_og),
-        image_kind: cloudwind_shelf_core::LinkImageKind::Preview,
-        fetched_at: FIXED_NOW,
-        ..Default::default()
-    }))?;
+    all_store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "#F5A353",
+        app("Figma"),
+        FIXED_NOW - 1000,
+    ))?;
+    all_store.insert(NewItem::from_file(
+        Lane::Clipboard,
+        PathBuf::from("release-bundle.zip"),
+        18_874_368,
+        "application/zip",
+        None,
+        app("File Explorer"),
+        FIXED_NOW - 900,
+    ))?;
+    all_store.insert(NewItem::from_file(
+        Lane::Clipboard,
+        PathBuf::from("settings-schema.json"),
+        14_336,
+        "application/json",
+        None,
+        app("Visual Studio Code"),
+        FIXED_NOW - 800,
+    ))?;
+    all_store.insert(NewItem::from_file(
+        Lane::Clipboard,
+        PathBuf::from("podcast-intro.mp3"),
+        4_404_019,
+        "audio/mpeg",
+        None,
+        app("File Explorer"),
+        FIXED_NOW - 700,
+    ))?;
+    all_store.insert(NewItem::from_file(
+        Lane::Clipboard,
+        video.clone(),
+        13_002_342,
+        "video/mp4",
+        None,
+        app("Photos"),
+        FIXED_NOW - 600,
+    ))?;
+    all_store.insert(NewItem::from_file(
+        Lane::Clipboard,
+        photo.clone(),
+        295_000,
+        "image/png",
+        None,
+        app("Photos"),
+        FIXED_NOW - 500,
+    ))?;
+    let l_plain = all_store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "https://github.com/slint-ui/slint/releases",
+        app("Firefox"),
+        FIXED_NOW - 400,
+    ))?;
+    all_store.set_link_meta(
+        &l_plain.id,
+        Some(LinkMeta {
+            title: Some("Slint releases and migration notes".into()),
+            image: None,
+            fetched_at: FIXED_NOW,
+            ..Default::default()
+        }),
+    )?;
+    let l_thumb = all_store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "https://slint.dev/docs",
+        app("Firefox"),
+        FIXED_NOW - 300,
+    ))?;
+    all_store.set_link_meta(
+        &l_thumb.id,
+        Some(LinkMeta {
+            title: Some("Slint 1.19 Documentation and UI Reference".into()),
+            image: Some(link_og),
+            image_kind: cloudwind_shelf_core::LinkImageKind::Preview,
+            fetched_at: FIXED_NOW,
+            ..Default::default()
+        }),
+    )?;
     let rich_plain = all_store.insert(NewItem::from_text(
         Lane::Clipboard,
         "Formatted meeting summary with bold headings and bullet points copied from docs.",
@@ -3392,9 +3902,16 @@ fn card_redesign_shots(out_dir: &Path) -> anyhow::Result<()> {
     ctrl2.select_indices(&[0]);
     ctrl2.set_force_hover_index(Some(1));
     ctrl2.window().set_slint_pick_modifier_held(true);
-    for (theme, suffix, light_bg) in [(ThemeMode::Dark, "dark", false), (ThemeMode::Light, "light", true)] {
+    for (theme, suffix, light_bg) in [
+        (ThemeMode::Dark, "dark", false),
+        (ThemeMode::Light, "light", true),
+    ] {
         ctrl2.set_theme(theme);
-        render_edge_to_png(&out_dir.join(format!("98b_all_types_hover_ctrl_{suffix}.png")), light_bg, ShelfEdge::Top)?;
+        render_edge_to_png(
+            &out_dir.join(format!("98b_all_types_hover_ctrl_{suffix}.png")),
+            light_bg,
+            ShelfEdge::Top,
+        )?;
     }
 
     // Scrolled right to show video, audio, json, zip, colour, secret â€” hover on colour swatch (no charcoal gradient!).
@@ -3403,17 +3920,29 @@ fn card_redesign_shots(out_dir: &Path) -> anyhow::Result<()> {
     ctrl2.select_indices(&[]);
     ctrl2.window().invoke_ensure_card_visible(10);
     ctrl2.set_force_hover_index(Some(9));
-    render_edge_to_png(&out_dir.join("98c_media_file_color_secret_hover.png"), false, ShelfEdge::Top)?;
+    render_edge_to_png(
+        &out_dir.join("98c_media_file_color_secret_hover.png"),
+        false,
+        ShelfEdge::Top,
+    )?;
     ctrl2.set_force_hover_index(None);
 
     // Small and Large card sizes with the new layout.
     ctrl2.window().invoke_reset_scroll();
     ctrl2.set_card_size(CardSize::Small);
     mount(&ctrl2, ShelfEdge::Top, 1920.0, 1032.0);
-    render_edge_to_png(&out_dir.join("98d_all_types_small.png"), false, ShelfEdge::Top)?;
+    render_edge_to_png(
+        &out_dir.join("98d_all_types_small.png"),
+        false,
+        ShelfEdge::Top,
+    )?;
     ctrl2.set_card_size(CardSize::Large);
     mount(&ctrl2, ShelfEdge::Top, 1920.0, 1032.0);
-    render_edge_to_png(&out_dir.join("98e_all_types_large.png"), false, ShelfEdge::Top)?;
+    render_edge_to_png(
+        &out_dir.join("98e_all_types_large.png"),
+        false,
+        ShelfEdge::Top,
+    )?;
 
     let _ = fs::remove_dir_all(&tmp);
     Ok(())
@@ -3426,11 +3955,19 @@ fn write_studio_landscape(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
     let fw = w as f32;
     let fh = h as f32;
 
-    let ridge = |nx: f32, base: f32, a1: f32, f1: f32, p1: f32, a2: f32, f2: f32, p2: f32, a3: f32, f3: f32, p3: f32| -> f32 {
-        base
-            + (nx * f1 + p1).sin() * a1
-            + (nx * f2 + p2).sin() * a2
-            + (nx * f3 + p3).sin() * a3
+    let ridge = |nx: f32,
+                 base: f32,
+                 a1: f32,
+                 f1: f32,
+                 p1: f32,
+                 a2: f32,
+                 f2: f32,
+                 p2: f32,
+                 a3: f32,
+                 f3: f32,
+                 p3: f32|
+     -> f32 {
+        base + (nx * f1 + p1).sin() * a1 + (nx * f2 + p2).sin() * a2 + (nx * f3 + p3).sin() * a3
     };
     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t.clamp(0.0, 1.0);
     let smoothstep = |e0: f32, e1: f32, x: f32| {
@@ -3446,10 +3983,18 @@ fn write_studio_landscape(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
             // Multi-stop golden-hour sky: deep twilight indigo -> soft lavender-blue -> warm apricot horizon
             let (mut r, mut g, mut b) = if ny < 0.38 {
                 let t = ny / 0.38;
-                (lerp(36.0, 96.0, t), lerp(56.0, 118.0, t), lerp(108.0, 166.0, t))
+                (
+                    lerp(36.0, 96.0, t),
+                    lerp(56.0, 118.0, t),
+                    lerp(108.0, 166.0, t),
+                )
             } else {
                 let t = ((ny - 0.38) / 0.34).clamp(0.0, 1.0);
-                (lerp(96.0, 242.0, t), lerp(118.0, 186.0, t), lerp(166.0, 144.0, t))
+                (
+                    lerp(96.0, 242.0, t),
+                    lerp(118.0, 186.0, t),
+                    lerp(166.0, 144.0, t),
+                )
             };
 
             // Warm sun halo just above the distant ridge
@@ -3475,7 +4020,9 @@ fn write_studio_landscape(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
                     [102.0, 100.0, 128.0],
                 ),
                 (
-                    ridge(nx, 0.74, 0.050, 4.8, 4.1, 0.022, 10.4, 3.0, 0.009, 21.0, 1.1),
+                    ridge(
+                        nx, 0.74, 0.050, 4.8, 4.1, 0.022, 10.4, 3.0, 0.009, 21.0, 1.1,
+                    ),
                     [44.0, 56.0, 82.0],
                     [62.0, 72.0, 96.0],
                 ),
@@ -3545,10 +4092,30 @@ fn render_readme_to_png(
     });
 
     let (out_w, out_h, off_x, off_y) = match edge {
-        ShelfEdge::Top => (panel.width + pad_along * 2, panel.height + pad_opp, pad_along, 0),
-        ShelfEdge::Bottom => (panel.width + pad_along * 2, panel.height + pad_opp, pad_along, pad_opp),
-        ShelfEdge::Left => (panel.width + pad_opp, panel.height + pad_along * 2, 0, pad_along),
-        ShelfEdge::Right => (panel.width + pad_opp, panel.height + pad_along * 2, pad_opp, pad_along),
+        ShelfEdge::Top => (
+            panel.width + pad_along * 2,
+            panel.height + pad_opp,
+            pad_along,
+            0,
+        ),
+        ShelfEdge::Bottom => (
+            panel.width + pad_along * 2,
+            panel.height + pad_opp,
+            pad_along,
+            pad_opp,
+        ),
+        ShelfEdge::Left => (
+            panel.width + pad_opp,
+            panel.height + pad_along * 2,
+            0,
+            pad_along,
+        ),
+        ShelfEdge::Right => (
+            panel.width + pad_opp,
+            panel.height + pad_along * 2,
+            pad_opp,
+            pad_along,
+        ),
     };
     let mut out_rgba = vec![0u8; (out_w * out_h * 4) as usize];
 
@@ -3747,7 +4314,14 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         stack_ctrl.set_mode(ShelfMode::Stack);
         stack_ctrl.sync_paste_stack();
         mount(&stack_ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-        render_readme_to_png(&out_dir.join("03_paste_stack.png"), wallpaper.as_ref(), ShelfEdge::Top, 140, 118, 0.42)?;
+        render_readme_to_png(
+            &out_dir.join("03_paste_stack.png"),
+            wallpaper.as_ref(),
+            ShelfEdge::Top,
+            140,
+            118,
+            0.42,
+        )?;
         let _ = fs::remove_dir_all(&tmp);
         return Ok(());
     }
@@ -3755,7 +4329,12 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     // --- 1 & 2: Hero Top-Docked Shelf (NASA space photo, warm coral colour, Linear link, masked API key, Coldplay Spotify preview, JSON file) + Preview ---
     let store = Arc::new(FakeStore::new());
     for (id, name, pos, color) in [
-        (CAT_PROMPTS, "Prompts", 1, Some(CATEGORY_COLORS_MUTED[0].hex)),
+        (
+            CAT_PROMPTS,
+            "Prompts",
+            1,
+            Some(CATEGORY_COLORS_MUTED[0].hex),
+        ),
         (CAT_COLORS, "Colors", 2, Some(CATEGORY_COLORS_TONAL[0].hex)),
         (CAT_ASSETS, "Assets", 3, Some(CATEGORY_COLORS_MUTED[2].hex)),
     ] {
@@ -3889,7 +4468,14 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     // Generous breathing room around the hero top-docked Shelf so the sunlit meadow & sky shine!
     let variants_only = std::env::var_os("README_VARIANTS_ONLY").is_some();
     if !variants_only {
-        render_readme_to_png(&out_dir.join("01_hero_shelf.png"), wallpaper.as_ref(), ShelfEdge::Top, 300, 440, 0.44)?;
+        render_readme_to_png(
+            &out_dir.join("01_hero_shelf.png"),
+            wallpaper.as_ref(),
+            ShelfEdge::Top,
+            300,
+            440,
+            0.44,
+        )?;
 
         // 02: Same top-docked Shelf with Instant Preview open for NASA Cosmic Cliffs (moderate crop)
         ctrl.preview_card(0);
@@ -3898,7 +4484,14 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
             ui.get_shelf_canvas_width(),
             ui.get_shelf_canvas_height(),
         ));
-        render_readme_to_png(&out_dir.join("02_shelf_preview.png"), wallpaper.as_ref(), ShelfEdge::Top, 200, 180, 0.45)?;
+        render_readme_to_png(
+            &out_dir.join("02_shelf_preview.png"),
+            wallpaper.as_ref(),
+            ShelfEdge::Top,
+            200,
+            180,
+            0.45,
+        )?;
         ctrl.close_preview();
     }
 
@@ -3919,9 +4512,18 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         qs_ctrl.window().show()?;
         qs_ctrl.select_tab("history");
         qs_ctrl.set_mode(ShelfMode::Drag);
-        qs_ctrl.window().set_hovered_drop_target("quick-send".into());
+        qs_ctrl
+            .window()
+            .set_hovered_drop_target("quick-send".into());
         mount(&qs_ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-        render_readme_to_png(&out_dir.join("07_quick_send.png"), wallpaper.as_ref(), ShelfEdge::Top, 140, 130, 0.42)?;
+        render_readme_to_png(
+            &out_dir.join("07_quick_send.png"),
+            wallpaper.as_ref(),
+            ShelfEdge::Top,
+            140,
+            130,
+            0.42,
+        )?;
         let _ = fs::remove_dir_all(&tmp);
         return Ok(());
     }
@@ -3945,7 +4547,9 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
                 };
                 (sz.width * sz.height) as usize
             ];
-            win.draw_if_needed(|r| { r.render(&mut buf, sz.width as usize); });
+            win.draw_if_needed(|r| {
+                r.render(&mut buf, sz.width as usize);
+            });
             let _ = c;
             (sz.width, sz.height, buf)
         };
@@ -3982,7 +4586,9 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         let horiz_w = tw.max(bw);
         let side_w = lw.max(rw);
         let out_w = (horiz_w + side_w * 2 + 240).max(2800);
-        let out_h = (th + bh + lh.max(rh) + 120).max(1760).min((out_w as f32 * 0.68) as u32);
+        let out_h = (th + bh + lh.max(rh) + 120)
+            .max(1760)
+            .min((out_w as f32 * 0.68) as u32);
         // Ensure vertical height fits side columns with generous top/bottom margin
         let out_h = out_h.max(lh.max(rh) + 220).max(th + bh + 480);
 
@@ -4011,22 +4617,34 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
                     for c in 0..3 {
                         let top = p00[c] as f32 * (1.0 - fx) + p10[c] as f32 * fx;
                         let bot = p01[c] as f32 * (1.0 - fx) + p11[c] as f32 * fx;
-                        out_rgba[idx + c] = (top * (1.0 - fy) + bot * fy).round().clamp(0.0, 255.0) as u8;
+                        out_rgba[idx + c] =
+                            (top * (1.0 - fy) + bot * fy).round().clamp(0.0, 255.0) as u8;
                     }
                     out_rgba[idx + 3] = 255;
                 }
             }
         }
 
-        let blit = |dst: &mut [u8], pw: u32, ph: u32, pbuf: &[PremultipliedRgbaColor], ox: u32, oy: u32| {
+        let blit = |dst: &mut [u8],
+                    pw: u32,
+                    ph: u32,
+                    pbuf: &[PremultipliedRgbaColor],
+                    ox: u32,
+                    oy: u32| {
             for y in 0..ph {
                 let dy = y + oy;
-                if dy >= out_h { continue; }
+                if dy >= out_h {
+                    continue;
+                }
                 for x in 0..pw {
                     let dx = x + ox;
-                    if dx >= out_w { continue; }
+                    if dx >= out_w {
+                        continue;
+                    }
                     let p = pbuf[(y * pw + x) as usize];
-                    if p.alpha == 0 { continue; }
+                    if p.alpha == 0 {
+                        continue;
+                    }
                     let idx = ((dy * out_w + dx) * 4) as usize;
                     let inv_a = 255u16 - p.alpha as u16;
                     let blend = |fg_pm: u8, bg: u8| -> u8 {
@@ -4054,7 +4672,20 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.write_header()?.write_image_data(&out_rgba)?;
-        println!("Saved {} ({}x{}) [top={}x{}, bot={}x{}, left={}x{}, right={}x{}]", out_path.display(), out_w, out_h, tw, th, bw, bh, lw, lh, rw, rh);
+        println!(
+            "Saved {} ({}x{}) [top={}x{}, bot={}x{}, left={}x{}, right={}x{}]",
+            out_path.display(),
+            out_w,
+            out_h,
+            tw,
+            th,
+            bw,
+            bh,
+            lw,
+            lh,
+            rw,
+            rh
+        );
         let _ = fs::remove_dir_all(&tmp);
         return Ok(());
     }
@@ -4065,35 +4696,70 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         ctrl.set_shelf_size(ShelfSize::Medium);
         ctrl.set_shelf_style(false, 0.0);
         mount(&ctrl, ShelfEdge::Right, 1032.0, 1920.0);
-        render_readme_to_png(&out_dir.join("06_side_right_docked.png"), wallpaper.as_ref(), ShelfEdge::Right, 180, 1680, 0.50)?;
+        render_readme_to_png(
+            &out_dir.join("06_side_right_docked.png"),
+            wallpaper.as_ref(),
+            ShelfEdge::Right,
+            180,
+            1680,
+            0.50,
+        )?;
 
         // 07: Top Floating (Dark)
         ctrl.set_theme(ThemeMode::Dark);
         ctrl.set_shelf_size(ShelfSize::Large);
         ctrl.set_shelf_style(true, 16.0);
         mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-        render_readme_to_png(&out_dir.join("07_top_floating_dark.png"), wallpaper.as_ref(), ShelfEdge::Top, 380, 960, 0.48)?;
+        render_readme_to_png(
+            &out_dir.join("07_top_floating_dark.png"),
+            wallpaper.as_ref(),
+            ShelfEdge::Top,
+            380,
+            960,
+            0.48,
+        )?;
 
         // 08: Bottom Docked (Dark)
         ctrl.set_theme(ThemeMode::Dark);
         ctrl.set_shelf_size(ShelfSize::Large);
         ctrl.set_shelf_style(false, 0.0);
         mount(&ctrl, ShelfEdge::Bottom, 1920.0, 1032.0);
-        render_readme_to_png(&out_dir.join("08_bottom_docked_dark.png"), wallpaper.as_ref(), ShelfEdge::Bottom, 380, 960, 0.48)?;
+        render_readme_to_png(
+            &out_dir.join("08_bottom_docked_dark.png"),
+            wallpaper.as_ref(),
+            ShelfEdge::Bottom,
+            380,
+            960,
+            0.48,
+        )?;
 
         // 09: Bottom Floating (Dark)
         ctrl.set_theme(ThemeMode::Dark);
         ctrl.set_shelf_size(ShelfSize::Large);
         ctrl.set_shelf_style(true, 16.0);
         mount(&ctrl, ShelfEdge::Bottom, 1920.0, 1032.0);
-        render_readme_to_png(&out_dir.join("09_bottom_floating_dark.png"), wallpaper.as_ref(), ShelfEdge::Bottom, 380, 960, 0.48)?;
+        render_readme_to_png(
+            &out_dir.join("09_bottom_floating_dark.png"),
+            wallpaper.as_ref(),
+            ShelfEdge::Bottom,
+            380,
+            960,
+            0.48,
+        )?;
 
         // 10: Bottom Floating (Light)
         ctrl.set_theme(ThemeMode::Light);
         ctrl.set_shelf_size(ShelfSize::Large);
         ctrl.set_shelf_style(true, 16.0);
         mount(&ctrl, ShelfEdge::Bottom, 1920.0, 1032.0);
-        render_readme_to_png(&out_dir.join("10_bottom_floating_light.png"), wallpaper.as_ref(), ShelfEdge::Bottom, 380, 960, 0.48)?;
+        render_readme_to_png(
+            &out_dir.join("10_bottom_floating_light.png"),
+            wallpaper.as_ref(),
+            ShelfEdge::Bottom,
+            380,
+            960,
+            0.48,
+        )?;
     }
 
     if variants_only {
@@ -4153,7 +4819,14 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     stack_ctrl.set_mode(ShelfMode::Stack);
     stack_ctrl.sync_paste_stack();
     mount(&stack_ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-    render_readme_to_png(&out_dir.join("03_paste_stack.png"), wallpaper.as_ref(), ShelfEdge::Top, 140, 118, 0.42)?;
+    render_readme_to_png(
+        &out_dir.join("03_paste_stack.png"),
+        wallpaper.as_ref(),
+        ShelfEdge::Top,
+        140,
+        118,
+        0.42,
+    )?;
 
     // --- 4: Top-Docked Automatic Secrets Protection (tighter crop, meadow horizon behind) ---
     let sec_store = Arc::new(FakeStore::new());
@@ -4213,7 +4886,14 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     sec_ctrl.set_shelf_style(false, 0.0);
     sec_ctrl.set_theme(ThemeMode::Dark);
     mount(&sec_ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-    render_readme_to_png(&out_dir.join("04_secrets.png"), wallpaper.as_ref(), ShelfEdge::Top, 140, 130, 0.42)?;
+    render_readme_to_png(
+        &out_dir.join("04_secrets.png"),
+        wallpaper.as_ref(),
+        ShelfEdge::Top,
+        140,
+        130,
+        0.42,
+    )?;
 
     let _ = fs::remove_dir_all(&tmp);
     Ok(())
@@ -4315,9 +4995,8 @@ fn figma_cards_shots(out_dir: &Path) -> anyhow::Result<()> {
     ctrl.set_theme(ThemeMode::Dark);
     ctrl.set_force_hover_index(Some(2));
     use slint::Model;
-    ctrl.window().set_copied_card_id(
-        ctrl.window().get_visible_cards().row_data(1).unwrap().id,
-    );
+    ctrl.window()
+        .set_copied_card_id(ctrl.window().get_visible_cards().row_data(1).unwrap().id);
     render_window_to_png(&out_dir.join("99c_figma_copied_state_dark.png"), false)?;
 
     // Showcase all 7 Figma Rich Text card variants (Dark + Light)
@@ -4419,12 +5098,13 @@ fn figma_cards_shots(out_dir: &Path) -> anyhow::Result<()> {
 
     // Showcase exact Figma 01a pill row: Drop 2, Star, Grid, All, Grain, Colors, Assets, Notes, Prompts, +
     let pill_store = Arc::new(FakeStore::new());
-    let mk_cat = |id: &str, name: &str, pos: u32, color: Option<&str>| cloudwind_shelf_core::Category {
-        id: CategoryId(id.into()),
-        name: name.into(),
-        position: pos,
-        color: color.map(str::to_owned),
-    };
+    let mk_cat =
+        |id: &str, name: &str, pos: u32, color: Option<&str>| cloudwind_shelf_core::Category {
+            id: CategoryId(id.into()),
+            name: name.into(),
+            position: pos,
+            color: color.map(str::to_owned),
+        };
     let cat_grain = CategoryId("cat-grain".into());
     let cat_colors = CategoryId("cat-colors".into());
     let cat_assets = CategoryId("cat-assets".into());

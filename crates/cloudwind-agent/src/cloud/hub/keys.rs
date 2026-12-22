@@ -24,7 +24,7 @@ const MAX_KEY_BYTES: u64 = 4096;
 pub(crate) struct Room {
     key: hmac::Key,
     pub secret: Zeroizing<String>,
-    seal: aead::LessSafeKey,
+    seal: SealingKey,
     pub address: String,
 }
 
@@ -35,9 +35,7 @@ impl Room {
             URL_SAFE_NO_PAD.encode(hmac::sign(&key, b"slipstream-hub/1 room").as_ref()),
         );
         let seal = hmac::sign(&key, b"slipstream-hub/1 seal");
-        let seal = aead::LessSafeKey::new(
-            aead::UnboundKey::new(&aead::AES_256_GCM, seal.as_ref()).unwrap(),
-        );
+        let seal = SealingKey::new(seal.as_ref());
         let address = Self::device_address(&key, device);
         Self {
             key,
@@ -63,11 +61,12 @@ impl Room {
     }
 
     pub fn seal(&self, plain: &[u8], to: Option<&str>) -> Option<String> {
-        let mut nonce = [0; 12];
-        SystemRandom::new().fill(&mut nonce).ok()?;
-        self.seal_with_nonce(plain, &self.address, to, nonce)
+        self.seal
+            .seal(plain, &Self::aad(&self.address, to))
+            .map(|body| STANDARD.encode(&*body))
     }
 
+    #[cfg(test)]
     fn seal_with_nonce(
         &self,
         plain: &[u8],
@@ -75,32 +74,65 @@ impl Room {
         to: Option<&str>,
         nonce: [u8; 12],
     ) -> Option<String> {
-        let mut bytes = Zeroizing::new(Vec::with_capacity(plain.len() + 28));
-        bytes.extend_from_slice(&nonce);
-        bytes.extend_from_slice(plain);
-        let tag = self
-            .seal
-            .seal_in_place_separate_tag(
-                aead::Nonce::assume_unique_for_key(nonce),
-                aead::Aad::from(Self::aad(from, to)),
-                &mut bytes[12..],
-            )
-            .ok()?;
-        bytes.extend_from_slice(tag.as_ref());
-        Some(STANDARD.encode(&*bytes))
+        self.seal
+            .seal_at(plain, &Self::aad(from, to), nonce)
+            .map(|body| STANDARD.encode(&*body))
     }
 
     pub fn open(&self, from: &str, to: Option<&str>, sealed: &str) -> Option<Zeroizing<Vec<u8>>> {
         if !hex(from, 32) || to.is_some_and(|to| !hex(to, 32)) {
             return None;
         }
-        let mut bytes = Zeroizing::new(STANDARD.decode(sealed).ok()?);
+        self.seal.open(
+            Zeroizing::new(STANDARD.decode(sealed).ok()?),
+            &Self::aad(from, to),
+        )
+    }
+}
+
+pub(crate) struct SealingKey(aead::LessSafeKey);
+
+impl SealingKey {
+    pub fn new(raw: &[u8]) -> Self {
+        Self(aead::LessSafeKey::new(
+            aead::UnboundKey::new(&aead::AES_256_GCM, raw).unwrap(),
+        ))
+    }
+
+    pub fn seal(&self, plain: &[u8], aad: &str) -> Option<Zeroizing<Vec<u8>>> {
+        let mut nonce = [0; 12];
+        SystemRandom::new().fill(&mut nonce).ok()?;
+        self.seal_at(plain, aad, nonce)
+    }
+
+    pub(crate) fn seal_at(
+        &self,
+        plain: &[u8],
+        aad: &str,
+        nonce: [u8; 12],
+    ) -> Option<Zeroizing<Vec<u8>>> {
+        let mut bytes = Zeroizing::new(Vec::with_capacity(plain.len() + 28));
+        bytes.extend_from_slice(&nonce);
+        bytes.extend_from_slice(plain);
+        let tag = self
+            .0
+            .seal_in_place_separate_tag(
+                aead::Nonce::assume_unique_for_key(nonce),
+                aead::Aad::from(aad),
+                &mut bytes[12..],
+            )
+            .ok()?;
+        bytes.extend_from_slice(tag.as_ref());
+        Some(bytes)
+    }
+
+    pub fn open(&self, mut bytes: Zeroizing<Vec<u8>>, aad: &str) -> Option<Zeroizing<Vec<u8>>> {
         let nonce = bytes.get(..12)?.try_into().ok()?;
         let len = self
-            .seal
+            .0
             .open_within(
                 aead::Nonce::assume_unique_for_key(nonce),
-                aead::Aad::from(Self::aad(from, to)),
+                aead::Aad::from(aad),
                 &mut bytes,
                 12..,
             )

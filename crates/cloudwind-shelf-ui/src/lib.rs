@@ -26,37 +26,36 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 pub mod adapter;
 pub mod code_card;
-pub mod format;
-pub mod perf;
-pub mod rich_card;
 mod downloads;
+pub mod format;
 mod notch_motion;
 mod notch_queue;
-pub mod tab_drop;
+pub mod perf;
 pub mod placeholder;
 pub mod preview;
 mod preview_view;
+pub mod rich_card;
+pub mod tab_drop;
 mod video_view;
 #[cfg(windows)]
 pub mod windows;
 
 #[cfg(windows)]
 pub use notch_motion::NotchMotion;
-#[doc(hidden)]
-pub use video_view::{set_player_factory, PlayerFactory};
 pub use notch_motion::{StatusNotchMotion, STATUS_NOTCH_CLOSE_SECS, STATUS_NOTCH_OPEN_SECS};
 pub use notch_queue::{
     batch_progress_permille, NotchAction, NotchEvent, NotchPhase, NotchPresentation,
     StatusNotchScheduler, NOTCH_HOLD, NOTCH_HOVER_RECHECK,
 };
+#[doc(hidden)]
+pub use video_view::{set_player_factory, PlayerFactory};
 
 use adapter::{
     build_category_options, build_device_chips, build_filter_chips, build_search_suggestion_rows,
     build_search_token_chips, build_send_status, build_tab_chips_for_theme,
     category_color_swatch_info, category_swatch_rows, empty_send_status,
     empty_state_copy_with_tokens, item_to_card_data_with_link_previews, virtualized_window,
-    ActiveTab, SelectionState,
-    SEND_SUCCESS_LINGER,
+    ActiveTab, SelectionState, SEND_SUCCESS_LINGER,
 };
 use format::{drag_payload_for_items, make_category_id};
 use placeholder::ThumbnailCache;
@@ -332,14 +331,16 @@ impl PillSwap {
                 if self.showing_filters == target_filters {
                     // User reversed mid fade-out: fade the current set smoothly back in.
                     self.phase = PillPhase::FadeIn;
-                    self.elapsed_ms = (PILL_SWAP_PHASE_MS - self.elapsed_ms).clamp(0.0, PILL_SWAP_PHASE_MS);
+                    self.elapsed_ms =
+                        (PILL_SWAP_PHASE_MS - self.elapsed_ms).clamp(0.0, PILL_SWAP_PHASE_MS);
                 }
             }
             PillPhase::FadeIn => {
                 if self.showing_filters != target_filters {
                     // User reversed mid fade-in: fade the current set smoothly back out.
                     self.phase = PillPhase::FadeOut;
-                    self.elapsed_ms = (PILL_SWAP_PHASE_MS - self.elapsed_ms).clamp(0.0, PILL_SWAP_PHASE_MS);
+                    self.elapsed_ms =
+                        (PILL_SWAP_PHASE_MS - self.elapsed_ms).clamp(0.0, PILL_SWAP_PHASE_MS);
                 }
             }
         }
@@ -855,7 +856,11 @@ impl ControllerState {
         let offset = start.saturating_sub(CARD_WINDOW_MARGIN);
         let limit = CARD_WINDOW_SIZE.max(end - offset);
         let exclude = self.pending_delete_ids();
-        match self.api.store().try_list_cards_window(&filter, limit, offset, &exclude) {
+        match self
+            .api
+            .store()
+            .try_list_cards_window(&filter, limit, offset, &exclude)
+        {
             Ok(items) if offset + items.len() >= end => {
                 self.window_offset = offset;
                 self.window_items = items;
@@ -1081,8 +1086,12 @@ impl ControllerState {
         }
         // Cross-window multi-select: look up positions from cached full on-screen order.
         let ordered = self.explicit_selected_in_order();
-        let rel_start = start.saturating_sub(self.window_offset).min(self.window_items.len());
-        let rel_end = end.saturating_sub(self.window_offset).min(self.window_items.len());
+        let rel_start = start
+            .saturating_sub(self.window_offset)
+            .min(self.window_items.len());
+        let rel_end = end
+            .saturating_sub(self.window_offset)
+            .min(self.window_items.len());
         self.window_items[rel_start..rel_end]
             .iter()
             .map(|it| {
@@ -1180,7 +1189,11 @@ impl ControllerState {
             .apply(window, 1 + self.categories.len(), filter_count);
     }
 
-    fn start_pill_transition(state_rc: &Rc<RefCell<Self>>, window: &ShelfWindow, target_filters: bool) {
+    fn start_pill_transition(
+        state_rc: &Rc<RefCell<Self>>,
+        window: &ShelfWindow,
+        target_filters: bool,
+    ) {
         let needs_timer = {
             let mut st = state_rc.borrow_mut();
             let was_showing = st.pill_swap.showing_filters;
@@ -1270,8 +1283,13 @@ impl ControllerState {
             }
             st.filter_mode = false;
             let had_filter = st.type_filter.take().is_some();
-            if st.search_tokens.iter().any(|t| matches!(t, SearchToken::Kind(_))) {
-                st.search_tokens.retain(|t| !matches!(t, SearchToken::Kind(_)));
+            if st
+                .search_tokens
+                .iter()
+                .any(|t| matches!(t, SearchToken::Kind(_)))
+            {
+                st.search_tokens
+                    .retain(|t| !matches!(t, SearchToken::Kind(_)));
                 st.sync_search_tokens_ui(window);
             }
             st.invalidate_search_facets();
@@ -1404,65 +1422,69 @@ impl ControllerState {
                     &self.search_query,
                     Some(self.now()),
                 ) {
-                    Some(filter) => {
-                        // When no search or structured filter is active and we have fresh counts,
-                        // we already know the exact total and can skip a duplicate COUNT(*).
-                        let known_total = if exclude.is_empty()
-                            && !filter.has_structured_facets()
-                            && filter.search.trim().is_empty()
-                        {
-                            counts_ref.and_then(|c| match &filter.tab {
-                                cloudwind_shelf_core::LibraryTab::History => Some(c.clipboard as usize),
-                                cloudwind_shelf_core::LibraryTab::QuickSend => Some(c.quick_send as usize),
-                                cloudwind_shelf_core::LibraryTab::Favorites => Some(c.favorites as usize),
-                                cloudwind_shelf_core::LibraryTab::Category(cid) => {
-                                    Some(c.category(cid) as usize)
-                                }
-                                cloudwind_shelf_core::LibraryTab::All => None,
-                            })
-                        } else {
-                            None
-                        };
-                        if let Some(total) = known_total {
-                            if total == 0 {
-                                (0, 0, Vec::new())
-                            } else {
-                                let clamped = if desired_offset >= total {
-                                    total.saturating_sub(desired_limit)
-                                } else {
-                                    desired_offset
-                                };
-                                let items = store.try_list_cards_window(
-                                    &filter,
-                                    desired_limit,
-                                    clamped,
-                                    &exclude,
-                                )?;
-                                (total, clamped, items)
+                Some(filter) => {
+                    // When no search or structured filter is active and we have fresh counts,
+                    // we already know the exact total and can skip a duplicate COUNT(*).
+                    let known_total = if exclude.is_empty()
+                        && !filter.has_structured_facets()
+                        && filter.search.trim().is_empty()
+                    {
+                        counts_ref.and_then(|c| match &filter.tab {
+                            cloudwind_shelf_core::LibraryTab::History => Some(c.clipboard as usize),
+                            cloudwind_shelf_core::LibraryTab::QuickSend => {
+                                Some(c.quick_send as usize)
                             }
+                            cloudwind_shelf_core::LibraryTab::Favorites => {
+                                Some(c.favorites as usize)
+                            }
+                            cloudwind_shelf_core::LibraryTab::Category(cid) => {
+                                Some(c.category(cid) as usize)
+                            }
+                            cloudwind_shelf_core::LibraryTab::All => None,
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(total) = known_total {
+                        if total == 0 {
+                            (0, 0, Vec::new())
                         } else {
-                            let page = store.try_list_cards_page(
+                            let clamped = if desired_offset >= total {
+                                total.saturating_sub(desired_limit)
+                            } else {
+                                desired_offset
+                            };
+                            let items = store.try_list_cards_window(
                                 &filter,
                                 desired_limit,
-                                desired_offset,
+                                clamped,
                                 &exclude,
                             )?;
-                            if page.total > 0 && desired_offset >= page.total {
-                                let clamped = page.total.saturating_sub(desired_limit);
-                                let items = store.try_list_cards_window(
-                                    &filter,
-                                    desired_limit,
-                                    clamped,
-                                    &exclude,
-                                )?;
-                                (page.total, clamped, items)
-                            } else {
-                                (page.total, desired_offset, page.items)
-                            }
+                            (total, clamped, items)
+                        }
+                    } else {
+                        let page = store.try_list_cards_page(
+                            &filter,
+                            desired_limit,
+                            desired_offset,
+                            &exclude,
+                        )?;
+                        if page.total > 0 && desired_offset >= page.total {
+                            let clamped = page.total.saturating_sub(desired_limit);
+                            let items = store.try_list_cards_window(
+                                &filter,
+                                desired_limit,
+                                clamped,
+                                &exclude,
+                            )?;
+                            (page.total, clamped, items)
+                        } else {
+                            (page.total, desired_offset, page.items)
                         }
                     }
-                    None => (0, 0, Vec::new()),
-                };
+                }
+                None => (0, 0, Vec::new()),
+            };
             Ok((
                 counts,
                 categories,
@@ -1599,7 +1621,9 @@ impl ControllerState {
         if !self.preview.is_editing() {
             if let Some(id) = self.preview.target_id() {
                 let previous = self.window_items.iter().find(|item| item.id == id);
-                if events.iter().any(|event| matches!(event, ShelfEvent::Changed(changed) if changed == &id))
+                if events
+                    .iter()
+                    .any(|event| matches!(event, ShelfEvent::Changed(changed) if changed == &id))
                     && previous.is_some_and(|item| item.payload.is_pending())
                 {
                     if let Some((item, rich)) = self.full_item_for_preview(&id) {
@@ -1619,7 +1643,9 @@ impl ControllerState {
         }
         if !self.search_query.trim().is_empty()
             || !self.search_tokens.is_empty()
-            || events.iter().any(|ev| !matches!(ev, ShelfEvent::Changed(_)))
+            || events
+                .iter()
+                .any(|ev| !matches!(ev, ShelfEvent::Changed(_)))
         {
             self.reload_all(window);
             return;
@@ -1684,9 +1710,9 @@ impl ControllerState {
         let sendable_count = devices.iter().filter(|d| d.can_send()).count();
         let has_sendable = sendable_count > 0;
         let (chips, resolved, alias) = build_device_chips(&devices, self.selected_device.as_ref());
-        let awaits_checkin = devices.iter().any(|d| {
-            resolved.as_ref() == Some(&d.id) && d.queues_offline && !d.online
-        });
+        let awaits_checkin = devices
+            .iter()
+            .any(|d| resolved.as_ref() == Some(&d.id) && d.queues_offline && !d.online);
         self.selected_device = resolved;
 
         window.set_devices(ModelRc::new(VecModel::from(chips)));
@@ -1766,9 +1792,9 @@ impl ControllerState {
             link_previews_enabled,
         );
         if item.has_rich && !item.secret_concealed && !card.is_code && !card.is_svg {
-            if let Some(lines) = rich_cache.get_or_parse(&item.id, || {
-                api.store().get_rich_formats(&item.id).ok()
-            }) {
+            if let Some(lines) =
+                rich_cache.get_or_parse(&item.id, || api.store().get_rich_formats(&item.id).ok())
+            {
                 let slint_lines: Vec<RichLine> = lines
                     .iter()
                     .map(|l| {
@@ -1803,10 +1829,11 @@ impl ControllerState {
                 "saved"
             } else {
                 ""
-            }.into();
+            }
+            .into();
         }
-        card.has_library_copy = item.lane == Lane::QuickSend && item.expires_at.is_some()
-            && api.has_library_copy(item);
+        card.has_library_copy =
+            item.lane == Lane::QuickSend && item.expires_at.is_some() && api.has_library_copy(item);
         card.show_save_button = card.can_save;
         if item.secret_concealed {
             let state = api.protection_state(item);
@@ -1873,7 +1900,12 @@ impl ControllerState {
             }
         }
         for id in &ids {
-            if let Some(item) = store.try_get_card(id).ok().flatten().or_else(|| store.get(id)) {
+            if let Some(item) = store
+                .try_get_card(id)
+                .ok()
+                .flatten()
+                .or_else(|| store.get(id))
+            {
                 items.push(item);
             }
         }
@@ -1955,7 +1987,9 @@ impl ControllerState {
         }
         let stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
         for (slot, id) in self.visible_ids.iter().enumerate() {
-            let so = stack.position_of(id).map_or(0, |p| p.min(i32::MAX as usize) as i32);
+            let so = stack
+                .position_of(id)
+                .map_or(0, |p| p.min(i32::MAX as usize) as i32);
             if let Some(mut card) = self.visible_model.row_data(slot) {
                 if card.stack_order != so {
                     card.stack_order = so;
@@ -2058,15 +2092,23 @@ impl ControllerState {
                 // A prefetched card just outside the slice: cache it for when it scrolls in.
                 let lo = self.artwork_range.start.saturating_sub(self.window_offset);
                 let hi = self.artwork_range.end.saturating_sub(self.window_offset);
-                let window = self.window_items.get(lo..hi.min(self.window_items.len())).unwrap_or(&[]);
+                let window = self
+                    .window_items
+                    .get(lo..hi.min(self.window_items.len()))
+                    .unwrap_or(&[]);
                 if let Some(rel) = window.iter().position(|item| result.key.matches(item)) {
-                    self.thumbs.install_decoded(result, &self.window_items[lo + rel]);
+                    self.thumbs
+                        .install_decoded(result, &self.window_items[lo + rel]);
                 }
                 continue;
             };
-            self.thumbs.install_decoded(result, &self.window_items[first]);
+            self.thumbs
+                .install_decoded(result, &self.window_items[first]);
             for (slot, rel) in matches {
-                let order = self.visible_model.row_data(slot).map_or(0, |row| row.select_order);
+                let order = self
+                    .visible_model
+                    .row_data(slot)
+                    .map_or(0, |row| row.select_order);
                 let stack_order = self.stack_order_of(&self.window_items[rel].id);
                 let card = Self::build_card_data(
                     &self.api,
@@ -2089,14 +2131,26 @@ impl ControllerState {
     }
 
     fn request_visible_shared_thumbs(&mut self) {
-        let Some(events) = &self.open_events else { return };
-        self.downloads.thumbnails.retain(|id| self.visible_ids.contains(id));
-        let start = self.first_visible.saturating_sub(self.window_offset).min(self.window_items.len());
-        let end = start.saturating_add(self.visible_count).min(self.window_items.len());
+        let Some(events) = &self.open_events else {
+            return;
+        };
+        self.downloads
+            .thumbnails
+            .retain(|id| self.visible_ids.contains(id));
+        let start = self
+            .first_visible
+            .saturating_sub(self.window_offset)
+            .min(self.window_items.len());
+        let end = start
+            .saturating_add(self.visible_count)
+            .min(self.window_items.len());
         for item in &self.window_items[start..end] {
-            if item.payload.is_pending() && item.thumb.is_none()
+            if item.payload.is_pending()
+                && item.thumb.is_none()
                 && !self.downloads.thumbnails.contains(&item.id)
-                && self.api.request_shared_thumbnail(&item.id, Arc::clone(&events.wake))
+                && self
+                    .api
+                    .request_shared_thumbnail(&item.id, Arc::clone(&events.wake))
             {
                 self.downloads.thumbnails.insert(item.id.clone());
             }
@@ -2109,8 +2163,12 @@ impl ControllerState {
         }
         let metrics = window.global::<CardMetrics>();
         let scale = window.window().scale_factor().max(1.0);
-        if self.thumbs.set_favicon_px((metrics.get_center_icon() * scale).round() as u32)
-            | self.thumbs.set_source_icon_px((metrics.get_icon() * scale).round() as u32)
+        if self
+            .thumbs
+            .set_favicon_px((metrics.get_center_icon() * scale).round() as u32)
+            | self
+                .thumbs
+                .set_source_icon_px((metrics.get_icon() * scale).round() as u32)
         {
             self.visible_dirty = true;
         }
@@ -2123,8 +2181,12 @@ impl ControllerState {
         if !self.ensure_window_covers(start, end) {
             return;
         }
-        let rel_start = start.saturating_sub(self.window_offset).min(self.window_items.len());
-        let rel_end = end.saturating_sub(self.window_offset).min(self.window_items.len());
+        let rel_start = start
+            .saturating_sub(self.window_offset)
+            .min(self.window_items.len());
+        let rel_end = end
+            .saturating_sub(self.window_offset)
+            .min(self.window_items.len());
         let actual_end = self.window_offset + rel_end;
         let orders = self.select_orders_for_slice(start, actual_end);
         let art_rel = rel_start.saturating_sub(ARTWORK_MARGIN)
@@ -2135,10 +2197,15 @@ impl ControllerState {
             let stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
             slice
                 .iter()
-                .map(|it| stack.position_of(&it.id).map_or(0, |p| p.min(i32::MAX as usize) as i32))
+                .map(|it| {
+                    stack
+                        .position_of(&it.id)
+                        .map_or(0, |p| p.min(i32::MAX as usize) as i32)
+                })
                 .collect()
         };
-        self.thumbs.retain_queued(&self.window_items[art_rel.clone()]);
+        self.thumbs
+            .retain_queued(&self.window_items[art_rel.clone()]);
 
         if !self.visible_bound {
             window.set_visible_cards(ModelRc::from(Rc::clone(&self.visible_model)));
@@ -2158,12 +2225,16 @@ impl ControllerState {
         if same_ids {
             // Fast path A: same cards in place (click, focus move, multi-select toggle).
             // Mutate only the rows whose selection/focus/order actually changed.
-            for (slot, ((item, &order), &stack_order)) in
-                slice.iter().zip(orders.iter()).zip(stack_orders.iter()).enumerate()
+            for (slot, ((item, &order), &stack_order)) in slice
+                .iter()
+                .zip(orders.iter())
+                .zip(stack_orders.iter())
+                .enumerate()
             {
                 let model_index = (start + slot) as i32;
                 let selected = self.selection.selected.contains(&item.id);
-                let focused = (start + slot) == self.selection.focused_index && self.total_items > 0;
+                let focused =
+                    (start + slot) == self.selection.focused_index && self.total_items > 0;
                 if let Some(mut card) = self.visible_model.row_data(slot) {
                     if card.model_index != model_index
                         || card.selected != selected
@@ -2197,7 +2268,8 @@ impl ControllerState {
                 let old_len = self.visible_model.row_count();
                 let keep_end = old_pos + len;
                 for _ in keep_end..old_len {
-                    self.visible_model.remove(self.visible_model.row_count() - 1);
+                    self.visible_model
+                        .remove(self.visible_model.row_count() - 1);
                 }
                 for _ in 0..old_pos {
                     self.visible_model.remove(0);
@@ -2207,8 +2279,8 @@ impl ControllerState {
                     let model_index = (start + new_pos + k) as i32;
                     let item = &slice[new_pos + k];
                     let selected = self.selection.selected.contains(&item.id);
-                    let focused =
-                        (start + new_pos + k) == self.selection.focused_index && self.total_items > 0;
+                    let focused = (start + new_pos + k) == self.selection.focused_index
+                        && self.total_items > 0;
                     let order = orders[new_pos + k];
                     let stack_order = stack_orders[new_pos + k];
                     if let Some(mut card) = self.visible_model.row_data(k) {
@@ -2266,12 +2338,16 @@ impl ControllerState {
                     self.visible_model.push(card);
                 }
                 self.visible_ids.clear();
-                self.visible_ids.extend(slice.iter().map(|it| it.id.clone()));
+                self.visible_ids
+                    .extend(slice.iter().map(|it| it.id.clone()));
             } else {
                 // Disjoint scroll jump: full swap.
                 let mut cards = Vec::with_capacity(slice.len());
-                for (idx, ((item, &order), &stack_order)) in
-                    slice.iter().zip(orders.iter()).zip(stack_orders.iter()).enumerate()
+                for (idx, ((item, &order), &stack_order)) in slice
+                    .iter()
+                    .zip(orders.iter())
+                    .zip(stack_orders.iter())
+                    .enumerate()
                 {
                     cards.push(Self::build_card_data(
                         &self.api,
@@ -2291,13 +2367,17 @@ impl ControllerState {
                 }
                 self.visible_model.set_vec(cards);
                 self.visible_ids.clear();
-                self.visible_ids.extend(slice.iter().map(|it| it.id.clone()));
+                self.visible_ids
+                    .extend(slice.iter().map(|it| it.id.clone()));
             }
         } else {
             // General path C: initial load, empty list, or full reload.
             let mut cards = Vec::with_capacity(slice.len());
-            for (idx, ((item, &order), &stack_order)) in
-                slice.iter().zip(orders.iter()).zip(stack_orders.iter()).enumerate()
+            for (idx, ((item, &order), &stack_order)) in slice
+                .iter()
+                .zip(orders.iter())
+                .zip(stack_orders.iter())
+                .enumerate()
             {
                 cards.push(Self::build_card_data(
                     &self.api,
@@ -2377,7 +2457,11 @@ impl ControllerState {
         if window.get_toast_kind().as_str() != kind_id {
             window.set_toast_kind(kind_id.into());
         }
-        let action = if kind == ToastKind::Deleted { "Undo" } else { "" };
+        let action = if kind == ToastKind::Deleted {
+            "Undo"
+        } else {
+            ""
+        };
         if window.get_toast_action().as_str() != action {
             window.set_toast_action(action.into());
         }
@@ -2766,7 +2850,9 @@ impl ControllerState {
         from_keyboard: bool,
         keep_open: bool,
     ) {
-        let Some(id) = ids.first().cloned() else { return };
+        let Some(id) = ids.first().cloned() else {
+            return;
+        };
         if self.secret_in_flight {
             return;
         }
@@ -2776,7 +2862,10 @@ impl ControllerState {
         let api = Arc::clone(&self.api);
         let weak = window.as_weak();
         std::thread::spawn(move || {
-            let error = api.copy_items_to_clipboard(&ids).err().map(|err| err.to_string());
+            let error = api
+                .copy_items_to_clipboard(&ids)
+                .err()
+                .map(|err| err.to_string());
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
                     if error.is_none() {
@@ -2812,7 +2901,10 @@ impl ControllerState {
                         w.set_pick_keep_open(false);
                         w.set_pick_external_launch(true);
                     }
-                    w.invoke_card_secret_copy_finished(id.0.into(), error.unwrap_or_default().into());
+                    w.invoke_card_secret_copy_finished(
+                        id.0.into(),
+                        error.unwrap_or_default().into(),
+                    );
                 }
             });
         });
@@ -2960,7 +3052,8 @@ impl ControllerState {
                     .map(|d| format!("{}s", d.as_secs().max(1)))
                     .unwrap_or_default()
                     .into();
-                if menu_card.secret_unlocked != unlocked || menu_card.secret_countdown != countdown {
+                if menu_card.secret_unlocked != unlocked || menu_card.secret_countdown != countdown
+                {
                     menu_card.secret_unlocked = unlocked;
                     menu_card.secret_countdown = countdown;
                     window.set_menu_card(menu_card);
@@ -2983,7 +3076,10 @@ impl ControllerState {
             let error = api.unprotect_item(&id).err().map(|err| err.to_string());
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
-                    w.invoke_card_secret_unprotect_finished(id.0.into(), error.unwrap_or_default().into());
+                    w.invoke_card_secret_unprotect_finished(
+                        id.0.into(),
+                        error.unwrap_or_default().into(),
+                    );
                 }
             });
         });
@@ -2995,7 +3091,11 @@ impl ControllerState {
         let mut failed = None;
         let mut updated = Vec::new();
         for id in ids {
-            if self.item_by_id(&id).or_else(|| self.api.store().get(&id)).is_some_and(|it| it.secret_concealed) {
+            if self
+                .item_by_id(&id)
+                .or_else(|| self.api.store().get(&id))
+                .is_some_and(|it| it.secret_concealed)
+            {
                 continue;
             }
             match self.api.protect_item(&id) {
@@ -3028,8 +3128,16 @@ impl ControllerState {
         }
     }
 
-    fn begin_secret_value_edit(&mut self, window: &ShelfWindow, item: &Item, focus_title: bool) -> bool {
-        if focus_title || !item.secret_concealed || item.secret_kind == Some(SecretKind::ProtectedFile) {
+    fn begin_secret_value_edit(
+        &mut self,
+        window: &ShelfWindow,
+        item: &Item,
+        focus_title: bool,
+    ) -> bool {
+        if focus_title
+            || !item.secret_concealed
+            || item.secret_kind == Some(SecretKind::ProtectedFile)
+        {
             return false;
         }
         if !self.secret_in_flight {
@@ -3453,8 +3561,8 @@ impl ControllerState {
             // Measure aggregate batch totals without polling non-head handles (avoids side effects).
             let extra_queued = (queue.pending.len() - 1) as u32;
             let pending_items = progress.items_total.max(1).saturating_add(extra_queued);
-            let total_items = (queue.delivered + queue.failed + pending_items)
-                .max(queue.batch_total_items);
+            let total_items =
+                (queue.delivered + queue.failed + pending_items).max(queue.batch_total_items);
             queue.batch_total_items = total_items;
 
             if !progress.state.is_finished() {
@@ -3464,7 +3572,10 @@ impl ControllerState {
                     let batch_id = queue
                         .batch_id
                         .get_or_insert_with(|| {
-                            format!("send:{}", NEXT_SEND_BATCH_ID.fetch_add(1, Ordering::Relaxed))
+                            format!(
+                                "send:{}",
+                                NEXT_SEND_BATCH_ID.fetch_add(1, Ordering::Relaxed)
+                            )
                         })
                         .clone();
                     let done_items = queue.delivered + progress.items_done;
@@ -3679,7 +3790,10 @@ fn cycled_tab(active: &str, tabs: &[String], step: i32) -> String {
         .chain(tabs.iter().map(String::as_str))
         .collect();
     let len = order.len() as i32;
-    let at = order.iter().position(|id| *id == active).map_or(1, |i| i as i32);
+    let at = order
+        .iter()
+        .position(|id| *id == active)
+        .map_or(1, |i| i as i32);
     order[(at + step).rem_euclid(len) as usize].to_owned()
 }
 
@@ -3704,7 +3818,10 @@ fn refresh_search_jump(window: &ShelfWindow, query: &str) {
         .iter()
         .map(|tab| (tab.id, tab.label))
         .collect();
-    let target = search_jump_target(query, tabs.iter().map(|(id, label)| (id.as_str(), label.as_str())));
+    let target = search_jump_target(
+        query,
+        tabs.iter().map(|(id, label)| (id.as_str(), label.as_str())),
+    );
     let (id, label) = target.unwrap_or_default();
     window.set_search_jump_id(id.into());
     window.set_search_jump_label(label.into());
@@ -3748,9 +3865,9 @@ fn storage_error_copy(health: &StorageHealth, fallback_err: Option<&str>) -> (St
         StorageHealthKind::Ok => "Couldn't read Shelf storage",
     };
     let body = health.banner_text().unwrap_or_else(|| {
-        fallback_err
-            .map(str::to_owned)
-            .unwrap_or_else(|| "Slipstream couldn't read the shelf database. Your items were not deleted.".to_owned())
+        fallback_err.map(str::to_owned).unwrap_or_else(|| {
+            "Slipstream couldn't read the shelf database. Your items were not deleted.".to_owned()
+        })
     });
     (title.to_owned(), body)
 }
@@ -3882,7 +3999,9 @@ impl ShelfController {
             link_previews_enabled: true,
             // Tests and screenshots load previews inline; the agent decodes on a worker.
             preview: preview_view::PreviewView::new(&window, !subscribe_live),
-            paste_stack: Arc::new(std::sync::Mutex::new(cloudwind_shelf_core::PasteStack::new())),
+            paste_stack: Arc::new(std::sync::Mutex::new(
+                cloudwind_shelf_core::PasteStack::new(),
+            )),
             stack_view_active: false,
             stack_exiting: None,
             stack_exit_timer: Timer::default(),
@@ -3963,7 +4082,11 @@ impl ShelfController {
             SHELF_EVENT_SINKS.with(|sinks| {
                 sinks.borrow_mut().insert(
                     controller_id,
-                    (Rc::downgrade(&self.state), self.window.as_weak(), Arc::clone(&pending)),
+                    (
+                        Rc::downgrade(&self.state),
+                        self.window.as_weak(),
+                        Arc::clone(&pending),
+                    ),
                 );
             });
             let wake: cloudwind_shelf_core::EventWake =
@@ -3976,13 +4099,17 @@ impl ShelfController {
             });
             let window = self.window.as_weak();
             let weak = Rc::downgrade(&self.state);
-            state.timestamp_timer.start(TimerMode::Repeated, Duration::from_secs(60), move || {
-                let (Some(window), Some(state)) = (window.upgrade(), weak.upgrade()) else { return };
-                let mut state = state.borrow_mut();
-                if state.visible_timestamps_changed(&window) {
-                    state.sync_visible_cards(&window);
-                }
-            });
+            state
+                .timestamp_timer
+                .start(TimerMode::Repeated, Duration::from_secs(60), move || {
+                    let (Some(window), Some(state)) = (window.upgrade(), weak.upgrade()) else {
+                        return;
+                    };
+                    let mut state = state.borrow_mut();
+                    if state.visible_timestamps_changed(&window) {
+                        state.sync_visible_cards(&window);
+                    }
+                });
         }
         state.reload_all(&self.window);
         let has_drops = state
@@ -4064,7 +4191,9 @@ impl ShelfController {
         state.dismiss_search_suggestions(&self.window);
         let showing_filters = state.filter_mode;
         state.pill_swap.snap_to(showing_filters);
-        state.pill_swap.apply(&self.window, 1 + state.categories.len(), 0);
+        state
+            .pill_swap
+            .apply(&self.window, 1 + state.categories.len(), 0);
         self.window.set_filter_pills(ModelRc::default());
         self.window.set_card_dragging(false);
         state.card_send_motion.snap_hidden();
@@ -4251,7 +4380,11 @@ impl ShelfController {
             clip_left: x,
             clip_right: x + width,
         };
-        let pill = tab_drop::PillRect { id: tab_drop::FAVORITES_TAB.to_owned(), x: 0.0, width };
+        let pill = tab_drop::PillRect {
+            id: tab_drop::FAVORITES_TAB.to_owned(),
+            x: 0.0,
+            width,
+        };
         Some((row, vec![pill]))
     }
 
@@ -4289,9 +4422,7 @@ impl ShelfController {
     pub fn set_dragged_card_for_test(&self, id: Option<&ItemId>) {
         let ids = id.and_then(|id| {
             let mut state = self.state.borrow_mut();
-            state
-                .contains_item_id(id)
-                .then(|| state.drag_ids_for(id))
+            state.contains_item_id(id).then(|| state.drag_ids_for(id))
         });
         match (id, ids) {
             (Some(id), Some(ids)) => {
@@ -4393,7 +4524,9 @@ impl ShelfController {
                         state.reload_all(&self.window);
                         state.toast(&self.window, ToastKind::Success, "Saved to All");
                     }
-                    Err(err) => state.show_error(&self.window, format!("Could not save item: {err}")),
+                    Err(err) => {
+                        state.show_error(&self.window, format!("Could not save item: {err}"))
+                    }
                 }
             }
             Some(tab_drop::CardDrop::Favorite) => self.window.invoke_card_favorite(id),
@@ -4557,7 +4690,8 @@ impl ShelfController {
                     });
                 st.stack_exiting = exiting;
                 st.stack_exit_finish_cb = if finished { on_finished.take() } else { None };
-                self.window.set_exiting_stack_item(popped_id.0.as_str().into());
+                self.window
+                    .set_exiting_stack_item(popped_id.0.as_str().into());
                 self.window.set_stack_exit_active(true);
                 st.reload_stack_items(&self.window);
                 let state_rc = Rc::clone(&self.state);
@@ -4612,9 +4746,9 @@ impl ShelfController {
         window.on_is_search_text(|text| {
             // Slint encodes named keys (arrows, function keys, etc.) as private-use chars.
             !text.is_empty()
-                && text.chars().all(|ch| {
-                    !ch.is_control() && !('\u{f700}'..='\u{f748}').contains(&ch)
-                })
+                && text
+                    .chars()
+                    .all(|ch| !ch.is_control() && !('\u{f700}'..='\u{f748}').contains(&ch))
         });
 
         // Search (combines with current tab, active filter chips, and type filter; never invalidates presence cache)
@@ -4644,7 +4778,8 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_search_token_removed(move |chip_id| {
                 if let Some(w) = weak.upgrade() {
-                    st.borrow_mut().remove_search_token_by_id(&w, chip_id.as_str());
+                    st.borrow_mut()
+                        .remove_search_token_by_id(&w, chip_id.as_str());
                     w.invoke_reset_scroll();
                 }
             });
@@ -4739,7 +4874,8 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_cycle_tab(move |step| {
                 if let Some(w) = weak.upgrade() {
-                    let tabs: Vec<String> = w.get_tabs().iter().map(|tab| tab.id.to_string()).collect();
+                    let tabs: Vec<String> =
+                        w.get_tabs().iter().map(|tab| tab.id.to_string()).collect();
                     let next = cycled_tab(&w.get_active_tab_id(), &tabs, step);
                     w.invoke_tab_selected(next.into());
                 }
@@ -4760,7 +4896,8 @@ impl ShelfController {
                         }
                         if next != s.active_tab {
                             if let ActiveTab::Category(category) = &next {
-                                s.api.prioritize_collection_files(&CategoryId(category.clone()));
+                                s.api
+                                    .prioritize_collection_files(&CategoryId(category.clone()));
                             }
                             s.active_tab = next;
                             s.type_filter = None;
@@ -4816,8 +4953,12 @@ impl ShelfController {
                         };
                         s.type_filter = next;
                         // Keep any inline Kind token in sync with the Grid type filter pills.
-                        if s.search_tokens.iter().any(|t| matches!(t, SearchToken::Kind(_))) {
-                            s.search_tokens.retain(|t| !matches!(t, SearchToken::Kind(_)));
+                        if s.search_tokens
+                            .iter()
+                            .any(|t| matches!(t, SearchToken::Kind(_)))
+                        {
+                            s.search_tokens
+                                .retain(|t| !matches!(t, SearchToken::Kind(_)));
                             if let Some(k) = next {
                                 s.search_tokens.insert(0, SearchToken::Kind(k));
                             }
@@ -5020,9 +5161,10 @@ impl ShelfController {
 
                         s.sync_visible_cards(&w);
                         let api = Arc::clone(&s.api);
-                        s.scroll_rest.start(TimerMode::SingleShot, SCROLL_REST, move || {
-                            api.store().release_memory();
-                        });
+                        s.scroll_rest
+                            .start(TimerMode::SingleShot, SCROLL_REST, move || {
+                                api.store().release_memory();
+                            });
                     }
                 }
             });
@@ -5059,9 +5201,9 @@ impl ShelfController {
                                             .lock()
                                             .unwrap_or_else(|e| e.into_inner())
                                             .plain_text();
-                                    let is_text = s
-                                        .item_by_id(&clicked_id)
-                                        .is_some_and(|it| matches!(it.kind, Kind::Text | Kind::Link));
+                                    let is_text = s.item_by_id(&clicked_id).is_some_and(|it| {
+                                        matches!(it.kind, Kind::Text | Kind::Link)
+                                    });
                                     let res = if plain && is_text {
                                         s.api.copy_as_plain_text(&clicked_id)
                                     } else {
@@ -5148,7 +5290,9 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_card_preview_clicked(move |_id, index| {
                 let Some(w) = weak.upgrade() else { return };
-                let Ok(idx) = usize::try_from(index) else { return };
+                let Ok(idx) = usize::try_from(index) else {
+                    return;
+                };
                 let mut s = st.borrow_mut();
                 s.last_card_click = None;
                 let Some((item, rich_kinds)) = s.full_item_for_preview_at(idx) else {
@@ -5524,7 +5668,9 @@ impl ShelfController {
                         // The star fills (or empties) in place on the card; no toast.
                         match s.api.set_favorite(&item_id, !item.favorite) {
                             Ok(()) => s.reload_all(&w),
-                            Err(err) => s.show_error(&w, format!("Could not update favorite: {err}")),
+                            Err(err) => {
+                                s.show_error(&w, format!("Could not update favorite: {err}"))
+                            }
                         }
                     }
                 }
@@ -5642,9 +5788,7 @@ impl ShelfController {
                         })
                     });
                     let verb = if saving { "Saved" } else { "Added" };
-                    let result = ids
-                        .iter()
-                        .try_for_each(|id| s.api.add_category(id, &cid));
+                    let result = ids.iter().try_for_each(|id| s.api.add_category(id, &cid));
                     match result {
                         Ok(()) => {
                             s.reload_all(&w);
@@ -5731,9 +5875,7 @@ impl ShelfController {
                         })
                     });
                     let verb = if saving { "Saved" } else { "Added" };
-                    let result = ids
-                        .iter()
-                        .try_for_each(|id| s.api.add_category(id, &cid));
+                    let result = ids.iter().try_for_each(|id| s.api.add_category(id, &cid));
                     match result {
                         Ok(()) => {
                             s.reload_all(&w);
@@ -5769,7 +5911,10 @@ impl ShelfController {
                     let error = api.save_to_device(&id).err().map(|err| err.to_string());
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(w) = weak.upgrade() {
-                            w.invoke_card_save_finished(id.0.into(), error.unwrap_or_default().into());
+                            w.invoke_card_save_finished(
+                                id.0.into(),
+                                error.unwrap_or_default().into(),
+                            );
                         }
                     });
                 });
@@ -6082,27 +6227,28 @@ impl ShelfController {
                     let state = Rc::clone(&st);
                     // OLE pumps a modal loop. Let Slint complete pointer dispatch first.
                     Timer::single_shot(Duration::ZERO, move || {
-                        let finish_drag = |weak: &slint::Weak<ShelfWindow>,
-                                           state: &Rc<RefCell<ControllerState>>| {
-                            if let Some(w) = weak.upgrade() {
-                                w.window().dispatch_event(
-                                    slint::platform::WindowEvent::PointerReleased {
-                                        position: slint::LogicalPosition::new(-1.0, -1.0),
-                                        button: slint::platform::PointerEventButton::Left,
-                                    },
-                                );
-                                w.set_card_drop_tab("".into());
-                                w.set_card_dragging(false);
-                            }
-                            let (reduced, card_send_motion) = {
-                                let mut s = state.borrow_mut();
-                                s.dragging = false;
-                                s.drag_item = None;
-                                s.drag_ids.clear();
-                                (s.reduced_motion, Rc::clone(&s.card_send_motion))
+                        let finish_drag =
+                            |weak: &slint::Weak<ShelfWindow>,
+                             state: &Rc<RefCell<ControllerState>>| {
+                                if let Some(w) = weak.upgrade() {
+                                    w.window().dispatch_event(
+                                        slint::platform::WindowEvent::PointerReleased {
+                                            position: slint::LogicalPosition::new(-1.0, -1.0),
+                                            button: slint::platform::PointerEventButton::Left,
+                                        },
+                                    );
+                                    w.set_card_drop_tab("".into());
+                                    w.set_card_dragging(false);
+                                }
+                                let (reduced, card_send_motion) = {
+                                    let mut s = state.borrow_mut();
+                                    s.dragging = false;
+                                    s.drag_item = None;
+                                    s.drag_ids.clear();
+                                    (s.reduced_motion, Rc::clone(&s.card_send_motion))
+                                };
+                                card_send_motion.hide(reduced);
                             };
-                            card_send_motion.hide(reduced);
-                        };
                         let mut async_started = false;
                         if let Some(w) = weak.upgrade() {
                             let win_handle = w.window().window_handle();
@@ -6376,7 +6522,10 @@ impl ShelfController {
                         st.borrow_mut().spawn_secret_open(&w, id);
                         return;
                     }
-                    let already = st.borrow().preview.is_secret_revealed_at(&id, Instant::now());
+                    let already = st
+                        .borrow()
+                        .preview
+                        .is_secret_revealed_at(&id, Instant::now());
                     if !already {
                         st.borrow_mut().spawn_secret_reveal(&w, id);
                     }
@@ -6479,7 +6628,10 @@ impl ShelfController {
                         (preview, found)
                     };
                     if let Some((item, rich_kinds)) = found {
-                        if st.borrow_mut().begin_secret_value_edit(&w, &item, focus_title) {
+                        if st
+                            .borrow_mut()
+                            .begin_secret_value_edit(&w, &item, focus_title)
+                        {
                             return;
                         }
                         preview.open_edit(&item, rich_kinds, focus_title, true);
@@ -6674,10 +6826,7 @@ impl ShelfController {
                     let item_id = ItemId(id.to_string());
                     let (preview, found) = {
                         let s = st.borrow();
-                        (
-                            Rc::clone(&s.preview),
-                            s.full_item_for_preview(&item_id),
-                        )
+                        (Rc::clone(&s.preview), s.full_item_for_preview(&item_id))
                     };
                     let Some((item, rich_kinds)) = found else {
                         return;
@@ -6720,7 +6869,10 @@ impl ShelfController {
                     let Some((item, rich_kinds)) = found else {
                         return;
                     };
-                    if st.borrow_mut().begin_secret_value_edit(&w, &item, focus_title) {
+                    if st
+                        .borrow_mut()
+                        .begin_secret_value_edit(&w, &item, focus_title)
+                    {
                         return;
                     }
                     let was_previewing_same = preview.is_open()
@@ -6767,7 +6919,11 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let title_opt = {
                         let t = title.trim();
-                        if t.is_empty() { None } else { Some(t.to_owned()) }
+                        if t.is_empty() {
+                            None
+                        } else {
+                            Some(t.to_owned())
+                        }
                     };
                     let (preview, is_new, body_changed, is_secret, return_to_view, target_id) = {
                         let s = st.borrow();
@@ -6811,7 +6967,9 @@ impl ShelfController {
                             } else {
                                 None
                             };
-                            match sealed.and_then(|()| s.api.update_item(&id, text_arg, Some(title_opt))) {
+                            match sealed
+                                .and_then(|()| s.api.update_item(&id, text_arg, Some(title_opt)))
+                            {
                                 Ok(updated) => {
                                     s.reload_all(&w);
                                     let msg = if body_changed && is_secret {
@@ -6888,7 +7046,11 @@ impl ShelfController {
                     };
                     s.sync_paste_stack_ui(&w);
                     if let Some(pos) = added {
-                        s.toast(&w, ToastKind::Info, format!("Added to paste stack (#{pos})"));
+                        s.toast(
+                            &w,
+                            ToastKind::Info,
+                            format!("Added to paste stack (#{pos})"),
+                        );
                     } else {
                         s.toast(&w, ToastKind::Info, "Removed from paste stack");
                     }
@@ -6909,7 +7071,11 @@ impl ShelfController {
                         }
                         s.enqueue_for_stack(&ids);
                         s.sync_paste_stack_ui(&w);
-                        let len = s.paste_stack.lock().unwrap_or_else(|e| e.into_inner()).len();
+                        let len = s
+                            .paste_stack
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .len();
                         len > 0
                     };
                     // Native hosts hide the shelf, refocus the previous app and install the
@@ -6935,7 +7101,11 @@ impl ShelfController {
                         }
                         s.enqueue_for_stack(&ids);
                         s.sync_paste_stack_ui(&w);
-                        let len = s.paste_stack.lock().unwrap_or_else(|e| e.into_inner()).len();
+                        let len = s
+                            .paste_stack
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .len();
                         len > 0
                     };
                     if ready {
@@ -6975,7 +7145,10 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let was_stack = {
                         let mut s = st.borrow_mut();
-                        s.paste_stack.lock().unwrap_or_else(|e| e.into_inner()).disarm();
+                        s.paste_stack
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .disarm();
                         let was = s.stack_view_active;
                         if !was {
                             s.sync_paste_stack_ui(&w);
@@ -7553,8 +7726,12 @@ impl ShelfController {
         {
             let mut s = self.state.borrow_mut();
             s.type_filter = filter;
-            if s.search_tokens.iter().any(|t| matches!(t, SearchToken::Kind(_))) {
-                s.search_tokens.retain(|t| !matches!(t, SearchToken::Kind(_)));
+            if s.search_tokens
+                .iter()
+                .any(|t| matches!(t, SearchToken::Kind(_)))
+            {
+                s.search_tokens
+                    .retain(|t| !matches!(t, SearchToken::Kind(_)));
                 if let Some(k) = filter {
                     s.search_tokens.insert(0, SearchToken::Kind(k));
                 }
@@ -7609,7 +7786,8 @@ impl ShelfController {
             let mut s = self.state.borrow_mut();
             let next = ActiveTab::from_tab_id(tab_id);
             if let ActiveTab::Category(category) = &next {
-                s.api.prioritize_collection_files(&CategoryId(category.clone()));
+                s.api
+                    .prioritize_collection_files(&CategoryId(category.clone()));
             }
             if next != s.active_tab {
                 s.active_tab = next;
@@ -7740,7 +7918,9 @@ impl ShelfController {
     /// subscriber loop.
     #[doc(hidden)]
     pub fn process_store_events_for_bench(&self, events: &[cloudwind_shelf_core::ShelfEvent]) {
-        self.state.borrow_mut().apply_store_events(&self.window, events);
+        self.state
+            .borrow_mut()
+            .apply_store_events(&self.window, events);
     }
 
     /// Release cached thumbnail textures (called when hiding the shelf to meet the RAM budget).
@@ -7831,7 +8011,10 @@ pub enum StatusNotice {
     },
     /// A capture or screenshot shortcut saved `count` items into the collection named by the
     /// notice's `device` text (`All` or a collection name). Rapid captures coalesce.
-    Captured { count: u32, screenshot: bool },
+    Captured {
+        count: u32,
+        screenshot: bool,
+    },
     /// A capture shortcut saved nothing; for [`CaptureNote::Failed`] the `device` text is the
     /// message.
     CaptureNote(CaptureNote),
@@ -7845,33 +8028,8 @@ pub enum StatusNotice {
     PasteStackDone,
     /// Paste Stack disarmed early (Esc or foreground app switch).
     PasteStackDisarmed,
-    /// The computer named by the notice's `device` text wants to pair and needs this code.
-    PairCode(PairCode),
-    /// The device named by the notice's `device` text signed in to the same account.
+    /// The device named by the notice's `device` text joined your devices.
     DeviceJoined,
-}
-
-/// A 6-digit pairing code. `Debug` hides it so it can't end up in a log.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct PairCode(u32);
-
-impl PairCode {
-    pub fn parse(code: &str) -> Option<Self> {
-        (code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| code.parse().ok().map(Self))
-            .flatten()
-    }
-
-    /// `482 193`
-    pub fn grouped(self) -> String {
-        format!("{:03} {:03}", self.0 / 1000, self.0 % 1000)
-    }
-}
-
-impl std::fmt::Debug for PairCode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("PairCode(..)")
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7896,7 +8054,11 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
                 (count, true) => format!("Saved {count} screenshots to"),
                 (count, false) => format!("Saved {count} items to"),
             };
-            let target = if device.is_empty() { "All".to_owned() } else { device };
+            let target = if device.is_empty() {
+                "All".to_owned()
+            } else {
+                device
+            };
             return (lead, target);
         }
         StatusNotice::CaptureNote(note) => {
@@ -7923,14 +8085,6 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
         StatusNotice::PasteStackDisarmed => {
             return ("Paste stack disarmed".to_owned(), String::new());
         }
-        StatusNotice::PairCode(_) => {
-            let name = if device.is_empty() {
-                "A computer"
-            } else {
-                &device
-            };
-            return (format!("{name} wants to pair"), String::new());
-        }
         StatusNotice::DeviceJoined => {
             let name = if device.is_empty() {
                 "A device"
@@ -7949,9 +8103,7 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
             format!("Sent {count} items to"),
             format!("Sent {count} items"),
         ),
-        StatusNotice::Queued(count) => {
-            return (format!("{count}  Added to queue"), String::new())
-        }
+        StatusNotice::Queued(count) => return (format!("{count}  Added to queue"), String::new()),
         StatusNotice::Failed => ("Couldn't send to".into(), "Couldn't send".into()),
         StatusNotice::BatchProgress {
             direction: TransferDirection::Receiving,
@@ -8007,21 +8159,19 @@ pub fn configure_status_notch(
     device: &str,
     reduced_motion: bool,
 ) {
-    let (lead, device, code, device_first) = match notice {
-        // The name may be shortened, the code / verb never: they are separate text runs.
-        StatusNotice::PairCode(code) => {
-            let name = device.split_whitespace().collect::<Vec<_>>().join(" ");
-            let name = if name.is_empty() { "A computer".to_owned() } else { name };
-            ("wants to pair".to_owned(), name, code.grouped(), true)
-        }
+    let (lead, device, device_first) = match notice {
         StatusNotice::DeviceJoined => {
             let name = device.split_whitespace().collect::<Vec<_>>().join(" ");
-            let name = if name.is_empty() { "A device".to_owned() } else { name };
-            ("joined your devices".to_owned(), name, String::new(), true)
+            let name = if name.is_empty() {
+                "A device".to_owned()
+            } else {
+                name
+            };
+            ("joined your devices".to_owned(), name, true)
         }
         _ => {
             let (lead, device) = status_notch_text(notice, device);
-            (lead, device, String::new(), false)
+            (lead, device, false)
         }
     };
     notch.set_edge(NotchEdge::Top);
@@ -8049,7 +8199,7 @@ pub fn configure_status_notch(
         StatusNotice::PasteStackArmed(_) | StatusNotice::PasteStackRemaining(_) => (1, 0.0),
         StatusNotice::PasteStackDone => (0, 0.0),
         StatusNotice::PasteStackDisarmed => (4, 1.0),
-        StatusNotice::PairCode(_) | StatusNotice::DeviceJoined => (5, 0.0),
+        StatusNotice::DeviceJoined => (5, 0.0),
         _ => (0, 0.0),
     };
     notch.set_notice_icon(icon);
@@ -8057,7 +8207,6 @@ pub fn configure_status_notch(
     notch.set_lead(lead.into());
     notch.set_device(device.into());
     notch.set_device_first(device_first);
-    notch.set_code(code.into());
     notch.set_reduced_motion(reduced_motion);
 }
 
@@ -8105,8 +8254,16 @@ pub fn stack_panel_row(item: Option<&Item>) -> StackPanelRow {
 
 /// Build the stack panel for `ids` (paste order). `can_advance` is false where the OS does not
 /// let us see the paste key (Wayland, macOS without Accessibility).
-pub fn stack_panel_view(store: &dyn ItemStore, ids: &[ItemId], can_advance: bool) -> StackPanelView {
-    let paste_key = if cfg!(target_os = "macos") { "\u{2318}V" } else { "Ctrl+V" };
+pub fn stack_panel_view(
+    store: &dyn ItemStore,
+    ids: &[ItemId],
+    can_advance: bool,
+) -> StackPanelView {
+    let paste_key = if cfg!(target_os = "macos") {
+        "\u{2318}V"
+    } else {
+        "Ctrl+V"
+    };
     let rows = ids
         .iter()
         .take(STACK_PANEL_ROWS)
@@ -8192,12 +8349,18 @@ mod tests {
 
         configure_status_notch(
             &notch,
-            StatusNotice::Captured { count: 1, screenshot: false },
+            StatusNotice::Captured {
+                count: 1,
+                screenshot: false,
+            },
             "Inspiration",
             false,
         );
         assert_eq!(notch.get_edge(), NotchEdge::Top);
-        assert_eq!((notch.get_canvas_width(), notch.get_canvas_height()), canvas);
+        assert_eq!(
+            (notch.get_canvas_width(), notch.get_canvas_height()),
+            canvas
+        );
     }
 
     #[test]
@@ -8234,9 +8397,8 @@ mod tests {
             row.origin_x + pill.x + pill.width / 2.0
         };
         let from = center(&categories[0].id);
-        let at = |x| {
-            slint::LogicalPosition::new(x, ui.get_tab_row_y() + ui.get_tab_row_height() / 2.0)
-        };
+        let at =
+            |x| slint::LogicalPosition::new(x, ui.get_tab_row_y() + ui.get_tab_row_height() / 2.0);
         let win = ui.window();
         let moved = |x| win.dispatch_event(WindowEvent::PointerMoved { position: at(x) });
         let press = |x, button| {
@@ -8291,12 +8453,19 @@ mod tests {
             fn quit_event_loop(&self) -> std::result::Result<(), slint::EventLoopError> {
                 Ok(())
             }
-            fn invoke_from_event_loop(&self, job: Job) -> std::result::Result<(), slint::EventLoopError> {
-                self.0.send(job).map_err(|_| slint::EventLoopError::EventLoopTerminated)
+            fn invoke_from_event_loop(
+                &self,
+                job: Job,
+            ) -> std::result::Result<(), slint::EventLoopError> {
+                self.0
+                    .send(job)
+                    .map_err(|_| slint::EventLoopError::EventLoopTerminated)
             }
         }
         impl Platform for Headless {
-            fn create_window_adapter(&self) -> std::result::Result<Rc<dyn WindowAdapter>, PlatformError> {
+            fn create_window_adapter(
+                &self,
+            ) -> std::result::Result<Rc<dyn WindowAdapter>, PlatformError> {
                 Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
             }
             fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
@@ -8309,20 +8478,42 @@ mod tests {
         let (started, worker_started) = mpsc::channel();
         let (release, worker_release) = mpsc::channel();
         let worker_release = Mutex::new(worker_release);
-        let api = Arc::new(FakeShelfApi::with_store(
-            Arc::new(cloudwind_shelf_core::fake::FakeStore::new()), vec![],
-        ).with_exporter(move |_| {
-            started.send(()).unwrap();
-            if worker_release.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap_or(false) {
-                Ok(())
-            } else {
-                Err(cloudwind_shelf_core::ShelfError::InvalidInput("disk full".into()))
-            }
-        }));
-        let item = api.store().insert(NewItem::from_file(
-            Lane::QuickSend, "video.mp4", 3_000_000_000, "video/mp4", None,
-            Origin::device("Phone"), NOW,
-        ).expiring_at(Some(NOW + 3600))).unwrap();
+        let api = Arc::new(
+            FakeShelfApi::with_store(
+                Arc::new(cloudwind_shelf_core::fake::FakeStore::new()),
+                vec![],
+            )
+            .with_exporter(move |_| {
+                started.send(()).unwrap();
+                if worker_release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap_or(false)
+                {
+                    Ok(())
+                } else {
+                    Err(cloudwind_shelf_core::ShelfError::InvalidInput(
+                        "disk full".into(),
+                    ))
+                }
+            }),
+        );
+        let item = api
+            .store()
+            .insert(
+                NewItem::from_file(
+                    Lane::QuickSend,
+                    "video.mp4",
+                    3_000_000_000,
+                    "video/mp4",
+                    None,
+                    Origin::device("Phone"),
+                    NOW,
+                )
+                .expiring_at(Some(NOW + 3600)),
+            )
+            .unwrap();
         let ui = ShelfWindow::new().unwrap();
         ui.window().set_size(slint::LogicalSize::new(
             ui.get_shelf_canvas_width(),
@@ -8376,7 +8567,10 @@ mod tests {
 
         let pills = [("history", "All"), ("grain", "Grain"), ("gr2", "Groceries")];
         assert_eq!(search_jump_target(" gR", pills), Some(("grain", "Grain")));
-        assert_eq!(search_jump_target("groc", pills), Some(("gr2", "Groceries")));
+        assert_eq!(
+            search_jump_target("groc", pills),
+            Some(("gr2", "Groceries"))
+        );
         assert_eq!(search_jump_target("al", pills), None);
         assert_eq!(search_jump_target("", pills), None);
     }
@@ -8423,13 +8617,18 @@ mod tests {
             text(StatusNotice::Sent, "Pixel 8"),
             ("Sent to".into(), "Pixel 8".into())
         );
-        assert_eq!(text(StatusNotice::Received, "pc"), ("Received".into(), String::new()));
-        assert_eq!(text(StatusNotice::Sent, "  "), ("Sent".into(), String::new()));
-        let code = PairCode::parse("048213").unwrap();
-        assert_eq!(code.grouped(), "048 213");
-        assert!(!format!("{:?}", StatusNotice::PairCode(code)).contains("48"));
-        assert_eq!(text(StatusNotice::PairCode(code), "Studio Mac").0, "Studio Mac wants to pair");
-        assert!(["12345", "1234567", "12a456", ""].iter().all(|c| PairCode::parse(c).is_none()));
+        assert_eq!(
+            text(StatusNotice::Received, "pc"),
+            ("Received".into(), String::new())
+        );
+        assert_eq!(
+            text(StatusNotice::Sent, "  "),
+            ("Sent".into(), String::new())
+        );
+        assert_eq!(
+            text(StatusNotice::DeviceJoined, "Studio Mac").0,
+            "Studio Mac joined your devices"
+        );
     }
 
     #[test]
@@ -8763,11 +8962,26 @@ mod tests {
     #[test]
     fn pick_key_sample_detects_rising_digits_only_with_modifier() {
         let idle = PickKeySample::default();
-        let ctrl_only = PickKeySample { modifier: true, digits: 0 };
-        let digit1_no_ctrl = PickKeySample { modifier: false, digits: 1 << 0 };
-        let ctrl_digit1 = PickKeySample { modifier: true, digits: 1 << 0 };
-        let ctrl_digit5 = PickKeySample { modifier: true, digits: 1 << 4 };
-        let ctrl_digits_1_and_9 = PickKeySample { modifier: true, digits: (1 << 0) | (1 << 8) };
+        let ctrl_only = PickKeySample {
+            modifier: true,
+            digits: 0,
+        };
+        let digit1_no_ctrl = PickKeySample {
+            modifier: false,
+            digits: 1 << 0,
+        };
+        let ctrl_digit1 = PickKeySample {
+            modifier: true,
+            digits: 1 << 0,
+        };
+        let ctrl_digit5 = PickKeySample {
+            modifier: true,
+            digits: 1 << 4,
+        };
+        let ctrl_digits_1_and_9 = PickKeySample {
+            modifier: true,
+            digits: (1 << 0) | (1 << 8),
+        };
 
         assert_eq!(digit1_no_ctrl.newly_pressed_digit(idle), None);
         assert_eq!(ctrl_only.newly_pressed_digit(idle), None);
@@ -8779,6 +8993,9 @@ mod tests {
         // Holding '1' BEFORE pressing Ctrl must not spuriously fire.
         assert_eq!(ctrl_digit1.newly_pressed_digit(digit1_no_ctrl), None);
         // Pressing '9' while '1' stays held fires 9.
-        assert_eq!(ctrl_digits_1_and_9.newly_pressed_digit(ctrl_digit1), Some(9));
+        assert_eq!(
+            ctrl_digits_1_and_9.newly_pressed_digit(ctrl_digit1),
+            Some(9)
+        );
     }
 }

@@ -20,12 +20,13 @@ pub(super) struct Nearby {
     pub name: String,
     pub os: PeerOs,
     pub endpoints: Vec<SocketAddr>,
+    pub add: Option<String>,
 }
 
 pub(super) struct Discovery {
     allowed: bool,
     daemon: Option<ServiceDaemon>,
-    advertised: Option<(String, u16, Vec<Ipv4Addr>)>,
+    advertised: Option<(String, u16, Vec<Ipv4Addr>, Option<String>)>,
     pub events: Option<flume::Receiver<ServiceEvent>>,
     pub nearby: BTreeMap<String, Nearby>,
 }
@@ -63,8 +64,15 @@ impl Discovery {
         self.daemon.as_ref()
     }
 
-    pub fn refresh(&mut self, device: &Device, port: u16, addresses: &[Ipv4Addr], wake: bool) {
-        let desired = (device.name.clone(), port, addresses.to_vec());
+    pub fn refresh(
+        &mut self,
+        device: &Device,
+        port: u16,
+        addresses: &[Ipv4Addr],
+        wake: bool,
+        add: Option<String>,
+    ) {
+        let desired = (device.name.clone(), port, addresses.to_vec(), add.clone());
         if !wake && self.advertised.as_ref() == Some(&desired) && self.available() {
             return;
         }
@@ -74,7 +82,7 @@ impl Discovery {
             || self
                 .advertised
                 .as_ref()
-                .is_some_and(|(_, _, old)| old != addresses)
+                .is_some_and(|(_, _, old, _)| old != addresses)
         {
             // Reopen multicast memberships after interface changes. The mdns-sd interface timer
             // stays disabled while this application owns the filtered address list.
@@ -99,12 +107,15 @@ impl Discovery {
                 PeerOs::Macos => "macos",
                 _ => "linux",
             };
-            let props = [
+            let mut props = vec![
                 ("v", "1"),
                 ("id", device.id.as_str()),
                 ("n", name),
                 ("os", os),
             ];
+            if let Some(add) = &add {
+                props.push(("add", add));
+            }
             let addresses: Vec<_> = addresses.iter().copied().map(IpAddr::V4).collect();
             let info = ServiceInfo::new(
                 SERVICE,
@@ -178,6 +189,10 @@ impl Discovery {
                     name,
                     os,
                     endpoints,
+                    add: service
+                        .get_property_val_str("add")
+                        .filter(|value| valid_hex(value, 16))
+                        .map(str::to_owned),
                 };
                 let interrupt = self
                     .nearby

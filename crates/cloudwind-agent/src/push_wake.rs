@@ -40,7 +40,11 @@ pub(crate) fn log_event(path: Option<&Path>, device_id: &str, msg: &str) {
         digest[1],
         digest[2]
     );
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         let _ = f.write_all(line.as_bytes());
     }
 }
@@ -98,7 +102,8 @@ pub(crate) enum WakeOutcome {
 }
 
 /// Sends one wake: `(relay base URL, registration, opaque pairing id)`.
-pub(crate) type WakeSender = Arc<dyn Fn(&str, &PushRegistration, &str) -> WakeOutcome + Send + Sync>;
+pub(crate) type WakeSender =
+    Arc<dyn Fn(&str, &PushRegistration, &str) -> WakeOutcome + Send + Sync>;
 
 /// What push wake needs to know about the queue (the phone outbox in production).
 pub(crate) trait WakeQueue: Send + Sync {
@@ -328,9 +333,15 @@ impl PushWake {
                 .is_none_or(|at| started.saturating_duration_since(*at) > cut)
         });
         if silent {
-            self.log(device_id, "phone has been silent, waking it without waiting");
+            self.log(
+                device_id,
+                "phone has been silent, waking it without waiting",
+            );
         } else if self.wait_for_contact(device_id, started, self.timing.grace) {
-            self.log(device_id, "phone connected by itself (app open), no wake needed");
+            self.log(
+                device_id,
+                "phone connected by itself (app open), no wake needed",
+            );
             return;
         }
         let mut attempts = 0;
@@ -344,12 +355,17 @@ impl PushWake {
                     return;
                 }
                 if queue.has_event_listener(device_id) {
-                    self.log(device_id, "phone is listening (Instant receive), skipping wake");
+                    self.log(
+                        device_id,
+                        "phone is listening (Instant receive), skipping wake",
+                    );
                     return;
                 }
             }
             let group = self.group.get().and_then(Weak::upgrade);
-            let registration = group.as_ref().and_then(|peers| peers.group_phone(device_id))
+            let registration = group
+                .as_ref()
+                .and_then(|peers| peers.group_phone(device_id))
                 .and_then(|phone| phone.push)
                 .or_else(|| self.paired.push_registration(device_id));
             let Some(reg) = registration else {
@@ -360,14 +376,21 @@ impl PushWake {
                 return;
             };
             let now = Instant::now();
-            let next = self.lock().devices.get(device_id).and_then(|d| d.next_allowed);
+            let next = self
+                .lock()
+                .devices
+                .get(device_id)
+                .and_then(|d| d.next_allowed);
             if let Some(next) = next.filter(|n| *n > now) {
                 // Backing off: wait it out if short, else leave it to the phone's periodic check.
                 let hold = next - now;
                 if hold > self.timing.max_hold {
                     self.log(
                         device_id,
-                        &format!("backing off after unanswered wakes ({} s left), gave up for now", hold.as_secs()),
+                        &format!(
+                            "backing off after unanswered wakes ({} s left), gave up for now",
+                            hold.as_secs()
+                        ),
                     );
                     return;
                 }
@@ -378,7 +401,10 @@ impl PushWake {
                 continue;
             }
             if attempts >= self.timing.max_attempts {
-                self.log(device_id, &format!("no answer after {attempts} wake(s), gave up for now"));
+                self.log(
+                    device_id,
+                    &format!("no answer after {attempts} wake(s), gave up for now"),
+                );
                 return;
             }
             attempts += 1;
@@ -389,7 +415,10 @@ impl PushWake {
                     self.log(device_id, "wake sent (relay accepted it)");
                     if self.wait_for_contact(device_id, sent_at, self.timing.connect_timeout) {
                         let ms = sent_at.elapsed().as_millis();
-                        self.log(device_id, &format!("phone connected {ms} ms after the wake"));
+                        self.log(
+                            device_id,
+                            &format!("phone connected {ms} ms after the wake"),
+                        );
                         return;
                     }
                     self.log(
@@ -405,7 +434,9 @@ impl PushWake {
                     self.log(device_id, "relay returned 410 (FCM token dead), registration forgotten until the phone sends a new one");
                     self.paired.clear_push_if_token(device_id, &reg.fcm_token);
                     if let Some(peers) = group {
-                        if peers.group_phone(device_id).and_then(|member| member.push)
+                        if peers
+                            .group_phone(device_id)
+                            .and_then(|member| member.push)
                             .is_some_and(|current| current.fcm_token == reg.fcm_token)
                         {
                             let _ = peers.mesh_phone_push(device_id, None);
@@ -529,13 +560,15 @@ mod tests {
     fn rig_seq(outcomes: Vec<WakeOutcome>, timing: Timing, register: bool) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let paired = Arc::new(PairedDevices::load(dir.path(), None).unwrap());
-        let offer = paired.create_offer(1).unwrap();
-        let (dev, _) = paired.redeem_offer(&offer, Some("Phone"), 2).unwrap().unwrap();
+        let (dev, _) = paired.insert_device(Some("Phone"), 2).unwrap();
         if register {
             let reg = PushRegistration::new("fcm-token-0123456789abcdef", TICKET, 3).unwrap();
             assert!(paired.set_push(&dev.id, Some(reg)));
         }
-        let queue = Arc::new(FakeQueue { pending: AtomicBool::new(true), listener: AtomicBool::new(false) });
+        let queue = Arc::new(FakeQueue {
+            pending: AtomicBool::new(true),
+            listener: AtomicBool::new(false),
+        });
         let sent = Arc::new(Mutex::new(Vec::new()));
         let log = sent.clone();
         let sender: WakeSender = Arc::new(move |relay, reg, pc| {
@@ -553,7 +586,14 @@ mod tests {
             timing,
             Some(log_path),
         );
-        Rig { _dir: dir, paired, queue, sent, wake, dev: dev.id }
+        Rig {
+            _dir: dir,
+            paired,
+            queue,
+            sent,
+            wake,
+            dev: dev.id,
+        }
     }
 
     fn log_text(r: &Rig) -> String {
@@ -574,15 +614,23 @@ mod tests {
 
     #[test]
     fn relay_url_must_be_https_or_loopback() {
-        assert_eq!(normalize_relay_url(" https://slipstream-wake.example.workers.dev/ ").as_deref(),
-            Some("https://slipstream-wake.example.workers.dev"));
-        assert_eq!(normalize_relay_url("http://127.0.0.1:8787").as_deref(), Some("http://127.0.0.1:8787"));
+        assert_eq!(
+            normalize_relay_url(" https://slipstream-wake.example.workers.dev/ ").as_deref(),
+            Some("https://slipstream-wake.example.workers.dev")
+        );
+        assert_eq!(
+            normalize_relay_url("http://127.0.0.1:8787").as_deref(),
+            Some("http://127.0.0.1:8787")
+        );
         assert!(normalize_relay_url("http://example.com").is_none());
         assert!(normalize_relay_url("").is_none());
         assert!(normalize_relay_url("https://a b").is_none());
         // An empty config value disables push wake even if the build has a default.
         assert!(resolve_relay_url(Some("")).is_none());
-        assert_eq!(resolve_relay_url(Some("https://r.example")).as_deref(), Some("https://r.example"));
+        assert_eq!(
+            resolve_relay_url(Some("https://r.example")).as_deref(),
+            Some("https://r.example")
+        );
     }
 
     #[test]
@@ -604,7 +652,14 @@ mod tests {
         r.queue.pending.store(false, Ordering::SeqCst);
         wait_idle(&r);
         let log = r.sent.lock().unwrap().clone();
-        assert_eq!(log, vec![("https://relay.test".into(), "fcm-token-0123456789abcdef".into(), r.dev.clone())]);
+        assert_eq!(
+            log,
+            vec![(
+                "https://relay.test".into(),
+                "fcm-token-0123456789abcdef".into(),
+                r.dev.clone()
+            )]
+        );
     }
 
     #[test]
@@ -621,7 +676,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(sent(&r), 1);
-        assert!(t0.elapsed() < Duration::from_secs(2), "woke only after {:?}", t0.elapsed());
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "woke only after {:?}",
+            t0.elapsed()
+        );
 
         // Recent contact: the open app gets the whole grace period to fetch the items itself.
         let timing = Timing {
@@ -675,7 +734,13 @@ mod tests {
         wait_idle(&r);
         // Two attempts per episode, spaced by the backoff, then give up.
         assert_eq!(sent(&r), 2);
-        let failures = r.wake.lock().devices.get(&r.dev).map(|d| d.failures).unwrap();
+        let failures = r
+            .wake
+            .lock()
+            .devices
+            .get(&r.dev)
+            .map(|d| d.failures)
+            .unwrap();
         assert_eq!(failures, 2);
 
         // A new batch right away is held by the backoff (80 ms) and gets one more try at most.
@@ -697,7 +762,14 @@ mod tests {
         assert_eq!(sent(&r), 1, "backoff must suppress the next wake");
         // Contact from the phone clears the backoff.
         r.wake.note_contact(&r.dev);
-        assert!(r.wake.lock().devices.get(&r.dev).unwrap().next_allowed.is_none());
+        assert!(r
+            .wake
+            .lock()
+            .devices
+            .get(&r.dev)
+            .unwrap()
+            .next_allowed
+            .is_none());
     }
 
     #[test]
@@ -722,8 +794,14 @@ mod tests {
         wait_idle(&r);
         assert_eq!(sent(&r), 0);
         let log = log_text(&r);
-        assert!(log.contains("no push registration from this phone"), "{log}");
-        assert!(!log.contains(&r.dev), "the log names phones by a short hash only");
+        assert!(
+            log.contains("no push registration from this phone"),
+            "{log}"
+        );
+        assert!(
+            !log.contains(&r.dev),
+            "the log names phones by a short hash only"
+        );
     }
 
     /// A transient relay failure (PC just woke, Wi-Fi still coming up) is retried within the
@@ -761,11 +839,16 @@ mod tests {
         let path = dir.path().join(LOG_FILE);
         log_event(Some(&path), "dev-0123456789abcdef", "wake sent");
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.ends_with(" wake sent\n") && text.contains(" phone#"), "{text}");
+        assert!(
+            text.ends_with(" wake sent\n") && text.contains(" phone#"),
+            "{text}"
+        );
         assert!(!text.contains("dev-0123456789abcdef"));
         std::fs::write(&path, vec![b'x'; LOG_MAX_BYTES as usize + 1]).unwrap();
         log_event(Some(&path), "dev-0123456789abcdef", "after rotation");
-        assert!(std::fs::read_to_string(&path).unwrap().contains("after rotation"));
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("after rotation"));
         assert!(path.with_extension("log.old").exists());
         log_event(None, "dev-x", "ignored");
     }

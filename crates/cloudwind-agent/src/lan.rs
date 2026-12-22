@@ -47,9 +47,8 @@ const MAX_QUICK_JSON_BODY: u64 = MAX_QUICK_TEXT_BYTES as u64 + 64 * 1024;
 pub struct Identity {
     pub cert_pem: String,
     pub key_pem: String,
-    /// SHA-256 of the certificate (DER), as lowercase hex for status and raw bytes for pairing.
+    /// SHA-256 of the certificate (DER), as lowercase hex for status and pairing.
     pub fingerprint: String,
-    pub fingerprint_bytes: [u8; 32],
 }
 
 pub(crate) fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
@@ -68,7 +67,6 @@ pub fn load_or_create_identity(dir: &Path) -> Result<Identity> {
             cert_pem,
             key_pem: fs::read_to_string(&kp)?,
             fingerprint: format!("{digest:x}"),
-            fingerprint_bytes: digest.into(),
         });
     }
     fs::create_dir_all(dir)?;
@@ -81,7 +79,6 @@ pub fn load_or_create_identity(dir: &Path) -> Result<Identity> {
         cert_pem,
         key_pem,
         fingerprint: format!("{digest:x}"),
-        fingerprint_bytes: digest.into(),
     })
 }
 
@@ -89,7 +86,12 @@ fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
         f.write_all(data)?;
     }
     #[cfg(not(unix))]
@@ -177,9 +179,7 @@ fn valid_sha(s: &str) -> bool {
 }
 
 fn valid_client_id(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= MAX_CLIENT_ID_LEN
-        && s.bytes().all(|b| b.is_ascii_graphic())
+    !s.is_empty() && s.len() <= MAX_CLIENT_ID_LEN && s.bytes().all(|b| b.is_ascii_graphic())
 }
 
 fn drop_transfer_key(device_id: &str, client_id: Option<&str>, sha256: &str) -> String {
@@ -245,7 +245,10 @@ impl QuickReceiptStore {
         }
         if let Ok(data) = serde_json::to_vec(&*g) {
             let tmp = self.path.with_extension("json.tmp");
-            if fs::write(&tmp, &data).and_then(|()| fs::rename(&tmp, &self.path)).is_err() {
+            if fs::write(&tmp, &data)
+                .and_then(|()| fs::rename(&tmp, &self.path))
+                .is_err()
+            {
                 let _ = fs::remove_file(&tmp);
             }
         }
@@ -409,7 +412,10 @@ impl Lan {
 
     /// Shared-category sync (`/lan/v1/shelf/*`, docs/SHELF_SYNC.md).
     #[cfg(feature = "shelf")]
-    pub(crate) fn with_shelf_sync(mut self, sync: Option<Arc<crate::shelf_sync::ShelfSync>>) -> Self {
+    pub(crate) fn with_shelf_sync(
+        mut self,
+        sync: Option<Arc<crate::shelf_sync::ShelfSync>>,
+    ) -> Self {
         if let (Some(pd), Some(s)) = (&self.paired_devices, &sync) {
             let weak = Arc::downgrade(s);
             pd.on_revoke(move |_dev_id| {
@@ -443,7 +449,11 @@ impl Lan {
     /// `with_paired_devices` and `with_outbox`; a `None` URL (or no outbox) leaves it off.
     #[cfg(feature = "shelf")]
     pub(crate) fn with_push_wake(self, relay_url: Option<String>) -> Self {
-        self.with_push_wake_sender(relay_url, crate::push_wake::http_sender(), Default::default())
+        self.with_push_wake_sender(
+            relay_url,
+            crate::push_wake::http_sender(),
+            Default::default(),
+        )
     }
 
     #[cfg(feature = "shelf")]
@@ -453,7 +463,8 @@ impl Lan {
         sender: crate::push_wake::WakeSender,
         timing: crate::push_wake::Timing,
     ) -> Self {
-        let (Some(relay), Some(pd), Some(outbox)) = (relay_url, &self.paired_devices, &self.outbox) else {
+        let (Some(relay), Some(pd), Some(outbox)) = (relay_url, &self.paired_devices, &self.outbox)
+        else {
             return self;
         };
         let queue: Arc<dyn crate::push_wake::WakeQueue> = outbox.clone();
@@ -462,10 +473,12 @@ impl Lan {
         let sender = match &self.runtime {
             Some(runtime) => {
                 let runtime = Arc::downgrade(runtime);
-                Arc::new(move |relay: &str, reg: &crate::paired_devices::PushRegistration, pc: &str| {
-                    let _work = runtime.upgrade().map(|rt| rt.begin_background_work());
-                    sender(relay, reg, pc)
-                }) as crate::push_wake::WakeSender
+                Arc::new(
+                    move |relay: &str, reg: &crate::paired_devices::PushRegistration, pc: &str| {
+                        let _work = runtime.upgrade().map(|rt| rt.begin_background_work());
+                        sender(relay, reg, pc)
+                    },
+                ) as crate::push_wake::WakeSender
             }
             None => sender,
         };
@@ -555,10 +568,17 @@ impl Lan {
     fn is_device_active(&self, device_id: &str) -> bool {
         #[cfg(feature = "shelf")]
         if device_id.starts_with("peer:") || device_id.len() == 64 {
-            if let Some(active) = self.peer_active.as_ref().filter(|_| device_id.starts_with("peer:")) {
+            if let Some(active) = self
+                .peer_active
+                .as_ref()
+                .filter(|_| device_id.starts_with("peer:"))
+            {
                 return active(device_id);
             }
-            return self.runtime.as_ref().and_then(|runtime| runtime.peers.get())
+            return self
+                .runtime
+                .as_ref()
+                .and_then(|runtime| runtime.peers.get())
                 .is_some_and(|peers| peers.quick_target(device_id));
         }
         self.paired_devices
@@ -575,15 +595,28 @@ impl Lan {
     /// Take ownership of a hash's partial file, or None if a live transfer holds it.
     fn acquire(&self, sha: String, partial: Option<String>) -> Option<Flight<'_>> {
         let mut f = self.flights.lock().unwrap_or_else(|e| e.into_inner());
-        if f.slots.get(&sha).is_some_and(|s| s.last.elapsed() < self.stale_after) {
+        if f.slots
+            .get(&sha)
+            .is_some_and(|s| s.last.elapsed() < self.stale_after)
+        {
             return None;
         }
         let gen = self.next_gen.fetch_add(1, Ordering::Relaxed);
-        f.slots.insert(sha.clone(), Slot { gen, last: Instant::now() });
+        f.slots.insert(
+            sha.clone(),
+            Slot {
+                gen,
+                last: Instant::now(),
+            },
+        );
         if let Some(partial) = partial {
             f.partials.insert(gen, partial);
         }
-        Some(Flight { lan: self, sha, gen })
+        Some(Flight {
+            lan: self,
+            sha,
+            gen,
+        })
     }
 
     pub(crate) fn sweep_expired_partials(&self, now: SystemTime) -> io::Result<()> {
@@ -592,7 +625,8 @@ impl Lan {
             for entry in fs::read_dir(&self.state.lan_dir)? {
                 let entry = entry?;
                 let name = entry.file_name();
-                let Some((key, suffix)) = name.to_str()
+                let Some((key, suffix)) = name
+                    .to_str()
                     .and_then(|name| name.strip_prefix("drop-"))
                     .and_then(|name| name.split_once('.'))
                 else {
@@ -600,7 +634,10 @@ impl Lan {
                 };
                 // No sidecars are written today. A file sharing the exact transfer
                 // basename (e.g. .part.meta) belongs to the same partial.
-                if (suffix == "part") != partials || !valid_sha(key) || !entry.file_type()?.is_file() {
+                if (suffix == "part") != partials
+                    || !valid_sha(key)
+                    || !entry.file_type()?.is_file()
+                {
                     continue;
                 }
                 let flights = self.flights.lock().unwrap_or_else(|e| e.into_inner());
@@ -616,10 +653,15 @@ impl Lan {
                     }
                     Err(err) => Err(err),
                 };
-                if modified.is_ok_and(|mtime| now.duration_since(mtime).is_ok_and(|age| age > PARTIAL_TTL)) {
+                if modified
+                    .is_ok_and(|mtime| now.duration_since(mtime).is_ok_and(|age| age > PARTIAL_TTL))
+                {
                     if let Err(err) = fs::remove_file(path) {
                         if err.kind() != io::ErrorKind::NotFound {
-                            eprintln!("warning: could not remove an expired LAN upload file ({:?})", err.kind());
+                            eprintln!(
+                                "warning: could not remove an expired LAN upload file ({:?})",
+                                err.kind()
+                            );
                         }
                     }
                 }
@@ -638,13 +680,13 @@ impl Lan {
                             if !entry.file_type().is_ok_and(|ft| ft.is_file()) {
                                 continue;
                             }
-                            let expired = entry
-                                .metadata()
-                                .and_then(|m| m.modified())
-                                .is_ok_and(|mtime| {
-                                    now.duration_since(mtime)
-                                        .is_ok_and(|age| age > PARTIAL_TTL)
-                                });
+                            let expired =
+                                entry
+                                    .metadata()
+                                    .and_then(|m| m.modified())
+                                    .is_ok_and(|mtime| {
+                                        now.duration_since(mtime).is_ok_and(|age| age > PARTIAL_TTL)
+                                    });
                             if expired {
                                 let _ = fs::remove_file(entry.path());
                             }
@@ -682,15 +724,23 @@ impl Lan {
             if !valid_sha(&it.sha256) || DropMode::parse(it.delivery.as_deref()).is_none() {
                 continue;
             }
-            let client_id = it.client_id.as_deref().map(str::trim).filter(|s| valid_client_id(s));
-            if client_id.is_some_and(|id| self.quick_receipts.lookup(device_id, id, now).is_some()) {
+            let client_id = it
+                .client_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| valid_client_id(s));
+            if client_id.is_some_and(|id| self.quick_receipts.lookup(device_id, id, now).is_some())
+            {
                 r.have.push(it.id.clone());
                 continue;
             }
             let key = drop_transfer_key(device_id, client_id, &it.sha256);
             let part = self.state.lan_drop_part_path(&key);
             let offset = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-            r.want.push(Want { id: it.id.clone(), offset: if offset <= it.size { offset } else { 0 } });
+            r.want.push(Want {
+                id: it.id.clone(),
+                offset: if offset <= it.size { offset } else { 0 },
+            });
         }
         r
     }
@@ -739,17 +789,7 @@ impl Lan {
         body: &mut dyn Read,
     ) -> Result<Received> {
         self.receive_for_device_with_origin(
-            device_id,
-            None,
-            sha256,
-            size,
-            offset,
-            name,
-            delivery,
-            client_id,
-            modified,
-            None,
-            now,
+            device_id, None, sha256, size, offset, name, delivery, client_id, modified, None, now,
             body,
         )
     }
@@ -759,7 +799,11 @@ impl Lan {
         self.runtime
             .as_ref()
             .map(|rt| rt.incoming_batches.as_ref())
-            .or_else(|| self.local_batches.as_ref().map(|(tracker, _)| tracker.as_ref()))
+            .or_else(|| {
+                self.local_batches
+                    .as_ref()
+                    .map(|(tracker, _)| tracker.as_ref())
+            })
     }
 
     #[cfg(feature = "shelf")]
@@ -815,9 +859,7 @@ impl Lan {
             bail!("bad hash");
         }
         let mode = DropMode::parse(delivery).context("unsupported delivery")?;
-        let clean_client_id = client_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let clean_client_id = client_id.map(str::trim).filter(|s| !s.is_empty());
         let drop_key = drop_transfer_key(device_id, clean_client_id, sha256);
         #[cfg(feature = "shelf")]
         let batch_item_key = crate::incoming_batch::upload_item_key(clean_client_id, sha256);
@@ -841,17 +883,17 @@ impl Lan {
             if let Some(existing) = self.quick_receipts.lookup(device_id, cid, now) {
                 #[cfg(feature = "shelf")]
                 if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
-                    if let Some(update) = tracker.on_item_done(
-                        device_id,
-                        b.id,
-                        &batch_item_key,
-                        size,
-                        Instant::now(),
-                    ) {
+                    if let Some(update) =
+                        tracker.on_item_done(device_id, b.id, &batch_item_key, size, Instant::now())
+                    {
                         self.emit_batch_update(update);
                     }
                 }
-                return Ok(Received::DropStored { path: None, drop_id: existing.drop_id, duplicate: true });
+                return Ok(Received::DropStored {
+                    path: None,
+                    drop_id: existing.drop_id,
+                    duplicate: true,
+                });
             }
             format!("drop:{device_id}:{cid}")
         } else {
@@ -860,25 +902,29 @@ impl Lan {
         let Some(flight) = self.acquire(flight_key, Some(drop_key.clone())) else {
             return Ok(Received::Busy);
         };
-        if let Some(existing) = clean_client_id.and_then(|cid| self.quick_receipts.lookup(device_id, cid, now)) {
+        if let Some(existing) =
+            clean_client_id.and_then(|cid| self.quick_receipts.lookup(device_id, cid, now))
+        {
             #[cfg(feature = "shelf")]
             if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
-                if let Some(update) = tracker.on_item_done(
-                    device_id,
-                    b.id,
-                    &batch_item_key,
-                    size,
-                    Instant::now(),
-                ) {
+                if let Some(update) =
+                    tracker.on_item_done(device_id, b.id, &batch_item_key, size, Instant::now())
+                {
                     self.emit_batch_update(update);
                 }
             }
-            return Ok(Received::DropStored { path: None, drop_id: existing.drop_id, duplicate: true });
+            return Ok(Received::DropStored {
+                path: None,
+                drop_id: existing.drop_id,
+                duplicate: true,
+            });
         }
         let part = self.state.lan_drop_part_path(&drop_key);
         let have = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
         if offset != 0 && (offset != have || offset > size) {
-            return Ok(Received::Conflict { have: if have <= size { have } else { 0 } });
+            return Ok(Received::Conflict {
+                have: if have <= size { have } else { 0 },
+            });
         }
 
         // Hash while receiving, so a finished file is verified without reading it back. A resumed
@@ -914,13 +960,9 @@ impl Lan {
                 len += n as u64;
                 #[cfg(feature = "shelf")]
                 if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
-                    if let Some(update) = tracker.on_bytes(
-                        device_id,
-                        b.id,
-                        &batch_item_key,
-                        len,
-                        Instant::now(),
-                    ) {
+                    if let Some(update) =
+                        tracker.on_bytes(device_id, b.id, &batch_item_key, len, Instant::now())
+                    {
                         self.emit_batch_update(update);
                     }
                 }
@@ -1015,7 +1057,10 @@ impl Lan {
         #[cfg(not(feature = "shelf"))]
         let _ = device_name;
 
-        let drops = self.drops.as_ref().context("Send to PC drop store not configured")?;
+        let drops = self
+            .drops
+            .as_ref()
+            .context("Send to PC drop store not configured")?;
         let recv_dir = self
             .runtime
             .as_ref()
@@ -1045,12 +1090,9 @@ impl Lan {
                 if let (Some(marker), Some(tracker)) = (&drop_marker, self.incoming_batches()) {
                     tracker.cancel_batched_place(marker);
                     if let Some(b) = batch {
-                        if let Some(update) = tracker.on_item_failed(
-                            device_id,
-                            b.id,
-                            &batch_item_key,
-                            Instant::now(),
-                        ) {
+                        if let Some(update) =
+                            tracker.on_item_failed(device_id, b.id, &batch_item_key, Instant::now())
+                        {
                             self.emit_batch_update(update);
                         }
                     }
@@ -1059,20 +1101,20 @@ impl Lan {
             }
         };
         if !device_id.starts_with("peer:") {
-            println!("received {} (direct, {})", entry.path.display(), mode.as_str());
+            println!(
+                "received {} (direct, {})",
+                entry.path.display(),
+                mode.as_str()
+            );
         }
         if let Some(rt) = &self.runtime {
             rt.record_drop(&entry.name, mode == DropMode::Quick);
         }
         #[cfg(feature = "shelf")]
         if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
-            if let Some(update) = tracker.on_item_done(
-                device_id,
-                b.id,
-                &batch_item_key,
-                size,
-                Instant::now(),
-            ) {
+            if let Some(update) =
+                tracker.on_item_done(device_id, b.id, &batch_item_key, size, Instant::now())
+            {
                 self.emit_batch_update(update);
             }
         }
@@ -1086,25 +1128,34 @@ impl Lan {
             });
         }
         self.schedule_idle_release();
-        Ok(Received::Stored { path: Some(entry.path) })
+        Ok(Received::Stored {
+            path: Some(entry.path),
+        })
     }
 
     // ---- HTTP -----------------------------------------------------------------------------
 
     fn authenticate(&self, req: &crate::lan_http::Request<'_>) -> AuthOutcome {
         #[cfg(feature = "shelf")]
-        if let Some(session) = self.peer_manager().and_then(|peers| peers.mesh_session(req)) {
+        if let Some(session) = self
+            .peer_manager()
+            .and_then(|peers| peers.mesh_session(req))
+        {
             return match session {
-                Ok(member) if member.kind == crate::peer::MemberKind::Phone => AuthOutcome::Authorized {
-                    device_id: member.id,
-                    display_name: member.name.v,
-                    legacy: false,
-                },
-                Ok(member) if req.method == "GET" && req.path == "/lan/v1/outbox/events" => AuthOutcome::Authorized {
-                    device_id: format!("peer:{}", member.id),
-                    display_name: member.name.v,
-                    legacy: false,
-                },
+                Ok(member) if member.kind == crate::peer::MemberKind::Phone => {
+                    AuthOutcome::Authorized {
+                        device_id: member.id,
+                        display_name: member.name.v,
+                        legacy: false,
+                    }
+                }
+                Ok(member) if req.method == "GET" && req.path == "/lan/v1/outbox/events" => {
+                    AuthOutcome::Authorized {
+                        device_id: format!("peer:{}", member.id),
+                        display_name: member.name.v,
+                        legacy: false,
+                    }
+                }
                 _ => AuthOutcome::Revoked,
             };
         }
@@ -1118,7 +1169,10 @@ impl Lan {
             let auth = pd.authenticate(bearer, &self.token, crate::paired_devices::now_secs());
             #[cfg(feature = "shelf")]
             if let AuthOutcome::Authorized { device_id, .. } = &auth {
-                if self.peer_manager().is_some_and(|peers| peers.removed_upgrade(device_id)) {
+                if self
+                    .peer_manager()
+                    .is_some_and(|peers| peers.removed_upgrade(device_id))
+                {
                     return AuthOutcome::Revoked;
                 }
             }
@@ -1163,13 +1217,12 @@ impl Lan {
             #[serde(default)]
             accounts: crate::peer::members::Accounts,
         }
-        let Some(pd) = &self.paired_devices else {
-            req.close_after();
-            req.respond_json(404, r#"{"error":"not_found"}"#);
-            return;
-        };
         #[cfg(feature = "shelf")]
-        let limit = if self.peer_manager().is_some() { crate::peer::MAX_LIST_BODY } else { MAX_PAIR_BODY };
+        let limit = if self.peer_manager().is_some() {
+            crate::peer::MAX_LIST_BODY
+        } else {
+            MAX_PAIR_BODY
+        };
         #[cfg(not(feature = "shelf"))]
         let limit = MAX_PAIR_BODY;
         let Ok(parsed) = serde_json::from_reader::<_, PairReq>(req.take(limit)) else {
@@ -1183,107 +1236,67 @@ impl Lan {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .or(header_name.as_deref());
-        let now = crate::paired_devices::now_secs();
         #[cfg(feature = "shelf")]
-        if let Some(key) = &parsed.key {
-            if parsed.kind.is_some_and(|kind| kind != crate::peer::MemberKind::Phone)
+        {
+            let Some(peers) = self.peer_manager() else {
+                req.respond_json(410, r#"{"error":"offer_closed"}"#);
+                return;
+            };
+            let Some(key) = parsed.key else {
+                req.respond_json(400, r#"{"error":"invalid_member"}"#);
+                return;
+            };
+            if parsed
+                .kind
+                .is_some_and(|kind| kind != crate::peer::MemberKind::Phone)
                 || !matches!(parsed.os.as_deref(), Some("android" | "ios"))
-                || crate::peer::member_key_id(crate::peer::MemberKind::Phone, key).is_none()
-                || parsed.members.len() > 128 || self.peer_manager().is_none()
+                || crate::peer::member_key_id(crate::peer::MemberKind::Phone, &key).is_none()
+                || parsed.members.len() > 128
             {
                 req.respond_json(400, r#"{"error":"invalid_member"}"#);
                 return;
             }
+            let scan = crate::peer::add::Scan {
+                device_name: reported_name.map(str::to_owned),
+                pair_token: zeroize::Zeroizing::new(parsed.pair_token),
+                key,
+                kind: Some("phone".into()),
+                os: parsed.os.unwrap_or_default(),
+                push: parsed.push,
+                members: parsed.members,
+                accounts: parsed.accounts,
+            };
+            match peers.add.scan(&peers, scan) {
+                Ok(reply) => {
+                    req.set_response_header(
+                        "X-Cloudwind-Pc-Name",
+                        percent_encode_header(&self.pc_name()),
+                    );
+                    req.respond_json(200, &reply.to_string());
+                }
+                Err(error) => self.mesh_error(req, error),
+            }
+            return;
         }
-        match pd.redeem_offer(&parsed.pair_token, reported_name, now) {
-            Ok(Some((dev, lan_token))) => {
-                let pc_name = self.pc_name();
-                req.set_response_header("X-Cloudwind-Pc-Name", percent_encode_header(&pc_name));
-                #[cfg(feature = "shelf")]
-                if let (Some(peers), Some(key), Some(os)) =
-                    (self.peer_manager(), parsed.key, parsed.os)
-                {
-                    let push = parsed
-                        .push
-                        .as_ref()
-                        .and_then(|v| push_registration_from_json(v, now));
-                    match peers.mesh_phone_join(
-                        key,
-                        os,
-                        dev.display_name(),
-                        push,
-                        &parsed.members,
-                        None,
-                        parsed.accounts,
-                    ) {
-                        Ok(mut reply) => {
-                            reply["device_id"] = reply["member"]["id"].clone();
-                            reply["pc_name"] = pc_name.into();
-                            reply["addrs"] = crate::local_addrs().into();
-                            if self.push_wake_capable() {
-                                reply["push_wake"] = 1.into();
-                                reply["push_registered"] = (!reply["member"]["push"].is_null()).into();
-                            }
-                            req.respond_json(200, &reply.to_string());
-                        }
-                        Err(error) => self.mesh_error(req, error),
-                    }
-                    let _ = pd.revoke(&dev.id);
-                    return;
-                }
-                #[cfg(feature = "shelf")]
-                {
-                    if let Some(outbox) = &self.outbox {
-                        outbox.record_seen(now);
-                    }
-                    if let Some(sync) = &self.shelf_sync {
-                        if let Some(n) = dev.reported_name.as_deref() {
-                            sync.record_device_name(&percent_encode_header(n));
-                        }
-                    }
-                    if let Some(api) = self.runtime.as_ref().and_then(|rt| rt.shelf_api()) {
-                        api.runtime_wake.wake();
-                        api.notify_devices();
-                    }
-                }
-                let mut reply = serde_json::json!({
-                    "v": 1,
-                    "device_id": dev.id,
-                    "lan_token": lan_token,
-                    "pc_name": pc_name,
-                    "addrs": crate::local_addrs(),
-                });
-                if self.push_wake_capable() {
-                    reply["push_wake"] = 1.into();
-                    let registered = parsed
-                        .push
-                        .as_ref()
-                        .and_then(|v| push_registration_from_json(v, now))
-                        .is_some_and(|reg| {
-                            pd.set_push(&dev.id, Some(reg));
-                            true
-                        });
-                    if registered {
-                        reply["push_registered"] = true.into();
-                        self.push_log(&dev.id, "paired; push registration stored");
-                    } else {
-                        self.push_log(&dev.id, "paired without a push registration (the phone sends it later)");
-                    }
-                }
-                req.respond_json(200, &reply.to_string());
-            }
-            Ok(None) => {
-                req.close_after();
-                req.respond_json(401, r#"{"error":"invalid_pair_token"}"#);
-            }
-            Err(_) => {
-                req.close_after();
-                req.respond_json(500, r#"{"error":"internal"}"#);
-            }
+        #[cfg(not(feature = "shelf"))]
+        {
+            let _ = reported_name;
+            let _ = parsed;
+            req.close_after();
+            req.respond_json(410, r#"{"error":"offer_closed"}"#);
         }
     }
 
     pub fn handle(&self, req: &mut crate::lan_http::Request<'_>) {
+        #[cfg(feature = "shelf")]
+        if req.path == "/lan/v1/add" {
+            if let Some(manager) = self.peer_manager() {
+                manager.add.handle_lan(&manager, req);
+            } else {
+                req.respond_empty(404, &[]);
+            }
+            return;
+        }
         let (path, query) = (req.path.clone(), req.query.clone());
         #[cfg(feature = "shelf")]
         if let Some(peers) = self.peer_manager() {
@@ -1310,7 +1323,11 @@ impl Lan {
         }
         #[cfg(feature = "shelf")]
         if let Some(route) = path.strip_prefix("/lan/v1/peer/") {
-            if let Some(peers) = self.runtime.as_ref().and_then(|runtime| runtime.peers.get()) {
+            if let Some(peers) = self
+                .runtime
+                .as_ref()
+                .and_then(|runtime| runtime.peers.get())
+            {
                 peers.handle_lan(route, req);
             } else {
                 req.respond_json(404, r#"{"error":"not_found"}"#);
@@ -1318,7 +1335,11 @@ impl Lan {
             return;
         }
         #[cfg(feature = "shelf")]
-        if let Some(peers) = self.runtime.as_ref().and_then(|runtime| runtime.peers.get()) {
+        if let Some(peers) = self
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.peers.get())
+        {
             if peers.handle_quick_lan(self, req, &path, &query, self.outbox.as_deref()) {
                 return;
             }
@@ -1341,7 +1362,10 @@ impl Lan {
             }
         };
         if let Some(rt) = &self.runtime {
-            req.set_response_header("X-Cloudwind-Pc-Name", percent_encode_header(&rt.device_name()));
+            req.set_response_header(
+                "X-Cloudwind-Pc-Name",
+                percent_encode_header(&rt.device_name()),
+            );
         }
         let raw_header_name = req.header("X-Cloudwind-Device-Name").map(str::to_owned);
         let mut name_changed = false;
@@ -1358,7 +1382,9 @@ impl Lan {
         });
         #[cfg(feature = "shelf")]
         let explicit_device_name = explicit_device_name.or_else(|| {
-            self.peer_manager()?.group_phone(&device_id).map(|phone| phone.name.v)
+            self.peer_manager()?
+                .group_phone(&device_id)
+                .map(|phone| phone.name.v)
         });
         #[cfg(feature = "shelf")]
         {
@@ -1398,7 +1424,8 @@ impl Lan {
                     wake.note_contact(&device_id);
                 }
             }
-            if req.method == "GET" && (path == "/lan/v1/outbox/events" || path == "/lan/v1/events") {
+            if req.method == "GET" && (path == "/lan/v1/outbox/events" || path == "/lan/v1/events")
+            {
                 if req.has_body() {
                     req.close_after();
                     req.respond_json(400, r#"{"error":"unexpected_body"}"#);
@@ -1419,13 +1446,19 @@ impl Lan {
                     .map(|(_, value)| value.as_str())
                     .filter(|s| !s.is_empty());
                 match self.outbox.as_ref().map(|outbox| {
-                    outbox.event(&device_id, after, after_outbox, since_shelf, event_wait(&query), || {
-                        self.is_device_active(&device_id)
-                    })
+                    outbox.event(
+                        &device_id,
+                        after,
+                        after_outbox,
+                        since_shelf,
+                        event_wait(&query),
+                        || self.is_device_active(&device_id),
+                    )
                 }) {
                     Some(Some(reply)) => match self.authenticate(req) {
                         AuthOutcome::Authorized { .. } => {
-                            let body = serde_json::to_string(&reply).unwrap_or_else(|_| "{}".into());
+                            let body =
+                                serde_json::to_string(&reply).unwrap_or_else(|_| "{}".into());
                             req.respond_json(200, &body);
                         }
                         _ => self.refuse(req),
@@ -1477,8 +1510,11 @@ impl Lan {
                         .as_ref()
                         .is_some_and(|pd| pd.push_registration(&device_id).is_some());
                     #[cfg(feature = "shelf")]
-                    let registered = registered || self.peer_manager().and_then(|peers| peers.group_phone(&device_id))
-                        .is_some_and(|member| member.push.is_some());
+                    let registered = registered
+                        || self
+                            .peer_manager()
+                            .and_then(|peers| peers.group_phone(&device_id))
+                            .is_some_and(|member| member.push.is_some());
                     obj["push_registered"] = registered.into();
                 }
                 if self.paired_devices.is_some() {
@@ -1497,9 +1533,20 @@ impl Lan {
             }
             ("POST", "/lan/v1/plan") => {
                 let mut buf = String::new();
-                match req.take(MAX_JSON_BODY).read_to_string(&mut buf).ok().and_then(|_| serde_json::from_str::<PlanRequest>(&buf).ok()) {
-                    Some(p) if !p.items.is_empty() && p.items.iter().all(|item| DropMode::parse(item.delivery.as_deref()).is_none()) =>
-                        (404, r#"{"error":"not_found"}"#.into()),
+                match req
+                    .take(MAX_JSON_BODY)
+                    .read_to_string(&mut buf)
+                    .ok()
+                    .and_then(|_| serde_json::from_str::<PlanRequest>(&buf).ok())
+                {
+                    Some(p)
+                        if !p.items.is_empty()
+                            && p.items.iter().all(|item| {
+                                DropMode::parse(item.delivery.as_deref()).is_none()
+                            }) =>
+                    {
+                        (404, r#"{"error":"not_found"}"#.into())
+                    }
                     Some(p) => {
                         let reply = self.plan_for_device(&device_id, &p.items);
                         #[cfg(feature = "shelf")]
@@ -1523,7 +1570,13 @@ impl Lan {
             }
             ("PUT", p) if p.starts_with("/lan/v1/file/") => {
                 let sha = p.trim_start_matches("/lan/v1/file/").to_string();
-                self.handle_put(&device_id, explicit_device_name.as_deref(), req, &sha, &query)
+                self.handle_put(
+                    &device_id,
+                    explicit_device_name.as_deref(),
+                    req,
+                    &sha,
+                    &query,
+                )
             }
             _ => (404, r#"{"error":"not_found"}"#.to_string()),
         };
@@ -1548,7 +1601,10 @@ impl Lan {
             req.close_after();
             return (404, r#"{"error":"not_found"}"#.into());
         }
-        let (Some(size), Some(offset)) = (get("size").and_then(|v| v.parse().ok()), get("offset").and_then(|v| v.parse().ok())) else {
+        let (Some(size), Some(offset)) = (
+            get("size").and_then(|v| v.parse().ok()),
+            get("offset").and_then(|v| v.parse().ok()),
+        ) else {
             return (400, r#"{"error":"size_and_offset_required"}"#.into());
         };
         let client_id = get("client_id").map(str::trim).filter(|s| !s.is_empty());
@@ -1587,7 +1643,9 @@ impl Lan {
             Ok(Received::Stored { path }) => (200, format!(r#"{{"stored":{}}}"#, path.is_some())),
             #[cfg(feature = "shelf")]
             Ok(Received::TextStored { .. }) => (200, r#"{"stored":true}"#.into()),
-            Ok(Received::DropStored { drop_id, duplicate, .. }) => {
+            Ok(Received::DropStored {
+                drop_id, duplicate, ..
+            }) => {
                 if duplicate {
                     (
                         200,
@@ -1609,14 +1667,20 @@ impl Lan {
                     )
                 }
             }
-            Ok(Received::Conflict { have }) => (409, format!(r#"{{"error":"offset_mismatch","have":{have}}}"#)),
+            Ok(Received::Conflict { have }) => (
+                409,
+                format!(r#"{{"error":"offset_mismatch","have":{have}}}"#),
+            ),
             Ok(Received::BadHash) => (422, r#"{"error":"hash_mismatch"}"#.into()),
             Ok(Received::Busy) => (423, r#"{"error":"busy"}"#.into()),
             Ok(Received::Revoked) => {
                 req.close_after();
                 (401, r#"{"error":"device_revoked"}"#.into())
             }
-            Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e.to_string().replace('"', "'"))),
+            Err(e) => (
+                500,
+                format!(r#"{{"error":"{}"}}"#, e.to_string().replace('"', "'")),
+            ),
         }
     }
 }
@@ -1639,7 +1703,10 @@ impl Lan {
     /// expired session, which it renews, from its own removal.
     #[cfg(feature = "shelf")]
     fn refuse(&self, req: &mut crate::lan_http::Request<'_>) {
-        if let Some(Err(error)) = self.peer_manager().and_then(|peers| peers.mesh_session(req)) {
+        if let Some(Err(error)) = self
+            .peer_manager()
+            .and_then(|peers| peers.mesh_session(req))
+        {
             return self.mesh_error(req, error);
         }
         req.close_after();
@@ -1648,7 +1715,9 @@ impl Lan {
 
     #[cfg(feature = "shelf")]
     pub(crate) fn finish_mesh_upgrade(
-        &self, peers: &crate::peer::PeerManager, id: &str,
+        &self,
+        peers: &crate::peer::PeerManager,
+        id: &str,
     ) -> std::result::Result<(), crate::peer::MeshFailure> {
         let (Some(old), Some(paired)) = (peers.legacy_phone_id(id), &self.paired_devices) else {
             return Ok(());
@@ -1661,7 +1730,11 @@ impl Lan {
             outbox.migrate_device(&old, id).map_err(failure)?;
         }
         paired.revoke(&old).map_err(failure)?;
-        if let Some(api) = self.runtime.as_ref().and_then(|runtime| runtime.shelf_api()) {
+        if let Some(api) = self
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.shelf_api())
+        {
             api.notify_devices();
         }
         Ok(())
@@ -1669,20 +1742,33 @@ impl Lan {
 
     #[cfg(feature = "shelf")]
     pub(crate) fn mesh_upgrade(
-        &self, peers: &Arc<crate::peer::PeerManager>, req: &mut crate::lan_http::Request<'_>,
+        &self,
+        peers: &Arc<crate::peer::PeerManager>,
+        req: &mut crate::lan_http::Request<'_>,
     ) -> std::result::Result<serde_json::Value, crate::peer::MeshFailure> {
         use crate::peer::MeshFailure;
         #[derive(Deserialize)]
-        struct Upgrade { key: String, os: String, name: Option<String> }
+        struct Upgrade {
+            key: String,
+            os: String,
+            name: Option<String>,
+        }
         if peers.mesh_session(req).is_some() {
             return Err(MeshFailure::new(400, "already_upgraded"));
         }
         let AuthOutcome::Authorized { device_id, .. } = self.authenticate(req) else {
             return Err(MeshFailure::new(401, "unknown_device"));
         };
-        let phone = self.paired_devices.as_ref().and_then(|paired| {
-            paired.list().into_iter().find(|phone| phone.id == device_id)
-        }).ok_or_else(|| MeshFailure::new(401, "unknown_device"))?;
+        let phone = self
+            .paired_devices
+            .as_ref()
+            .and_then(|paired| {
+                paired
+                    .list()
+                    .into_iter()
+                    .find(|phone| phone.id == device_id)
+            })
+            .ok_or_else(|| MeshFailure::new(401, "unknown_device"))?;
         let input: Upgrade = serde_json::from_reader(req.take(MAX_PAIR_BODY))
             .map_err(|_| MeshFailure::new(400, "bad_request"))?;
         let name = phone
@@ -1704,11 +1790,17 @@ impl Lan {
     /// `PUT /lan/v1/push` stores this phone's push-wake registration; `DELETE` clears it.
     fn handle_push(&self, device_id: &str, req: &mut crate::lan_http::Request<'_>) {
         #[cfg(feature = "shelf")]
-        if let Some(peers) = self.peer_manager().filter(|peers| peers.group_phone(device_id).is_some()) {
+        if let Some(peers) = self
+            .peer_manager()
+            .filter(|peers| peers.group_phone(device_id).is_some())
+        {
             let push = match req.method.as_str() {
                 "PUT" => {
-                    let registration = serde_json::from_reader(req.take(MAX_PUSH_BODY)).ok()
-                        .and_then(|value| push_registration_from_json(&value, crate::paired_devices::now_secs()));
+                    let registration = serde_json::from_reader(req.take(MAX_PUSH_BODY))
+                        .ok()
+                        .and_then(|value| {
+                            push_registration_from_json(&value, crate::paired_devices::now_secs())
+                        });
                     let Some(registration) = registration else {
                         req.respond_json(400, r#"{"error":"bad_request"}"#);
                         return;
@@ -1739,7 +1831,9 @@ impl Lan {
                     .read_to_string(&mut buf)
                     .ok()
                     .and_then(|_| serde_json::from_str::<serde_json::Value>(&buf).ok())
-                    .and_then(|v| push_registration_from_json(&v, crate::paired_devices::now_secs()));
+                    .and_then(|v| {
+                        push_registration_from_json(&v, crate::paired_devices::now_secs())
+                    });
                 match reg {
                     Some(reg) => {
                         if pd.set_push(device_id, Some(reg)) {
@@ -1748,14 +1842,20 @@ impl Lan {
                         req.respond_empty(204, &[]);
                     }
                     None => {
-                        self.push_log(device_id, "push registration refused (malformed or unknown version)");
+                        self.push_log(
+                            device_id,
+                            "push registration refused (malformed or unknown version)",
+                        );
                         req.respond_json(400, r#"{"error":"bad_request"}"#)
                     }
                 }
             }
             "DELETE" => {
                 if pd.set_push(device_id, None) {
-                    self.push_log(device_id, "push registration withdrawn by the phone (notifications off)");
+                    self.push_log(
+                        device_id,
+                        "push registration withdrawn by the phone (notifications off)",
+                    );
                 }
                 req.respond_empty(204, &[]);
             }
@@ -1766,7 +1866,7 @@ impl Lan {
 
 /// `{"v":1,"fcm_token":"…","ticket":"…"}` (from `POST /pair` `push` or `PUT /push`). Unknown
 /// future versions and malformed values are ignored.
-fn push_registration_from_json(
+pub(crate) fn push_registration_from_json(
     v: &serde_json::Value,
     now: u64,
 ) -> Option<crate::paired_devices::PushRegistration> {
@@ -1799,7 +1899,8 @@ pub(crate) fn percent_encode_header(s: &str) -> String {
 
 #[cfg(feature = "shelf")]
 fn event_wait(query: &str) -> Duration {
-    let seconds = query.split('&')
+    let seconds = query
+        .split('&')
         .find_map(|part| part.strip_prefix("wait="))
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(60);
@@ -1850,7 +1951,8 @@ fn classify_shared_text(text: &str) -> (cloudwind_shelf_core::Kind, cloudwind_sh
 fn classify_quick_text(
     requested_kind: Option<&str>,
     text: &str,
-) -> std::result::Result<(cloudwind_shelf_core::Kind, cloudwind_shelf_core::Payload), &'static str> {
+) -> std::result::Result<(cloudwind_shelf_core::Kind, cloudwind_shelf_core::Payload), &'static str>
+{
     use cloudwind_shelf_core::{extract_shared_url, normalize_hex, Kind, Payload};
     match requested_kind.map(str::trim).filter(|s| !s.is_empty()) {
         None => Ok(classify_shared_text(text)),
@@ -2072,12 +2174,9 @@ impl Lan {
                 if let (Some(marker), Some(tracker)) = (&ext_marker, self.incoming_batches()) {
                     tracker.cancel_batched_place(marker);
                     if let Some(b) = batch {
-                        if let Some(update) = tracker.on_item_failed(
-                            device_id,
-                            b.id,
-                            &batch_item_key,
-                            Instant::now(),
-                        ) {
+                        if let Some(update) =
+                            tracker.on_item_failed(device_id, b.id, &batch_item_key, Instant::now())
+                        {
                             self.emit_batch_update(update);
                         }
                     }
@@ -2157,9 +2256,13 @@ impl Lan {
         received_bytes: u64,
     ) {
         if let Some(tracker) = self.incoming_batches() {
-            if let Some(update) =
-                tracker.on_bytes(device_id, batch_id, item_key, received_bytes, Instant::now())
-            {
+            if let Some(update) = tracker.on_bytes(
+                device_id,
+                batch_id,
+                item_key,
+                received_bytes,
+                Instant::now(),
+            ) {
                 self.emit_batch_update(update);
             }
         }
@@ -2311,7 +2414,15 @@ impl Lan {
                 trimmed
             }
         };
-        let entry = match drops.place(&recv_dir, part, name, DropMode::Quick, drop_source, None, sha256) {
+        let entry = match drops.place(
+            &recv_dir,
+            part,
+            name,
+            DropMode::Quick,
+            drop_source,
+            None,
+            sha256,
+        ) {
             Ok(entry) => entry,
             Err(err) => {
                 if let (Some(marker), Some(tracker)) = (&drop_marker, self.incoming_batches()) {
@@ -2479,7 +2590,12 @@ impl Lan {
                             return;
                         }
                         let body = serde_json::to_string(&list).unwrap();
-                        if req.respond_stream(200, &[("Content-Type", "application/json")], body.len() as u64, &mut body.as_bytes()) {
+                        if req.respond_stream(
+                            200,
+                            &[("Content-Type", "application/json")],
+                            body.len() as u64,
+                            &mut body.as_bytes(),
+                        ) {
                             list.mark_inline_served();
                         }
                     }
@@ -2489,10 +2605,18 @@ impl Lan {
             ("GET", path) if path.len() > 1 && !path[1..].contains('/') => {
                 let range = req.header("Range").map(str::to_string);
                 match outbox.download(device_id, &path[1..], range.as_deref()) {
-                    Ok(Download::Body { mut body, size, offset, mime, sha256 }) => {
-                        let content_range = format!("bytes {offset}-{}/{size}", size.saturating_sub(1));
+                    Ok(Download::Body {
+                        mut body,
+                        size,
+                        offset,
+                        mime,
+                        sha256,
+                    }) => {
+                        let content_range =
+                            format!("bytes {offset}-{}/{size}", size.saturating_sub(1));
                         let etag = sha256.as_ref().map(|h| format!("\"{h}\""));
-                        let mut headers = vec![("Content-Type", mime.as_str()), ("Accept-Ranges", "bytes")];
+                        let mut headers =
+                            vec![("Content-Type", mime.as_str()), ("Accept-Ranges", "bytes")];
                         if let Some(ref tag) = etag {
                             headers.push(("ETag", tag.as_str()));
                         }
@@ -2516,7 +2640,10 @@ impl Lan {
                     Ok(Download::Missing) => req.respond_json(404, NOT_FOUND),
                     Ok(Download::Unsatisfiable(size)) => {
                         let cr = format!("bytes */{size}");
-                        req.respond_empty(416, &[("Content-Range", cr.as_str()), ("Accept-Ranges", "bytes")]);
+                        req.respond_empty(
+                            416,
+                            &[("Content-Range", cr.as_str()), ("Accept-Ranges", "bytes")],
+                        );
                     }
                     Err(_) => req.respond_json(500, UNAVAILABLE),
                 }
@@ -2570,12 +2697,27 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         match b[i] {
-            b'+' => { out.push(b' '); i += 1; }
-            b'%' if b.len() >= i + 3 => match std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
-                Some(v) => { out.push(v); i += 3; }
-                None => { out.push(b'%'); i += 1; }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if b.len() >= i + 3 => match std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            {
+                Some(v) => {
+                    out.push(v);
+                    i += 3;
+                }
+                None => {
+                    out.push(b'%');
+                    i += 1;
+                }
             },
-            c => { out.push(c); i += 1; }
+            c => {
+                out.push(c);
+                i += 1;
+            }
         }
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -2592,7 +2734,11 @@ pub(crate) fn parse_query(q: &str) -> Vec<(String, String)> {
 }
 
 /// Start the TLS listener. `bind` like "0.0.0.0", port 0 picks a free one. Returns the server and its address.
-pub fn start(identity: &Identity, bind: &str, port: u16) -> Result<(Arc<crate::lan_http::Server>, std::net::SocketAddr)> {
+pub fn start(
+    identity: &Identity,
+    bind: &str,
+    port: u16,
+) -> Result<(Arc<crate::lan_http::Server>, std::net::SocketAddr)> {
     let server = crate::lan_http::Server::bind(identity, bind, port)?;
     let addr = server.addr();
     Ok((server, addr))
@@ -2645,14 +2791,27 @@ mod tests {
         let t = std::thread::spawn(move || serve(lan, srv));
 
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(pem_to_der(&identity.cert_pem).unwrap().into()).unwrap();
-        let cfg = Arc::new(rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth());
+        roots
+            .add(pem_to_der(&identity.cert_pem).unwrap().into())
+            .unwrap();
+        let cfg = Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
         let connect = || {
-            let conn = rustls::ClientConnection::new(cfg.clone(), "cloudwind.local".try_into().unwrap()).unwrap();
-            BufReader::new(rustls::StreamOwned::new(conn, std::net::TcpStream::connect(addr).unwrap()))
+            let conn =
+                rustls::ClientConnection::new(cfg.clone(), "cloudwind.local".try_into().unwrap())
+                    .unwrap();
+            BufReader::new(rustls::StreamOwned::new(
+                conn,
+                std::net::TcpStream::connect(addr).unwrap(),
+            ))
         };
         // Read one response: (status, body, connection-close?)
-        fn response(r: &mut BufReader<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>>) -> (u16, String, bool) {
+        fn response(
+            r: &mut BufReader<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>>,
+        ) -> (u16, String, bool) {
             let mut line = String::new();
             r.read_line(&mut line).unwrap();
             let status: u16 = line.split(' ').nth(1).unwrap().parse().unwrap();
@@ -2677,7 +2836,11 @@ mod tests {
 
         let mut c = connect();
         // 1. hello
-        write!(c.get_mut(), "GET /lan/v1/hello HTTP/1.1\r\nHost: x\r\n{auth}\r\n").unwrap();
+        write!(
+            c.get_mut(),
+            "GET /lan/v1/hello HTTP/1.1\r\nHost: x\r\n{auth}\r\n"
+        )
+        .unwrap();
         assert_eq!(response(&mut c).0, 200);
         // 2. a PUT at the wrong offset with a <= 1 MiB body: answered 409, the body is drained and connection stays alive.
         let small = vec![7u8; 512 * 1024];
@@ -2706,7 +2869,11 @@ mod tests {
         assert_eq!((status, close), (409, true), "{body}");
         // 5. a wrong token is answered and the connection closed.
         let mut c = connect();
-        write!(c.get_mut(), "GET /lan/v1/hello HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer nope\r\n\r\n").unwrap();
+        write!(
+            c.get_mut(),
+            "GET /lan/v1/hello HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer nope\r\n\r\n"
+        )
+        .unwrap();
         let (status, _, close) = response(&mut c);
         assert_eq!((status, close), (401, true));
 
@@ -2741,7 +2908,9 @@ mod tests {
         for path in [&fresh, &sidecar] {
             fs::write(path, b"fresh").unwrap();
         }
-        let _flight = lan.acquire("drop:phone:job".into(), Some(active_key)).unwrap();
+        let _flight = lan
+            .acquire("drop:phone:job".into(), Some(active_key))
+            .unwrap();
 
         lan.sweep_expired_partials(now).unwrap();
 
@@ -2763,16 +2932,27 @@ mod tests {
         let size = data.len() as u64;
         let send = |offset, bytes| {
             lan.receive_with_delivery(
-                &hash, size, offset, "file.bin", Some("save"), None, &mut Cursor::new(bytes),
-            ).unwrap()
+                &hash,
+                size,
+                offset,
+                "file.bin",
+                Some("save"),
+                None,
+                &mut Cursor::new(bytes),
+            )
+            .unwrap()
         };
-        let plan = || lan.plan(&[PlanItem {
-            id: "job".into(),
-            sha256: hash.clone(),
-            size,
-            delivery: Some("save".into()),
-            client_id: None,
-        }]).want[0].offset;
+        let plan = || {
+            lan.plan(&[PlanItem {
+                id: "job".into(),
+                sha256: hash.clone(),
+                size,
+                delivery: Some("save".into()),
+                client_id: None,
+            }])
+            .want[0]
+                .offset
+        };
         assert_eq!(send(0, &data[..3]), Received::Progress { have: 3 });
         assert_eq!(plan(), 3);
 
@@ -2782,7 +2962,12 @@ mod tests {
         assert_eq!(plan(), 0);
         assert_eq!(send(3, &data[3..]), Received::Conflict { have: 0 });
         let path = recv.join("file.bin");
-        assert_eq!(send(0, &data[..]), Received::Stored { path: Some(path.clone()) });
+        assert_eq!(
+            send(0, &data[..]),
+            Received::Stored {
+                path: Some(path.clone())
+            }
+        );
         assert_eq!(fs::read(path).unwrap(), data);
     }
 
@@ -2796,10 +2981,20 @@ mod tests {
         let data = b"same bytes";
         let s = sha(data);
         for delivery in ["save", "quick"] {
-            let result = lan.receive_with_delivery(
-                &s, data.len() as u64, 0, "shot.png", Some(delivery), None, &mut Cursor::new(data),
-            ).unwrap();
-            let Received::Stored { path: Some(path) } = result else { panic!("{result:?}") };
+            let result = lan
+                .receive_with_delivery(
+                    &s,
+                    data.len() as u64,
+                    0,
+                    "shot.png",
+                    Some(delivery),
+                    None,
+                    &mut Cursor::new(data),
+                )
+                .unwrap();
+            let Received::Stored { path: Some(path) } = result else {
+                panic!("{result:?}")
+            };
             assert_eq!(fs::read(&path).unwrap(), data);
             assert_eq!(path.parent(), Some(recv.as_path()));
         }
@@ -2809,15 +3004,48 @@ mod tests {
         let big = vec![42u8; 4000];
         let bs = sha(&big);
         let p0 = lan
-            .receive_with_delivery(&bs, 4000, 0, "big.bin", Some("quick"), None, &mut Cursor::new(&big[..1500]))
+            .receive_with_delivery(
+                &bs,
+                4000,
+                0,
+                "big.bin",
+                Some("quick"),
+                None,
+                &mut Cursor::new(&big[..1500]),
+            )
             .unwrap();
         assert_eq!(p0, Received::Progress { have: 1500 });
-        let pl = lan.plan(&[PlanItem { id: "d1".into(), sha256: bs.clone(), size: 4000, delivery: Some("quick".into()), client_id: None }]);
-        assert_eq!(pl.want, vec![Want { id: "d1".into(), offset: 1500 }]);
+        let pl = lan.plan(&[PlanItem {
+            id: "d1".into(),
+            sha256: bs.clone(),
+            size: 4000,
+            delivery: Some("quick".into()),
+            client_id: None,
+        }]);
+        assert_eq!(
+            pl.want,
+            vec![Want {
+                id: "d1".into(),
+                offset: 1500
+            }]
+        );
         let p1 = lan
-            .receive_with_delivery(&bs, 4000, 1500, "big.bin", Some("quick"), None, &mut Cursor::new(&big[1500..]))
+            .receive_with_delivery(
+                &bs,
+                4000,
+                1500,
+                "big.bin",
+                Some("quick"),
+                None,
+                &mut Cursor::new(&big[1500..]),
+            )
             .unwrap();
-        assert_eq!(p1, Received::Stored { path: Some(recv.join("big.bin")) });
+        assert_eq!(
+            p1,
+            Received::Stored {
+                path: Some(recv.join("big.bin"))
+            }
+        );
     }
 
     #[test]
@@ -2838,9 +3066,18 @@ mod tests {
         let part = &data[..5];
         assert!(matches!(
             lan.receive_for_device(
-                "dev-a", &s, data.len() as u64, 0, "clip.txt", Some("quick"),
-                Some("job-uuid-1"), None, t0, &mut Cursor::new(part),
-            ).unwrap(),
+                "dev-a",
+                &s,
+                data.len() as u64,
+                0,
+                "clip.txt",
+                Some("quick"),
+                Some("job-uuid-1"),
+                None,
+                t0,
+                &mut Cursor::new(part),
+            )
+            .unwrap(),
             Received::Progress { have: 5 }
         ));
         let job = PlanItem {
@@ -2850,7 +3087,12 @@ mod tests {
             delivery: Some("quick".into()),
             client_id: Some("job-uuid-1".into()),
         };
-        assert_eq!(lan.plan_for_device("dev-a", std::slice::from_ref(&job)).want[0].offset, 5);
+        assert_eq!(
+            lan.plan_for_device("dev-a", std::slice::from_ref(&job))
+                .want[0]
+                .offset,
+            5
+        );
         assert_eq!(lan.plan_for_device("dev-b", &[job]).want[0].offset, 0);
 
         // 1. First Quick Send with client_id stores the file and records the receipt.
@@ -2930,7 +3172,13 @@ mod tests {
             }],
         );
         assert!(plan_b.have.is_empty());
-        assert_eq!(plan_b.want, vec![Want { id: "q1".into(), offset: 0 }]);
+        assert_eq!(
+            plan_b.want,
+            vec![Want {
+                id: "q1".into(),
+                offset: 0
+            }]
+        );
 
         // 4. Reloading Lan from disk preserves the 24h idempotency receipt across restarts.
         let lan_reloaded = Lan::new(state.clone(), &key).with_drops(drops.clone(), recv.clone());
@@ -3030,7 +3278,9 @@ mod tests {
     #[cfg(feature = "shelf")]
     #[test]
     fn quick_text_endpoint_creates_link_and_text_items_with_idempotency_and_size_limit() {
-        use cloudwind_shelf_core::{sqlite::SqliteStore, ItemId, ItemStore, Kind, Lane, Payload, Query};
+        use cloudwind_shelf_core::{
+            sqlite::SqliteStore, ItemId, ItemStore, Kind, Lane, Payload, Query,
+        };
         use std::io::{BufRead, BufReader};
 
         let d = tempfile::tempdir().unwrap();
@@ -3051,15 +3301,22 @@ mod tests {
         let t = std::thread::spawn(move || serve(lan, srv));
 
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(pem_to_der(&identity.cert_pem).unwrap().into()).unwrap();
+        roots
+            .add(pem_to_der(&identity.cert_pem).unwrap().into())
+            .unwrap();
         let cfg = Arc::new(
             rustls::ClientConfig::builder()
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         );
         let connect = || {
-            let conn = rustls::ClientConnection::new(cfg.clone(), "cloudwind.local".try_into().unwrap()).unwrap();
-            BufReader::new(rustls::StreamOwned::new(conn, std::net::TcpStream::connect(addr).unwrap()))
+            let conn =
+                rustls::ClientConnection::new(cfg.clone(), "cloudwind.local".try_into().unwrap())
+                    .unwrap();
+            BufReader::new(rustls::StreamOwned::new(
+                conn,
+                std::net::TcpStream::connect(addr).unwrap(),
+            ))
         };
         fn response(
             r: &mut BufReader<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>>,
@@ -3085,7 +3342,9 @@ mod tests {
             (status, String::from_utf8(body).unwrap(), close)
         }
         let auth = format!("Authorization: Bearer {}\r\n", key.lan_auth_token());
-        let post_quick = |c: &mut BufReader<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>>,
+        let post_quick = |c: &mut BufReader<
+            rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
+        >,
                           payload: &str| {
             write!(
                 c.get_mut(),
@@ -3100,7 +3359,11 @@ mod tests {
 
         let mut c = connect();
         // 1. /hello advertises quick_text capability.
-        write!(c.get_mut(), "GET /lan/v1/hello HTTP/1.1\r\nHost: x\r\n{auth}\r\n").unwrap();
+        write!(
+            c.get_mut(),
+            "GET /lan/v1/hello HTTP/1.1\r\nHost: x\r\n{auth}\r\n"
+        )
+        .unwrap();
         let (st, hello_body, _) = response(&mut c);
         assert_eq!(st, 200);
         let hello: serde_json::Value = serde_json::from_str(&hello_body).unwrap();
@@ -3122,7 +3385,10 @@ mod tests {
         let link_item = store.get(&ItemId(link_id.clone())).unwrap();
         assert_eq!(link_item.lane, Lane::QuickSend);
         assert_eq!(link_item.kind, Kind::Link);
-        assert_eq!(link_item.payload, Payload::Url("https://www.rust-lang.org/learn".into()));
+        assert_eq!(
+            link_item.payload,
+            Payload::Url("https://www.rust-lang.org/learn".into())
+        );
         assert!(link_item.expires_at.is_some());
         assert_eq!(drops.quick_count(86_400), 0);
         assert!(!recv.join("Temp").exists());
@@ -3151,19 +3417,34 @@ mod tests {
             .unwrap();
         assert_eq!(text_item.lane, Lane::QuickSend);
         assert_eq!(text_item.kind, Kind::Text);
-        assert_eq!(text_item.payload, Payload::Text("Buy oat milk on the way home".into()));
+        assert_eq!(
+            text_item.payload,
+            Payload::Text("Buy oat milk on the way home".into())
+        );
 
         // 5. Validation errors: bad client_id, bad kind, blank text.
         assert_eq!(
-            post_quick(&mut c, r#"{"client_id":"bad id","kind":"text","text":"hi"}"#).0,
+            post_quick(
+                &mut c,
+                r#"{"client_id":"bad id","kind":"text","text":"hi"}"#
+            )
+            .0,
             400
         );
         assert_eq!(
-            post_quick(&mut c, r#"{"client_id":"cid-3","kind":"unknown","text":"hi"}"#).0,
+            post_quick(
+                &mut c,
+                r#"{"client_id":"cid-3","kind":"unknown","text":"hi"}"#
+            )
+            .0,
             400
         );
         assert_eq!(
-            post_quick(&mut c, r#"{"client_id":"cid-4","kind":"text","text":"   "}"#).0,
+            post_quick(
+                &mut c,
+                r#"{"client_id":"cid-4","kind":"text","text":"   "}"#
+            )
+            .0,
             400
         );
 
@@ -3212,17 +3493,27 @@ mod tests {
                 now,
             )
             .unwrap();
-        let QuickTextReceived::Stored { item_id: other_id, duplicate: false, .. } = other else {
+        let QuickTextReceived::Stored {
+            item_id: other_id,
+            duplicate: false,
+            ..
+        } = other
+        else {
             panic!("expected new item for other device, got {other:?}");
         };
         assert_ne!(other_id, link_id);
-        assert_eq!(store.get(&ItemId(other_id)).unwrap().origin.device, "Pixel 9");
+        assert_eq!(
+            store.get(&ItemId(other_id)).unwrap().origin.device,
+            "Pixel 9"
+        );
     }
 
     #[cfg(feature = "shelf")]
     #[test]
     fn legacy_quick_send_txt_shim_converts_shared_link_and_note_but_keeps_real_files() {
-        use cloudwind_shelf_core::{sqlite::SqliteStore, ItemId, ItemStore, Kind, Lane, Payload, Query};
+        use cloudwind_shelf_core::{
+            sqlite::SqliteStore, ItemId, ItemStore, Kind, Lane, Payload, Query,
+        };
 
         let d = tempfile::tempdir().unwrap();
         let state_dir = d.path().join("state");
@@ -3252,13 +3543,21 @@ mod tests {
                 &mut Cursor::new(url_bytes),
             )
             .unwrap();
-        let Received::DropStored { path: None, drop_id: link_id, duplicate: false } = r1 else {
+        let Received::DropStored {
+            path: None,
+            drop_id: link_id,
+            duplicate: false,
+        } = r1
+        else {
             panic!("expected legacy shim DropStored, got {r1:?}");
         };
         let item = store.get(&ItemId(link_id.clone())).unwrap();
         assert_eq!(item.lane, Lane::QuickSend);
         assert_eq!(item.kind, Kind::Link);
-        assert_eq!(item.payload, Payload::Url("https://example.com/legacy".into()));
+        assert_eq!(
+            item.payload,
+            Payload::Url("https://example.com/legacy".into())
+        );
         assert_eq!(drops.quick_count(86_400), 0);
         assert!(!recv.join("Temp").exists());
 
@@ -3308,7 +3607,10 @@ mod tests {
         };
         let chrome_item = store.get(&ItemId(chrome_id)).unwrap();
         assert_eq!(chrome_item.kind, Kind::Link);
-        assert_eq!(chrome_item.payload, Payload::Url("https://example.org/news".into()));
+        assert_eq!(
+            chrome_item.payload,
+            Payload::Url("https://example.org/news".into())
+        );
 
         // 3. Legacy "Shared note.txt" containing plain text -> Kind::Text item.
         let note_bytes = b"Pick up groceries";
@@ -3327,7 +3629,12 @@ mod tests {
                 &mut Cursor::new(note_bytes),
             )
             .unwrap();
-        let Received::DropStored { path: None, drop_id: note_id, duplicate: false } = r3 else {
+        let Received::DropStored {
+            path: None,
+            drop_id: note_id,
+            duplicate: false,
+        } = r3
+        else {
             panic!("expected DropStored, got {r3:?}");
         };
         let note_item = store.get(&ItemId(note_id)).unwrap();
@@ -3353,7 +3660,14 @@ mod tests {
                 &mut Cursor::new(real_bytes),
             )
             .unwrap();
-        assert!(matches!(r4, Received::DropStored { path: Some(_), duplicate: false, .. }));
+        assert!(matches!(
+            r4,
+            Received::DropStored {
+                path: Some(_),
+                duplicate: false,
+                ..
+            }
+        ));
         assert_eq!(drops.quick_count(86_400), 1);
 
         // 5. "Shared note.txt" with delivery=save stays a file in receive_dir.
@@ -3371,7 +3685,12 @@ mod tests {
                 &mut Cursor::new(note_bytes),
             )
             .unwrap();
-        let Received::DropStored { path: Some(saved_path), duplicate: false, .. } = save_res else {
+        let Received::DropStored {
+            path: Some(saved_path),
+            duplicate: false,
+            ..
+        } = save_res
+        else {
             panic!("expected file drop for delivery=save, got {save_res:?}");
         };
         assert_eq!(saved_path, recv.join("Shared note.txt"));
