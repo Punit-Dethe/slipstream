@@ -124,15 +124,22 @@ impl SqliteStore {
 
     /// Remove everything this device holds for an account: All, every collection including
     /// private ones, their files and thumbnails, and what it knows about other devices, Drive and
-    /// the hub. Settings that are not data stay, and so does `keep` in `meta`.
-    pub fn clear_for_new_account(&self, keep: &[&str]) -> Result<()> {
+    /// the hub. Store the new account's settings in the same transaction as the wipe.
+    pub fn clear_for_new_account(&self, account_meta: &[(&str, &str)]) -> Result<()> {
         let mut conn = self.lock();
+        let old = self.stored_entries(None)?;
         let removed = item_ids(&conn)?;
         let tx = conn.transaction().db()?;
-        clear_library(&tx, keep)?;
+        clear_library(&tx, &[])?;
         restart_sync(&tx)?;
+        for (key, value) in account_meta {
+            tx.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
+                params![key, value],
+            )
+            .db()?;
+        }
         tx.commit().db()?;
-        let old = self.stored_entries(None)?;
         drop(conn);
         remove_entries(old);
         let _ = fs::create_dir_all(self.shelf_dir.join(THUMBS_DIR_NAME));
@@ -268,7 +275,7 @@ impl SqliteStore {
             }
         }
         let old = self.stored_entries(Some(work.path()))?;
-        let by_entry: HashMap<&str, &CopyFile> = manifest
+        let mut by_entry: HashMap<&str, &CopyFile> = manifest
             .files
             .iter()
             .map(|file| (file.entry.as_str(), file))
@@ -277,32 +284,35 @@ impl SqliteStore {
         fs::create_dir_all(&staged_sealed)?;
         let mut moved = Vec::new();
         let mut sealed = Vec::new();
-        let mut files = 0;
-        while let Some((name, size)) = tar.next()? {
-            let Some(file) = by_entry.get(name.as_str()) else {
-                tar.skip(size)?;
-                continue;
-            };
-            if let Some(id) = &file.sealed {
-                let target = staged_sealed.join(format!("{}", sealed.len()));
-                tar.extract(size, &mut File::create(&target)?)?;
-                sealed.push((target, self.sealed_blob_path(&ItemId(id.clone()))));
-            } else if let Some(path) = &file.path {
-                let name = Path::new(path)
-                    .file_name()
-                    .map_or_else(|| "file".into(), |name| name.to_string_lossy().into_owned());
-                let (target, ()) = self.publish_blob(&self.shelf_dir, &name, |out| {
-                    tar.extract(size, out)?;
-                    Ok(())
-                })?;
-                moved.push((path.clone(), path_str(&target)?.to_owned()));
-            } else {
-                tar.skip(size)?;
-                continue;
+        let restored = (|| {
+            let mut files = 0;
+            while let Some((name, size)) = tar.next()? {
+                let Some(file) = by_entry.remove(name.as_str()) else {
+                    tar.skip(size)?;
+                    continue;
+                };
+                if let Some(id) = &file.sealed {
+                    let target = staged_sealed.join(format!("{}", sealed.len()));
+                    tar.extract(size, &mut File::create(&target)?)?;
+                    sealed.push((target, self.sealed_blob_path(&ItemId(id.clone()))));
+                } else if let Some(path) = &file.path {
+                    let name = Path::new(path)
+                        .file_name()
+                        .map_or_else(|| "file".into(), |name| name.to_string_lossy().into_owned());
+                    let (target, ()) = self.publish_blob(&self.shelf_dir, &name, |out| {
+                        tar.extract(size, out)?;
+                        Ok(())
+                    })?;
+                    moved.push((path.clone(), path_str(&target)?.to_owned()));
+                } else {
+                    tar.skip(size)?;
+                    continue;
+                }
+                files += 1;
             }
-            files += 1;
-        }
-        let summary = {
+            if !by_entry.is_empty() {
+                return Err(invalid_copy("This copy is incomplete."));
+            }
             let mut conn = self.lock();
             let removed = item_ids(&conn)?;
             conn.execute("ATTACH DATABASE ?1 AS copy", [path_str(&library)?])
@@ -323,8 +333,14 @@ impl SqliteStore {
                     .map(|id| ShelfEvent::Removed(ItemId(id)))
                     .chain([ShelfEvent::CountsChanged]),
             );
-            summary
-        };
+            Ok::<_, ShelfError>((summary, files))
+        })();
+        if restored.is_err() {
+            for (_, path) in &moved {
+                self.discard_blob(Path::new(path));
+            }
+        }
+        let (summary, files) = restored?;
         remove_entries(old);
         if !sealed.is_empty() {
             fs::create_dir_all(self.sealed_dir())?;
@@ -458,19 +474,41 @@ fn copy_library(tx: &Transaction<'_>, moved: &[(String, String)]) -> Result<Copy
         ))
         .db()?;
     }
-    for (old, new) in moved {
-        for column in ["file_path", "thumb", "link_image", "link_favicon"] {
-            tx.execute(
-                &format!("UPDATE main.items SET {column} = ?2 WHERE {column} = ?1"),
-                params![old, new],
-            )
+    tx.execute_batch(
+        "CREATE TEMP TABLE restore_paths (
+             original TEXT PRIMARY KEY, restored TEXT NOT NULL
+         ) WITHOUT ROWID;",
+    )
+    .db()?;
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO temp.restore_paths VALUES (?1, ?2)")
             .db()?;
+        for (original, restored) in moved {
+            insert.execute(params![original, restored]).db()?;
         }
     }
+    // Only use paths whose bytes were in the archive. A missing attachment with a known
+    // digest can be fetched on the next sync, even if the old path now holds another file.
+    tx.execute_batch(
+        "UPDATE main.items SET
+             ptype = CASE WHEN ptype = 'file' AND secret_concealed = 0
+                               AND sha256 IS NOT NULL AND file_size IS NOT NULL
+                               AND mime IS NOT NULL AND file_name IS NOT NULL
+                               AND NOT EXISTS (SELECT 1 FROM temp.restore_paths WHERE original = file_path)
+                          THEN 'pending_file' ELSE ptype END,
+             file_path = (SELECT restored FROM temp.restore_paths WHERE original = file_path),
+             thumb = (SELECT restored FROM temp.restore_paths WHERE original = thumb),
+             link_image = (SELECT restored FROM temp.restore_paths WHERE original = link_image),
+             link_favicon = (SELECT restored FROM temp.restore_paths WHERE original = link_favicon);
+         DROP TABLE temp.restore_paths;",
+    )
+    .db()?;
+    // Keep All private if either the saved library or this computer set it to private.
     // New local changes must still pass every stamp and revision the copy brought.
     tx.execute_batch(
         "INSERT OR REPLACE INTO main.meta(key, value)
-             SELECT key, value FROM copy.meta WHERE key = 'grain_category';
+             SELECT key, value FROM copy.meta WHERE key IN ('grain_category', 'library_all_private');
          UPDATE main.library_state SET
              millis = max(millis, (SELECT millis FROM copy.library_state)) + 1, counter = 0,
              rev = max(rev, (SELECT rev FROM copy.library_state)) + 1, applying = 0;
@@ -533,11 +571,8 @@ fn tar_entry(out: &mut impl Write, name: &str, size: u64, data: &mut impl Read) 
     header[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
     out.write_all(&header)?;
     let copied = io::copy(&mut data.take(size), out)?;
-    if copied != size {
-        return Err(ShelfError::from(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "a file changed while the copy was written",
-        )));
+    if copied != size || io::copy(&mut data.take(1), &mut io::sink())? != 0 {
+        return Err(file_changed());
     }
     out.write_all(&[0; 512][..padding(size)])?;
     Ok(())
@@ -545,8 +580,17 @@ fn tar_entry(out: &mut impl Write, name: &str, size: u64, data: &mut impl Read) 
 
 fn tar_file(out: &mut impl Write, name: &str, path: &Path) -> Result<()> {
     let mut file = File::open(path)?;
-    let size = file.metadata()?.len();
-    tar_entry(out, name, size, &mut file)
+    let before = file.metadata()?;
+    tar_entry(out, name, before.len(), &mut file)?;
+    let after = file.metadata()?;
+    if after.len() != before.len() || after.modified().ok() != before.modified().ok() {
+        return Err(file_changed());
+    }
+    Ok(())
+}
+
+fn file_changed() -> ShelfError {
+    invalid_copy("a file changed while the copy was written")
 }
 
 fn padding(size: u64) -> usize {
@@ -559,14 +603,12 @@ impl<R: Read> TarReader<R> {
     /// The next entry's name and size, or `None` at the end of the archive.
     fn next(&mut self) -> Result<Option<(String, u64)>> {
         let mut header = [0u8; 512];
-        if let Err(err) = self.0.read_exact(&mut header) {
-            return if err.kind() == io::ErrorKind::UnexpectedEof {
-                Ok(None)
-            } else {
-                Err(err.into())
-            };
-        }
+        self.0.read_exact(&mut header)?;
         if header.iter().all(|&b| b == 0) {
+            self.0.read_exact(&mut header)?;
+            if header.iter().any(|&b| b != 0) {
+                return Err(invalid_copy("This copy is damaged."));
+            }
             return Ok(None);
         }
         let stored: u32 = parse_octal(&header[148..156]).unwrap_or(u64::MAX) as u32;

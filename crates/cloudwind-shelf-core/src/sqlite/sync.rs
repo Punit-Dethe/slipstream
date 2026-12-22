@@ -650,6 +650,12 @@ impl SqliteStore {
             if shared {
                 tx.execute("DELETE FROM meta WHERE key = 'library_all_private'", [])
                     .db()?;
+                tx.execute(
+                    "DELETE FROM library_fields WHERE field = ?1 AND kind = 1 AND uid IN (
+                         SELECT sync_uid FROM items WHERE hidden_from_history = 0 AND secret_concealed = 0
+                     )",
+                    [super::library_sync_schema::PRIVATE_ALL_CAPTURE],
+                ).db()?;
                 tx.execute_batch(
                     "UPDATE library_state SET rev = rev + 1;
                      UPDATE library_objects SET rev = (SELECT rev FROM library_state)

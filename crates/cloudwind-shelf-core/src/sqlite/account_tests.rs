@@ -214,7 +214,7 @@ fn wipe_removes_the_library_files_and_what_others_saw_but_keeps_settings() {
     let epoch = a.library_tip().unwrap();
     let events = a.subscribe();
 
-    a.clear_for_new_account(&["cloud_backup_preferences"])
+    a.clear_for_new_account(&[("cloud_backup_preferences", "{\"enabled\":false}")])
         .unwrap();
 
     assert!(all(&a).is_empty());
@@ -232,7 +232,10 @@ fn wipe_removes_the_library_files_and_what_others_saw_but_keeps_settings() {
     assert_eq!(a.try_meta("cloud_account").unwrap(), None);
     assert_eq!(a.try_meta("cloud_hub_rotation_x").unwrap(), None);
     assert_eq!(a.try_meta("library_clock_offset").unwrap(), None);
-    assert!(a.try_meta("cloud_backup_preferences").unwrap().is_some());
+    assert_eq!(
+        a.try_meta("cloud_backup_preferences").unwrap().as_deref(),
+        Some("{\"enabled\":false}")
+    );
     assert_eq!(
         a.try_meta("shortcut_hint").unwrap().as_deref(),
         Some("kept")
@@ -365,4 +368,227 @@ fn a_device_with_a_new_library_is_told_everything_again() {
     assert!(fresh.full);
     a.apply_library_page("b", &fresh).unwrap();
     assert_eq!(a.library_sent_cursor("b").unwrap(), None);
+}
+
+#[test]
+fn truncated_copy_does_not_replace_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = open(dir.path(), 1);
+    let b = open(dir.path(), 2);
+    let saved = cat(&a, "Saved");
+    file(
+        &a,
+        &saved,
+        "attachment.bin",
+        b"missing from the damaged archive",
+    );
+    text(&b, None, "keep me");
+    let copy = dir.path().join("copy.tar");
+    a.write_copy(&copy, "Desk").unwrap();
+
+    let bytes = fs::read(&copy).unwrap();
+    let mut tar = TarReader(io::Cursor::new(&bytes));
+    let manifest_size = tar.expect(MANIFEST).unwrap();
+    tar.skip(manifest_size).unwrap();
+    let library_size = tar.expect(LIBRARY).unwrap();
+    tar.skip(library_size).unwrap();
+    let after_library = tar.0.position() as usize;
+
+    let damage = dir.path().join("damaged.tar");
+    // Both an unexpected EOF and a complete tar missing a promised entry are damaged copies.
+    let mut missing_file = bytes[..after_library].to_vec();
+    missing_file.extend([0; 1024]);
+    for damaged in [
+        &bytes[..after_library],
+        &missing_file,
+        &bytes[..bytes.len() - 512],
+    ] {
+        fs::write(&damage, damaged).unwrap();
+        assert!(b.restore_copy(&damage, &[]).is_err());
+        assert_eq!(all(&b)[0].payload.as_text(), Some("keep me"));
+    }
+}
+
+#[test]
+fn restore_that_runs_out_of_database_space_keeps_the_library_and_discards_new_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = open(dir.path(), 1);
+    let b = open(dir.path(), 2);
+    let saved = cat(&a, "Saved");
+    file(
+        &a,
+        &saved,
+        "attachment.bin",
+        b"should not leak into the shelf directory",
+    );
+    text(&a, Some(&saved), &"large note ".repeat(200_000));
+    text(&b, None, "keep me");
+    {
+        let conn = b.lock();
+        let pages: u32 = conn
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap();
+        conn.pragma_update(None, "max_page_count", pages).unwrap();
+    }
+    let before = b.stored_entries(None).unwrap();
+    let copy = dir.path().join("copy.tar");
+    a.write_copy(&copy, "Desk").unwrap();
+
+    let error = b.restore_copy(&copy, &[]).unwrap_err();
+    assert_eq!(
+        error.storage_kind(),
+        Some(StorageHealthKind::DiskFull),
+        "{error}"
+    );
+    assert_eq!(all(&b)[0].payload.as_text(), Some("keep me"));
+    assert_eq!(b.stored_entries(None).unwrap(), before);
+}
+
+#[test]
+fn failing_to_record_the_new_account_rolls_back_the_wipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = open(dir.path(), 1);
+    let saved = cat(&a, "Saved");
+    let clip = file(&a, &saved, "attachment.bin", b"keep these bytes");
+    let Payload::File { path, .. } = clip.payload else {
+        panic!("file item");
+    };
+    a.set_meta("cloud_backup_preferences", "old-account")
+        .unwrap();
+    let tip = a.library_tip().unwrap();
+    a.lock()
+        .execute_batch(
+            "CREATE TRIGGER fail_switch BEFORE INSERT ON meta
+         WHEN new.key = 'cloud_backup_preferences' AND new.value = 'new-account'
+         BEGIN SELECT RAISE(ABORT, 'could not write new preferences'); END;",
+        )
+        .unwrap();
+    assert!(a
+        .clear_for_new_account(&[("cloud_backup_preferences", "new-account")])
+        .is_err());
+    assert_eq!(
+        a.try_meta("cloud_backup_preferences").unwrap().as_deref(),
+        Some("old-account")
+    );
+    assert_eq!(a.library_tip().unwrap(), tip);
+    assert!(a.get(&clip.id).is_some());
+    assert_eq!(fs::read(&path).unwrap(), b"keep these bytes");
+}
+
+#[test]
+fn restoring_on_another_computer_preserves_the_privacy_of_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = open(dir.path(), 1);
+    let b = open(dir.path(), 2);
+    let all = CategoryId("all".into());
+    a.set_category_cloud(&all, true).unwrap();
+    a.set_category_shared(&all, false).unwrap();
+    let note = text(&a, None, "private All item");
+    let uid = item_uid(&a, &note);
+    let copy = dir.path().join("private.tar");
+    a.write_copy(&copy, "Desk").unwrap();
+
+    b.restore_copy(&copy, &[]).unwrap();
+
+    assert!(b.get(&note.id).is_some());
+    assert_eq!(b.category_shared(&all), Some(false));
+    assert!(page(&b).items.is_empty());
+    assert!(b.cloud_record(ITEM, &uid).unwrap().is_none());
+}
+
+#[test]
+fn restoring_a_missing_attachment_never_opens_the_original_path() {
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = open(dir.path(), 1);
+    let b = open(dir.path(), 2);
+    let saved = cat(&a, "Saved");
+    let original = dir.path().join("attachment.bin");
+    let bytes = b"original";
+    fs::write(&original, bytes).unwrap();
+    let sha256 = format!("{:x}", Sha256::digest(bytes));
+    let clip = a
+        .insert(
+            NewItem::from_file(
+                Lane::Clipboard,
+                &original,
+                bytes.len() as u64,
+                "application/octet-stream",
+                Some(sha256.clone()),
+                Origin::pc(None),
+                crate::now_secs(),
+            )
+            .in_category(Some(saved)),
+        )
+        .unwrap();
+    fs::remove_file(&original).unwrap();
+    let copy = dir.path().join("copy.tar");
+    assert_eq!(a.write_copy(&copy, "Desk").unwrap().files, 0);
+    // An unrelated file occupies the old path by the time another library restores the copy.
+    fs::write(&original, b"unwanted").unwrap();
+    b.restore_copy(&copy, &[]).unwrap();
+
+    let item = b.get(&clip.id).unwrap();
+    assert!(
+        matches!(item.payload, Payload::PendingFile { sha256: ref hash, .. } if hash == &sha256),
+        "restored item should look for its original bytes on a peer"
+    );
+    let uid = item_uid(&b, &item);
+    assert!(b.cloud_pending_item(&uid).unwrap().is_some());
+}
+
+#[test]
+fn copy_detects_an_attachment_that_grows_after_its_size_was_read() {
+    let mut archive = Vec::new();
+    let mut data = b"grew since metadata was read".as_slice();
+    let error = tar_entry(&mut archive, "files/0", 4, &mut data).unwrap_err();
+    assert!(error.to_string().contains("file changed"));
+}
+
+#[test]
+fn copy_streams_a_large_attachment_and_restores_its_bytes() {
+    use std::io::{Seek, SeekFrom};
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = open(dir.path(), 1);
+    let b = open(dir.path(), 2);
+    let saved = cat(&a, "Saved");
+    let original = dir.path().join("large.bin");
+    let mut out = File::create(&original).unwrap();
+    let size = 24 * 1024 * 1024 + 1;
+    out.write_all(b"first").unwrap();
+    out.seek(SeekFrom::Start(size - 4)).unwrap();
+    out.write_all(b"last").unwrap();
+    drop(out);
+    let clip = a
+        .insert(
+            NewItem::from_file(
+                Lane::Clipboard,
+                &original,
+                size,
+                "application/octet-stream",
+                None,
+                Origin::pc(None),
+                crate::now_secs(),
+            )
+            .in_category(Some(saved)),
+        )
+        .unwrap();
+
+    let copy = dir.path().join("large.tar");
+    assert_eq!(a.write_copy(&copy, "Desk").unwrap().files, 1);
+    assert_eq!(b.restore_copy(&copy, &[]).unwrap().files, 1);
+    let Payload::File { path, .. } = b.get(&clip.id).unwrap().payload else {
+        panic!("file item");
+    };
+    let mut restored = File::open(&path).unwrap();
+    assert_eq!(restored.metadata().unwrap().len(), size);
+    let mut first = [0; 5];
+    restored.read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"first");
+    restored.seek(SeekFrom::End(-4)).unwrap();
+    let mut last = [0; 4];
+    restored.read_exact(&mut last).unwrap();
+    assert_eq!(&last, b"last");
 }

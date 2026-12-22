@@ -869,6 +869,60 @@ fn switching_saves_a_copy_wipes_this_computer_and_joins_the_new_account() {
 }
 
 #[test]
+fn restarting_after_the_wipe_finishes_the_new_account_introduction() {
+    let auth = FakeLogin::new(Account::SignedIn);
+    let (dir, rt, service) = setup(Some(auth.clone()));
+    add_note(&service, "old library");
+    last_synced_with(&service, "old-account");
+    let copy = dir.path().join("before-switch.tar");
+    service.shelf.write_copy(&copy, "Desk").unwrap();
+
+    let restart = || {
+        let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+        let clock = auth.store.clone();
+        Service::new(
+            &rt,
+            shelf,
+            service.device.clone(),
+            Some(auth.clone()),
+            Arc::new(NoLan),
+            move || clock.now(),
+        )
+        .unwrap()
+    };
+    // A restart after saving the copy, before committing the switch, keeps the warning and data.
+    let before = restart();
+    before.reconcile();
+    assert!(before.snapshot().switch.is_some());
+    assert_eq!(notes(&before), 1);
+    assert!(before.state.lock().unwrap().job.is_none());
+    drop(before);
+
+    // Only the atomic wipe has happened. No worker has introduced the device yet.
+    let scope = auth.scope().unwrap();
+    let since = devices::wall_ms();
+    let prefs = Prefs {
+        account: Some(scope.clone()),
+        pending_introduction: Some((scope.clone(), since)),
+        ..Default::default()
+    };
+    let saved = serde_json::to_string(&prefs).unwrap();
+    service
+        .shelf
+        .clear_for_new_account(&[(PREFS, &saved)])
+        .unwrap();
+
+    let after = restart();
+    assert!(after.snapshot().switch.is_none());
+    assert_eq!(notes(&after), 0);
+    assert!(copy.is_file());
+    after.reconcile();
+    wait_for(|| after.state.lock().unwrap().prefs.introduction == Some((scope.clone(), since)));
+    after.shutdown();
+    wait_for(|| after.state.lock().unwrap().job.is_none());
+}
+
+#[test]
 fn a_failed_copy_removes_nothing() {
     let auth = FakeLogin::new(Account::SignedIn);
     let (dir, _rt, service) = setup(Some(auth.clone()));
