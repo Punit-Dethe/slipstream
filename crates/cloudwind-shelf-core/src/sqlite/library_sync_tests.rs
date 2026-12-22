@@ -2147,3 +2147,22 @@ fn no_item_is_left_without_a_place_when_its_collection_is_deleted() {
         .unwrap();
     assert_eq!(left, 0);
 }
+
+#[test]
+fn an_item_deleted_everywhere_does_not_enter_all_from_a_private_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let work = cat(&a, "Work");
+    let note = text(&a, &work, "note");
+    // Drive does not say that it is in All.
+    over_drive(&a, &b);
+    let personal = cat(&b, "Personal");
+    b.set_category_shared(&personal, false).unwrap();
+    let received = b.list(&crate::Query::All, 100, 0).pop().unwrap();
+    b.add_category(&received.id, &personal).unwrap();
+    a.delete(&note.id).unwrap();
+    over_drive(&a, &b);
+    assert_eq!(in_place(&b, "note"), Some((false, 1)));
+    b.remove_category(&received.id, &personal).unwrap();
+    assert_eq!(in_place(&b, "note"), None);
+}

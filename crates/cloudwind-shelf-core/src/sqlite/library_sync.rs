@@ -518,6 +518,10 @@ pub(super) fn last_place(conn: &Connection, id: &ItemId, category: &str) -> Resu
         Some(uid) => fields(conn, ITEM, uid)?,
         None => Fields::new(),
     };
+    if deleted(&f) {
+        // Another device deleted it, and only a private collection still kept it here.
+        return Ok(LastPlace::Delete);
+    }
     if let Some(all) = f.get("all") {
         // Hidden while in All: old history was cleared here only.
         return Ok(if all.v == "true" {
