@@ -480,6 +480,13 @@ internal class CloudBackup(
         nudges.trySend(Unit)
     }
 
+    /** Marks a local edit synchronously so an immediate onStop() still schedules background upload. */
+    fun noteLocalEdit() {
+        schedule.edited()
+        groupHub?.edited()
+        nudges.trySend(Unit)
+    }
+
     /** Follows the cloud while the app is on screen, and leaves what is unfinished to a job of the system. */
     suspend fun follow() = coroutineScope {
         if (hubUrl.isNotBlank()) launch {

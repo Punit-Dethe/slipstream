@@ -795,6 +795,32 @@ class CloudBackupTest {
         }
     }
 
+    @Test fun commitPendingDeleteSynchronouslyMarksCloudScheduleUnsavedForOnStop() {
+        val schedule = CloudSchedule { System.nanoTime() / 1_000_000 }
+        uninstall()
+        PretendedKeyStore.install()
+        cloud = CloudBackup(ctx, google, schedule, connect = drive::connect)
+        instance(CloudBackup::class.java, cloud)
+        signIn()
+        val col = library.createCollection("Work")
+        val uid = library.addText(col, "text", "delete before background", "Phone")
+        assertNull(finish())
+        assertFalse(schedule.unsaved)
+
+        val vm = MainViewModel(ctx as Application)
+        vm.refreshShelf(force = true)
+        val item = vm.state.value.shelfItems.single { it.id == uid }
+        assertTrue(vm.scheduleDeleteItems(listOf(item), null))
+        // Still inside Undo window: not yet written to DB or marked unsaved.
+        assertNotNull(library.item(uid))
+        assertFalse(schedule.unsaved)
+
+        // Simulating MainActivity.onStop() immediately before super.onStop() cancels followCloud().
+        vm.commitPendingDelete()
+        assertNull(library.item(uid))
+        assertTrue("commitPendingDelete must mark CloudSchedule unsaved synchronously before onStop cancels followCloud", schedule.unsaved)
+    }
+
     @Test fun signOutDeleteBackupStillDeletesFromDriveWhenSetAside() = runBlocking {
         signIn()
         val col = library.createCollection("Work")

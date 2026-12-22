@@ -196,12 +196,12 @@ final class ShelfModel: ObservableObject {
 
     func setActive(_ value: Bool) {
         guard active != value else { return }
+        if !value { commitPendingDelete() }
         active = value
         if active {
             startNetworkMonitor()
             restart()
         } else {
-            commitPendingDelete()
             if demo == nil { cloud.onBackground() }
             stopNetworkMonitor()
             let prior = loop

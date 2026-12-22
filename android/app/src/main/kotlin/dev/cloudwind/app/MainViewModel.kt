@@ -1051,6 +1051,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             is PendingDeletion.Category -> shelfDb.enqueueDeleteCategory(toCommit.id)
         }
+        cloud.noteLocalEdit()
         refreshShelf()
         replayNudge.trySend(Unit)
     }
