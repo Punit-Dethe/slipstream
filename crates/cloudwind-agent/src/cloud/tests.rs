@@ -508,6 +508,43 @@ fn concurrent_takeovers_leave_verified_replacements() {
 }
 
 #[test]
+fn a_failed_takeover_keeps_the_removed_devices_only_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    cat(&b, "Already backed up");
+    flush(&mut cb);
+    cat(&a, "Only on the removed writer");
+    flush(&mut computer(a.clone(), &cloud, 1));
+    let departed = a.cloud_identity().unwrap().0;
+    let source = cloud
+        .keys()
+        .into_iter()
+        .find(|key| StateKey::parse(key).is_some_and(|state| state.writer == departed))
+        .unwrap();
+    let removed = BTreeSet::from(["pc-1".to_owned()]);
+    let takeover = Tick {
+        removed_devices: Some(&removed),
+        flush: true,
+        ..Tick::default()
+    };
+    cloud.next_put_fault(Fault::CorruptPut);
+    cb.tick(takeover).unwrap();
+    assert!(cloud.keys().contains(&source));
+
+    cb.tick(takeover).unwrap();
+    assert!(!cloud.keys().contains(&source));
+    let fresh = shelf(&dir.path().join("fresh"), 3);
+    flush(&mut computer(fresh.clone(), &cloud, 3));
+    assert!(fresh
+        .sync_categories()
+        .iter()
+        .any(|category| category.name == "Only on the removed writer"));
+}
+
+#[test]
 fn old_deleted_and_protected_payloads_leave_every_cloud_object() {
     let dir = tempfile::tempdir().unwrap();
     let cloud = Fake::default();
@@ -2506,6 +2543,33 @@ fn remove_it_from_drive_takes_the_collection_out_of_drive_and_the_hub_but_not_de
     assert!(remote_texts(&b).contains("only in wifi"));
     // This device keeps everything too.
     assert!(a.sync_categories().iter().any(|c| c.name == "Wi-Fi"));
+}
+
+#[test]
+fn removing_a_previously_kept_collection_cleans_unchanged_shards() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = shelf(dir.path(), 1);
+    let cloud = Fake::default();
+    let category = cat(&a, "Saved");
+    let item = note(&a, &category, "keep on this computer");
+    let mut engine = computer(a.clone(), &cloud, 1);
+    flush(&mut engine);
+
+    a.set_category_backup(&category, false, false).unwrap();
+    flush(&mut engine);
+    assert!(drive_items(&cloud).contains_key(&item.id.0));
+
+    // Both actions happen between Drive passes. The item is withheld at both
+    // passes, but the second choice must remove its previously kept payload.
+    a.set_category_backup(&category, true, false).unwrap();
+    a.set_category_backup(&category, false, true).unwrap();
+    flush(&mut engine);
+    assert!(!drive_items(&cloud).contains_key(&item.id.0));
+    assert!(a.get(&item.id).is_some());
+
+    let uploads = cloud.uploads();
+    flush(&mut engine);
+    assert_eq!(cloud.uploads(), uploads);
 }
 
 #[test]

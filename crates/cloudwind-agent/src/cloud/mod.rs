@@ -959,13 +959,16 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
 
     fn publish(&mut self, writer: &str, now: i64, flush: bool) -> anyhow::Result<bool> {
         let writes = self.shelf.cloud_writes()?;
+        let removed = self.shelf.cloud_removed_collections()?;
         let mut changed = false;
         let mut failure = None;
         let buckets = self.work.iter().rev().copied().collect::<Vec<_>>();
         for batch in buckets.chunks(STATE_READERS) {
             let mut pending = Vec::new();
             for &bucket in batch {
-                if let Some(write) = self.prepare_write(&writes, writer, bucket, now, flush)? {
+                if let Some(write) =
+                    self.prepare_write(&writes, writer, bucket, now, flush, &removed)?
+                {
                     pending.push(write);
                 }
             }
@@ -1021,15 +1024,16 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
     /// row the current record replaces, so a mixed item loses its old not-backed-up membership.
     /// A row withheld until now that may be published again is selected here, so it is not lost
     /// while it waits for other devices to cover it. Returns the kept rows by uid and whether the
-    /// selection changed.
+    /// selection changed or a kept row was stripped for a Drive removal.
     fn kept_rows(
         &self,
         bucket: u8,
         writes: &[CloudWrite],
-    ) -> anyhow::Result<(BTreeMap<String, CloudRecord>, bool)> {
+        removed: &BTreeSet<String>,
+    ) -> anyhow::Result<(BTreeMap<String, CloudRecord>, bool, bool)> {
         let mut kept = BTreeMap::new();
         let mut reclaimed = false;
-        let removed = self.shelf.cloud_removed_collections()?;
+        let mut stripped = false;
         let sources = writes
             .iter()
             .filter(|write| write.bucket == bucket && write.phase == 1)
@@ -1050,12 +1054,15 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                     // when the row was in no other collection.
                     let before = item.memberships.len();
                     item.memberships.retain(|uid, _| !removed.contains(uid));
+                    stripped |= item.memberships.len() < before;
                     emptied = item.memberships.len() < before
                         && !item.memberships.values().any(|member| member.v);
+                    let before = item.keys.len();
                     item.keys.retain(|key| {
                         key.split_once('/')
                             .is_none_or(|(uid, _)| !removed.contains(uid))
                     });
+                    stripped |= item.keys.len() < before;
                 }
                 if !emptied && self.shelf.cloud_preserves(kind, record.uid())? {
                     kept.insert(record.uid().to_owned(), record);
@@ -1074,7 +1081,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 Err(err) => return Err(err),
             }
         }
-        Ok((kept, reclaimed))
+        Ok((kept, reclaimed, stripped))
     }
 
     fn prepare_write(
@@ -1084,6 +1091,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         bucket: u8,
         now: i64,
         flush: bool,
+        removed: &BTreeSet<String>,
     ) -> anyhow::Result<Option<PreparedWrite>> {
         let active = writes
             .iter()
@@ -1104,21 +1112,33 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             }
             return Ok(None);
         }
+        let mut kept = None;
         if let Some(active) = active.filter(|write| write.digest == digest && !retired) {
-            if let Some(pending) = pending.take() {
-                self.abandon_write(pending)?;
+            if !removed.is_empty() {
+                kept = Some(self.kept_rows(bucket, writes, removed)?);
             }
-            if self.shelf.cloud_object_health(&active.key)? == Some(1) {
-                return Ok(None);
-            }
-            // A just-recovered write may precede the store's change feed.
-            match self.verify_write(active) {
-                Ok(()) => return Ok(None),
-                Err(err) if missing(&err) || invalid_state(&err) => {}
-                Err(err) => return Err(err),
+            // A selection digest omits previously withheld rows. Their memberships
+            // can still change when a collection is removed from Drive.
+            if kept
+                .as_ref()
+                .is_none_or(|(_, reclaimed, stripped)| !reclaimed && !stripped)
+            {
+                if let Some(pending) = pending.take() {
+                    self.abandon_write(pending)?;
+                }
+                if self.shelf.cloud_object_health(&active.key)? == Some(1) {
+                    return Ok(None);
+                }
+                // A just-recovered write may precede the store's change feed.
+                match self.verify_write(active) {
+                    Ok(()) => return Ok(None),
+                    Err(err) if missing(&err) || invalid_state(&err) => {}
+                    Err(err) => return Err(err),
+                }
             }
         }
-        let (mut kept, reclaimed) = self.kept_rows(bucket, writes)?;
+        let (mut kept, reclaimed, _) =
+            kept.map_or_else(|| self.kept_rows(bucket, writes, removed), Ok)?;
         if reclaimed {
             digest = self.selection_digest(bucket)?.0;
         }
@@ -1377,6 +1397,11 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         let writes = self.shelf.cloud_writes()?;
         let mut verified = [false; 65];
         for write in writes.iter().filter(|write| write.phase == 1) {
+            // A rejected replacement can leave an older, healthy write for this
+            // shard. It cannot cover rows selected for the replacement.
+            if self.selection_digest(write.bucket)?.0 != write.digest {
+                continue;
+            }
             match self.verify_write(write) {
                 Ok(()) => verified[usize::from(write.bucket)] = true,
                 Err(err) if files::network_down(&err) => return Err(err),
