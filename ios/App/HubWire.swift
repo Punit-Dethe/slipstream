@@ -37,7 +37,7 @@ struct HubKey: Equatable, CustomReflectable {
         try JSONEncoder().encode(Body(v: 1, key: bytes.base64EncodedString()))
     }
 
-    var customMirror: Mirror { Mirror(self, unlabelledChildren: [String]()) }
+    var customMirror: Mirror { Mirror(self, unlabeledChildren: [String]()) }
 
     static func new(after generation: UInt32) throws -> (String, Data) {
         guard generation < UInt32.max else { throw CloudError.invalid }
