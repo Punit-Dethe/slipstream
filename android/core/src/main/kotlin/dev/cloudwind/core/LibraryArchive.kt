@@ -15,6 +15,8 @@ import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Portable ZIP backup of All, every collection (including private ones), and local files on this device
@@ -28,6 +30,7 @@ import kotlinx.serialization.Serializable
  */
 object LibraryArchive {
     const val FORMAT_VERSION = 1
+    const val APP_ID = "slipstream-android"
     const val MANIFEST_ENTRY = "manifest.json"
     const val FILES_PREFIX = "files/"
     private const val MAX_MANIFEST_BYTES = 64 * 1024 * 1024
@@ -217,8 +220,19 @@ object LibraryArchive {
                                 if (out.size() + n > MAX_MANIFEST_BYTES) throw IOException("Backup manifest is too large")
                                 out.write(buf, 0, n)
                             }
+                            val rawManifest = out.toString(Charsets.UTF_8.name())
+                            val rootObj = try {
+                                libraryJson.parseToJsonElement(rawManifest) as? JsonObject
+                            } catch (e: IllegalArgumentException) {
+                                throw IOException("This file isn't a Slipstream backup copy", e)
+                            } ?: throw IOException("This file isn't a Slipstream backup copy")
+                            val appTag = (rootObj["app"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                            val formatTag = (rootObj["format"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                            if ((appTag != null && appTag != APP_ID) || (formatTag == "slipstream-copy" && appTag != APP_ID)) {
+                                throw IOException("This backup copy was made on another kind of device and can't be restored on Android.")
+                            }
                             manifest = try {
-                                libraryJson.decodeFromString(Manifest.serializer(), out.toString(Charsets.UTF_8.name()))
+                                libraryJson.decodeFromJsonElement(Manifest.serializer(), rootObj)
                             } catch (e: IllegalArgumentException) {
                                 throw IOException("Couldn't read backup manifest", e)
                             }
@@ -244,6 +258,9 @@ object LibraryArchive {
                 }
             }
             val parsed = manifest ?: throw IOException("This file isn't a Slipstream backup copy")
+            if (parsed.app != APP_ID) {
+                throw IOException("This backup copy was made on another kind of device and can't be restored on Android.")
+            }
             if (parsed.v != FORMAT_VERSION) throw IOException("Unsupported backup copy version (${parsed.v})")
 
             // Persist extracted files into the library's file store before starting the DB transaction.
@@ -275,14 +292,14 @@ object LibraryArchive {
                 val collectionMap = HashMap<String, String>()
                 for (col in parsed.collections) {
                     val cleanName = col.name.trim()
-                    if (cleanName.isEmpty()) continue
+                    if (!LibraryRules.name(cleanName)) continue
                     val uid = if (isHex(col.uid, 32) && col.uid !in collectionMap.values) col.uid else randomId()
                     collectionMap[col.uid] = uid
                     change.newObject(CATEGORY, uid)
                     if (!col.shared) db.run("INSERT OR IGNORE INTO library_private(uid) VALUES (?)", uid)
                     val t = change.stamp(emptyMap(), nowMs)
                     change.put(CATEGORY, uid, "name", quote(cleanName), t)
-                    change.put(CATEGORY, uid, "color", quote(col.color?.takeIf(String::isNotBlank)), t)
+                    change.put(CATEGORY, uid, "color", quote(col.color?.takeIf { it.isNotBlank() && LibraryRules.color(it) }), t)
                     change.put(CATEGORY, uid, "order", col.order.coerceAtLeast(0).toString(), t)
                     change.put(CATEGORY, uid, "deleted", "false", t)
                     if (!col.cloud) change.put(CATEGORY, uid, "cloud", "false", t)
@@ -313,18 +330,24 @@ object LibraryArchive {
                             size = saved?.second?.size ?: item.size,
                             sha256 = item.sha256,
                         )
-                    } else if (item.text != null && LibraryRules.bytes(item.text) <= LibraryPage.INLINE_BYTES) {
+                    } else if (item.sha256 == null && item.text != null && LibraryRules.bytes(item.text) <= LibraryPage.INLINE_BYTES) {
                         LibraryContent(kind = wireKind, text = item.text, formats = item.formats)
                     } else {
                         val textBytes = item.text?.toByteArray(Charsets.UTF_8)
                         val hash = item.sha256 ?: textBytes?.let(::sha256Hex)
                         if (item.text != null && hash != null) db.savePreview(hash, item.text)
                         else if (saved != null && hash != null) {
-                            runCatching { File(saved.first).readText(Charsets.UTF_8) }.getOrNull()?.let { db.savePreview(hash, it) }
+                            runCatching {
+                                File(saved.first).inputStream().use { input ->
+                                    val head = ByteArray(16 * 1024)
+                                    val n = input.read(head)
+                                    if (n > 0) String(head, 0, n, Charsets.UTF_8) else null
+                                }
+                            }.getOrNull()?.let { db.savePreview(hash, it) }
                         }
                         LibraryContent(
                             kind = wireKind,
-                            size = saved?.second?.size ?: textBytes?.size?.toLong() ?: item.size,
+                            size = saved?.second?.size ?: item.size.takeIf { it > 0L } ?: textBytes?.size?.toLong() ?: 0L,
                             sha256 = hash,
                             formats = item.formats,
                         )
