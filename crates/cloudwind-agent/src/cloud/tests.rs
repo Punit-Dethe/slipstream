@@ -2561,3 +2561,45 @@ fn removing_all_from_drive_keeps_items_that_other_collections_back_up() {
     assert!(a.get(&loose).is_some());
     assert!(remote_texts(&b).contains("only in all"));
 }
+
+#[test]
+fn remove_it_from_drive_drops_rows_that_were_previously_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let work = cat(&a, "Work");
+    let item = note(&a, &work, "kept then removed");
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    flush(&mut ca);
+    flush(&mut cb);
+    assert!(drive_items(&cloud).contains_key(&item.id.0));
+
+    // Turn backup off with "Keep what's in Drive" first: item stays as a kept row in A's shard.
+    a.set_category_backup(&work, false, false).unwrap();
+    flush(&mut ca);
+    flush(&mut cb);
+    assert!(drive_items(&cloud).contains_key(&item.id.0));
+    assert!(cloud_text(&cloud).contains("kept then removed"));
+
+    // Later, another device turns backup on and then off with "Remove it from Drive" before A syncs.
+    let b_work = b
+        .categories()
+        .into_iter()
+        .find(|c| c.name == "Work")
+        .unwrap()
+        .id;
+    b.set_category_backup(&b_work, true, false).unwrap();
+    b.set_category_backup(&b_work, false, true).unwrap();
+    flush(&mut cb);
+    flush(&mut ca);
+
+    assert_eq!(one_file_per_shard(&cloud), Ok(()));
+    assert!(
+        !drive_items(&cloud).contains_key(&item.id.0),
+        "previously kept row must leave A's Drive shard once Remove it from Drive arrives"
+    );
+    assert!(!cloud_text(&cloud).contains("kept then removed"));
+    assert!(a.get(&item.id).is_some());
+}

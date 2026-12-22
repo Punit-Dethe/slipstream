@@ -1002,13 +1002,38 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         failure.map_or(Ok(changed), |err| Err(err.into()))
     }
 
-    /// The digest of the rows selected for this shard, and whether there are any.
-    fn selection_digest(&self, bucket: u8) -> anyhow::Result<(String, bool)> {
+    /// The digest of the rows selected and kept for this shard, and whether there are any.
+    fn selection_digest(
+        &self,
+        bucket: u8,
+        kept: &BTreeMap<String, CloudRecord>,
+    ) -> anyhow::Result<(String, bool)> {
         let mut after = String::new();
         let mut any = false;
         let mut digest = Sha256::new();
-        while let Some(row) = self.shelf.cloud_next_selected(bucket, &after)? {
+        let mut kept_iter = kept.iter().peekable();
+        loop {
+            let row = self.shelf.cloud_next_selected(bucket, &after)?;
+            while let Some(&(uid, record)) = kept_iter.peek() {
+                if row
+                    .as_ref()
+                    .is_some_and(|row| uid.as_str() >= row.uid.as_str())
+                {
+                    if uid.as_str() == row.as_ref().unwrap().uid.as_str() {
+                        kept_iter.next();
+                    }
+                    break;
+                }
+                any = true;
+                digest.update(b"K");
+                digest.update(fingerprint(record)?);
+                kept_iter.next();
+            }
+            let Some(row) = row else {
+                break;
+            };
             any = true;
+            digest.update(b"S");
             digest.update(row.digest);
             after = row.uid;
         }
@@ -1097,7 +1122,12 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         let retired = writes
             .iter()
             .any(|write| write.bucket == bucket && write.phase == 3);
-        let (mut digest, any) = self.selection_digest(bucket)?;
+        let (mut kept, _) = if active.is_some() || retired {
+            self.kept_rows(bucket, writes)?
+        } else {
+            (BTreeMap::new(), false)
+        };
+        let (digest, any) = self.selection_digest(bucket, &kept)?;
         if !any && active.is_none() && !retired {
             if let Some(pending) = pending {
                 self.abandon_write(pending)?;
@@ -1117,10 +1147,6 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 Err(err) if missing(&err) || invalid_state(&err) => {}
                 Err(err) => return Err(err),
             }
-        }
-        let (mut kept, reclaimed) = self.kept_rows(bucket, writes)?;
-        if reclaimed {
-            digest = self.selection_digest(bucket)?.0;
         }
         let mut after = String::new();
         let mut records = BufWriter::new(tempfile::tempfile()?);
