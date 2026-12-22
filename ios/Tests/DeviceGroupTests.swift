@@ -1138,7 +1138,7 @@ final class DeviceGroupTests: XCTestCase {
                 title: Field(v: nil, t: stamp),
                 favorite: Field(v: idx.isMultiple(of: 10), t: stamp),
                 deleted: Field(v: false, t: stamp),
-                membership: [catUID: Field(v: true, t: stamp)],
+                membership: [catUID: Field(v: true, t: stamp), LibraryState.allUID: Field(v: true, t: stamp)],
                 origin: "PC", meta_t: stamp, created: Int64(idx)
             ))
         }

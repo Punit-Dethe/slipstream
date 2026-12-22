@@ -2213,6 +2213,15 @@ final class FakeDrive {
             }
             return try json(["files": objects.map(\.metadata)])
         }
+        if path == "/drive/v3/files", method == "POST" {
+            var metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: body(request)) as? [String: Any])
+            let id = try XCTUnwrap(metadata["id"] as? String)
+            if entries[id] != nil { return try json([:], status: 409) }
+            metadata["modifiedTime"] = "2026-12-21T00:00:00Z"
+            entries[id] = Entry(metadata: metadata, path: root.appendingPathComponent(id))
+            events.append(["fileId": id, "file": metadata])
+            return try json(metadata)
+        }
         if path == "/upload/drive/v3/files", method == "POST" {
             let data = try body(request)
             if query["uploadType"] == "resumable" {
