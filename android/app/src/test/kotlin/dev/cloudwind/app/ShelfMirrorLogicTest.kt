@@ -685,6 +685,38 @@ class ShelfMirrorLogicTest {
         }
     }
 
+    @Test
+    fun type_counts_include_items_removed_from_all_and_exclude_grain_only_items() {
+        val workOnly = ShelfItem(
+            id = "i1",
+            category = "work",
+            categories = listOf("work"),
+            kind = ShelfSync.KIND_TEXT,
+            text = "still in work",
+            inAll = false,
+        )
+        val grainOnly = ShelfItem(
+            id = "i2",
+            category = "grain",
+            categories = listOf("grain"),
+            kind = ShelfSync.KIND_TEXT,
+            text = "dictated",
+            inAll = false,
+        )
+        val allOnly = ShelfItem(
+            id = "i3",
+            category = "",
+            categories = emptyList(),
+            kind = ShelfSync.KIND_LINK,
+            text = "https://example.com",
+            url = "https://example.com",
+            inAll = true,
+        )
+        val counts = ShelfMirrorEngine.typeCounts(listOf(workOnly, grainOnly, allOnly), setOf("grain"))
+        assertEquals(1, counts[ShelfSync.KIND_TEXT])
+        assertEquals(1, counts[ShelfSync.KIND_LINK])
+    }
+
     private class FakeOpStore : ShelfOpStore {
         private val ops = mutableListOf<PendingShelfOp>()
         private val quarantined = mutableListOf<QuarantinedShelfOp>()

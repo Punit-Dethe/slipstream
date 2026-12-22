@@ -915,7 +915,9 @@ struct ItemDetail: View {
         id == LibraryState.allUID ? "All" : model.shelf.categories[id]?.name ?? "Category"
     }
     private var currentCategoriesLabel: String {
-        if currentCategories.isEmpty { return currentCategory?.name ?? "Unsorted" }
+        if currentCategories.isEmpty {
+            return currentCategory?.name ?? (places.contains(LibraryState.allUID) ? "All" : "Unsorted")
+        }
         return currentCategories.map(\.name).joined(separator: ", ")
     }
     private var metadataLine: String {

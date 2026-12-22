@@ -859,9 +859,11 @@ fun ClipboardFirstHost(
                         showToast("Unstar to delete")
                     } else {
                         val targetName = ui.shelfCategories.firstOrNull { it.id == removeCatId }?.name ?: "collection"
+                        val wasLast = ui.sharedCollections && selectedClip.placesCount <= 1
+                        if (wasLast) selectedClipId = null
                         vm.removeItemFromCategory(selectedClip, removeCatId)
                         showToast(
-                            "Removed from $targetName",
+                            if (wasLast) "Clip deleted" else "Removed from $targetName",
                             onUndo = if (ui.sharedCollections) { { vm.restoreItem(selectedClip.id, listOf(removeCatId)) } } else null,
                         )
                     }

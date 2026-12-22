@@ -1119,4 +1119,23 @@ class AllAndAccountsTest {
         assertTrue(a.library.item(vid)!!.has_thumb)
         assertFalse(a.library.item(pdf)!!.has_thumb)
     }
+
+    @Test fun neverInAllDoesNotVacuouslyMatchEmptyCollectionsOrMirrorBaseline() {
+        val phone = TestDevice(1)
+        val work = phone.library.createCollection("Work")
+        val localDevice = phone.id.take(16)
+        val remoteDevice = "2".repeat(16)
+        // Remote item with no `all` field and empty collection list must not vacuously match excludedFromAll.
+        val remoteCreated = Stamps.format(ClockState(1_700_000_000_000L), remoteDevice)
+        assertFalse(
+            phone.db.neverInAll(mapOf("created" to Field("1700000000000", remoteCreated)), emptyList(), localDevice),
+            "Empty collections must not vacuously count as excluded from All",
+        )
+        // Mirror baseline stamp (millis == 1) carries this device's id even though the item came from a PC.
+        val mirrorCreated = Stamps.format(ClockState(1), localDevice)
+        assertFalse(
+            phone.db.neverInAll(mapOf("created" to Field("1700000000000", mirrorCreated)), listOf(work), localDevice),
+            "Adopted mirror baseline stamp must not be treated as created on this phone",
+        )
+    }
 }

@@ -146,7 +146,10 @@ internal fun SqlDb.neverInAll(fields: Fields, collections: List<String>, device:
         }
         return !returned
     }
-    return fields["created"]?.t?.endsWith(device) == true || collections.all(::excludedFromAll)
+    val createdByMe = device.isNotEmpty() && fields["created"]?.t?.let {
+        it.endsWith(device) && (Stamps.clock(it)?.millis ?: 0L) > 1L
+    } == true
+    return createdByMe || (collections.isNotEmpty() && collections.all(::excludedFromAll))
 }
 
 /** User collections that are shown and contain the item, in the order it was added to them. */

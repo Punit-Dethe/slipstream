@@ -225,7 +225,9 @@ fun ShelfHomeScreen(
     val favCount = ui.shelfItems.count { it.favorite }
     val fromPcCount = ui.fromPc.size + ui.pendingFromPc.size
     val countsByCat = remember(ui.shelfItems) { ShelfMirrorEngine.categoryCounts(ui.shelfItems) }
-    val countsByKind = allVisibleItems.groupingBy { it.clipType }.eachCount()
+    val countsByKind = remember(ui.shelfItems, excludedCatIds) {
+        ShelfMirrorEngine.typeCounts(ui.shelfItems, excludedCatIds)
+    }
 
     val orderedTypes = listOf(
         ShelfSync.KIND_TEXT to "Text",

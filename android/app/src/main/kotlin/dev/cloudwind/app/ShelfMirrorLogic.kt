@@ -209,6 +209,15 @@ object ShelfMirrorEngine {
         }
     }
 
+    /** Counts items per type, matching the Types screen (excludes only items limited to Grain/excluded collections). */
+    fun typeCounts(items: Collection<ShelfItem>, excludedCatIds: Set<String>): Map<String, Int> = buildMap {
+        for (item in items) {
+            if (isExcludedFromAll(item, excludedCatIds)) continue
+            val type = item.clipType
+            put(type, (get(type) ?: 0) + 1)
+        }
+    }
+
     /** True if every shared collection the item belongs to is in [excludedCatIds]. */
     fun isExcludedFromAll(item: ShelfItem, excludedCatIds: Set<String>): Boolean {
         if (excludedCatIds.isEmpty()) return false
