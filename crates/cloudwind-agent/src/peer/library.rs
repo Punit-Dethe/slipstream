@@ -7,7 +7,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::Receiver,
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     time::Duration,
 };
@@ -36,6 +36,12 @@ pub(crate) struct LibrarySync {
     wake: Arc<Mutex<Option<Hook>>>,
     _events: Mutex<Receiver<ShelfEvent>>,
     transfers: Mutex<BTreeMap<PathBuf, Arc<AtomicBool>>>,
+    transfer_done: Condvar,
+}
+
+enum Download {
+    Done,
+    Busy,
 }
 
 struct Transfer<'a> {
@@ -61,6 +67,7 @@ impl Drop for Transfer<'_> {
                 let _ = fs::remove_dir(parts);
             }
         }
+        self.sync.transfer_done.notify_all();
     }
 }
 
@@ -119,6 +126,7 @@ impl LibrarySync {
             wake,
             _events: Mutex::new(events),
             transfers: Mutex::new(BTreeMap::new()),
+            transfer_done: Condvar::new(),
         })
     }
 
@@ -314,7 +322,7 @@ impl LibrarySync {
                     return Err(PeerError::Stopped);
                 }
                 if item.size <= max {
-                    self.download(conn, &peer, &item, &|| true)?;
+                    let _ = self.download(conn, &peer, &item, &|| true)?;
                 }
                 last = item.uid;
             }
@@ -464,18 +472,67 @@ impl LibrarySync {
         item: &LibraryPending,
         allowed: &dyn Fn() -> bool,
     ) -> io::Result<bool> {
-        for conn in peers.collection_connections() {
+        self.fetch_from_connections(&peers.collection_connections(), item, allowed)
+    }
+
+    fn wait_for_active_transfer(
+        &self,
+        path: &Path,
+        push_path: &Path,
+        conn: &dyn PeerConn,
+        allowed: &dyn Fn() -> bool,
+    ) {
+        let mut transfers = lock(&self.transfers);
+        while allowed()
+            && !conn.stopped()
+            && (transfers.contains_key(path) || transfers.contains_key(push_path))
+        {
+            let (guard, _) = self
+                .transfer_done
+                .wait_timeout(transfers, Duration::from_millis(50))
+                .unwrap_or_else(|e| e.into_inner());
+            transfers = guard;
+        }
+    }
+
+    pub(crate) fn fetch_from_connections(
+        &self,
+        conns: &[Arc<dyn PeerConn>],
+        item: &LibraryPending,
+        allowed: &dyn Fn() -> bool,
+    ) -> io::Result<bool> {
+        for conn in conns {
             let peer = conn.peer();
-            if !allowed() {
-                break;
-            }
-            if conn.stopped() || self.permitted(&peer).is_none_or(|max| item.size > max) {
-                continue;
-            }
-            if self.download(conn.as_ref(), &peer, item, allowed).is_ok()
-                && self.store.cloud_file_here(item).map_err(io::Error::other)?
-            {
-                return Ok(true);
+            loop {
+                if !allowed() {
+                    return Ok(false);
+                }
+                if self.store.cloud_file_here(item).map_err(io::Error::other)? {
+                    return Ok(true);
+                }
+                if conn.stopped() || self.permitted(&peer).is_none_or(|max| item.size > max) {
+                    break;
+                }
+                let dir = self.parts(&peer.id);
+                let path = dir.join(format!("{}.part", item.sha256));
+                let push_path = dir.join(format!("{}-push.part", item.sha256));
+                self.wait_for_active_transfer(&path, &push_path, conn.as_ref(), allowed);
+                if self.store.cloud_file_here(item).map_err(io::Error::other)? {
+                    return Ok(true);
+                }
+                if !allowed() {
+                    return Ok(false);
+                }
+                match self.download(conn.as_ref(), &peer, item, allowed) {
+                    Ok(Download::Busy) => continue,
+                    Ok(Download::Done) => {
+                        if self.store.cloud_file_here(item).map_err(io::Error::other)? {
+                            return Ok(true);
+                        }
+                        break;
+                    }
+                    Err(_) => break,
+                }
             }
         }
         Ok(false)
@@ -487,13 +544,13 @@ impl LibrarySync {
         peer: &Peer,
         item: &LibraryPending,
         requested: &dyn Fn() -> bool,
-    ) -> Result<(), PeerError> {
+    ) -> Result<Download, PeerError> {
         let path = self.parts(&peer.id).join(format!("{}.part", item.sha256));
         if !requested() || conn.stopped() || self.permitted(&conn.peer()).is_none() {
-            return Ok(());
+            return Ok(Download::Done);
         }
         let Some(transfer) = self.begin_transfer(&path)? else {
-            return Ok(());
+            return Ok(Download::Busy);
         };
         let mut offset = path.metadata().map_or(0, |m| m.len());
         if offset > item.size {
@@ -506,7 +563,7 @@ impl LibrarySync {
             let resource = format!("peer/blob/{}?item={}", item.sha256, item.uid);
             let response = conn.request_range(&resource, offset, IDLE)?;
             match response.status {
-                404 | 403 => return Ok(()),
+                404 | 403 => return Ok(Download::Done),
                 200 => {
                     if offset != 0 {
                         fs::remove_file(&path).map_err(PeerError::Offline)?;
@@ -552,12 +609,12 @@ impl LibrarySync {
                     drop(blob);
                     fs::remove_file(&path).map_err(PeerError::Offline)?;
                 }
-                Ok(())
+                Ok(Download::Done)
             }
             BlobPart::Partial(_) => Err(PeerError::Offline(io::Error::from(
                 io::ErrorKind::UnexpectedEof,
             ))),
-            BlobPart::Offset(_) | BlobPart::Corrupt | BlobPart::Paused => Ok(()),
+            BlobPart::Offset(_) | BlobPart::Corrupt | BlobPart::Paused => Ok(Download::Done),
         }
     }
 

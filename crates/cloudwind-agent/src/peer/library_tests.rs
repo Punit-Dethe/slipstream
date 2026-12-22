@@ -386,3 +386,160 @@ fn slow_upload_does_not_block_another_hash_or_peer_removal() {
         assert!(!part.exists());
     });
 }
+
+#[test]
+fn concurrent_lan_fetch_waits_for_active_pull_instead_of_falling_back_to_drive() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Arc::new(SqliteStore::open_in_memory(&root.path().join("source")).unwrap());
+    let dest = Arc::new(SqliteStore::open_in_memory(&root.path().join("dest")).unwrap());
+    let sync = Arc::new(
+        LibrarySync::new(dest.clone(), &"2".repeat(64), |_| Some(2 * 1024 * 1024)).unwrap(),
+    );
+    let cat = source
+        .sync_create_category("files", "Files", None)
+        .unwrap()
+        .category
+        .id;
+    let payload = vec![0x5a; 128 * 1024];
+    shared_file(&source, &cat, root.path().join("big.bin"), &payload);
+    let tip = source.library_tip().unwrap();
+
+    // Seed dest with the metadata page so the file is pending before pull starts.
+    let page = source.library_changes(None, 500).unwrap();
+    let peer_id = "1".repeat(64);
+    dest.apply_library_page(&peer_id, &page).unwrap();
+    let pending = dest.library_pending(&peer_id, "", 8).unwrap().remove(0);
+
+    let (started_tx, started_rx) = flume::bounded(1);
+    let (release_tx, release_rx) = flume::bounded(1);
+
+    struct SlowConn {
+        source: Arc<SqliteStore>,
+        started: flume::Sender<()>,
+        release: flume::Receiver<()>,
+        blocked_once: AtomicBool,
+    }
+
+    impl PeerConn for SlowConn {
+        fn peer(&self) -> Peer {
+            Peer {
+                id: "1".repeat(64),
+                name: "PC".into(),
+                os: PeerOs::Linux,
+                allow_send: false,
+                allow_receive: false,
+                sync_collections: true,
+            }
+        }
+        fn remote(&self) -> RemoteStatus {
+            RemoteStatus {
+                collections: true,
+                ..RemoteStatus::default()
+            }
+        }
+        fn request(
+            &self,
+            _method: &str,
+            path: &str,
+            _: PeerBody<'_>,
+            _: Duration,
+        ) -> Result<PeerResponse, PeerError> {
+            let (route, query) = path.split_once('?').unwrap_or((path, ""));
+            let hash = route.strip_prefix("peer/blob/").unwrap();
+            let uid = query_value(query, "item").unwrap();
+            let mut blob = self
+                .source
+                .library_blob(uid, hash, u64::MAX)
+                .unwrap()
+                .unwrap();
+            let mut bytes = Vec::new();
+            blob.body.read_to_end(&mut bytes).unwrap();
+            let len = bytes.len() as u64;
+            let body: Box<dyn Read + Send> = if !self.blocked_once.swap(true, Ordering::AcqRel) {
+                struct GatedReader {
+                    data: Cursor<Vec<u8>>,
+                    started: Option<flume::Sender<()>>,
+                    release: Option<flume::Receiver<()>>,
+                }
+                impl Read for GatedReader {
+                    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                        if let Some(tx) = self.started.take() {
+                            let _ = tx.send(());
+                        }
+                        if let Some(rx) = self.release.take() {
+                            let _ = rx.recv_timeout(Duration::from_secs(5));
+                        }
+                        self.data.read(buf)
+                    }
+                }
+                Box::new(GatedReader {
+                    data: Cursor::new(bytes),
+                    started: Some(self.started.clone()),
+                    release: Some(self.release.clone()),
+                })
+            } else {
+                Box::new(Cursor::new(bytes))
+            };
+            Ok(PeerResponse {
+                status: 200,
+                content_length: Some(len),
+                content_range: None,
+                etag: None,
+                body,
+            })
+        }
+        fn request_range(
+            &self,
+            resource: &str,
+            offset: u64,
+            idle: Duration,
+        ) -> Result<PeerResponse, PeerError> {
+            self.request(
+                "GET",
+                &format!("{resource}&offset={offset}"),
+                PeerBody::Empty,
+                idle,
+            )
+        }
+        fn stopped(&self) -> bool {
+            false
+        }
+        fn wait_stopped(&self, _: Duration) -> bool {
+            false
+        }
+    }
+
+    let conn: Arc<dyn PeerConn> = Arc::new(SlowConn {
+        source: source.clone(),
+        started: started_tx,
+        release: release_rx,
+        blocked_once: AtomicBool::new(false),
+    });
+
+    thread::scope(|scope| {
+        let sync_pull = sync.clone();
+        let conn_pull = conn.clone();
+        let pull_handle = scope.spawn(move || sync_pull.pull(conn_pull.as_ref(), Some(&tip)));
+
+        // Wait until pull holds the transfer lock on the .part file.
+        started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+
+        let sync_fetch = sync.clone();
+        let conn_fetch = conn.clone();
+        let item = pending.clone();
+        let fetch_handle =
+            scope.spawn(move || sync_fetch.fetch_from_connections(&[conn_fetch], &item, &|| true));
+
+        // Give fetch_from_connections a moment to hit the active transfer; it must wait, not return false.
+        thread::sleep(Duration::from_millis(50));
+        release_tx.send(()).unwrap();
+
+        pull_handle.join().unwrap().unwrap();
+        let fetched = fetch_handle.join().unwrap().unwrap();
+        assert!(
+            fetched,
+            "concurrent LAN fetch must wait for active pull and report true instead of falling through to Drive"
+        );
+        assert!(dest.cloud_file_here(&pending).unwrap());
+    });
+}
