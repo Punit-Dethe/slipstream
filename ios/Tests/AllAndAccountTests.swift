@@ -160,6 +160,29 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(try lan(store).1.first { $0.uid == spoken }?.deleted?.v, true)
     }
 
+    func testItemsOfADeletedCollectionAreInAllAgain() throws {
+        let author = String(repeating: "c", count: 16)
+        func at(_ time: Int64) -> String { LibraryClock.at(time, 0, author) }
+        let work = String(repeating: "2", count: 32), uid = String(repeating: "1", count: 32)
+        var state = LibraryState(replica: String(repeating: "b", count: 32))
+        state.apply(LibraryPage(cursor: "1", full: true, more: false,
+                                collections: [LibraryCollection(uid: work, name: Field(v: "Work", t: at(1)))], items: [
+            Slipstream.LibraryItem(uid: uid, content: Field(v: LibraryContent(kind: "text", text: "Filed"), t: at(1)),
+                                   membership: [work: Field(v: true, t: at(1)), all: Field(v: false, t: at(2))])
+        ]), now: 10)
+        XCTAssertEqual(state.places(of: try XCTUnwrap(state.items[uid])), [work])
+
+        state.apply(LibraryPage(cursor: "2", full: false, more: false,
+                                collections: [LibraryCollection(uid: work, deleted: Field(v: true, t: at(3)))], items: []), now: 10)
+        XCTAssertEqual(state.places(of: try XCTUnwrap(state.items[uid])), [all])
+        XCTAssertEqual(state.shelf().items[uid]?.inAll, true)
+
+        // Taking it out of All afterwards leaves it in no place.
+        state.apply(LibraryPage(cursor: "3", full: false, more: false, collections: [],
+                                items: [Slipstream.LibraryItem(uid: uid, membership: [all: Field(v: false, t: at(4))])]), now: 10)
+        XCTAssertEqual(state.places(of: try XCTUnwrap(state.items[uid])), [])
+    }
+
     func testDeleteEverywhereStampsADeleteThatReachesYourOtherDevices() throws {
         let (store, other) = try twoStores()
         let work = try category(store, "Work")

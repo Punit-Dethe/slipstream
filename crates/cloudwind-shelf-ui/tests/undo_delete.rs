@@ -258,6 +258,21 @@ fn delete_undo_and_card_size() {
     assert!(api.store().get(&shared_item.id).is_none());
     ctrl.select_tab("history");
 
+    // A search in All also finds items that are only in a category. Delete works on them too.
+    let filed = api
+        .store()
+        .insert(
+            NewItem::from_text(Lane::Clipboard, "Only filed", Origin::pc(None), NOW)
+                .in_category(Some(cat_id.clone())),
+        )
+        .unwrap();
+    api.set_hidden_from_history(&filed.id, true).unwrap();
+    w.invoke_card_delete(filed.id.0.clone().into());
+    assert!(ctrl.undo_pending());
+    assert_eq!(w.get_toast_text().as_str(), "Deleted");
+    ctrl.commit_pending_delete();
+    assert!(api.store().get(&filed.id).is_none());
+
     // Card size: the card row and the shelf grow and shrink across all three sizes.
     assert_eq!(ctrl.card_size(), CardSize::Default);
     let default = (w.get_card_width(), w.get_shelf_height());

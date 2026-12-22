@@ -2496,6 +2496,7 @@ impl ControllerState {
         let in_history_tab = active_tab == ActiveTab::History;
         let mut starred_count = 0usize;
         let mut locked_count = 0usize;
+        let mut elsewhere_count = 0usize;
         let mut deletable = Vec::new();
         for id in &ids {
             if st.is_pending_hidden_in_tab(id, &active_tab) {
@@ -2511,10 +2512,23 @@ impl ControllerState {
                 {
                     locked_count += 1;
                 } else {
+                    // A search in All also finds items that are only in categories.
+                    let only_in_categories = in_history_tab
+                        && !everywhere
+                        && item.lane == Lane::Clipboard
+                        && item.is_categorized()
+                        && item.hidden_from_history;
+                    if only_in_categories && item.is_in_multiple_places() {
+                        elsewhere_count += 1;
+                        continue;
+                    }
                     let place = if everywhere || item.lane != Lane::Clipboard {
                         None
                     } else {
                         match &active_tab {
+                            ActiveTab::History if only_in_categories => {
+                                item.all_categories().first().map(|c| c.0.clone())
+                            }
                             ActiveTab::History => Some("all".to_owned()),
                             ActiveTab::Category(cat) => Some(cat.clone()),
                             _ => None,
@@ -2522,6 +2536,7 @@ impl ControllerState {
                     };
                     let hide_from_history_only = !everywhere
                         && in_history_tab
+                        && !only_in_categories
                         && item.lane == Lane::Clipboard
                         && item.is_categorized();
                     let remove_from_category_only = match &active_tab {
@@ -2569,6 +2584,8 @@ impl ControllerState {
                     };
                     st.show_toast(window, msg);
                 }
+            } else if elsewhere_count > 0 {
+                st.show_toast(window, "In several categories. Delete it from one of them");
             } else {
                 st.show_error(window, "Could not remove the selected items");
             }

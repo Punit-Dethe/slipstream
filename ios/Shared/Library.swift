@@ -399,10 +399,18 @@ struct LibraryState {
 
     /// Being in All is a stamped membership. An item from before that is in All unless it was hidden here or is only
     /// in collections that keep their items out of All (Grain).
+    /// Deleting a collection never deletes its items: one it was the last place of is in All again.
     func inAll(_ item: LibraryItem, hidden: Bool = false) -> Bool {
-        if let field = item.membership?[Self.allUID] { return field.v }
-        if hidden { return false }
         let places = categories(of: item)
+        if let field = item.membership?[Self.allUID] {
+            return field.v || places.isEmpty && (item.membership ?? [:]).contains { uid, membership in
+                guard membership.v, uid != Self.allUID,
+                      let gone = collections[collectionIndex.resolve(uid)], !gone.visible,
+                      let deleted = gone.deleted, deleted.v else { return false }
+                return deleted.t > field.t
+            }
+        }
+        if hidden { return false }
         return places.isEmpty || !places.allSatisfy { Self.excludesFromAll(collections[$0]?.name?.v) }
     }
 
