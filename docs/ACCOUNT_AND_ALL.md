@@ -21,7 +21,7 @@ folder too. An item is **one file** that can be in several places (All and any n
 
 - An item captured straight into a collection that keeps it out of All was never in All, so deleting it from its last collection deletes it.
   Only the device it was captured on knows that. Another device is not told whether an item is in All when Drive is all it has to go by
-  and All is not backed up. Deleting from the last collection it knows of then only sends that removal, and the item stays in All there.
+  and All is not backed up. An item received without an `all` membership stays out of All until told `all` is on or its last collection is gone. Deleting from the last collection it knows of then only sends that removal, and the item stays in All there.
   The same when only this device's own clean-up took the item out of All. Grain items are never in All.
 - Deleting a collection never deletes its items. One it was the last place of is in All again, on every device by the same rule: `all` is
   off, no other collection is left, and the collection was deleted after `all` was turned off.

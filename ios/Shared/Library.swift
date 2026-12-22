@@ -399,34 +399,28 @@ struct LibraryState {
         }).sorted()
     }
 
-    /// Being in All is a stamped membership. An item from before that is in All unless it was hidden here or is only
-    /// in collections that keep their items out of All (Grain).
-    /// Deleting a collection never deletes its items: one it was the last place of is in All again.
+    /// Being in All is a stamped membership. An item received without `all` stays out of All until told `all` is on
+    /// or its last collection is gone (left or deleted). Deleting a collection never deletes its items: one it was the
+    /// last place of is in All again unless taken out of All later.
     func inAll(_ item: LibraryItem, hidden: Bool = false) -> Bool {
         if item.suppressed { return false }
-        let places = categories(of: item)
+        let allField = item.membership?[Self.allUID]
+        if allField?.v == true { return true }
+        if !categories(of: item).isEmpty { return false }
+        if allField == nil && hidden { return false }
         let allPrivate = isPrivate(Self.allUID)
-        if let field = item.membership?[Self.allUID] {
-            return field.v || places.isEmpty && (item.membership ?? [:]).contains { uid, membership in
-                guard membership.v, uid != Self.allUID, !allPrivate || isPrivate(uid),
-                      let gone = collections[collectionIndex.resolve(uid)], !gone.visible,
-                      let deleted = gone.deleted, deleted.v else { return false }
-                return deleted.t > field.t
+        let members = item.membership ?? [:]
+        if members.isEmpty { return allField == nil && !hidden }
+        return members.contains { uid, membership in
+            let id = collectionIndex.resolve(uid)
+            guard id != Self.allUID else { return false }
+            if !membership.v {
+                return allField == nil && !allPrivate
             }
+            guard let gone = collections[id], !gone.visible,
+                  let deleted = gone.deleted, deleted.v else { return false }
+            return (allField == nil || deleted.t > allField!.t) && (!allPrivate || isPrivate(id))
         }
-        if hidden { return false }
-        if allPrivate {
-            guard places.isEmpty else { return false }
-            let members = item.membership ?? [:]
-            if members.isEmpty { return true }
-            return members.contains { uid, membership in
-                guard membership.v, uid != Self.allUID, isPrivate(uid),
-                      let gone = collections[collectionIndex.resolve(uid)], !gone.visible,
-                      let deleted = gone.deleted, deleted.v else { return false }
-                return true
-            }
-        }
-        return places.isEmpty || !places.allSatisfy { isPrivate($0) || Self.excludesFromAll(collections[$0]?.name?.v) }
     }
 
     /// For an item whose All membership is absent and that is not in All here: this device knows that no other has it
