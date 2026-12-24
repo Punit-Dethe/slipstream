@@ -62,5 +62,5 @@ html:not(.js) .hu{transform:none}
   .lap{bottom:auto;--u:calc(.037*var(--f));width:calc(25*var(--f))}.lap figcaption{margin-top:6px}.linux{left:calc(-8*var(--f));top:calc(47*var(--f))}.mac{left:calc(2.500*var(--f));top:calc(46*var(--f))}
   .linux{display:none}.lap.mac{width:calc(27*var(--f));--u:calc(.041*var(--f))}
   .hold{bottom:auto;top:calc(33*var(--f))}.iphone{left:calc(31.500*var(--f))}.android{left:calc(43.500*var(--f));top:calc(36*var(--f))}.iphone .phone{--pw:calc(13*var(--f))}.android .phone{--pw:calc(12*var(--f))}.iphone{left:calc(29*var(--f))}
-  .mem .copy{width:auto;right:var(--gut);bottom:44px}.mem .photo{-webkit-mask-image:linear-gradient(#000 calc(100vw*.5),transparent calc(100vw*.667));mask-image:linear-gradient(#000 calc(100vw*.5),transparent calc(100vw*.667))}
+  .mem .copy{width:auto;right:var(--gut);bottom:44px}.mem .photo{-webkit-mask-image:linear-gradient(#000 95vw,transparent 126vw);mask-image:linear-gradient(#000 95vw,transparent 126vw)}
 }
