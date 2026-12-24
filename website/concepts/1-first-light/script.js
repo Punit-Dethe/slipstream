@@ -65,6 +65,7 @@
   /* ---------- What is on it ---------- */
   document.body.append($('#liveT').content.cloneNode(true));
   const heroEl = $('#heroShelf'), liveEl = $('#live'), hero = new Panel(heroEl), live = new Panel(liveEl), note = new Note($('#note')), desk = new Panel($('#deskShelf')), deskNote = new Note($('#deskNote'));
+  const bookEl = $('.last .shelf.still').cloneNode(true); bookEl.classList.remove('still'); $('.eve .glass').append(bookEl); const book = new Panel(bookEl);
   const lanes = [$('.sh-cards', heroEl), $('.sh-cards', liveEl)], proto = $('.pick', lanes[0]), kinds = $('#kinds').content, drop = $('.drop'), peek = $('.peek');
   let ids = 0, pick = null, first = '';
   const age = at => { const m = Math.floor((Date.now() - at) / 6e4); return m < 1 ? 'now' : m < 60 ? m + 'm' : Math.floor(m / 60) + 'h'; };
@@ -160,7 +161,7 @@
   root.addEventListener('mouseleave', () => { if (hover) away ||= setTimeout(() => { away = 0; hover = false; kick(); }, 700); });
   function wants() {
     const vh = innerHeight, e = edgesEl.getBoundingClientRect(), l = lastEl.getBoundingClientRect();
-    where = e.top < vh * .22 && e.bottom > vh * .72 ? 'edges' : l.top < vh * .1 ? 'last' : ''; if (where === 'last' && [$('h2', lastEl), $('.end', lastEl)].some(k => { const r = k.getBoundingClientRect(), s = live.body.getBoundingClientRect(); return r.left < s.right && r.right > s.left && r.top < s.bottom + 6 && r.bottom > s.top; })) where = ''; if (mute && mute !== where) mute = '';
+    where = (M.wide ? cur.m >= .995 && cur.e < .63 : e.top < vh * .22 && e.bottom > vh * .72) ? 'edges' : l.top < vh * .1 ? 'last' : ''; if (where === 'last' && [$('h2', lastEl), $('.end', lastEl)].some(k => { const r = k.getBoundingClientRect(), s = live.body.getBoundingClientRect(); return r.left < s.right && r.right > s.left && r.top < s.bottom + 6 && r.bottom > s.top; })) where = ''; if (mute && mute !== where) mute = '';
     const at = inHero(); if ((at ? hero : live).t && note.t) note.t = 0; live.want = !at && hover || held || (where && !mute);
     if (live.next) live.t = 0; else live.t = live.want ? 1 : 0; if (live.t === 0 && !peek.hidden) shut();
   }
@@ -205,15 +206,20 @@
 
   /* ---------- Scenes ---------- */
   const display = $('#display'), blind = $('.blind'), head = $('.head'), cursor = $('.screen>.cursor'), says = $$('.say'), macro = $('.macro'), track = $('.track'), send = $('.hand'), flyer = $('#flyer'), phone = $('.hand .phone'), qs = $('.qs', send);
+  const sync = $('.sync'), light = $('.eve'), pinOf = s => s.firstElementChild, sky = $('.sky'), bez = $('.bez'), mid = $('.mid'), win = $('.win'), iph = $('.iphone'), deskBox = $('.desk'), sendCopy = $('.copy', send), syncCopy = $('.copy', sync), lightCopy = $('.copy', light), plume = $('.plume'), bookBox = $('.book'), dusk = $('.dusk'), sides = [[$('.linux'), -34, 6], [$('.mac'), 34, 6], [iph, 30, 4], [$('.android'), 26, 4]];
   const M = { heroEnd: 0 }, cur = {}; let intro = false;
   function measure() {
     root.classList.toggle('wide', !calm && wide.matches);
     M.vh = open.firstElementChild.offsetHeight; M.vw = root.clientWidth; M.head = head.offsetTop + head.offsetHeight; M.cover = cover();
-    [hero, live, note, desk, deskNote].forEach(p => p.measure());
-    M.run = 0; if (!calm && wide.matches) { M.run = Math.max(0, track.scrollWidth - M.vw); macro.style.height = M.vh + M.run * 1.15 + 'px'; } else { macro.style.height = ''; track.style.removeProperty('--tx'); }
+    [hero, live, note, desk, deskNote, book].forEach(p => p.measure()); M.wide = !calm && wide.matches;
+    deskBox.style.height = ''; for (const e of [win, iph, deskBox, phone, bookBox, ...sides.map(s => s[0])]) e.style.transform = '';
+    M.run = 0; if (!calm && wide.matches) { M.run = Math.max(0, track.scrollWidth - M.vw); macro.style.height = M.vh * 1.8 + M.run * 1.15 + 'px'; M.slide = M.run * 1.15 / (M.run * 1.15 + M.vh * .8); } else { macro.style.height = ''; track.style.removeProperty('--tx'); }
     const pin = send.firstElementChild.getBoundingClientRect(), r = e => { const b = e.getBoundingClientRect(); return { x: b.left - pin.left, y: b.top - pin.top, w: b.width, h: b.height }; };
     M.qs = r(qs); M.card = r($('.photo', desk.el));
-    for (const s of [open, macro, send]) { s._top = s.getBoundingClientRect().top + scrollY; s._len = s.offsetHeight - M.vh; }
+    const at = (e, s) => { const p = pinOf(s).getBoundingClientRect(), b = e.getBoundingClientRect(); return { x: b.left - p.left, y: b.top - p.top, w: b.width, h: b.height }; };
+    Object.assign(M, { win: at(win, sync), scr: at($('.scr', win), sync), iph: at($('.phone', iph), sync), box: at($('.screen', deskBox), send), desk: at(deskBox, send), phone: at(phone, send), glass: at($('.glass', bookBox), light), book: at(bookBox, light) });
+    const lh = lastEl.offsetHeight; Object.assign($('img', dusk).style, { top: -.08 * lh + 'px', height: 1.08 * lh + 'px' });
+    for (const s of [open, macro, edgesEl, sync, send, light]) { s._top = s.getBoundingClientRect().top + scrollY; s._len = s.offsetHeight - M.vh; }
     M.heroEnd = calm ? 0 : open._top + open._len * .97;
   }
   function ensure(x, y) { if (pick || taking || !px) return; if (x === undefined) take(first, false); else snap(x, y, false); }
@@ -234,9 +240,46 @@
     blind.style.clipPath = d > 0 ? `inset(0 ${mix(sx, 0, clamp(d * 1.5))}px ${mix(M.vh - hero.H, 0, d)}px ${mix(sx, 0, clamp(d * 1.5))}px round 0 0 ${mix(24 * u, 0, span(d, .8, 1))}px ${mix(24 * u, 0, span(d, .8, 1))}px)` : 'inset(0 50% 100% 50%)';
     heroEl.style.transform = d > 0 ? `translate3d(0,${d * 34}%,0)` : ''; heroEl.style.opacity = d > 0 ? 1 - span(d, .45, .85) : ''; display.style.setProperty('--scrim', Math.max(a, b));
   }
-  function drawMacro(p) { if (M.run) track.style.setProperty('--tx', -p * M.run + 'px'); }
-  function got(p) { phone.classList.toggle('told', p > .63 && p < .87); phone.classList.toggle('tap', p > .83 && p < .87); phone.classList.toggle('seen', p >= .87); }   // the notice drops in, is tapped, and opens
-  function drawSend(p) {
+  const vis = (s, on) => pinOf(s).style.visibility = on ? 'visible' : 'hidden';
+  /* a layer the size of the window, held inside a smaller frame: t 0 fills the window, t 1 sits in r */
+  function port(el, r, t, round) { return hold(el, mix(0, r.x, t), mix(0, r.y, t), mix(M.vw, r.w, t), mix(M.vh, r.h, t), round * t, 0); }
+  function hold(el, x, y, w, h, round, ay) {   // ay: which height of the layer stays in view when the frame is flatter than the window
+    const W = M.vw, H = M.vh, k = Math.max(w / W, h / H), tx = x + w / 2 - W * k / 2, ty = y + (h - H * k) * ay, l = (x - tx) / k, u = (y - ty) / k;
+    el.style.transform = `translate3d(${tx}px,${ty}px,0) scale(${k})`; el.style.clipPath = w < W || h < H ? `inset(${u}px ${W - l - w / k}px ${H - u - h / k}px ${l}px round ${round / k}px)` : 'none'; return { x, y, w, h };
+  }
+  function drawMacro(p) {              // the cards pass, then the black goes back into the Shelf it came out of
+    if (!M.run) return; track.style.setProperty('--tx', -span(p, 0, M.slide) * M.run + 'px'); if (!M.wide) return;
+    const d = io(span(p, M.slide, .995)), u = live.u, sx = (M.vw - live.W) / 2, pin = pinOf(macro), top = live.edge === 'top' && !liveEl.classList.contains('floating');
+    pin.style.clipPath = d ? top ? `inset(0 ${mix(0, sx, clamp(d * 1.5 - .5))}px ${mix(0, M.vh - live.H, d)}px ${mix(0, sx, clamp(d * 1.5 - .5))}px round 0 0 ${24 * u * span(d, 0, .2)}px ${24 * u * span(d, 0, .2)}px)` : `inset(0 0 ${d * 100}% 0)` : '';
+    const f = 1 - span(p, M.slide, M.slide + (1 - M.slide) * .42); for (const e of pin.children) e.style.opacity = f;
+    if (p >= .995 && top && pin.style.visibility !== 'hidden' && live.r < 1) { live.r = live.t = 1; live.v = 0; live.rest(); } vis(macro, p < .995);
+  }
+  function drawEdges(p) {              // this window steps back and turns out to be one of five screens
+    if (!M.wide) return; const t = io(span(p, .625, .985)), b = 9.920 * M.vw / 1600, r = port(sky, M.scr, t, 7), g = b * t; $('.wall', sky).style.cssText = t ? `height:${mix(172, 100, t)}%;object-position:50% ${mix(0, 78, t)}%` : ''; mid.style.opacity = 1 - span(t, 0, .16); mid.style.visibility = t > .16 ? 'hidden' : '';
+    bez.style.cssText = t ? `visibility:inherit;left:${r.x - g}px;top:${r.y - g}px;width:${r.w + 2 * g}px;height:${r.h + 2 * g}px;border-radius:${16 * t}px` : ''; pinOf(edgesEl).style.opacity = 1 - span(p, .94, 1); pinOf(edgesEl).style.background = 'none'; vis(edgesEl, cur.m > M.slide && p < 1);
+  }
+  function drawSync(p) {               // the others come in; later the camera walks up to the PC and the phone
+    if (!M.wide) return; const t = io(span(p, .08, .37)), u = io(span(p, .66, .985)), vw = M.vw / 100, vh = M.vh / 100, c = span(p, .27, .38) * (1 - span(u, 0, .2)); syncCopy.style.opacity = c; syncCopy.style.transform = `translate3d(0,${(1 - span(p, .27, .38)) * 24 - u * 60}px,0)`;
+    sides.forEach(([e, x, y], i) => { const away = e === iph ? 0 : u; e.style.transform = `translate3d(${((1 - t) + away * 1.3) * x * vw}px,${((1 - t) + away) * y * vh}px,0)`; e.style.opacity = 1 - span(away, .3, .8); });
+    const S = M.scr, D = M.box, k = mix(1, D.w / S.w, u), lx = S.x + S.w - M.win.x, ly = S.y + S.h - M.win.y; win.style.transformOrigin = iph.style.transformOrigin = '0 0'; win.style.transform = u ? `translate3d(${mix(S.x + S.w, D.x + D.w, u) - k * lx - M.win.x}px,${mix(S.y + S.h, D.y + D.h, u) - k * ly - M.win.y}px,0) scale(${k})` : ''; win.style.zIndex = u ? 3 : ''; win.style.opacity = span(t, .5, .75);
+    if (u) { const f = mix(1, M.phone.w / M.iph.w, u); iph.style.transform = `translate3d(${(M.phone.x - M.iph.x) * u}px,${(M.phone.y - M.iph.y) * u}px,0) scale(${f})`; iph.style.zIndex = 4; } else iph.style.zIndex = '';
+    for (const e of $$('figcaption', sync)) e.style.opacity = span(t, .8, 1) * (1 - span(u, 0, .15)); pinOf(sync).style.opacity = 1 - span(p, .9, 1); vis(sync, p > 0 && p < 1);
+  }
+  function drawLight(p) {              // evening. A feather comes down behind the laptop, then its screen becomes the page
+    const now = performance.now() / 1000, a = M.wide ? .28 : 0, f = span(p, a * .6 - (M.wide ? 0 : .12), a + (1 - a) * .42), down = 1 - f, z = io(span(p, a + (1 - a) * .6, .992)), sw = Math.sin(f * Math.PI * 3.200) * down, W = M.vw, H = M.vh, G = M.glass;
+    plume.style.transform = `translate3d(${sw * W * .2 + Math.sin(now * .5) * 5}px,${-down * H * 1.250 - Math.abs(sw) * H * .05 + Math.sin(now * .7) * 6 - z * H * .5}px,0) rotate(${-7 + sw * 24 + Math.sin(now * .6) * .8}deg)`; plume.style.opacity = 1 - span(z, .1, .6);
+    const c = M.wide ? span(p, .4, .48) : span(p, .06, .16); lightCopy.style.opacity = c * (1 - span(z, 0, .16)); lightCopy.style.transform = `translate3d(0,${(1 - c) * 30 - z * H * .3}px,0)`;
+    const t = 1 - z, w = mix(W, G.w, t), h = mix(H, G.h, t), k = Math.max(w / G.w, h / G.h), cx = mix(W / 2, G.x + G.w / 2, t), cy = mix(H / 2, G.y + G.h / 2, t), lx = G.x + G.w / 2 - M.book.x, ly = G.y + G.h / 2 - M.book.y;
+    bookBox.style.transformOrigin = '0 0'; bookBox.style.transform = z ? `translate3d(${cx - k * lx - M.book.x}px,${cy - k * ly - M.book.y}px,0) scale(${k})` : ''; dusk.style.visibility = z ? 'inherit' : 'hidden'; dusk.style.opacity = span(z, 0, M.wide ? .08 : .1);
+    if (z) { const gw = G.w * k, gh = G.h * k, x0 = Math.max(0, cx - gw / 2), y0 = Math.max(0, cy - gh / 2); hold(dusk, x0, y0, Math.min(W, cx + gw / 2) - x0, Math.min(H, cy + gh / 2) - y0, 8 * t, M.wide ? 0 : 1); }
+    book.t = p > a + (1 - a) * .1 && z < .02 ? 1 : 0; vis(light, p < 1); if (p > a * .5 && p < 1 && !document.hidden) M.airy = true;
+  }
+  function got(p) { phone.classList.toggle('told', p > .63); }   // the notice drops in
+  function drawSend(all) {
+    let p = all; if (M.wide) {
+      p = span(all, .196, .804); const o = io(span(all, .805, .955)), c = span(all, .16, .215), B = M.box, G = M.glass, k = mix(1, G.w / B.w, o); sendCopy.style.opacity = c * (1 - span(o, 0, .2)); sendCopy.style.transform = `translate3d(0,${(1 - c) * 24 - o * 60}px,0)`;
+      phone.style.transform = `translate3d(${o * 46 * M.vw / 100}px,-50%,0)`; deskBox.style.transformOrigin = '0 0'; deskBox.style.height = o ? mix(B.h, G.h * B.w / G.w, o) + 'px' : ''; deskBox.style.transform = o ? `translate3d(${(G.x - B.x) * o}px,${(G.y - B.y) * o}px,0) scale(${k})` : ''; deskBox.style.setProperty('--strip', 1 - span(o, 0, .5)); pinOf(send).style.opacity = 1 - span(all, .925, 1); vis(send, all > 0 && all < 1);
+    }
     const q = M.qs, c = M.card, a = io(span(p, .13, .40)), b = span(p, .44, .53), k = .62;
     const sx = c.x + 8, sy = c.y + 16, ex = q.x + q.w / 2 - c.w * k / 2, ey = q.y + q.h / 2 - c.h * k / 2; let x = mix(sx, ex, a), y = mix(sy, ey, a) + Math.sin(a * Math.PI) * c.h * .5, s = mix(1, k, a), o = span(p, .1, .13);
     if (b) { const f = b * b; x = ex + c.w * k / 2 * f; y = ey + c.h * k / 2 * f; s = k * (1 - f); o = 1 - f * f; }
@@ -246,16 +289,17 @@
   }
 
   /* ---------- One loop, and only while something moves ---------- */
-  const scenes = calm ? [] : [['o', open, drawOpen], ['m', macro, drawMacro], ['s', send, drawSend]];
+  const scenes = calm ? [] : [['o', open, drawOpen], ['m', macro, drawMacro], ['e', edgesEl, drawEdges], ['y', sync, drawSync], ['s', send, drawSend], ['l', light, drawLight]];
   let raf = 0, last = 0;
   function frame(now) {
-    raf = 0; const dt = Math.min(.034, (now - last) / 1000 || .016); last = now; let busy = false;
+    raf = 0; M.airy = cur.l > .1 && cur.l < 1; const dt = Math.min(.034, (now - last) / 1000 || .016); last = now; let busy = false;
     for (const [k, s, draw] of scenes) {
       const g = clamp((scrollY - s._top) / Math.max(1, s._len)), was = cur[k]; let v = was === undefined ? g : was + (g - was) * (1 - Math.exp(-dt * 13));
-      if (Math.abs(g - v) < .0004) v = g; else busy = true; if (v !== was || k === 'o' && g > .19 && g < .55) { cur[k] = v; draw(v, was); }
+      const past = scrollY - s._top, slack = M.vh * .03;   // once its pin has let go (or not yet caught) there is nothing left to ease
+      if (Math.abs(g - v) < .0004 || k !== 'o' && (past < -slack || past > s._len + slack)) v = g; else busy = true; if (v !== was || k === 'o' && g > .19 && g < .55 || k === 'l' && M.airy) { cur[k] = v; draw(v, was); }
     }
     if (!calm) { const p = cur.o; hero.t = (intro && p < .1) || (p > .54 && p < 1) || (hover && inHero()) ? 1 : 0; }
-    wants(); for (const p of [hero, live, note, desk, deskNote]) if (p.step(dt)) busy = true;
+    wants(); for (const p of [hero, live, note, desk, deskNote, book]) if (p.step(dt)) busy = true; if (M.airy) busy = true;
     if (loupe.classList.contains('up') || now < ptr.held && ptr.held - now < 1000) busy = true;
     if (busy) kick(); else last = 0;
   }
@@ -263,7 +307,7 @@
   function reset() { measure(); for (const k in cur) if (k !== 'o') delete cur[k]; kick(); }
   addEventListener('scroll', kick, { passive: true }); let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(reset, 60); }); wide.addEventListener('change', reset);
   Object.assign(slip, { root, calm, wide, clamp, span, mix, io, hero, live, desk, note, cover, cur, kick, reset, cursor, display, get pick() { return pick || first || '#e2b88f'; } });
-  if (calm) { hero.r = hero.t = 1; desk.r = desk.t = 1; }
+  if (calm) { hero.r = hero.t = 1; desk.r = desk.t = 1; book.r = book.t = 1; phone.classList.add('told'); }
   place(); for (const s of [$('.pin', edgesEl), lastEl]) s.dataset.win = val('edge');
   reset(); hero.rest(); addEventListener('load', () => { reset(); (window.requestIdleCallback || setTimeout)(() => $$('img[loading]').forEach(i => { i.loading = 'eager'; i.decode?.().catch(() => { }); })); }); document.fonts?.ready.then(reset); setTimeout(() => { intro = true; kick(); }, 650);
 })();

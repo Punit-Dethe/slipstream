@@ -1,24 +1,31 @@
-# Slipstream website concept
+# Slipstream website designs
 
-One concept, `1-first-light`. Open `1-first-light/index.html` in a browser; there is no build step and nothing is loaded from the network.
+Open an `index.html` in a browser. There is no build step and nothing is loaded from the network.
 
-## The idea
-
-One screen, one day, one colour. The display in the hero grows until its edge is the edge of the browser window. From then on the window behaves like the desktop: a colour is copied out of the sunrise, it goes up to the edge, and the Shelf comes out with it.
-
-Visitors can pick that colour themselves. The same card then turns up in every part of the page: large among the cards, dragged onto Quick Send and onto the phone, loose in an almost empty section, and still first on the Shelf at dusk, next to the download button.
-
-The Shelf is live from the end of the hero down. Rest the cursor on the chosen edge of the window or press Ctrl+Shift+V. The edge, docked or floating, and dark or light are the visitor's choice and stay for the rest of the page. Copying text on the page (Ctrl+C) puts it on the Shelf too.
-
-## Files
-
-| File | What it is |
+| Folder | What it is |
 | --- | --- |
-| `index.html`, `style.css`, `script.js` | The page. Without JavaScript, or with reduced motion on, it is a shorter page with the same content. |
-| `shelf.css` | The Shelf, cards, Quick Send, preview and notice, with values from `crates/cloudwind-shelf-ui/ui/*.slint`. `--u` is one logical pixel of the app at its default size. |
-| `fonts/` | Hanken Grotesk, Selawik and Cascadia Mono, all under the SIL Open Font License; the licences are in the folder. The Shelf uses Segoe UI and Consolas, like the app, wherever they are installed. |
-| `img/` | The mountains and the still lifes were rendered for this page. `carina.webp` is NASA's public domain image of the Carina Nebula. |
+| `1-first-light/` | The photo page. One desktop, from sunrise to dusk, in one camera move. |
+| `4-clips/` | The artistic page. Loose clips find their place on the Shelf, then in collections, then on every device. |
+| `2-gather/` | The first try at the artistic page, kept for reference. `4-clips` replaces it. |
+| `shared/` | The Shelf, cards, phone and fonts used by the artistic pages. |
+| `tools/` | Screenshots of a page at a given scroll position (`shoot.mjs`) and contact sheets (`sheet.mjs`). |
 
-The logo and icon paths come from `assets/brand/` and `icons.slint`. The memory figures in the footer are the ones in the main `README.md`.
+## 1-first-light
+
+The display in the hero grows until its edge is the edge of the browser window. From then on the window behaves like the desktop: a colour is copied out of the sunrise, goes up to the edge, and the Shelf comes out with it. Visitors can pick that colour themselves, and the same card turns up in every part of the page.
+
+On wide screens nothing is cut between sections. The window steps back and turns out to be the Windows monitor among five devices, the camera walks up to that monitor and the phone, the monitor becomes a laptop with a feather coming down behind it, and the laptop's screen grows into the last section. Each section waits, already in place, behind the one before it. `port` and `hold` in `script.js` keep a window-sized layer inside a smaller frame.
+
+The Shelf is live from the end of the hero down. Rest the cursor on the chosen edge of the window or press Ctrl+Shift+V. Copying text on the page puts it on the Shelf too.
+
+Without JavaScript, or with reduced motion on, both pages are shorter and show the same content.
+
+## The app on the pages
+
+`shelf.css` holds the Shelf, cards, Quick Send and the notice, with values from `crates/cloudwind-shelf-ui/ui/*.slint`. `--u` is one logical pixel of the app at its default size. The logo and icon paths come from `assets/brand/` and `icons.slint`.
+
+## Fonts and pictures
+
+The fonts are under the SIL Open Font License; the licences are in the `fonts/` folders. The mountains and still lifes were rendered for these pages. The Carina Nebula and the Moon are NASA pictures in the public domain, and the prints and the feather are public domain or CC0. Each page lists its own pictures at the bottom.
 
 Privacy and Terms are placeholder links.
