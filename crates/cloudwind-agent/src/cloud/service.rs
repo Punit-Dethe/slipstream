@@ -955,8 +955,9 @@ impl<A: Login> Service<A> {
             hub.socket()
                 .set_members(&peers.members.hub_records(false), &peers.members.accounts());
         }
-        if peers.members.ensure_hub(true).is_err() {
-            rt.record_error("Could not change the connection key for your devices".into());
+        // The hub thread can have made the key already; one new key is enough.
+        if peers.members.ensure_hub(false).is_err() {
+            rt.record_error(crate::peer::KeyKept.to_string());
         }
     }
 
@@ -1018,13 +1019,11 @@ impl<A: Login> Service<A> {
         if !(paired || cloud) {
             hub.clear_room();
         } else if let Some(peers) = peers {
-            let own = peers.members.own();
-            if let Some(hub_key) = peers.members.hub_for(&own.id) {
-                if let Some(raw) = hub_key.open() {
-                    hub.set_room(Arc::new(hub::Room::new(&raw, &self.device)));
-                }
-            }
+            // First, so that the devices in the old room still hear of a removal.
             hub.set_members(&peers.members.hub_records(false), &peers.members.accounts());
+            if let Some(raw) = peers.members.own_hub().and_then(|key| key.open()) {
+                hub.set_room(Arc::new(hub::Room::new(&raw, &self.device)));
+            }
         }
     }
 
@@ -1137,7 +1136,7 @@ impl<A: Login> Service<A> {
             // Nothing would notice any more that the clock has been set.
             let _ = self.shelf.set_library_clock_offset(0);
             if let Some(peers) = rt.peers.get() {
-                let _ = peers.members.set_clock_offset(0);
+                let _ = peers.members.clear_clock_offset();
             }
         }
         if let Some(job) = &state.job {
@@ -1352,11 +1351,20 @@ impl<A: Login> Service<A> {
         rotate: bool,
     ) -> anyhow::Result<()> {
         let peers = job.devices.as_ref().map(|devices| &devices.peers);
-        let local = peers.and_then(|peers| peers.members.hub_for(&self.device));
-        let room =
-            keys.refresh_with_local(store, &self.shelf, &self.device, rotate, local, |key| {
-                socket.published(key)
-            })?;
+        let local = peers.and_then(|peers| peers.members.own_hub());
+        let latest = peers.map_or_else(
+            || devices::wall_ms().saturating_add(devices::CLOCK_SKEW_MS),
+            |peers| peers.members.latest_ms(),
+        );
+        let room = keys.refresh_with_local(
+            store,
+            &self.shelf,
+            &self.device,
+            rotate,
+            local,
+            latest,
+            |key| socket.published(key),
+        )?;
         if job.cancelled.load(Ordering::Relaxed) || self.state.lock().unwrap().signing_out {
             return Ok(());
         }
@@ -1398,8 +1406,17 @@ impl<A: Login> Service<A> {
         }
         let mut key_sync = socket.map(|_| hub::KeySync::new(scope));
         let mut key_retry = key_sync.is_some();
+        // With a key of its own, this computer first hears which devices were removed. A key
+        // found after that is one they do not know.
+        let connects = job
+            .devices
+            .as_ref()
+            .is_some_and(|devices| devices.peers.members.own_hub().is_some());
         if let (Some(keys), Some(socket)) = (&mut key_sync, socket) {
-            if !job.cancelled.load(Ordering::Relaxed) && !self.state.lock().unwrap().signing_out {
+            if !connects
+                && !job.cancelled.load(Ordering::Relaxed)
+                && !self.state.lock().unwrap().signing_out
+            {
                 key_retry = self
                     .refresh_hub_key(keys, engine.store(), job, socket, false)
                     .is_err();
@@ -1500,7 +1517,12 @@ impl<A: Login> Service<A> {
                 let activity =
                     events.try_iter().count() != 0 || overflow.swap(false, Ordering::Relaxed);
                 let polling_check = polling.update(now, flags, activity);
-                let connected = socket.is_some_and(|socket| socket.connected());
+                // Without the new key after a removal, changes only travel through Drive.
+                let connected = socket.is_some_and(|socket| socket.connected())
+                    && !job
+                        .devices
+                        .as_ref()
+                        .is_some_and(|devices| devices.peers.members.awaits_key());
                 let (connected_look, named_look) = if let Some(socket) = socket {
                     let (connected_look, keys) = socket.take_looks();
                     if !keys.is_empty() {

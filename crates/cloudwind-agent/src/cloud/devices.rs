@@ -26,7 +26,7 @@ use super::{Change, ObjectStore, Upload};
 pub(super) const PREFIX: &str = "slipstream/v1/device/";
 const MAX_BYTES: u64 = 256 * 1024;
 const MAX_OBJECTS: usize = 2 * LIMIT;
-const CLOCK_SKEW_MS: u64 = 24 * 60 * 60 * 1_000;
+pub(super) const CLOCK_SKEW_MS: u64 = 24 * 60 * 60 * 1_000;
 
 #[cfg(test)]
 pub(super) fn now_ms() -> u64 {

@@ -71,6 +71,13 @@ fn not_found() -> Failure {
 fn store_unavailable() -> Failure {
     Failure::new(500, "peer_store_unavailable")
 }
+fn remove_failed(error: anyhow::Error) -> Failure {
+    if error.is::<super::link::KeyKept>() {
+        Failure::new(500, "key_kept")
+    } else {
+        store_unavailable()
+    }
+}
 
 fn lan_json<T: DeserializeOwned>(req: &mut Request<'_>) -> Result<T, Failure> {
     bounded_json(req, MAX_CONTROL_BODY)
@@ -596,7 +603,7 @@ fn local(
                     if *id == manager.members.key.id {
                         return Err(bad_request());
                     }
-                    if !manager.remove_member(id).map_err(|_| store_unavailable())? {
+                    if !manager.remove_member(id).map_err(remove_failed)? {
                         let phones = runtime.paired_devices().ok_or_else(not_found)?;
                         if !phones.revoke(id).map_err(|_| store_unavailable())? {
                             return Err(not_found());

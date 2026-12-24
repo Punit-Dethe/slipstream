@@ -266,7 +266,7 @@ fn removing_and_rejoining_beat_skewed_membership_stamps() {
     let (_a, a) = computer("A");
     let (_b, b) = computer("B");
     connect(&a, &b);
-    let future = now_ms() + 2 * MAX_FUTURE_MS;
+    let future = now_ms() + MAX_FUTURE_MS / 2;
     {
         let mut data = b.data.lock().unwrap();
         data.clock_ms = future;
@@ -290,7 +290,7 @@ fn removing_and_rejoining_beat_skewed_membership_stamps() {
     let removed = a.get(&phone.id).unwrap();
     let tombstone = removed.removed.as_ref().unwrap();
     assert!(!removed.live());
-    assert_eq!(tombstone.t.clock(), future + 1);
+    assert!(tombstone.t > removed.added.t);
     let joined = a
         .join_phone(public, "ios".into(), "Phone".into(), None, &[], None)
         .unwrap();
@@ -305,12 +305,355 @@ fn removing_and_rejoining_beat_skewed_membership_stamps() {
     assert!(a.remove(&a.key.id).unwrap());
     let left = a.own();
     assert!(!left.live());
-    assert!(left.removed.unwrap().t > *before_leave.newest());
+    assert!(left.removed.as_ref().unwrap().t > *before_leave.membership_floor());
     a.clear_departed().unwrap();
     connect(&a, &b);
     assert!(a.own().live());
     assert!(b.get(&a.key.id).unwrap().live());
     assert!(a.data.lock().unwrap().clock_ms <= now_ms() + MAX_FUTURE_MS);
+}
+
+fn set_time(members: &Members, offset: i64) {
+    let mut data = members.data.lock().unwrap();
+    data.clock_offset = offset;
+}
+
+const YEAR: i64 = 365 * 24 * 60 * 60 * 1000;
+
+#[cfg(feature = "shelf")]
+#[test]
+fn a_computer_whose_clock_was_ahead_signs_its_changes_again_with_the_right_time() {
+    let (_a, a) = computer("A");
+    let (_b, b) = computer("B");
+    connect(&a, &b);
+    let add = |to: &Members| {
+        to.join_phone(phone().1, "ios".into(), "Phone".into(), None, &[], None)
+            .unwrap()
+            .id
+    };
+    let gone = add(&a);
+    b.merge(&a.key.id, &a.list()).unwrap();
+
+    set_time(&a, 4 * YEAR);
+    let added = add(&a);
+    assert!(a.remove(&gone).unwrap());
+    a.set_account(Some("a".repeat(64))).unwrap();
+    a.update_local("Renamed".into(), Vec::new(), 1).unwrap();
+    // Nothing of that counts on the other computer.
+    let before = b.digest();
+    b.merge(&a.key.id, &a.list()).unwrap();
+    assert!(!b.merge_accounts(a.accounts()).unwrap());
+    assert_eq!(b.digest(), before);
+    assert!(b.get(&added).is_none() && b.get(&gone).unwrap().live());
+
+    a.set_clock_offset(0).unwrap();
+    assert!(!a.get(&gone).unwrap().live() && a.get(&added).unwrap().live());
+    b.merge(&a.key.id, &a.list()).unwrap();
+    assert!(b.merge_accounts(a.accounts()).unwrap());
+    assert!(!b.get(&gone).unwrap().live() && b.get(&added).unwrap().live());
+    assert_eq!(b.get(&a.key.id).unwrap().name.v, "Renamed");
+    assert_eq!(a.digest(), b.digest());
+    assert_eq!(a.accounts_digest(), b.accounts_digest());
+}
+
+#[cfg(feature = "shelf")]
+#[test]
+fn a_computer_whose_clock_falls_back_keeps_its_devices() {
+    let (dir, a) = computer("A");
+    let (_b, b) = computer("B");
+    connect(&a, &b);
+    let before = a.digest();
+    set_time(&a, -20 * YEAR);
+    a.update_local("A".into(), Vec::new(), 1).unwrap();
+    let digest = a.digest();
+    let key = a.key.clone();
+    drop(a);
+    let a = Members::open(dir.path(), key, "A".into(), "windows".into(), vec![], 1).unwrap();
+    assert_eq!(a.digest(), digest);
+    assert_ne!(a.digest(), before);
+    // Signing out of Google forgets the hub's time, not the devices.
+    a.clear_clock_offset().unwrap();
+    set_time(&a, -20 * YEAR);
+    assert!(a.get(&b.key.id).unwrap().live());
+    a.set_clock_offset(0).unwrap();
+    assert_eq!(a.digest(), digest);
+    b.merge(&a.key.id, &a.list()).unwrap();
+    assert_eq!(b.digest(), digest);
+}
+
+#[test]
+fn a_profile_that_is_newer_than_a_removal_does_not_split_the_group() {
+    let (_a, a) = computer("A");
+    let (_b, b) = computer("B");
+    let (_c, c) = computer("C");
+    connect(&a, &b);
+    connect(&a, &c);
+    b.merge(&a.key.id, &a.list()).unwrap();
+    c.data.lock().unwrap().clock_ms = now_ms() + MAX_FUTURE_MS / 2;
+    c.update_local("Renamed".into(), Vec::new(), 1).unwrap();
+    b.merge(&c.key.id, &c.list()).unwrap();
+    a.remove(&c.key.id).unwrap();
+    b.merge(&a.key.id, &a.list()).unwrap();
+    a.merge(&b.key.id, &b.list()).unwrap();
+    let gone = b.get(&c.key.id).unwrap();
+    assert!(!gone.live() && gone.removed.as_ref().unwrap().t < gone.name.t);
+    assert_eq!(a.digest(), b.digest());
+}
+
+#[cfg(feature = "shelf")]
+fn with_keys(dir: &TempDir, members: &Members) {
+    let shelf = cloudwind_shelf_core::sqlite::SqliteStore::open_in_memory(dir.path())
+        .unwrap()
+        .with_sealer(Arc::new(cloudwind_shelf_core::TestSealer::default()));
+    members.enable_hub(Arc::new(shelf));
+}
+
+#[cfg(feature = "shelf")]
+#[test]
+fn a_key_with_an_implausible_number_is_refused_and_a_stored_one_is_replaced() {
+    let (a_dir, a) = computer("A");
+    let (_b, b) = computer("B");
+    connect(&a, &b);
+    with_keys(&a_dir, &a);
+    a.ensure_hub(false).unwrap();
+    let first = a.hub_name().unwrap();
+    for generation in [u32::MAX, (a.latest_ms() / 1000) as u32 + 60] {
+        let offered = GroupKey::fresh(generation);
+        assert!(!a.accept_hub(&b.key.id, Some(offered)).unwrap());
+    }
+    assert_eq!(a.hub_name(), Some(first));
+
+    // A key at the limit is taken, and there is room for the next one a moment later.
+    let limit = (a.latest_ms() / 1000) as u32;
+    assert!(a
+        .accept_hub(&b.key.id, Some(GroupKey::fresh(limit)))
+        .unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(1_050));
+    a.remove(&b.key.id).unwrap();
+    a.ensure_hub(true).unwrap();
+    assert_eq!(
+        GroupKey::generation(&a.hub_name().unwrap()),
+        Some(limit + 1)
+    );
+
+    connect(&a, &b);
+    a.data.lock().unwrap().hub.as_mut().unwrap().name = GroupKey::fresh(u32::MAX).name;
+    a.update_local("A".into(), Vec::new(), 1).unwrap();
+    let key = a.key.clone();
+    drop(a);
+    let a = Members::open(a_dir.path(), key, "A".into(), "windows".into(), vec![], 1).unwrap();
+    with_keys(&a_dir, &a);
+    assert!(a.hub_name().is_none());
+    a.ensure_hub(false).unwrap();
+    assert!(a.hub_name().unwrap().starts_with("00000001-"));
+}
+
+#[cfg(feature = "shelf")]
+#[test]
+fn after_a_removal_the_old_key_is_kept_back_until_a_newer_one_arrives() {
+    let (a_dir, a) = computer("A");
+    let (b_dir, b) = computer("B");
+    let (_c, c) = computer("C");
+    connect(&a, &b);
+    connect(&a, &c);
+    b.merge(&a.key.id, &a.list()).unwrap();
+    with_keys(&a_dir, &a);
+    with_keys(&b_dir, &b);
+    a.ensure_hub(false).unwrap();
+    assert!(b.accept_hub(&a.key.id, a.hub_for(&b.key.id)).unwrap());
+
+    a.remove(&c.key.id).unwrap();
+    assert!(a.awaits_key() && a.key_overdue());
+    a.ensure_hub(false).unwrap();
+    assert!(!a.awaits_key());
+
+    b.merge(&a.key.id, &a.list()).unwrap();
+    assert!(b.awaits_key() && !b.key_overdue());
+    assert!(b.hub_for(&a.key.id).is_none() && b.own_hub().is_some());
+    b.ensure_hub(false).unwrap();
+    assert!(b.awaits_key());
+    // Also after a restart.
+    let key = b.key.clone();
+    drop(b);
+    let b = Members::open(b_dir.path(), key, "B".into(), "windows".into(), vec![], 1).unwrap();
+    with_keys(&b_dir, &b);
+    assert!(b.awaits_key());
+    assert!(b.accept_hub(&a.key.id, a.hub_for(&b.key.id)).unwrap());
+    assert!(!b.awaits_key() && b.hub_name() == a.hub_name());
+
+    // A device that leaves by itself keeps the key in use.
+    let (_, public) = phone();
+    let left = a
+        .join_phone(public, "ios".into(), "Phone".into(), None, &[], None)
+        .unwrap();
+    b.merge(&a.key.id, &a.list()).unwrap();
+    // If the new key never comes, this computer makes it.
+    a.remove(&left.id).unwrap();
+    b.merge(&a.key.id, &a.list()).unwrap();
+    let old = b.hub_name().unwrap();
+    b.data.lock().unwrap().retired.as_mut().unwrap().since -= KEY_WAIT_MS;
+    b.ensure_hub(false).unwrap();
+    assert!(!b.awaits_key() && b.hub_name().unwrap() > old);
+}
+
+/// Vectors for docs/fixtures/time_limit.json, which the phones read as well.
+fn write_time_limit_fixtures(path: &Path) {
+    const NOW: u64 = 1_800_000_000_000;
+    const HOUR: u64 = 60 * 60 * 1000;
+    let latest = NOW + MAX_FUTURE_MS;
+    let (_dir, issuer) = computer("Fixture computer");
+    let key = issuer.key.clone();
+    let stamp = |ms: u64, counter: u16| Stamp(format!("{ms:012x}-{counter:04x}-{}", &key.id[..16]));
+    let mut own = issuer.own();
+    own.added = sign_admission(&key, &own, stamp(NOW - 2 * HOUR, 0)).unwrap();
+    let describe = |member: &mut Member, ms: u64| {
+        let t = stamp(ms, 0);
+        member.name.t = t.clone();
+        let sig = key.sign(&profile_input(member, &t)).unwrap();
+        let by = key.id.clone();
+        member.profile = Some(Attestation { by, t, sig });
+    };
+    describe(&mut own, NOW - 2 * HOUR);
+    let device = |added: Stamp, named: u64, removed: Option<Stamp>| {
+        let public = phone().1;
+        let mut member = Member {
+            id: key_id(Kind::Phone, &public).unwrap(),
+            kind: Kind::Phone,
+            os: "ios".into(),
+            key: public,
+            name: Name {
+                v: "Fixture phone".into(),
+                t: added.clone(),
+            },
+            addrs: Vec::new(),
+            port: 0,
+            push: None,
+            added: Attestation {
+                by: String::new(),
+                t: Stamp(String::new()),
+                sig: String::new(),
+            },
+            removed: None,
+            profile: None,
+            grants: Vec::new(),
+        };
+        member.added = sign_admission(&key, &member, added).unwrap();
+        describe(&mut member, named);
+        member.removed = removed.map(|t| sign_removal(&key, &member.id, t).unwrap());
+        member
+    };
+    let (past, late) = (stamp(NOW - HOUR, 0), stamp(latest + 1, 0));
+    let case = |name: &str, record: Member, admitted: bool, live: bool, device_name: &str| {
+        json!({"name": name, "record": record, "admitted": admitted, "live": live,
+            "device_name": device_name})
+    };
+    let account = |ms: u64, counts: bool| json!({"id": key.id, "account": {"v": "a".repeat(64), "t": stamp(ms, 0)}, "counts": counts});
+    let limit = (latest / 1000) as u32;
+    let named = "Fixture phone";
+    let keys: Vec<_> = [
+        (0, false),
+        (1, true),
+        (1001, true),
+        (limit, true),
+        (limit + 1, false),
+        (u32::MAX, false),
+    ]
+    .into_iter()
+    .map(|(generation, counts)| {
+        json!({"name": format!("{generation:08x}-{}", "0123456789abcdef".repeat(2)),
+            "counts": counts})
+    })
+    .collect();
+    let skewed = device(stamp(NOW + HOUR, 5), NOW + 2 * HOUR, None);
+    let mut removed = skewed.clone();
+    removed.removed = Some(sign_removal(&key, &removed.id, stamp(NOW + HOUR, 6)).unwrap());
+    let members: BTreeMap<_, _> = [own.clone(), removed]
+        .into_iter()
+        .map(|member| (member.id.clone(), member))
+        .collect();
+    let data = json!({
+        "v": 1,
+        "now": NOW,
+        "latest": latest,
+        "trusted": [own],
+        "members": [
+            case("everything at the latest time that counts",
+                device(stamp(latest, 0), latest, None), true, true, named),
+            case("a removal at the latest time that counts",
+                device(past.clone(), NOW, Some(stamp(latest, 0))), true, false, named),
+            case("an admission after it", device(late.clone(), NOW, None), false, false, ""),
+            case("a removal after it",
+                device(past.clone(), NOW, Some(late.clone())), true, true, named),
+            case("a removal at the end of the range",
+                device(past.clone(), NOW, Some(stamp((1 << 48) - 1, u16::MAX))), true, true, named),
+            case("a profile after it", device(past, latest + 1, None), true, true, "Phone"),
+        ],
+        "accounts": [account(latest, true), account(latest + 1, false)],
+        "keys": keys,
+        "removal": {"record": skewed, "after": format!("{:012x}-0006", NOW + HOUR)},
+        "digest": {"sha256": digest(&members), "members": members.values().collect::<Vec<_>>()},
+    });
+    fs::write(path, serde_json::to_string_pretty(&data).unwrap() + "\n").unwrap();
+}
+
+#[test]
+fn everything_stamped_too_far_ahead_is_absent() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/fixtures/time_limit.json");
+    if std::env::var_os("SLIPSTREAM_WRITE_TIME_LIMIT_FIXTURES").is_some() {
+        write_time_limit_fixtures(&path);
+    }
+    let fixture: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let now = fixture["now"].as_u64().unwrap();
+    let latest = fixture["latest"].as_u64().unwrap();
+    let list = |value: &Value| -> Vec<Member> { serde_json::from_value(value.clone()).unwrap() };
+    let (_dir, local) = computer("Local");
+    let known = || {
+        let mut data = Data::default();
+        for member in list(&fixture["trusted"]) {
+            data.records.insert(member.id.clone(), member);
+        }
+        data
+    };
+    assert_eq!(known().latest(now), latest);
+    for case in fixture["members"].as_array().unwrap() {
+        let record: Member = serde_json::from_value(case["record"].clone()).unwrap();
+        let mut received = known();
+        merge_records(&mut received, std::slice::from_ref(&record), now);
+        let mut stored = known();
+        stored.records.insert(record.id.clone(), record.clone());
+        stored.settle(&local.key, now).unwrap();
+        for data in [received, stored] {
+            let kept = data.records.get(&record.id);
+            assert_eq!(kept.is_some(), case["admitted"], "{}", case["name"]);
+            if let Some(kept) = kept {
+                assert_eq!(kept.live(), case["live"], "{}", case["name"]);
+                assert_eq!(kept.name.v, case["device_name"], "{}", case["name"]);
+            }
+        }
+    }
+    for case in fixture["accounts"].as_array().unwrap() {
+        let account: MemberAccount = serde_json::from_value(case["account"].clone()).unwrap();
+        let mut data = known();
+        data.accounts
+            .insert(case["id"].as_str().unwrap().into(), account);
+        data.settle(&local.key, now).unwrap();
+        assert_eq!(data.accounts.len() == 1, case["counts"]);
+    }
+    for case in fixture["keys"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        assert_eq!(GroupKey::counts(name, latest), case["counts"], "{name}");
+    }
+    let record: Member = serde_json::from_value(fixture["removal"]["record"].clone()).unwrap();
+    let removal = known().stamp_after(&local.key.id, now, Some(record.membership_floor()));
+    assert_eq!(
+        removal.0[..17],
+        *fixture["removal"]["after"].as_str().unwrap()
+    );
+    let members = list(&fixture["digest"]["members"])
+        .into_iter()
+        .map(|record| (record.id.clone(), record))
+        .collect();
+    assert_eq!(digest(&members), fixture["digest"]["sha256"]);
 }
 
 #[test]

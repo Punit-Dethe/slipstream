@@ -104,8 +104,6 @@ struct State {
     online: BTreeSet<String>,
     connected: bool,
     connect_look: bool,
-    /// A device was removed, so its remover is moving everyone to a new key.
-    awaiting_key: bool,
     incoming: BTreeSet<String>,
     publications: BTreeSet<String>,
     publish_at: Option<Instant>,
@@ -225,7 +223,6 @@ impl Socket {
             .is_none_or(|old| old.address != room.address)
         {
             state.room = Some(room);
-            state.awaiting_key = false;
             self.wake();
         }
     }
@@ -233,7 +230,6 @@ impl Socket {
     pub fn clear_room(&self) {
         let mut state = self.state.lock().unwrap();
         if state.room.take().is_some() {
-            state.awaiting_key = false;
             self.wake();
         }
     }
@@ -244,9 +240,6 @@ impl Socket {
         if previous != cloud {
             let mut state = self.state.lock().unwrap();
             state.connect_look = cloud && state.connected;
-            if !cloud {
-                state.awaiting_key = false;
-            }
             state.incoming.clear();
             state.publications.clear();
             state.publish_at = None;
@@ -300,7 +293,7 @@ impl Socket {
         let Some(room) = state.room.as_ref().filter(|_| state.connected) else {
             return false;
         };
-        if state.awaiting_key {
+        if group.members.awaits_key() {
             return true;
         }
         let known: BTreeSet<_> = group
@@ -476,6 +469,7 @@ impl Socket {
                 return End::Failed;
             }
             let cloud = self.cloud.load(Relaxed);
+            let awaits_key = self.awaits_key();
             let (others, publish_at, members_at, switching, destinations) = {
                 let state = self.state.lock().unwrap();
                 (
@@ -502,8 +496,11 @@ impl Socket {
                     },
                 )
             };
-            let should_capture =
-                others && cloud && self.collections.load(Relaxed) && !destinations.is_empty();
+            let should_capture = others
+                && cloud
+                && !awaits_key
+                && self.collections.load(Relaxed)
+                && !destinations.is_empty();
             if should_capture != capture {
                 capture = should_capture && connection.shelf.hub_capture(true).is_ok();
                 if !capture {
@@ -565,7 +562,7 @@ impl Socket {
                     if let Ok(plain) =
                         serde_json::to_vec(&serde_json::json!({"k":"look", "keys":keys}))
                     {
-                        queue_cloud(&mut sending, plain, &destinations);
+                        queue_cloud(&mut sending, plain, false, &destinations);
                     }
                 }
                 if batch.is_some_and(|deadline| now >= deadline) {
@@ -576,7 +573,7 @@ impl Socket {
                         .shelf
                         .hub_take_records(|record| records.push(record));
                     for plain in records.finish() {
-                        queue_cloud(&mut sending, plain, &destinations);
+                        queue_cloud(&mut sending, plain, true, &destinations);
                     }
                 }
             }
@@ -589,9 +586,10 @@ impl Socket {
                 } else {
                     let message = match sending.pop_front().unwrap() {
                         Outgoing::Frame(message) => Some(message),
-                        Outgoing::Cloud { plain, to }
+                        Outgoing::Cloud { plain, records, to }
                             if !switching
                                 && self.cloud.load(Relaxed)
+                                && !(records && self.awaits_key())
                                 && to.as_ref().is_none_or(|address| self.eligible(address)) =>
                         {
                             sealed_message(connection.room, &plain, to.as_deref())
@@ -651,6 +649,21 @@ impl Socket {
             );
         }
         End::Failed
+    }
+
+    /// Whether a removed device can still read this room and write in it. A key that takes too
+    /// long to arrive is made here.
+    fn awaits_key(&self) -> bool {
+        let Some(group) = self.group.upgrade() else {
+            return false;
+        };
+        if group.members.key_overdue()
+            && group.members.ensure_hub(false).is_ok()
+            && !group.members.awaits_key()
+        {
+            let _ = group.membership_changed(None);
+        }
+        group.members.awaits_key()
     }
 
     fn eligible(&self, address: &str) -> bool {
@@ -768,11 +781,17 @@ impl Socket {
                         (self.changed)();
                     }
                     Ok(Payload::Members {
-                        members,
-                        accounts,
+                        mut members,
+                        mut accounts,
                         backup,
                     }) => {
                         if let Some(group) = self.group.upgrade() {
+                            if group.members.awaits_key() {
+                                // The rest comes from the local network, from Drive or with the
+                                // new key.
+                                members.iter_mut().for_each(Member::keep_own_removal);
+                                accounts.clear();
+                            }
                             let sender = group.members.list().into_iter().find(|member| {
                                 member.live() && connection.room.address_of(&member.id) == from
                             });
@@ -789,7 +808,6 @@ impl Socket {
                                     group.members.merge_accounts(accounts).unwrap_or(false);
                                 let mut state = self.state.lock().unwrap();
                                 if removed && self.cloud.load(Relaxed) {
-                                    state.awaiting_key = true;
                                     state.connect_look = true;
                                 }
                                 if backup
@@ -816,7 +834,7 @@ impl Socket {
                         }
                     }
                     Ok(Payload::Records { collections, items })
-                        if allowed && self.collections.load(Relaxed) =>
+                        if allowed && self.collections.load(Relaxed) && !self.awaits_key() =>
                     {
                         let _ = apply_records(connection.shelf, collections, items);
                     }
@@ -833,6 +851,7 @@ enum Outgoing {
     Frame(Message),
     Cloud {
         plain: Arc<[u8]>,
+        records: bool,
         to: Option<String>,
     },
 }
@@ -860,10 +879,16 @@ fn ready_to_switch(
             && !write_pending
 }
 
-fn queue_cloud(sending: &mut VecDeque<Outgoing>, plain: Vec<u8>, destinations: &[Option<String>]) {
+fn queue_cloud(
+    sending: &mut VecDeque<Outgoing>,
+    plain: Vec<u8>,
+    records: bool,
+    destinations: &[Option<String>],
+) {
     let plain: Arc<[u8]> = plain.into();
     sending.extend(destinations.iter().map(|to| Outgoing::Cloud {
         plain: plain.clone(),
+        records,
         to: to.clone(),
     }));
 }

@@ -31,6 +31,8 @@ Phases: **1** changes, devices, online, clock. **2** Quick Send as a stream betw
 
 - One random 32-byte key `K` per group. Its **name** is `<generation, 8 lowercase hex>-<32 random lowercase hex>`. The greatest name as text counts, wherever it was seen. Every device keeps the current one
   in protected storage, whether signed in or not.
+- **Which numbers count:** a generation from 1 to the number of seconds from 1970 to the latest time that counts (DEVICE_GROUP.md: a day after now). A key with a greater one is absent, wherever it was seen: received, stored
+  or in Drive, where a device deletes it. The limit is the same on every device whatever key it has, real numbers stay far below it, and it grows every second, so there is always a next key.
 - **On the local network** it travels only between accepted members, inside the authenticated session of DEVICE_GROUP.md: `"hub":{"name":"…","key":"<standard base64 of K>"}` in the request and the reply of
   `/mesh/members`. The successful enrollment reply of `/peer/pair/join` or `/pair` may carry the acceptor's key after admitting the caller. The caller offers its key on the first authenticated `/mesh/members` exchange, after both sides have accepted each other.
   The reply of `/mesh/session` carries `"hub":"<name>"` alone, so a device calls `/mesh/members` also when only the names differ.
@@ -42,7 +44,13 @@ Phases: **1** changes, devices, online, clock. **2** Quick Send as a stream betw
   deletes the others. Creating never waits for anything else, and a failure only means no hub until the next look.
 - The device on which the user removes another device first sends the signed removal in the old room (`members` below), then creates the next generation and moves. The others move when they get the new key, through Drive
   or on the local network. The removed one learns of its removal, forgets the key and disconnects. One that keeps its Google access could read the new key as
-  well: the removal screen already says to revoke that in the Google account.
+  well: the removal screen already says to revoke that in the Google account. If the new key cannot be made or stored, the user is told so and the device tries again.
+- **Until the new key arrives** a device that learned of a removal waits. It remembers the name of the key that the removed device knows, also across restarts. Until it has a greater one:
+  - it neither sends nor accepts `records` in the old room, and it does not hand the old key to anyone;
+  - from `members` it takes only the removals that a device signed for itself, and no `accounts`. Other removals and accounts arrive on the local network or through Drive;
+  - everything else goes on: `look`, sync on the local network, and the search for the new key in Drive, at the intervals without a hub.
+
+  When no new key has come after an hour, it makes the next one itself. If several do, the greatest name counts as always. A device that left by itself does not start this.
 - `K` is as well protected as the collections next to it. It is kept in protected storage locally and never logged.
 
 Derived with HMAC-SHA256(`K`, label), label as UTF-8:
@@ -124,7 +132,7 @@ that day: a message from device to device 60 ms, connecting 0.4 s, a 20 MiB bina
 including the 0.3 s that wait for more typing. The app takes the address from `slipstream_hub_url` in the config, or `SLIPSTREAM_HUB_URL` when it was built. Without either there is
 no hub and nothing about it shows. Anyone can run their own.
 
-Shared examples: [`fixtures/hub.json`](fixtures/hub.json).
+Shared examples: [`fixtures/hub.json`](fixtures/hub.json), and [`fixtures/time_limit.json`](fixtures/time_limit.json) for the key numbers.
 
 ## Must hold (tests)
 
@@ -133,5 +141,6 @@ Shared examples: [`fixtures/hub.json`](fixtures/hub.json).
 - A device with a clock two hours ahead does not win against a later edit made elsewhere.
 - The hub never sees readable content, ids or names, and a message sealed for one device or sender does not open as another.
 - Two groups never see each other. Being removed, leaving or switching accounts forgets the key and disconnects.
+- After a removal no records pass until the new key is there, and the group gets one also when the device that made the removal is gone.
 - Two paired devices that never signed in see each other online on different networks, and no message between them carries library content.
 - A paired group where one device signs in, then the others one by one, in any order, on one network or several: one key at the end, one entry per device, nothing twice and nothing lost.

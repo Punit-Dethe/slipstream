@@ -1,6 +1,7 @@
 //! Signed, replicated device membership and the shared join rules.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fs, io,
     net::Ipv4Addr,
@@ -36,7 +37,10 @@ pub(crate) use cloud::{read_members, valid_introduction, ReaderCase};
 
 pub(crate) const LIMIT: usize = 128;
 pub(crate) const MAX_LIST_BODY: u64 = 2 << 20;
+/// A clock may be a day ahead. What is stamped later than that does not count.
 const MAX_FUTURE_MS: u64 = 24 * 60 * 60 * 1000;
+/// How long to wait for the new key after a removal before making it here.
+const KEY_WAIT_MS: u64 = 60 * 60 * 1000;
 
 const SCHEMES: &[SignatureScheme] = &[
     SignatureScheme::ECDSA_NISTP256_SHA256,
@@ -156,10 +160,63 @@ impl Member {
             .unwrap()
     }
 
+    #[cfg(feature = "shelf")]
+    pub(crate) fn keep_own_removal(&mut self) {
+        if self
+            .removed
+            .as_ref()
+            .is_some_and(|proof| proof.by != self.id)
+        {
+            self.removed = None;
+        }
+    }
+
+    /// What decides membership; the name and the other profile values do not.
     fn membership_floor(&self) -> &Stamp {
-        self.grants
-            .iter()
-            .fold(self.newest(), |latest, grant| latest.max(&grant.t))
+        self.admissions()
+            .chain(&self.removed)
+            .map(|proof| &proof.t)
+            .max()
+            .unwrap()
+    }
+
+    /// Whether anything in this record is stamped after `latest`.
+    fn ahead(&self, latest: u64) -> bool {
+        self.admissions()
+            .chain(&self.removed)
+            .chain(&self.profile)
+            .map(|proof| &proof.t)
+            .chain([&self.name.t])
+            .any(|t| t.clock() > latest)
+    }
+
+    /// Drops what is stamped after `latest`. A record without any admission left keeps an
+    /// unsigned one at time zero: it admits nobody, but a removal stays on record.
+    fn forget_ahead(&mut self, latest: u64) {
+        let counts = |t: &Stamp| t.clock() <= latest;
+        self.grants.retain(|grant| counts(&grant.t));
+        if !counts(&self.added.t) {
+            let next = self
+                .grants
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, grant)| (&grant.t, &grant.by))
+                .map(|(index, _)| index);
+            self.added = match next {
+                Some(index) => self.grants.remove(index),
+                None => Attestation {
+                    by: self.id.clone(),
+                    t: Stamp(format!("{:012x}-{:04x}-{}", 0, 0, &self.id[..16])),
+                    sig: String::new(),
+                },
+            };
+        }
+        if self.removed.as_ref().is_some_and(|proof| !counts(&proof.t)) {
+            self.removed = None;
+        }
+        if !counts(&self.name.t) || self.profile.as_ref().is_some_and(|p| !counts(&p.t)) {
+            blank_profile(self);
+        }
     }
 
     pub(super) fn valid(&self) -> bool {
@@ -224,7 +281,7 @@ impl Member {
         if (&grant.t, &grant.by) > (&self.added.t, &self.added.by) {
             std::mem::swap(&mut self.added, &mut grant);
         }
-        if grant.by == self.added.by || grant.by.is_empty() {
+        if grant.by == self.added.by || grant.sig.is_empty() {
             self.grants.retain(|old| old.by != self.added.by);
             return;
         }
@@ -398,12 +455,26 @@ fn blank_profile(member: &mut Member) {
     member.profile = None;
 }
 
+/// The offered records without what is stamped after `latest`.
+fn counting(records: &[Member], latest: u64) -> Cow<'_, [Member]> {
+    if !records.iter().any(|member| member.ahead(latest)) {
+        return Cow::Borrowed(records);
+    }
+    let mut records = records.to_vec();
+    for member in records.iter_mut().filter(|member| member.valid()) {
+        member.forget_ahead(latest);
+    }
+    Cow::Owned(records)
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Data {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     accounts: Accounts,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hub: Option<SealedGroupKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retired: Option<RetiredKey>,
     records: BTreeMap<String, Member>,
     #[serde(default)]
     upgrades: BTreeMap<String, String>,
@@ -427,7 +498,20 @@ struct SealedGroupKey {
     sealed: String,
 }
 
+/// A removed device still knows the key with this name and the ones before it.
+#[derive(Clone, Serialize, Deserialize)]
+struct RetiredKey {
+    name: String,
+    since: u64,
+}
+
 impl GroupKey {
+    /// The number of a key is at most the seconds since 1970 at the latest time that counts.
+    /// Every device has the same limit, and it always leaves room for the next key.
+    pub(crate) fn counts(name: &str, latest: u64) -> bool {
+        Self::generation(name).is_some_and(|generation| u64::from(generation) <= latest / 1000)
+    }
+
     pub(crate) fn generation(name: &str) -> Option<u32> {
         let (generation, suffix) = name.split_once('-')?;
         if !valid_hex(generation, 8) || !valid_hex(suffix, 32) {
@@ -518,6 +602,113 @@ fn is_zero(value: &i64) -> bool {
 }
 
 impl Data {
+    /// The latest time that counts. The own clock is part of it, so that a computer whose clock
+    /// falls back does not lose the devices it knows.
+    fn latest(&self, now: u64) -> u64 {
+        now.saturating_add(MAX_FUTURE_MS).max(self.clock_ms)
+    }
+
+    /// Whether a removed device still knows the current key.
+    fn awaits_key(&self) -> bool {
+        self.hub
+            .as_ref()
+            .zip(self.retired.as_ref())
+            .is_some_and(|(hub, retired)| hub.name <= retired.name)
+    }
+
+    fn retire_key(&mut self, since: u64) {
+        let since = match &self.retired {
+            Some(retired) if self.awaits_key() => retired.since.min(since),
+            _ => since,
+        };
+        self.retired = self.hub.as_ref().map(|hub| RetiredKey {
+            name: hub.name.clone(),
+            since,
+        });
+    }
+
+    #[cfg(feature = "shelf")]
+    fn key_overdue(&self, now: u64) -> bool {
+        self.awaits_key()
+            && self
+                .retired
+                .as_ref()
+                .is_some_and(|retired| now.abs_diff(retired.since) >= KEY_WAIT_MS)
+    }
+
+    /// Stored values that do not count are absent. What this computer signed while its own clock
+    /// was ahead is signed again with the right time.
+    fn settle(&mut self, key: &LocalKey, now: u64) -> Result<bool> {
+        let latest = self.latest(now);
+        let mut changed = false;
+        if self
+            .hub
+            .as_ref()
+            .is_some_and(|hub| !GroupKey::counts(&hub.name, latest))
+        {
+            self.hub = None;
+            self.retired = None;
+            changed = true;
+        }
+        let accounts: Vec<_> = self
+            .accounts
+            .iter()
+            .filter(|(_, account)| account.t.clock() > latest)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in accounts {
+            let account = self.accounts.remove(&id).unwrap();
+            if id == key.id {
+                let t = self.stamp(&key.id, now);
+                self.accounts.insert(id, MemberAccount { v: account.v, t });
+            }
+            changed = true;
+        }
+        let ahead: Vec<_> = self
+            .records
+            .values()
+            .filter(|member| member.ahead(latest))
+            .cloned()
+            .collect();
+        for old in ahead {
+            changed = true;
+            let own = old.id == key.id;
+            let ours = |proof: &Attestation| proof.by == key.id && proof.t.clock() > latest;
+            let mut member = old.clone();
+            member.forget_ahead(latest);
+            let mut sign =
+                old.profile.as_ref().is_some_and(ours) || own && member.profile.is_none();
+            let readmit = if own {
+                member.added.sig.is_empty()
+            } else {
+                old.admissions().any(ours)
+            };
+            if !old.live() && old.removed.as_ref().is_some_and(ours) {
+                let t = self.stamp_after(&key.id, now, Some(member.membership_floor()));
+                member.removed = Some(sign_removal(key, &member.id, t)?);
+            } else if readmit && member.removed.is_none() {
+                let t = self.stamp_after(&key.id, now, Some(member.membership_floor()));
+                member.keep_grant(sign_admission(key, &member, t)?);
+                sign |= own;
+            }
+            if member.added.sig.is_empty() && member.removed.is_none() {
+                self.records.remove(&member.id);
+                continue;
+            }
+            if sign {
+                let floor = member.name.t.clone();
+                set_profile(&mut member, &old);
+                member.name.t = floor;
+                sign_profile(self, key, now, &mut member)?;
+            }
+            self.records.insert(member.id.clone(), member);
+        }
+        if changed && self.records.contains_key(&key.id) {
+            resign_orphans(self, key, now)?;
+        }
+        Ok(changed)
+    }
+
     fn stamp(&mut self, id: &str, now: u64) -> Stamp {
         if now > self.clock_ms {
             self.clock_ms = now;
@@ -548,17 +739,17 @@ impl Data {
         }
     }
 
-    fn stamp_after(&mut self, id: &str, now: u64, floor: Option<&Stamp>) -> Result<Stamp> {
+    /// The floor counts, so it is at most a day ahead and there is always a later stamp.
+    fn stamp_after(&mut self, id: &str, now: u64, floor: Option<&Stamp>) -> Stamp {
         let local = self.stamp(id, now);
         let Some(floor) = floor
             .filter(|floor| (floor.clock(), floor.counter()) >= (local.clock(), local.counter()))
         else {
-            return Ok(local);
+            return local;
         };
         let (counter, carry) = floor.counter().overflowing_add(1);
         let ms = floor.clock() + u64::from(carry);
-        ensure!(ms < 1 << 48, "membership stamp exceeds wire range");
-        Ok(Stamp(format!("{ms:012x}-{counter:04x}-{}", &id[..16])))
+        Stamp(format!("{ms:012x}-{counter:04x}-{}", &id[..16]))
     }
 }
 
@@ -598,6 +789,7 @@ fn usable_grant(records: &BTreeMap<String, Member>, offered: &Member, grant: &At
 
 /// Each pass can establish another accepted computer. The record order on the wire is irrelevant.
 fn merge_records(data: &mut Data, batch: &[Member], now: u64) -> BTreeSet<String> {
+    let batch = &*counting(batch, data.latest(now));
     let mut changed = BTreeSet::new();
     loop {
         let mut advanced = false;
@@ -654,7 +846,13 @@ fn merge_records(data: &mut Data, batch: &[Member], now: u64) -> BTreeSet<String
         });
         if let Some(removal) = removal {
             data.observe(&removal.t, now);
-            data.records.get_mut(&member.id).unwrap().removed = Some(removal.clone());
+            let known = data.records.get_mut(&member.id).unwrap();
+            let was_live = known.live();
+            known.removed = Some(removal.clone());
+            // Whoever removes another device makes the new key. A device that leaves does not.
+            if was_live && !known.live() && removal.by != member.id {
+                data.retire_key(now);
+            }
             changed.insert(member.id.clone());
         }
         if let Some(profile) = profile {
@@ -669,7 +867,12 @@ fn merge_records(data: &mut Data, batch: &[Member], now: u64) -> BTreeSet<String
 fn digest(records: &BTreeMap<String, Member>) -> String {
     let mut digest = Sha256::new();
     for (id, record) in records {
-        digest.update(format!("{id} {}\n", record.newest().0));
+        // A profile that is newer than the removal does not reach every device.
+        let newest = match &record.removed {
+            Some(removal) if !record.live() => &removal.t,
+            _ => record.newest(),
+        };
+        digest.update(format!("{id} {}\n", newest.0));
     }
     format!("{:x}", digest.finalize())
 }
@@ -709,8 +912,9 @@ impl Members {
             revision: Default::default(),
         };
         members.transaction(|next, key, now| {
+            let settled = next.settle(key, now)?;
             if next.records.contains_key(&key.id) {
-                return Ok(((), false));
+                return Ok(((), settled));
             }
             let own = grant(
                 next,
@@ -755,18 +959,47 @@ impl Members {
     }
 
     #[cfg(feature = "shelf")]
+    pub(crate) fn latest_ms(&self) -> u64 {
+        let data = self.data.lock().unwrap();
+        data.latest(now_ms().saturating_add_signed(data.clock_offset))
+    }
+
+    /// The hub told the time. Only this turns the own clock back.
+    #[cfg(feature = "shelf")]
     pub(crate) fn set_clock_offset(&self, offset: i64) -> Result<()> {
         let mut current = self.data.lock().unwrap();
-        if current.clock_offset == offset {
+        let now = now_ms().saturating_add_signed(offset);
+        let same = current.clock_offset == offset;
+        let tolerance = if same { MAX_FUTURE_MS } else { 2_000 };
+        let ahead = current.clock_ms > now.saturating_add(tolerance);
+        if same && !ahead {
             return Ok(());
         }
         let mut next = current.clone();
         next.clock_offset = offset;
-        let now = now_ms().saturating_add_signed(offset);
-        if next.clock_ms > now.saturating_add(2_000) {
+        if ahead {
             next.clock_ms = now;
             next.clock_counter = 0;
         }
+        let settled = next.settle(&self.key, now)?;
+        persist(&self.path, &next)?;
+        *current = next;
+        if settled {
+            self.revision
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Without the hub nothing notices any more that the clock has been set.
+    #[cfg(feature = "shelf")]
+    pub(crate) fn clear_clock_offset(&self) -> Result<()> {
+        let mut current = self.data.lock().unwrap();
+        if current.clock_offset == 0 {
+            return Ok(());
+        }
+        let mut next = current.clone();
+        next.clock_offset = 0;
         persist(&self.path, &next)?;
         *current = next;
         Ok(())
@@ -799,10 +1032,11 @@ impl Members {
 
     #[cfg(feature = "shelf")]
     pub(crate) fn ensure_hub(&self, rotate: bool) -> Result<()> {
-        self.transaction(|data, key, _| {
+        self.transaction(|data, key, now| {
             if !data.records.get(&key.id).is_some_and(Member::live)
                 || data.set_aside(&key.id)
                 || (!rotate
+                    && !data.key_overdue(now)
                     && (data.hub.is_some()
                         || !data.records.values().any(|m| m.id != key.id && m.live())))
             {
@@ -816,17 +1050,32 @@ impl Members {
                 .as_ref()
                 .and_then(|hub| GroupKey::generation(&hub.name))
                 .unwrap_or(0)
-                .checked_add(1)
-                .ok_or_else(|| anyhow::anyhow!("Device key generation exhausted"))?;
+                .saturating_add(1);
             let hub = GroupKey::fresh(generation);
+            ensure!(
+                GroupKey::counts(&hub.name, data.latest(now)),
+                "the next key does not count yet"
+            );
             let raw = hub.open().expect("fresh key");
             let sealed = STANDARD.encode(shelf.seal_local_metadata(&*raw)?);
             data.hub = Some(SealedGroupKey {
                 name: hub.name,
                 sealed,
             });
+            data.retired = None;
             Ok(((), true))
         })
+    }
+
+    /// Whether a removed device still knows the current key.
+    pub(crate) fn awaits_key(&self) -> bool {
+        self.data.lock().unwrap().awaits_key()
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn key_overdue(&self) -> bool {
+        let data = self.data.lock().unwrap();
+        data.key_overdue(now_ms().saturating_add_signed(data.clock_offset))
     }
 
     pub(crate) fn hub_name(&self) -> Option<String> {
@@ -838,7 +1087,21 @@ impl Members {
             .map(|hub| hub.name.clone())
     }
 
+    /// The key to hand to a device. One that a removed device still knows is not passed on.
     pub(crate) fn hub_for(&self, id: &str) -> Option<GroupKey> {
+        if self.awaits_key() {
+            return None;
+        }
+        self.current_hub(id)
+    }
+
+    /// The key this computer connects with.
+    #[cfg(feature = "shelf")]
+    pub(crate) fn own_hub(&self) -> Option<GroupKey> {
+        self.current_hub(&self.key.id)
+    }
+
+    fn current_hub(&self, id: &str) -> Option<GroupKey> {
         #[cfg(feature = "shelf")]
         {
             let data = self.data.lock().unwrap();
@@ -872,8 +1135,9 @@ impl Members {
         #[cfg(feature = "shelf")]
         {
             let Some(hub) = hub else { return Ok(false) };
-            self.transaction(|data, key, _| {
-                if !data.records.get(id).is_some_and(Member::live)
+            self.transaction(|data, key, now| {
+                if !GroupKey::counts(&hub.name, data.latest(now))
+                    || !data.records.get(id).is_some_and(Member::live)
                     || !data.records.get(&key.id).is_some_and(Member::live)
                     || data.set_aside(&key.id)
                     || data.set_aside(id)
@@ -892,6 +1156,7 @@ impl Members {
                     name: hub.name,
                     sealed,
                 });
+                data.retired = None;
                 Ok((true, true))
             })
         }
@@ -991,9 +1256,11 @@ impl Members {
 
     pub(crate) fn merge_accounts(&self, accounts: Accounts) -> Result<bool> {
         self.transaction(|data, key, now| {
+            let latest = data.latest(now);
             let mut changed = false;
             for (id, incoming) in accounts {
                 if id == key.id
+                    || incoming.t.clock() > latest
                     || !data.records.get(&id).is_some_and(Member::live)
                     || !valid_account(&id, &incoming)
                     || data
@@ -1023,7 +1290,8 @@ impl Members {
             {
                 return Ok((false, false));
             }
-            let t = data.stamp(&key.id, now);
+            let floor = data.accounts.get(&key.id).map(|account| account.t.clone());
+            let t = data.stamp_after(&key.id, now, floor.as_ref());
             data.accounts
                 .insert(key.id.clone(), MemberAccount { v: value, t });
             Ok((true, true))
@@ -1106,7 +1374,8 @@ impl Members {
     ) -> Result<BTreeSet<String>> {
         self.transaction(|data, key, now| {
             if let Some(own) = rejoining {
-                if !can_rejoin(data, own) {
+                let own = counting(std::slice::from_ref(own), data.latest(now));
+                if !can_rejoin(data, &own[0]) {
                     return Ok((BTreeSet::new(), false));
                 }
             }
@@ -1155,7 +1424,8 @@ impl Members {
             // the local member may have been removed before this new, explicitly approved join.
             restore_self(data, key, now)?;
             import_joined(data, key, now, records, &remote.id)?;
-            let removal = remote.pairing_removal(&data.records);
+            let removal = counting(std::slice::from_ref(remote), data.latest(now))[0]
+                .pairing_removal(&data.records);
             let admitted = grant(
                 data,
                 key,
@@ -1213,7 +1483,7 @@ impl Members {
             let removal = legacy_id
                 .is_none()
                 .then(|| {
-                    records
+                    counting(records, data.latest(now))
                         .iter()
                         .filter(|member| {
                             member.id == id && member.kind == Kind::Phone && member.key == key
@@ -1262,14 +1532,12 @@ impl Members {
             let Some(mut removed) = data.records.get(id).filter(|m| m.live()).cloned() else {
                 return Ok((false, false));
             };
-            let t = data.stamp_after(&key.id, now, Some(removed.membership_floor()))?;
-            let sig = key.sign(removal_input(id, &t).as_bytes())?;
-            removed.removed = Some(Attestation {
-                by: key.id.clone(),
-                t,
-                sig,
-            });
+            let t = data.stamp_after(&key.id, now, Some(removed.membership_floor()));
+            removed.removed = Some(sign_removal(key, id, t)?);
             data.records.insert(id.into(), removed);
+            if id != key.id {
+                data.retire_key(0);
+            }
             resign_orphans(data, key, now)?;
             Ok((true, true))
         })
@@ -1301,6 +1569,7 @@ impl Members {
             data.upgrades.clear();
             data.accounts.clear();
             data.hub = None;
+            data.retired = None;
             Ok(((), true))
         })
     }
@@ -1319,7 +1588,7 @@ fn persist(path: &Path, data: &Data) -> Result<()> {
 fn restore_self(data: &mut Data, key: &LocalKey, now: u64) -> Result<()> {
     let mut own = data.records[&key.id].clone();
     if !own.live() {
-        let t = data.stamp_after(&key.id, now, Some(own.membership_floor()))?;
+        let t = data.stamp_after(&key.id, now, Some(own.membership_floor()));
         own.keep_grant(sign_admission(key, &own, t)?);
         data.records.insert(key.id.clone(), own);
     }
@@ -1335,8 +1604,18 @@ fn sign_admission(key: &LocalKey, member: &Member, t: Stamp) -> Result<Attestati
     })
 }
 
+fn sign_removal(key: &LocalKey, id: &str, t: Stamp) -> Result<Attestation> {
+    let sig = key.sign(removal_input(id, &t).as_bytes())?;
+    Ok(Attestation {
+        by: key.id.clone(),
+        t,
+        sig,
+    })
+}
+
+/// Later than the values it replaces, also when the clock was set back in the meantime.
 fn sign_profile(data: &mut Data, key: &LocalKey, now: u64, member: &mut Member) -> Result<()> {
-    let t = data.stamp(&key.id, now);
+    let t = data.stamp_after(&key.id, now, Some(&member.name.t));
     member.name.t = t.clone();
     let sig = key.sign(&profile_input(member, &t))?;
     member.profile = Some(Attestation {
@@ -1380,7 +1659,8 @@ fn grant(
         .chain(removed.iter().map(|removal| &removal.t))
         .max()
         .cloned();
-    let t = data.stamp_after(&signer.id, now, floor.as_ref())?;
+    let named = previous.map_or_else(|| Stamp(String::new()), |known| known.name.t.clone());
+    let t = data.stamp_after(&signer.id, now, floor.as_ref());
     let mut member = Member {
         id,
         kind,
@@ -1388,7 +1668,7 @@ fn grant(
         key,
         name: Name {
             v: clean_device_name(&name).unwrap_or_else(|| "Device".into()),
-            t: Stamp(String::new()),
+            t: named,
         },
         addrs,
         port,
@@ -1431,7 +1711,7 @@ fn import_joined(
     joining: &str,
 ) -> Result<()> {
     ensure!(records.len() <= LIMIT, "device group is full");
-    let offered: BTreeMap<_, _> = records
+    let offered: BTreeMap<_, _> = counting(records, data.latest(now))
         .iter()
         .filter(|member| member.valid())
         .map(|member| (member.id.clone(), member.clone()))

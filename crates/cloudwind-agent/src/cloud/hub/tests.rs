@@ -212,6 +212,62 @@ fn serve(listener: TcpListener, network: Arc<FakeNetwork>) {
     }
 }
 
+/// A connection made with a known key, whoever holds it.
+pub(in crate::cloud) struct Holder {
+    room: Room,
+    ws: WebSocket<TcpStream>,
+}
+
+impl Holder {
+    pub fn connect(url: &Url, key: &[u8; 32], device: &str) -> Self {
+        use tungstenite::client::IntoClientRequest;
+        let room = Room::new(key, device);
+        let mut request = url.as_str().into_client_request().unwrap();
+        for (name, value) in [
+            ("authorization", format!("Bearer {}", room.secret.as_str())),
+            ("x-slipstream-address", room.address.clone()),
+        ] {
+            request.headers_mut().insert(name, value.parse().unwrap());
+        }
+        let tcp = TcpStream::connect(("127.0.0.1", url.port().unwrap())).unwrap();
+        let (ws, _) = tungstenite::client(request, tcp).unwrap();
+        Self { room, ws }
+    }
+
+    pub fn send(&mut self, plain: &[u8], to: Option<&str>) {
+        let to = to.map(|device| self.room.address_of(device));
+        let message = sealed_message(&self.room, plain, to.as_deref()).unwrap();
+        self.ws.send(message).unwrap();
+    }
+
+    pub fn send_records(&mut self, shelf: &SqliteStore, to: &str) {
+        let mut records = Records::new();
+        shelf
+            .hub_take_records(|record| records.push(record))
+            .unwrap();
+        for plain in records.finish() {
+            self.send(&plain, Some(to));
+        }
+    }
+
+    /// The kinds of the messages that a device sent in this room.
+    pub fn kinds(&self, server: &FakeHub, from: &str) -> Vec<String> {
+        let from = self.room.address_of(from);
+        server
+            .frames()
+            .iter()
+            .filter_map(|frame| {
+                let frame: Value = serde_json::from_str(frame).unwrap();
+                let plain = self
+                    .room
+                    .open(&from, frame["to"].as_str(), frame["b"].as_str()?)?;
+                let note: Value = serde_json::from_slice(&plain).unwrap();
+                Some(note["k"].as_str()?.to_owned())
+            })
+            .collect()
+    }
+}
+
 pub(in crate::cloud) fn wait_for(mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(6);
     while !condition() {
@@ -317,6 +373,7 @@ fn paired_only_hub_keeps_member_frames_and_waits_for_them_before_room_switch() {
         Outgoing::Frame(Message::Text("members".into())),
         Outgoing::Cloud {
             plain: Arc::from(*b"cloud"),
+            records: true,
             to: Some("0".repeat(32)),
         },
     ]);
@@ -338,43 +395,4 @@ fn paired_only_hub_keeps_member_frames_and_waits_for_them_before_room_switch() {
         false, false, false, false, false, true, false
     ));
     assert!(ready_to_switch(true, true, true, false, false, false, true));
-}
-
-#[test]
-fn awaiting_key_clears_on_room_rotation_and_clear() {
-    let dir = tempfile::tempdir().unwrap();
-    let shelf = Arc::new(SqliteStore::open_in_memory(dir.path()).unwrap());
-    let hub = Hub::start(
-        Url::parse("ws://127.0.0.1:9/v1/connect").unwrap(),
-        shelf,
-        true,
-        || {},
-        |_| {},
-    )
-    .unwrap();
-    let socket = hub.socket();
-    let first = Arc::new(Room::new(&[1; 32], "device-a"));
-    let second = Arc::new(Room::new(&[2; 32], "device-a"));
-
-    socket.set_room(first.clone());
-    {
-        let mut state = socket.state.lock().unwrap();
-        state.awaiting_key = true;
-    }
-    // Setting the same room again does not clear the pending rotation flag.
-    socket.set_room(first);
-    assert!(socket.state.lock().unwrap().awaiting_key);
-
-    // Moving to the rotated room clears it.
-    socket.set_room(second);
-    assert!(!socket.state.lock().unwrap().awaiting_key);
-
-    // Clearing the room or turning cloud off also clears it.
-    socket.state.lock().unwrap().awaiting_key = true;
-    socket.set_cloud(false, true);
-    assert!(!socket.state.lock().unwrap().awaiting_key);
-
-    socket.state.lock().unwrap().awaiting_key = true;
-    socket.clear_room();
-    assert!(!socket.state.lock().unwrap().awaiting_key);
 }
