@@ -43,7 +43,7 @@ fn phone_outbox_over_pinned_tls() {
     let drops = Arc::new(DropStore::load(&state_dir).unwrap());
     let identity = load_or_create_identity(&state_dir).unwrap();
     let (lan_server, addr) = start(&identity, "127.0.0.1", 0).unwrap();
-    let web_server = web::start(0).unwrap();
+    let web_server = web::start_open().unwrap();
     let local_api = format!("http://{}", web_server.addr());
     let runtime = Arc::new(Runtime::new(
         Some(config),
@@ -438,7 +438,7 @@ fn per_phone_pairing_rename_and_revocation_across_all_lan_routes() {
     let drops = Arc::new(DropStore::load(&state_dir).unwrap());
     let identity = load_or_create_identity(&state_dir).unwrap();
     let (lan_server, addr) = start(&identity, "127.0.0.1", 0).unwrap();
-    let web_server = web::start(0).unwrap();
+    let web_server = web::start_open().unwrap();
     let local_api = format!("http://{}", web_server.addr());
     let runtime = Arc::new(Runtime::new(
         Some(config),
@@ -834,7 +834,7 @@ fn revoking_device_immediately_wakes_long_polls_and_aborts_active_upload() {
     let drops = Arc::new(DropStore::load(&state_dir).unwrap());
     let identity = load_or_create_identity(&state_dir).unwrap();
     let (lan_server, addr) = start(&identity, "127.0.0.1", 0).unwrap();
-    let web_server = web::start(0).unwrap();
+    let web_server = web::start_open().unwrap();
     let dashboard = format!("http://{}", web_server.addr());
     let recv_dir = dir.path().join("received");
     let runtime = Arc::new(Runtime::new(

@@ -396,6 +396,7 @@ class LanEndToEndTest {
         for (i in 0 until 20) {
             try {
                 val conn = java.net.URL("http://127.0.0.1:$uiPort/api/peers/add/open").openConnection() as java.net.HttpURLConnection
+                conn.setRequestProperty("X-Slipstream-Token", File(dir, "api-token").readText())
                 conn.requestMethod = "POST"
                 conn.doOutput = true
                 conn.connectTimeout = 5000
@@ -415,6 +416,7 @@ class LanEndToEndTest {
 
     private fun closeInvitation(uiPort: Int) {
         val conn = java.net.URL("http://127.0.0.1:$uiPort/api/peers/add/close").openConnection() as java.net.HttpURLConnection
+        conn.setRequestProperty("X-Slipstream-Token", File(dir, "api-token").readText())
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
@@ -464,6 +466,7 @@ class LanEndToEndTest {
 
         fun apiCall(method: String, path: String, jsonBody: String? = null): Pair<Int, String> {
             val conn = java.net.URL("http://127.0.0.1:$uiPort$path").openConnection() as java.net.HttpURLConnection
+            conn.setRequestProperty("X-Slipstream-Token", File(dir, "api-token").readText())
             conn.requestMethod = method
             conn.connectTimeout = 5000
             conn.readTimeout = 10_000
@@ -719,6 +722,7 @@ class LanEndToEndTest {
 
         fun apiGet(path: String): Pair<Int, String> {
             val conn = java.net.URL("http://127.0.0.1:$uiPort$path").openConnection() as java.net.HttpURLConnection
+            conn.setRequestProperty("X-Slipstream-Token", File(dir, "api-token").readText())
             conn.connectTimeout = 5000
             conn.readTimeout = 10_000
             val code = conn.responseCode

@@ -8,7 +8,7 @@ import {
   CLOSE_TOO_FAST,
   MAX_CONNECTIONS,
   PROTOCOL_VERSION,
-  checkTextRate,
+  checkRate,
   isValidAddress,
   parseTextFrame,
   rewriteBinaryFrame,
@@ -155,20 +155,20 @@ export class RoomState {
     const att = ws.deserializeAttachment();
     if (this._isDeparted(ws, att)) return;
 
-    if (typeof message === "string") {
-      if (!withinTextLimit(message)) {
-        this._kick(ws, CLOSE_TOO_BIG, "too big");
-        return;
-      }
-      const rate = checkTextRate(att, this.now());
-      try {
-        ws.serializeAttachment({ ...att, winStart: rate.winStart, winCount: rate.winCount });
-      } catch {}
-      if (!rate.allowed) {
-        this._kick(ws, CLOSE_TOO_FAST, "too fast");
-        return;
-      }
+    if (typeof message === "string" && !withinTextLimit(message)) {
+      this._kick(ws, CLOSE_TOO_BIG, "too big");
+      return;
+    }
+    const rate = checkRate(att, this.now());
+    try {
+      ws.serializeAttachment({ ...att, winStart: rate.winStart, winCount: rate.winCount });
+    } catch {}
+    if (!rate.allowed) {
+      this._kick(ws, CLOSE_TOO_FAST, "too fast");
+      return;
+    }
 
+    if (typeof message === "string") {
       const parsed = parseTextFrame(message);
       if (parsed.kind === "error") {
         this._kick(ws, parsed.code, parsed.reason);

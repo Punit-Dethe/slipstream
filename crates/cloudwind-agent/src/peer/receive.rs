@@ -240,6 +240,7 @@ fn safe_name(entry: &Entry) -> String {
         .next()
         .unwrap_or("")
         .chars()
+        .filter(|ch| !cloudwind_core::origin::is_direction_control(*ch))
         .take(60)
         .map(|ch| {
             if ch.is_control() || "<>:\"/\\|?*".contains(ch) {
@@ -818,6 +819,7 @@ impl SyncFeed {
                     Err(err) => return Err(local_error(err)),
                 }
             };
+            cloudwind_core::origin::mark_received(&path);
             let mut item = NewItem::from_file(
                 Lane::Clipboard,
                 &path,

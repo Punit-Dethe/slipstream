@@ -73,7 +73,7 @@ Text frames are JSON, at most 256 KiB (262,144 bytes). Unknown `t` and unknown f
 - A message to a device that is not here is answered with `off` for it.
 - **Binary frames** are for phase 2: 16 bytes address (recipient on the way up, sender on the way down), then sealed bytes, at most 1 MiB + 64 KiB together. The hub passes them on already in v1.
 - A second connection with the same address replaces the first, which is closed with `4001`: do not reconnect until something else asks for it. Other codes: `1009` too big, `4002` malformed,
-  `4008` too fast (more than 60 text messages in 10 seconds). Reconnect after those with the normal backoff.
+  `4008` too fast (more than 60 messages, text and binary together, in 10 seconds). Reconnect after those with the normal backoff.
 - Devices send a WebSocket ping every 60 seconds, and reconnect when no pong follows within 15 seconds. The hub sends none. It hibernates between messages, so idle connections cost nothing.
 
 **Sealing:** `b` is standard base64 of `nonce (12 random bytes) ‖ AES-256-GCM ciphertext ‖ tag (16)`, with the additional data `slipstream-hub/1\n<sender address>\n<recipient address or *>`.

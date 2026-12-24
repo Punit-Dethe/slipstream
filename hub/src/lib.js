@@ -137,8 +137,8 @@ export function rewriteBinaryFrame(message, senderHex) {
   return { kind: "binary", to, frame: view };
 }
 
-/** Fixed-window rate check for incoming text messages (60 per 10 seconds). */
-export function checkTextRate(att, nowMs) {
+/** Fixed-window rate check for incoming messages, text and binary together (60 per 10 seconds). */
+export function checkRate(att, nowMs) {
   if (!att.winStart || nowMs - att.winStart >= TEXT_RATE_WINDOW_MS) {
     return { allowed: true, winStart: nowMs, winCount: 1 };
   }

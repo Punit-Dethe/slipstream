@@ -184,7 +184,8 @@ for ($run = 1; $run -le $Runs; $run++) {
         do {
             if ($app.HasExited -or $ready.Elapsed.TotalSeconds -gt 8) { throw "Scratch agent failed to start" }
             try {
-                $null = Invoke-RestMethod -Uri "http://127.0.0.1:$($port+1)/api/status" -TimeoutSec 1
+                $null = Invoke-RestMethod -Uri "http://127.0.0.1:$($port+1)/api/status" -TimeoutSec 1 `
+                    -Headers @{ "X-Slipstream-Token" = Get-Content -Raw (Join-Path (Split-Path $config) "api-token") }
                 break
             } catch { Start-Sleep -Milliseconds 100 }
         } while ($true)

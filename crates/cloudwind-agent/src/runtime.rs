@@ -1536,7 +1536,12 @@ fn run_os_call(call: OsCall) {
                 .spawn(move || {
                     if !windows_shell_select_item(&path) {
                         use std::os::windows::process::CommandExt;
-                        let _ = std::process::Command::new("explorer.exe")
+                        let _ = std::process::Command::new(
+                            PathBuf::from(
+                                std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()),
+                            )
+                            .join("explorer.exe"),
+                        )
                             .raw_arg(explorer_arg)
                             .spawn();
                     }

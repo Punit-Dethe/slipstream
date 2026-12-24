@@ -686,10 +686,11 @@ impl ShelfApi for AgentShelfApi {
                     if store.was_exported(id) {
                         return Ok(());
                     }
-                    let mut source = std::fs::File::open(path)?;
+                    let mut source = std::fs::File::open(&path)?;
                     let output = self
                         .drops
                         .export_shelf_file(&mut source, &receive_dir, &name)?;
+                    cloudwind_core::origin::copy_mark(&path, &output);
                     if let Err(err) = store.mark_exported(id) {
                         let _ = std::fs::remove_file(output);
                         return Err(err);

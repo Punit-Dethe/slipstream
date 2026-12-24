@@ -15,6 +15,9 @@ concurrency:
   group: cross-os-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: "1.96.0"
@@ -27,11 +30,11 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Test
         run: cargo test --workspace --features cloudwind-agent/shelf --no-fail-fast
@@ -154,14 +157,14 @@ jobs:
           sleep 1.5
           osascript -e "set the clipboard to (read (POSIX file \"$scratch/sample.png\") as «class PNGf»)" || true
           sleep 1.5
-          curl -sS http://127.0.0.1:47616/api/shelf/overview | tee shots/overview.json
+          curl -H "X-Slipstream-Token: $(cat "$(dirname "$cfg")/api-token")" -sS http://127.0.0.1:47616/api/shelf/overview | tee shots/overview.json
           echo "" >> shots/overview.json
-          curl -sS "http://127.0.0.1:47616/api/shelf/items?tab=history" | tee shots/items.json
+          curl -H "X-Slipstream-Token: $(cat "$(dirname "$cfg")/api-token")" -sS "http://127.0.0.1:47616/api/shelf/items?tab=history" | tee shots/items.json
           echo "" >> shots/items.json
           # Grain dictations go to the built-in Grain collection and are hidden from History/All
           # by default, so read that collection by id from the overview.
           grain_id=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next(c["id"] for c in d["categories"] if c["name"]=="Grain"))' shots/overview.json)
-          curl -sS "http://127.0.0.1:47616/api/shelf/items?tab=cat:$grain_id" | tee shots/grain-items.json
+          curl -H "X-Slipstream-Token: $(cat "$(dirname "$cfg")/api-token")" -sS "http://127.0.0.1:47616/api/shelf/items?tab=cat:$grain_id" | tee shots/grain-items.json
           echo "" >> shots/grain-items.json
           python3 - shots/items.json shots/grain-items.json "$grain_id" <<'PY'
           import json, pathlib, sys
@@ -282,7 +285,7 @@ jobs:
 
           # Launch desktop app pages to verify native dark macOS chrome (transparent titlebar, traffic lights, no Windows buttons).
           for page in library settings send; do
-            "$desktop" --api http://127.0.0.1:47616 --page "$page" > "$scratch/desktop-$page.log" 2>&1 &
+            "$desktop" --api http://127.0.0.1:47616 --token-file "$(dirname "$cfg")/api-token" --page "$page" > "$scratch/desktop-$page.log" 2>&1 &
             dpid=$!
             sleep 4
             screencapture -x "shots/04-macos-desktop-${page}.png" || true
@@ -333,10 +336,10 @@ jobs:
             libgl1-mesa-dev libegl1-mesa-dev libudev-dev \
             xvfb openbox xdotool xclip imagemagick dbus-x11 fonts-dejavu-core weston x11-xserver-utils \
             desktop-file-utils
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Test
         run: cargo test --workspace --features cloudwind-agent/shelf --no-fail-fast
       - name: Package (.tar.gz + .deb)
@@ -455,7 +458,7 @@ jobs:
           sleep 0.5
           target/release/examples/grain_fake_dictation --transient --hold-ms 1200 "Restored previous clipboard should be skipped." || true
           sleep 0.5
-          curl -sS http://127.0.0.1:47616/api/shelf/overview | tee shots/overview-x11.json || true
+          curl -H "X-Slipstream-Token: $(cat "$(dirname "$cfg")/api-token")" -sS http://127.0.0.1:47616/api/shelf/overview | tee shots/overview-x11.json || true
           echo "" >> shots/overview-x11.json
 
           # Open shelf with default hotkey via xdotool.
@@ -465,14 +468,14 @@ jobs:
           sample_mem "x11 shelf open" "$agent_pid"
 
           # Hide shelf via local toggle endpoint and sample memory after 10s.
-          curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
+          curl -H "X-Slipstream-Token: $(cat "$(dirname "$cfg")/api-token")" -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
           sleep 10
           sample_mem "x11 10s after shelf hide" "$agent_pid"
 
           # Screenshot desktop app pages on X11 (frameless dark window matching Windows, zero WM border).
           for page in library settings send; do
             XDG_CONFIG_HOME="$scratch/xdg" target/release/cloudwind-desktop \
-              --api http://127.0.0.1:47616 --page "$page" > "$scratch/desktop-$page.log" 2>&1 &
+              --api http://127.0.0.1:47616 --token-file "$(dirname "$cfg")/api-token" --page "$page" > "$scratch/desktop-$page.log" 2>&1 &
             dpid=$!
             sleep 3
             import -window root "shots/02-linux-x11-desktop-${page}.png" || true
@@ -501,10 +504,10 @@ jobs:
             wl_pid=$!
             sleep 4
             sample_mem "wayland started (desktop closed)" "$wl_pid"
-            curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
+            curl -H "X-Slipstream-Token: $(cat "$(dirname "$cfg")/api-token")" -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
             sleep 2.5
             sample_mem "wayland floating shelf open" "$wl_pid"
-            curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
+            curl -H "X-Slipstream-Token: $(cat "$(dirname "$cfg")/api-token")" -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
             sleep 10
             sample_mem "wayland 10s after shelf hide" "$wl_pid"
             kill -0 "$wl_pid" && echo "wayland agent alive"
@@ -552,13 +555,13 @@ jobs:
             fi
             local c_agent=$!
             for _ in $(seq 1 12); do
-              if curl -fsS http://127.0.0.1:47616/api/shelf/overview >/dev/null 2>&1; then
+              if curl -H "X-Slipstream-Token: $(cat "$(dirname "$cfg")/api-token")" -fsS http://127.0.0.1:47616/api/shelf/overview >/dev/null 2>&1; then
                 break
               fi
               sleep 0.5
             done
 
-            curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
+            curl -H "X-Slipstream-Token: $(cat "$(dirname "$cfg")/api-token")" -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
             sleep 2.5
             local shot="shots/03-linux-x11-dpi-${case_label}.png"
             import -window root "$shot" || true
@@ -592,7 +595,7 @@ jobs:
               echo "WARN: $case_label geometry ${best_w}x${best_h} outside expected [${min_w}..${max_w}] x <=${max_h}" | tee -a shots/dpi-check.txt
             fi
 
-            curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
+            curl -H "X-Slipstream-Token: $(cat "$(dirname "$cfg")/api-token")" -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
             sleep 2
             kill -0 "$c_agent" && echo "x11 $case_label agent alive" | tee -a shots/dpi-check.txt
             kill "$c_agent" || true
@@ -637,10 +640,10 @@ jobs:
             wl2_pid=$!
             sleep 4
             sample_mem "wayland 2x started (closed)" "$wl2_pid"
-            curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
+            curl -H "X-Slipstream-Token: $(cat "$(dirname "$cfg")/api-token")" -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
             sleep 2.5
             sample_mem "wayland 2x floating shelf open" "$wl2_pid"
-            curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
+            curl -H "X-Slipstream-Token: $(cat "$(dirname "$cfg")/api-token")" -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
             sleep 5
             sample_mem "wayland 2x 5s after shelf hide" "$wl2_pid"
             kill -0 "$wl2_pid" && echo "wayland 2x agent alive" | tee -a shots/dpi-check.txt

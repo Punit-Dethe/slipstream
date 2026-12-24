@@ -466,6 +466,7 @@ impl DropStore {
             favorite_only_save: false,
             exported_to: None,
         };
+        cloudwind_core::origin::mark_received(tmp);
         let pruned = self.commit_move(&mut items, tmp, &entry, modified)?;
         events.push(DropEvent::Placed(entry.clone()));
         events.extend(pruned.into_iter().map(DropEvent::Removed));

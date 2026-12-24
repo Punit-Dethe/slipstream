@@ -25,6 +25,8 @@ use sha2::{Digest, Sha256};
 
 pub use base64;
 
+pub mod origin;
+
 const MAGIC: &[u8; 4] = b"CWND";
 const VERSION: u8 = 1;
 const NONCE_LEN: usize = 19;

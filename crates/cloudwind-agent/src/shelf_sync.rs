@@ -889,6 +889,7 @@ impl ShelfSync {
             Err(ShelfError::InvalidInput(_)) => return SyncReply::error(400, "length_mismatch"),
             Err(_) => return SyncReply::error(500, "internal"),
         };
+        cloudwind_core::origin::mark_received(&path);
         let mut n = NewItem::from_file(
             PHONE_CATEGORY_LANE,
             path.clone(),

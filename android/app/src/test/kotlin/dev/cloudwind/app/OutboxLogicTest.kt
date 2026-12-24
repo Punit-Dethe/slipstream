@@ -14,6 +14,7 @@ class OutboxLogicTest {
         assertEquals("photo.jpg", ReceivedNaming.sanitize("C:\\Users\\me\\photo.jpg"))
         assertEquals("evil.sh", ReceivedNaming.sanitize("../../evil.sh"))
         assertEquals("a_b_.txt", ReceivedNaming.sanitize("a:b?.txt"))
+        assertEquals("invoicefdp.exe", ReceivedNaming.sanitize("invoice\u202Efdp.exe"))
         assertEquals("no hidden files in Downloads", "bashrc", ReceivedNaming.sanitize(".bashrc"))
         assertEquals("From PC", ReceivedNaming.sanitize("  ..  "))
         assertEquals("From PC", ReceivedNaming.sanitize(null))
@@ -54,6 +55,10 @@ class OutboxLogicTest {
     @Test fun web_links() {
         assertTrue(OutboxActions.isWebLink("  http://192.168.1.2:8080/x  "))
         assertFalse(OutboxActions.isWebLink("https://"))
+        assertTrue(OutboxActions.opensInBrowser(" HTTPS://example.com/a|b?q={x} "))
+        for (url in listOf("intent://x#Intent;end", "file:///sdcard/a", "tel:123", "example.com", "https://")) {
+            assertFalse(url, OutboxActions.opensInBrowser(url))
+        }
         assertFalse(OutboxActions.isWebLink(null))
     }
 

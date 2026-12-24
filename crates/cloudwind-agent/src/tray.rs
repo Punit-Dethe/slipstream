@@ -81,11 +81,11 @@ pub fn run(runtime: Arc<Runtime>, has_ui: bool) -> Result<()> {
         }
         if ev.id == id_open {
             if has_ui {
-                open_desktop(&rt_menu.ui_url, Some("library"));
+                open_desktop(&rt_menu, Some("library"));
             }
         } else if ev.id == id_send {
             if has_ui {
-                open_desktop(&rt_menu.ui_url, Some("send"));
+                open_desktop(&rt_menu, Some("send"));
             }
         } else if ev.id == id_quit {
             rt_menu.request_shutdown();
@@ -107,7 +107,7 @@ pub fn run(runtime: Arc<Runtime>, has_ui: bool) -> Result<()> {
         } = ev
         {
             if has_ui {
-                open_desktop(&rt_click.ui_url, Some("library"));
+                open_desktop(&rt_click, Some("library"));
             }
         }
     }));
@@ -224,7 +224,7 @@ fn macos_tray(runtime: Arc<Runtime>, has_ui: bool) -> Result<tray_icon::TrayIcon
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             if event.id == desktop_id {
                 if has_ui {
-                    open_desktop(&rt_menu.ui_url, Some("library"));
+                    open_desktop(&rt_menu, Some("library"));
                 }
             } else if event.id == shelf_id {
                 if rt_menu.with_shelf_settings(|s| s.enabled) {
@@ -234,7 +234,7 @@ fn macos_tray(runtime: Arc<Runtime>, has_ui: bool) -> Result<tray_icon::TrayIcon
                 }
             } else if event.id == send_id {
                 if has_ui {
-                    open_desktop(&rt_menu.ui_url, Some("send"));
+                    open_desktop(&rt_menu, Some("send"));
                 }
             } else if event.id == quit_id {
                 rt_menu.request_shutdown();
@@ -249,7 +249,7 @@ fn macos_tray(runtime: Arc<Runtime>, has_ui: bool) -> Result<tray_icon::TrayIcon
                 })
                 && !NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Control)
             {
-                open_desktop(&rt_click.ui_url, Some("library"));
+                open_desktop(&rt_click, Some("library"));
             }
         }));
         Ok(tray)

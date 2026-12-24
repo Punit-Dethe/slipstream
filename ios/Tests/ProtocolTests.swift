@@ -14,6 +14,11 @@ final class ProtocolTests: XCTestCase {
     // Use the PC's literal QR prefix so the fixture catches a change to the wire format.
     private func code(_ json: String) -> String { "cloudwind://pair/" + encoded(Data(json.utf8)) }
 
+    func testFileNamesDropDirectionControls() {
+        XCTAssertEqual(safeName("invoice\u{202E}fdp.exe"), "invoicefdp.exe")
+        XCTAssertEqual(safeName("\u{2066}a:b\u{200F}.txt"), "a_b.txt")
+    }
+
     func testLegacyBearerVector() throws {
         let pair = try XCTUnwrap(Pairing.parse(code("""
             {"key":"\(encoded(key))","fp":"\(String(repeating: "a", count: 64))","port":47615,"url":"obsolete"}

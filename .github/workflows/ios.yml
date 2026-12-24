@@ -28,10 +28,10 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.96.0"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ios-live-agent
           cache-on-failure: true
@@ -85,7 +85,8 @@ jobs:
           fixture=$(find ios/build/simulator/Build/Products/Debug-iphonesimulator -path '*/SlipstreamTests.xctest/live-agent.json' -print -quit)
           test -n "$fixture"
           jq -n --arg a "$test_home/from-pc-a.bin" --arg b "$test_home/from-pc-b.bin" \
-            '{ apiPort: 49716, lanPort: 49715, files: [$a, $b] }' > "$fixture"
+            --arg token "$(cat "$test_home/api-token")" \
+            '{ apiPort: 49716, apiToken: $token, lanPort: 49715, files: [$a, $b] }' > "$fixture"
           xcodebuild -project ios/Slipstream.xcodeproj -scheme Slipstream \
             -configuration Debug -destination "id=$SIMULATOR" -derivedDataPath ios/build/simulator \
             -parallel-testing-enabled NO -resultBundlePath ios/build/SlipstreamTests.xcresult \

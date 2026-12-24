@@ -1425,6 +1425,31 @@ fn wrong_clocks_still_join_cleanly() {
     s.manager.add.close(&s.manager);
 }
 
+#[test]
+fn typed_codes_stop_after_fifteen_wrong_tries_until_reopened() {
+    let s = Node::new("Studio PC", None, true);
+    let n = Node::new("Laptop", None, true);
+    let mut card = s.open_card();
+    let enter = |code: &str| n.manager.add.enter(&n.manager, code, Some(s.addr()));
+    for _ in 0..ATTEMPTS_WHILE_OPEN {
+        let code = card["code"].as_str().unwrap();
+        let last = if &code[5..] == "AAAA" { "BBBB" } else { "AAAA" };
+        let error = enter(&format!("{}-{last}", &code[..4])).err().unwrap();
+        assert_eq!(error.error, "wrong_code");
+        card = serde_json::to_value(s.manager.add.open(&s.manager, false).unwrap()).unwrap();
+    }
+    // Now even the right code is refused, as if the card were closed. Its QR code still works.
+    let error = enter(card["code"].as_str().unwrap()).err().unwrap();
+    assert_eq!(error.error, "offer_closed");
+    let phone = FakePhone::new();
+    let qr = s.qr_payload(card["qr"].as_str().unwrap());
+    let body = phone.pair_body(qr["t"].as_str().unwrap(), "Phone", json!([]), json!({}));
+    assert_eq!(phone.pair_via_lan(&s, &body).0, 200);
+
+    let card = s.open_card();
+    assert!(enter(card["code"].as_str().unwrap()).is_ok());
+}
+
 // ==================== 9. Closed Card Leaves Zero Resources & 15s Lease Auto-Closes ====================
 
 #[test]

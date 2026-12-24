@@ -353,7 +353,7 @@ fn capture_notice(
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn open_shortcut_settings(runtime: &crate::runtime::Runtime, collection: &str) {
     runtime.focus_shortcut_row(collection.to_owned());
-    crate::desktop_launch::open_desktop(&runtime.ui_url, Some("shortcuts"));
+    crate::desktop_launch::open_desktop(&runtime, Some("shortcuts"));
 }
 
 fn capture_toast(feedback: &crate::shelf_runtime::CaptureFeedback) -> Option<String> {

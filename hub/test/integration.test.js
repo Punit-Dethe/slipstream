@@ -420,6 +420,15 @@ describe("slipstream-hub integration (local Worker runtime)", () => {
       assert.deepEqual(await receiver.nextJson(), { t: "off", id: makeAddr(84) });
       await receiver.closeAndWait();
     }
+
+    // Binary messages count towards the same limit.
+    {
+      const sender = await connect(secret, makeAddr(88));
+      await sender.nextJson();
+      const frame = new Uint8Array(32);
+      for (let i = 0; i < 61; i++) sender.ws.send(frame);
+      assert.equal((await sender.closed).code, CLOSE_TOO_FAST);
+    }
   });
 
   test("the forwarded text frame includes the sender within the size limit", async () => {

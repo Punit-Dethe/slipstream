@@ -13,7 +13,7 @@ import {
   MAX_TEXT_BYTES,
   MemoryLimiter,
   bytesToHex,
-  checkTextRate,
+  checkRate,
   hexToBytes,
   isAllowedTransport,
   isValidAddress,
@@ -125,12 +125,12 @@ test("binary frame validation and 16-byte address swap", () => {
 test("text rate window allows 60 in 10s, blocks 61st, resets after 10s", () => {
   let att = { winStart: 0, winCount: 0 };
   for (let i = 0; i < 60; i++) {
-    const r = checkTextRate(att, 1000 + i);
+    const r = checkRate(att, 1000 + i);
     assert.equal(r.allowed, true);
     att = { winStart: r.winStart, winCount: r.winCount };
   }
-  assert.equal(checkTextRate(att, 10_999).allowed, false);
-  const reset = checkTextRate(att, 11_000);
+  assert.equal(checkRate(att, 10_999).allowed, false);
+  const reset = checkRate(att, 11_000);
   assert.equal(reset.allowed, true);
   assert.equal(reset.winCount, 1);
 });

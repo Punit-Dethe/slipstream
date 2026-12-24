@@ -977,7 +977,7 @@ impl Host {
             .is_some_and(|shown| shown.notice == StatusNotice::DeviceJoined)
         {
             self.dismiss_notch();
-            crate::desktop_launch::open_desktop(&self.runtime.ui_url, Some("send"));
+            crate::desktop_launch::open_desktop(&self.runtime, Some("send"));
             return;
         }
         let capture = self

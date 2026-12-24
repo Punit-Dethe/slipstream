@@ -3082,6 +3082,7 @@ impl SqliteStore {
             self.discard_blob(&path);
             return Ok(false);
         }
+        cloudwind_core::origin::mark_received(&path);
         let result = (|| {
             let mut conn = self.lock();
             let tx = conn.transaction().db()?;

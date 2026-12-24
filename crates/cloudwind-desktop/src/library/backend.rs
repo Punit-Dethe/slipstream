@@ -6,6 +6,8 @@ use anyhow::{anyhow, Result};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::Value;
 
+use crate::api::authorized;
+
 /// Transport to the agent. `HttpBackend` in the app; the screenshot example uses canned data.
 pub trait Backend: Send + Sync + 'static {
     fn get(&self, path: &str) -> Result<Vec<u8>>;
@@ -67,11 +69,11 @@ impl HttpBackend {
 
 impl Backend for HttpBackend {
     fn get(&self, path: &str) -> Result<Vec<u8>> {
-        Self::read(self.agent.get(&format!("{}{path}", self.base)).call())
+        Self::read(authorized(self.agent.get(&format!("{}{path}", self.base))).call())
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<Vec<u8>> {
-        Self::read(self.agent.post(&format!("{}{path}", self.base)).send_json(body))
+        Self::read(authorized(self.agent.post(&format!("{}{path}", self.base))).send_json(body))
     }
 
     fn post_export(&self, path: &str, body: &Value) -> Result<Vec<u8>> {
@@ -80,7 +82,7 @@ impl Backend for HttpBackend {
             .timeout_connect(Duration::from_secs(2))
             .timeout_write(Duration::from_secs(5))
             .build();
-        Self::read(agent.post(&format!("{}{path}", self.base)).send_json(body))
+        Self::read(authorized(agent.post(&format!("{}{path}", self.base))).send_json(body))
     }
 }
 

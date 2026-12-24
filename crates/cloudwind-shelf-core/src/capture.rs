@@ -994,6 +994,8 @@ fn execute_plan<S: ItemStore + ?Sized, W: OwnedFileWriter + ?Sized>(
                         let mut file = fs::File::open(&source_path)?;
                         remaining -= size;
                         let (path, hash) = writer.stream_owned_file(&name, &mut file, size)?;
+                        #[cfg(feature = "sqlite")]
+                        cloudwind_core::origin::copy_mark(&source_path, &path);
                         let item = capture_file_item(
                             &path,
                             &name,

@@ -61,7 +61,7 @@ sample() {
 }
 
 toggle() {
-    curl -fsS -X POST "$api/api/shelf/toggle" >/dev/null
+    curl -fsS -H "X-Slipstream-Token: $(cat "$profile/api-token")" -X POST "$api/api/shelf/toggle" >/dev/null
     wait_for_visibility "$1"
 }
 
@@ -87,7 +87,7 @@ PY
     pid=$!
     for ((attempt=0; attempt<50; attempt++)); do
         kill -0 "$pid"
-        if curl -fsS "$api/api/shelf/overview" > "$out/$items-overview.json" 2>/dev/null; then
+        if curl -fsS -H "X-Slipstream-Token: $(cat "$profile/api-token")" "$api/api/shelf/overview" > "$out/$items-overview.json" 2>/dev/null; then
             break
         fi
         sleep 0.2
@@ -126,7 +126,7 @@ PY
         sample closed-20-cycles
         screencapture -x "$out/closed-20-cycles.png"
         if [[ "$capture" == 1 ]]; then
-            curl -fsS -H 'Content-Type: application/json' \
+            curl -fsS -H "X-Slipstream-Token: $(cat "$profile/api-token")" -H 'Content-Type: application/json' \
                 -d '{"shelf":{"clipboard_capture":false}}' "$api/api/settings" >/dev/null
             sleep 70
             top -l 2 -s 10 -c d -pid "$pid" -stats pid,threads,idlew,cpu \

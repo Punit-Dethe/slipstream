@@ -33,6 +33,11 @@ fn main() -> anyhow::Result<()> {
         match arg.as_str() {
             "--api" => api_base = args.next().unwrap_or(api_base),
             "--page" => page = args.next().unwrap_or(page),
+            "--token-file" => {
+                if let Some(path) = args.next() {
+                    api::set_token_file(path.into());
+                }
+            }
             _ => {}
         }
     }

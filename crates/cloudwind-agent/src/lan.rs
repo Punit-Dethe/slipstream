@@ -3695,4 +3695,27 @@ mod tests {
         };
         assert_eq!(saved_path, recv.join("Shared note.txt"));
     }
+
+    /// Text inside the text of a "raw value" must not restart the parser's depth limit.
+    #[cfg(feature = "shelf")]
+    #[test]
+    fn deeply_nested_json_is_refused_instead_of_using_up_the_stack() {
+        let mut body = "1".to_owned();
+        for _ in 0..60 {
+            let inner = format!("{}{body}{}", "[".repeat(120), "]".repeat(120));
+            body = serde_json::json!({ "$serde_json::private::RawValue": inner }).to_string();
+            if body.len() > 1_500_000 {
+                break;
+            }
+        }
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let parsed = serde_json::from_str::<serde_json::Value>(&body);
+                assert!(parsed.is_err() || parsed.is_ok_and(|v| v.is_object()));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 }

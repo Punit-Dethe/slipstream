@@ -2,8 +2,49 @@
 //! The agent stays the single owner of the shelf database and settings; this app only reads
 //! and asks for changes through the API.
 
+use std::{path::PathBuf, sync::OnceLock};
+
 use anyhow::{Context, Result};
 use serde::{de::DeserializeOwned, Serialize};
+
+static TOKEN_FILE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Where the agent leaves the token for its API (`--token-file`).
+pub fn set_token_file(path: PathBuf) {
+    let _ = TOKEN_FILE.set(path);
+}
+
+/// Started by hand, without `--token-file`: look where the agent keeps its settings.
+fn default_token_file() -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let home = var("HOME").or_else(|| var("USERPROFILE"));
+    let shared = home.as_ref().map(|home| home.join(".config/cloudwind/api-token"));
+    let native = if cfg!(target_os = "macos") {
+        home.map(|home| home.join("Library/Application Support/Slipstream/api-token"))
+    } else if cfg!(target_os = "linux") {
+        var("XDG_CONFIG_HOME").map(|dir| dir.join("cloudwind/api-token"))
+    } else {
+        None
+    };
+    native.filter(|path| path.is_file()).or(shared)
+}
+
+/// Adds the token. It is read for every request because each start of the agent writes a new one.
+pub fn authorized(request: ureq::Request) -> ureq::Request {
+    let path = TOKEN_FILE.get().cloned().or_else(default_token_file);
+    match path.and_then(|path| std::fs::read_to_string(path).ok()) {
+        Some(token) => request.set("X-Slipstream-Token", token.trim()),
+        None => request,
+    }
+}
+
+fn get(url: &str) -> ureq::Request {
+    authorized(ureq::get(url))
+}
+
+fn post(url: &str) -> ureq::Request {
+    authorized(ureq::post(url))
+}
 
 /// Why [`Api::call`] failed, for callers that react to the agent's error codes.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,7 +71,7 @@ impl Api {
     }
 
     pub fn is_agent_reachable(&self) -> bool {
-        ureq::get(&format!("{}/api/settings", self.base))
+        get(&format!("{}/api/settings", self.base))
             .timeout(std::time::Duration::from_millis(500))
             .call()
             .ok()
@@ -39,7 +80,7 @@ impl Api {
     }
 
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let resp = ureq::get(&format!("{}{path}", self.base))
+        let resp = get(&format!("{}{path}", self.base))
             .timeout(std::time::Duration::from_secs(5))
             .call();
         match resp {
@@ -50,7 +91,7 @@ impl Api {
     }
 
     pub fn post<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
-        let resp = ureq::post(&format!("{}{path}", self.base))
+        let resp = post(&format!("{}{path}", self.base))
             .timeout(std::time::Duration::from_secs(10))
             .send_json(body);
         match resp {
@@ -69,8 +110,8 @@ impl Api {
     ) -> Result<T, CallError> {
         let url = format!("{}{path}", self.base);
         let resp = match body {
-            None => ureq::get(&url).timeout(timeout).call(),
-            Some(body) => ureq::post(&url).timeout(timeout).send_json(body),
+            None => get(&url).timeout(timeout).call(),
+            Some(body) => post(&url).timeout(timeout).send_json(body),
         };
         match resp {
             Ok(ok) => ok.into_json().map_err(|_| CallError::Failed),
@@ -91,7 +132,7 @@ impl Api {
         timeout: std::time::Duration,
     ) -> Result<Option<serde_json::Value>, CallError> {
         let url = format!("{}{path}", self.base);
-        match ureq::post(&url).timeout(timeout).send_json(body) {
+        match post(&url).timeout(timeout).send_json(body) {
             Ok(ok) => {
                 let text = ok.into_string().map_err(|_| CallError::Failed)?;
                 let trimmed = text.trim();
@@ -113,7 +154,7 @@ impl Api {
     }
 
     pub fn post_empty(&self, path: &str) -> Result<()> {
-        let resp = ureq::post(&format!("{}{path}", self.base))
+        let resp = post(&format!("{}{path}", self.base))
             .timeout(std::time::Duration::from_secs(10))
             .call();
         match resp {
@@ -131,4 +172,22 @@ fn extract_error(path: &str, code: u16, resp: ureq::Response) -> anyhow::Error {
         }
     }
     anyhow::anyhow!("{path} failed (HTTP {code})")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_carry_the_token_the_agent_wrote_last() {
+        let file = std::env::temp_dir().join(format!("slipstream-token-{}", std::process::id()));
+        set_token_file(file.clone());
+        for token in ["first", "second"] {
+            std::fs::write(&file, format!("{token}\n")).unwrap();
+            let request = get("http://127.0.0.1:1/");
+            assert_eq!(request.header("X-Slipstream-Token"), Some(token));
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(post("http://127.0.0.1:1/").header("X-Slipstream-Token"), None);
+    }
 }

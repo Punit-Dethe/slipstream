@@ -1064,7 +1064,7 @@ mod tests {
             .insert(NewItem::from_file(Lane::QuickSend, image.clone(), 9, "image/png", None, Origin::device("Phone"), 200))
             .unwrap();
 
-        let server = crate::web::start(0).unwrap();
+        let server = crate::web::start_open().unwrap();
         let base = format!("http://{}/api/shelf", server.addr());
         let (rt2, srv2) = (runtime.clone(), server.clone());
         let worker = std::thread::spawn(move || crate::web::serve(rt2, drops, srv2));
@@ -1185,7 +1185,7 @@ mod tests {
         let ui = Arc::new(LogShelfUi::new(&runtime));
         assert!(ShelfRuntime::start(d.path(), runtime.clone(), drops.clone(), ui).is_err());
 
-        let server = crate::web::start(0).unwrap();
+        let server = crate::web::start_open().unwrap();
         let root = format!("http://{}", server.addr());
         let (rt2, srv2) = (runtime.clone(), server.clone());
         let worker = std::thread::spawn(move || crate::web::serve(rt2, drops, srv2));
@@ -1234,7 +1234,7 @@ mod tests {
         let ui2 = Arc::new(LogShelfUi::new(&runtime2));
         let _shelf = ShelfRuntime::start(d2.path(), runtime2.clone(), drops2.clone(), ui2).unwrap();
 
-        let server2 = crate::web::start(0).unwrap();
+        let server2 = crate::web::start_open().unwrap();
         let root2 = format!("http://{}", server2.addr());
         let (rt3, srv3) = (runtime2.clone(), server2.clone());
         let worker2 = std::thread::spawn(move || crate::web::serve(rt3, drops2, srv3));
@@ -1327,7 +1327,7 @@ mod tests {
         let ui = Arc::new(LogShelfUi::new(&runtime));
         let _shelf = ShelfRuntime::start(dir.path(), runtime.clone(), drops.clone(), ui).unwrap();
 
-        let server = crate::web::start(0).unwrap();
+        let server = crate::web::start_open().unwrap();
         let root = format!("http://{}", server.addr());
         let (rt2, srv2) = (runtime.clone(), server.clone());
         let worker = std::thread::spawn(move || crate::web::serve(rt2, drops, srv2));
@@ -1382,7 +1382,7 @@ mod tests {
         let ui = Arc::new(LogShelfUi::new(&runtime));
         let _shelf = ShelfRuntime::start(dir.path(), runtime.clone(), drops.clone(), ui).unwrap();
 
-        let server = crate::web::start(0).unwrap();
+        let server = crate::web::start_open().unwrap();
         let root = format!("http://{}", server.addr());
         let (rt2, srv2) = (runtime.clone(), server.clone());
         let worker = std::thread::spawn(move || crate::web::serve(rt2, drops, srv2));

@@ -922,6 +922,7 @@ fun ClipboardFirstHost(
                             val url = (selectedClip.url ?: selectedClip.text).orEmpty()
                             if (url.isNotBlank()) {
                                 try {
+                                    require(OutboxActions.opensInBrowser(url))
                                     ctx.startActivity(FromPcIntents.openLink(url))
                                 } catch (_: Exception) {
                                     showToast("Couldn't open link")

@@ -16,7 +16,10 @@ func wireEncode(_ value: String) -> String {
 
 func safeName(_ raw: String?) -> String {
     let last = (raw ?? "").replacingOccurrences(of: "\\", with: "/").components(separatedBy: "/").last ?? ""
-    let cleaned = last.replacingOccurrences(of: #"[\p{Cc}<>:"|?*]"#, with: "_", options: .regularExpression)
+    // Direction controls can make an ending look like another one; same list as the PC and Android.
+    let cleaned = last
+        .replacingOccurrences(of: #"[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]"#, with: "", options: .regularExpression)
+        .replacingOccurrences(of: #"[\p{Cc}<>:"|?*]"#, with: "_", options: .regularExpression)
         .trimmingCharacters(in: .whitespacesAndNewlines)
         .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
     guard !cleaned.isEmpty else { return "From PC" }

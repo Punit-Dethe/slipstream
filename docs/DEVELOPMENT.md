@@ -104,7 +104,7 @@ cd android
 | Path | What |
 | --- | --- |
 | `crates/cloudwind-core` | Encrypted file format and crypto (XChaCha20-Poly1305 STREAM, Rust). |
-| `crates/cloudwind-agent` | Background PC agent (`init`, `pair`, `run`), LAN server, tray, and the loopback JSON API (`127.0.0.1:47616`) used by the desktop app. `--features shelf` enables the Shelf. |
+| `crates/cloudwind-agent` | Background PC agent (`init`, `pair`, `run`), LAN server, tray, and the loopback JSON API (`127.0.0.1:47616`) used by the desktop app. Each start writes a new token to `api-token` next to `config.json`; every request sends it as `X-Slipstream-Token`. `--features shelf` enables the Shelf. |
 | `crates/cloudwind-shelf-core` | Shelf item model, SQLite store, shared-category sync, retention, clipboard capture rules, thumbnails, and link previews (OS-independent). |
 | `crates/cloudwind-platform` | Native Windows Shelf bindings: no-focus notch window, OLE drag-and-drop, hot zone, hover trigger, hotkeys, clipboard listener, and shell thumbnails. |
 | `crates/cloudwind-shelf-ui` | Screen-edge Shelf window (Slint). |

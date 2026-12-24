@@ -380,7 +380,7 @@ fn clicked() {
     if let Some((presenter, target, devices)) = target {
         dismiss();
         if devices {
-            crate::desktop_launch::open_desktop(&presenter.runtime.ui_url, Some("send"));
+            crate::desktop_launch::open_desktop(&presenter.runtime, Some("send"));
         } else {
             (presenter.hooks.open)(target);
         }

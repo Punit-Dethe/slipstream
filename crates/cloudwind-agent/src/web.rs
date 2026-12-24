@@ -7,6 +7,7 @@
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -28,9 +29,13 @@ const PHONE_OUTBOX: &str = "/api/outbox";
 #[cfg(feature = "shelf")]
 const SHELF_CATEGORIES: &str = "/api/shelf/categories";
 
+/// Header with the token from [`token_file`]. Every request needs it.
+const TOKEN_HEADER: &str = "x-slipstream-token";
+
 pub struct WebServer {
     listener: TcpListener,
     addr: SocketAddr,
+    token: String,
 }
 
 impl WebServer {
@@ -44,11 +49,42 @@ impl WebServer {
     }
 }
 
-pub fn start(port: u16) -> Result<Arc<WebServer>> {
+/// Where the running agent leaves the token for its local API: next to the config file, readable
+/// by this user only.
+pub fn token_file(config: &Path) -> PathBuf {
+    config.with_file_name("api-token")
+}
+
+/// Listen on 127.0.0.1 and write a new token for this run. The port is open to every account on
+/// the computer; the token file is not.
+pub fn start(port: u16, token_file: &Path) -> Result<Arc<WebServer>> {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .map_err(|e| anyhow!("cannot start the local API on 127.0.0.1:{port}: {e}"))?;
     let addr = listener.local_addr()?;
-    Ok(Arc::new(WebServer { listener, addr }))
+    let token = crate::files::random_id() + &crate::files::random_id();
+    let tmp = token_file.with_file_name(format!("api-token.{}.tmp", crate::files::random_id()));
+    crate::write_private(&tmp, token.as_bytes())
+        .and_then(|()| std::fs::rename(&tmp, token_file))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            anyhow!("cannot write the local API token to {}: {e}", token_file.display())
+        })?;
+    Ok(Arc::new(WebServer { listener, addr, token }))
+}
+
+/// A server on a free port that accepts requests without a token.
+#[cfg(test)]
+pub fn start_open() -> Result<Arc<WebServer>> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let addr = listener.local_addr()?;
+    Ok(Arc::new(WebServer { listener, addr, token: String::new() }))
+}
+
+/// Compares every byte, so the time taken says nothing about how much was right.
+fn token_matches(sent: Option<&str>, token: &str) -> bool {
+    let sent = sent.unwrap_or_default();
+    sent.len() == token.len()
+        && sent.bytes().zip(token.bytes()).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
 }
 
 pub fn serve(runtime: Arc<Runtime>, drops: Arc<DropStore>, server: Arc<WebServer>) {
@@ -58,7 +94,7 @@ pub fn serve(runtime: Arc<Runtime>, drops: Arc<DropStore>, server: Arc<WebServer
         }
         if let Ok(stream) = conn {
             let _work = runtime.begin_background_work();
-            handle_conn(stream, &runtime, &drops);
+            handle_conn(stream, &runtime, &drops, &server.token);
         }
     }
 }
@@ -66,7 +102,7 @@ pub fn serve(runtime: Arc<Runtime>, drops: Arc<DropStore>, server: Arc<WebServer
 /// The only clients are the native desktop app and local scripts: they send a loopback `Host`
 /// header and no `Origin`. Browsers attach `Origin` to every cross-origin request and every POST,
 /// so refusing any `Origin` keeps web pages (including ones on other localhost ports) out, and the
-/// `Host` check blocks DNS rebinding. Nothing here depends on a page or token served to a browser.
+/// `Host` check blocks DNS rebinding. Programs of other accounts are kept out by the token.
 fn is_local_app_request(host: Option<&str>, origin: Option<&str>, port: u16) -> bool {
     let Some(host) = host else { return false };
     let local_host = ["127.0.0.1", "localhost"].iter().any(|name| {
@@ -293,7 +329,12 @@ fn build_devices_response(runtime: &Runtime) -> DevicesResponse {
     }
 }
 
-fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropStore>) {
+fn handle_conn(
+    mut stream: TcpStream,
+    runtime: &Arc<Runtime>,
+    drops: &Arc<DropStore>,
+    token: &str,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
@@ -316,6 +357,7 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
 
     let mut origin: Option<String> = None;
     let mut host = None;
+    let mut sent_token: Option<String> = None;
     let mut content_len: usize = 0;
     let mut line = String::new();
     for _ in 0..MAX_HEADER_LINES {
@@ -332,6 +374,9 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
             }
             if k.eq_ignore_ascii_case("host") {
                 host = Some(v.trim().to_owned());
+            }
+            if k.eq_ignore_ascii_case(TOKEN_HEADER) {
+                sent_token = Some(v.trim().to_owned());
             }
         }
     }
@@ -373,6 +418,15 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
             "403 Forbidden",
             "application/json; charset=utf-8",
             br#"{"error":"forbidden_origin"}"#,
+        );
+        return;
+    }
+    if !token_matches(sent_token.as_deref(), token) {
+        write_response(
+            &mut stream,
+            "401 Unauthorized",
+            "application/json; charset=utf-8",
+            br#"{"error":"token_required"}"#,
         );
         return;
     }
@@ -1018,6 +1072,31 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_start_writes_a_new_private_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = token_file(&dir.path().join("config.json"));
+        assert_eq!(file, dir.path().join("api-token"));
+        let first = start(0, &file).unwrap().token.clone();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), first);
+        assert_eq!(first.len(), 64);
+        let second = start(0, &file).unwrap().token.clone();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), second);
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+
+        assert!(token_matches(Some(&second), &second));
+        assert!(!token_matches(Some(&first), &second));
+        assert!(!token_matches(Some(&second[..63]), &second));
+        assert!(!token_matches(Some(""), &second));
+        assert!(!token_matches(None, &second));
+    }
+
     #[cfg(feature = "shelf")]
     #[test]
     fn shelf_settings_are_local_and_persist() {
@@ -1058,7 +1137,7 @@ mod tests {
             crate::load(&config).unwrap().0.shelf.hotkey,
             old_config.shelf.hotkey
         );
-        let server = start(0).unwrap();
+        let server = start_open().unwrap();
         let base = format!("http://{}", server.addr());
         let serve_runtime = runtime.clone();
         let serve_server = server.clone();
@@ -1211,23 +1290,50 @@ mod tests {
             )
             .unwrap();
 
-        let server = start(0).unwrap();
+        let token_file = d.path().join("api-token");
+        let server = start(0, &token_file).unwrap();
         let addr = server.addr();
+        for token in [None, Some("0".repeat(64))] {
+            let rt = rt.clone();
+            let drops = drops.clone();
+            let server = server.clone();
+            let refused = std::thread::spawn(move || {
+                let mut request = ureq::get(&format!("http://{addr}/api/drops"));
+                if let Some(token) = token {
+                    request = request.set("X-Slipstream-Token", &token);
+                }
+                request.call()
+            });
+            let (stream, _) = server.listener.accept().unwrap();
+            handle_conn(stream, &rt, &drops, &server.token);
+            assert!(matches!(
+                refused.join().unwrap(),
+                Err(ureq::Error::Status(401, _))
+            ));
+        }
+        let ureq = ureq::AgentBuilder::new()
+            .middleware({
+                let token = server.token.clone();
+                move |request: ureq::Request, next: ureq::MiddlewareNext<'_>| {
+                    next.handle(request.set("X-Slipstream-Token", &token))
+                }
+            })
+            .build();
         let rt2 = rt.clone();
         let dr2 = drops.clone();
         let srv2 = server.clone();
         std::thread::spawn(move || serve(rt2, dr2, srv2));
 
         let base = format!("http://{addr}");
-        let root = ureq::get(&format!("{base}/")).call().unwrap();
+        let root = ureq.get(&format!("{base}/")).call().unwrap();
         assert_eq!(root.content_type(), "text/plain");
         assert!(root.into_string().unwrap().contains("desktop app"));
         assert!(matches!(
-            ureq::get(&format!("{base}/index.html")).call(),
+            ureq.get(&format!("{base}/index.html")).call(),
             Err(ureq::Error::Status(404, _))
         ));
 
-        let status: serde_json::Value = ureq::get(&format!("{base}/api/status"))
+        let status: serde_json::Value = ureq.get(&format!("{base}/api/status"))
             .call()
             .unwrap()
             .into_json()
@@ -1236,7 +1342,7 @@ mod tests {
         assert_eq!(status["recent"][0]["message"], "Quick Send / IMG_0001.jpg");
 
         // Drops API: list -> save -> keeps the drop in place in the unified folder (no Temp subdir, no duplicate).
-        let listed: serde_json::Value = ureq::get(&format!("{base}/api/drops"))
+        let listed: serde_json::Value = ureq.get(&format!("{base}/api/drops"))
             .call()
             .unwrap()
             .into_json()
@@ -1244,7 +1350,7 @@ mod tests {
         assert_eq!(listed["quick"].as_array().unwrap().len(), 1);
         assert_eq!(listed["saved"].as_array().unwrap().len(), 0);
 
-        let after_save: serde_json::Value = ureq::post(&format!("{base}/api/drops/save"))
+        let after_save: serde_json::Value = ureq.post(&format!("{base}/api/drops/save"))
             .send_json(serde_json::json!({ "id": q_item.id }))
             .unwrap()
             .into_json()
@@ -1254,14 +1360,14 @@ mod tests {
         assert!(recv.join("invoice.pdf").exists());
         assert!(!recv.join("Temp").exists());
 
-        let settings: serde_json::Value = ureq::get(&format!("{base}/api/settings"))
+        let settings: serde_json::Value = ureq.get(&format!("{base}/api/settings"))
             .call()
             .unwrap()
             .into_json()
             .unwrap();
         assert_eq!(settings["quick_send_ttl_secs"], 86_400);
 
-        let updated: serde_json::Value = ureq::post(&format!("{base}/api/settings"))
+        let updated: serde_json::Value = ureq.post(&format!("{base}/api/settings"))
             .send_json(
                 serde_json::json!({ "sync_interval_secs": 120, "quick_send_ttl_secs": 43_200 }),
             )
@@ -1271,19 +1377,19 @@ mod tests {
         assert_eq!(updated["quick_send_ttl_secs"], 43_200);
         assert_eq!(rt.quick_send_ttl_secs(), 43_200);
 
-        let pair = ureq::get(&format!("{base}/api/pair")).call();
+        let pair = ureq.get(&format!("{base}/api/pair")).call();
         assert!(matches!(pair, Err(ureq::Error::Status(404, _))));
 
-        let bad_origin = ureq::post(&format!("{base}/api/settings"))
+        let bad_origin = ureq.post(&format!("{base}/api/settings"))
             .set("Origin", "https://evil.example")
             .call();
         assert!(matches!(bad_origin, Err(ureq::Error::Status(403, _))));
         // With no browser page left, even a localhost Origin (another local web app) is refused.
-        let local_page = ureq::get(&format!("{base}/api/settings"))
+        let local_page = ureq.get(&format!("{base}/api/settings"))
             .set("Origin", &base)
             .call();
         assert!(matches!(local_page, Err(ureq::Error::Status(403, _))));
-        let rebinding = ureq::get(&format!("{base}/api/status"))
+        let rebinding = ureq.get(&format!("{base}/api/status"))
             .set("Host", "attacker.example")
             .call();
         assert!(matches!(rebinding, Err(ureq::Error::Status(403, _))));
@@ -1318,7 +1424,7 @@ mod tests {
             Some("cloudwind://pair/test".into()),
             "http://127.0.0.1:0".into(),
         ));
-        let server = start(0).unwrap();
+        let server = start_open().unwrap();
         let base = format!("http://{}", server.addr());
         let (rt2, dr2, srv2) = (rt.clone(), drops.clone(), server.clone());
         let worker = std::thread::spawn(move || serve(rt2, dr2, srv2));
@@ -1415,7 +1521,7 @@ mod tests {
         outbox.record_seen(crate::outbox::now_secs());
         let _ = rt.outbox.set(outbox);
 
-        let server = start(0).unwrap();
+        let server = start_open().unwrap();
         let base = format!("http://{}", server.addr());
         let (rt2, dr2, srv2) = (rt.clone(), drops.clone(), server.clone());
         let worker = std::thread::spawn(move || serve(rt2, dr2, srv2));

@@ -261,7 +261,10 @@ fn create_shortcut(
         esc(&target.display().to_string()),
         esc(desc),
     );
-    let status = std::process::Command::new("powershell")
+    let system_dir = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let powershell =
+        PathBuf::from(system_dir).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let status = std::process::Command::new(powershell)
         .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
         .status()
         .context("creating Start Menu shortcut")?;

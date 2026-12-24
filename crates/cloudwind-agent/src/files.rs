@@ -17,6 +17,7 @@ pub fn safe_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
     let cleaned: String = base
         .chars()
+        .filter(|c| !cloudwind_core::origin::is_direction_control(*c))
         .map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c })
         .collect();
     // Windows silently strips trailing dots and spaces, which would make `a.jpg.` collide with `a.jpg`.
@@ -150,6 +151,7 @@ mod tests {
     #[test]
     fn filename_truncation_keeps_a_valid_windows_suffix() {
         let stem = "x".repeat(MAX_NAME_BYTES - 1);
+        assert_eq!(safe_name("invoice\u{202E}fdp.exe"), "invoicefdp.exe");
         assert_eq!(safe_name(&format!("{stem} .extension-is-too-long")), stem);
         assert_eq!(safe_name(&format!("{stem}.extension-is-too-long")), stem);
         assert_eq!(

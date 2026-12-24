@@ -5,6 +5,7 @@ import XCTest
 final class LiveAgentTests: XCTestCase {
     struct Fixture: Decodable {
         var apiPort: Int
+        var apiToken: String
         var lanPort: Int
         var files: [String]
     }
@@ -16,7 +17,7 @@ final class LiveAgentTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let disk = try Disk(root: root)
-        let cardJSON = try await localAPI("peers/add/open", port: fixture.apiPort, body: ["fresh": true])
+        let cardJSON = try await localAPI("peers/add/open", fixture: fixture, body: ["fresh": true])
         let card = try JSONDecoder().decode(AddCard.self, from: cardJSON)
         var pairing = try XCTUnwrap(Pairing.parse(card.qr))
         pairing.port = fixture.lanPort
@@ -27,7 +28,7 @@ final class LiveAgentTests: XCTestCase {
                 try? FileManager.default.removeItem(at: groupDisk.root)
             }
         }
-        _ = try await localAPI("peers/add/close", port: fixture.apiPort, body: [:])
+        _ = try await localAPI("peers/add/close", fixture: fixture, body: [:])
         let deviceID = try XCTUnwrap(enrolled.deviceID)
         XCTAssertEqual(enrolled.group, true)
         XCTAssertEqual(lan.host, "127.0.0.1")
@@ -45,7 +46,7 @@ final class LiveAgentTests: XCTestCase {
         let plan = try XCTUnwrap(JSONSerialization.jsonObject(with: receipt) as? [String: Any])
         XCTAssertEqual(plan["have"] as? [String], [item.id])
 
-        _ = try await localAPI("send", port: fixture.apiPort, body: ["device_id": deviceID, "files": fixture.files])
+        _ = try await localAPI("send", fixture: fixture, body: ["device_id": deviceID, "files": fixture.files])
         var items: [OutboxItem] = []
         for _ in 0..<30 {
             let data = try await lan.data("outbox", query: ["wait": "0"])
@@ -76,12 +77,12 @@ final class LiveAgentTests: XCTestCase {
         let identity = try PhoneIdentity.load()
 
         // 1. Join the computer's device group through /lan/v1/pair using an open Add a device card.
-        let card = try JSONDecoder().decode(AddCard.self, from: await localAPI("peers/add/open", port: fixture.apiPort, body: ["fresh": true]))
+        let card = try JSONDecoder().decode(AddCard.self, from: await localAPI("peers/add/open", fixture: fixture, body: ["fresh": true]))
         var pairing = try XCTUnwrap(Pairing.parse(card.qr))
         pairing.port = fixture.lanPort
         pairing.addresses = ["127.0.0.1"]
         let (groupLAN, enrolled) = try await Discovery().connect(pairing, name: "Live Group iPhone", enrollForGroup: true)
-        _ = try await localAPI("peers/add/close", port: fixture.apiPort, body: [:])
+        _ = try await localAPI("peers/add/close", fixture: fixture, body: [:])
         let disk = try Disk(pairing: enrolled)
         defer { try? FileManager.default.removeItem(at: disk.root) }
 
@@ -156,7 +157,7 @@ final class LiveAgentTests: XCTestCase {
         XCTAssertFalse(echoed)
 
         // 5. Removing the phone on the computer invalidates its session with 401 removed.
-        _ = try await localAPI("peers/\(identity.id)/remove", port: fixture.apiPort, body: [:])
+        _ = try await localAPI("peers/\(identity.id)/remove", fixture: fixture, body: [:])
         do {
             _ = try await groupLAN.data("hello")
             XCTFail("Expected 401 removed after computer removed this iPhone")
@@ -174,9 +175,10 @@ final class LiveAgentTests: XCTestCase {
         return fixture
     }
 
-    private func localAPI(_ path: String, port: Int, body: [String: Any]? = nil) async throws -> Data {
-        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/api/\(path)"))
+    private func localAPI(_ path: String, fixture: Fixture, body: [String: Any]? = nil) async throws -> Data {
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(fixture.apiPort)/api/\(path)"))
         var request = URLRequest(url: url, timeoutInterval: 5)
+        request.setValue(fixture.apiToken, forHTTPHeaderField: "X-Slipstream-Token")
         if let body {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

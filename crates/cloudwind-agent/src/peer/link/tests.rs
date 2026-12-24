@@ -279,7 +279,7 @@ fn local_routing_persists_settings_and_rejects_foreign_origin() {
         String::new(),
     ));
     assert!(runtime.peers.set(agent.manager.clone()).is_ok());
-    let server = crate::web::start(0).unwrap();
+    let server = crate::web::start_open().unwrap();
     let address = server.addr();
     let drops = Arc::new(crate::drops::DropStore::load(agent._dir.path()).unwrap());
     let worker = {

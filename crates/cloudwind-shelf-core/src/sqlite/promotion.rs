@@ -106,6 +106,7 @@ impl SqliteStore {
             {
                 let (copy, hash) =
                     self.write_owned_file_from(name, &mut File::open(&*path)?, *size)?;
+                cloudwind_core::origin::copy_mark(path, &copy);
                 *path = copy;
                 *sha256 = Some(hash);
             }

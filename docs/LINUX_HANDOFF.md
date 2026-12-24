@@ -68,10 +68,10 @@ agent_pid=$!
 Check the log for the listening ports. Keep the local API bound to loopback. Open the floating shelf on GNOME from a terminal or bind this command in GNOME Settings under Keyboard → View and Customize Shortcuts → Custom Shortcuts.
 
 ```sh
-curl --fail --silent --show-error -X POST http://127.0.0.1:49887/api/shelf/toggle
+sh -c 'curl --fail --silent --show-error -X POST -H "X-Slipstream-Token: $(cat "$0")" http://127.0.0.1:49887/api/shelf/toggle' "$(dirname "$cfg")/api-token"
 ```
 
-Set a custom shortcut that differs from the portal binding when both exist. The command requires an enabled shelf and an agent started with its local API and native host. Stop only the scratch instance using `kill "$agent_pid"; wait "$agent_pid"`.
+In GNOME Settings, write the full path of the `api-token` file (next to `config.json`) in place of the last argument. Set a custom shortcut that differs from the portal binding when both exist. The command requires an enabled shelf and an agent started with its local API and native host. Stop only the scratch instance using `kill "$agent_pid"; wait "$agent_pid"`.
 
 Build packages from the checkout. The tarball contains a relocatable `bin/` tree and the matching `share/` files. The optional Debian package is created when `dpkg-deb` is available.
 

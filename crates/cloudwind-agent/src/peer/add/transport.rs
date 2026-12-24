@@ -124,9 +124,12 @@ impl Transport {
                         if reply.status != 200 {
                             return Reply::Timeout;
                         }
-                        let Ok(answer) = read_json(reply) else {
+                        let Ok(answer) = read_json::<Frame>(reply) else {
                             return Reply::Timeout;
                         };
+                        if matches!(answer.read::<Clear>(0, None), Some(Clear::Closed)) {
+                            return Reply::Closed;
+                        }
                         if matches(&answer) {
                             return Reply::Frame(answer);
                         }

@@ -76,6 +76,6 @@ Nearby list, "wants to join" card and code in the notch, `/peer/pair/*`, the 7-d
 - Computer + computer and computer + phone join through the hub alone, through the local network alone, and with either route dying at any step; one device entry each, one key, one group.
 - Two groups join; two different Google accounts do not, and nothing was merged.
 - Someone who knows `M` or runs the hub learns no name, id, address, key or member and cannot join or pose as either side without the whole code.
-- Five wrong tries replace the code. A closed card, an old code and an old QR are refused.
+- Five wrong tries replace the code. After fifteen in all, typed codes are refused as if the card were closed until "Add a device" is opened again; the QR code keeps working. A closed card, an old code and an old QR are refused.
 - Nothing of the library is ever in a message of this document.
 - With the card closed there is no extra connection, thread, timer or mDNS field.

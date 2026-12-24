@@ -231,6 +231,7 @@ mod harness {
             let lan_port = args.port_base + (idx as u16) * 2;
             let ui_port = lan_port + 1;
             let cfg_path = write_config(&init_exe, &profile, &receive_dir, lan_port, ui_port)?;
+            let token = cfg_path.with_file_name("api-token");
             seed_store(&state_dir, &media, n)?;
             eprintln!(
                 "[{}] seeded {n} items in {:.2} s",
@@ -272,7 +273,7 @@ mod harness {
                 samples.push(s);
 
                 // First open.
-                toggle_shelf(ui_port)?;
+                toggle_shelf(ui_port, &token)?;
                 thread::sleep(Duration::from_secs(3));
                 ensure_alive(&mut child, "first_open")?;
                 let s = record_sample(
@@ -289,7 +290,7 @@ mod harness {
                 samples.push(s);
 
                 // Hide -> sample 10 s after hide.
-                toggle_shelf(ui_port)?;
+                toggle_shelf(ui_port, &token)?;
                 thread::sleep(Duration::from_secs(10));
                 ensure_alive(&mut child, "closed_10s")?;
                 let s = record_sample(
@@ -358,10 +359,10 @@ mod harness {
 
                 // 20 open/close cycles.
                 for cycle in 0..args.cycles {
-                    toggle_shelf(ui_port)
+                    toggle_shelf(ui_port, &token)
                         .with_context(|| format!("open failed on cycle {}", cycle + 1))?;
                     thread::sleep(Duration::from_millis(350));
-                    toggle_shelf(ui_port)
+                    toggle_shelf(ui_port, &token)
                         .with_context(|| format!("hide failed on cycle {}", cycle + 1))?;
                     thread::sleep(Duration::from_millis(250));
                 }
@@ -377,7 +378,7 @@ mod harness {
                 samples.push(s);
 
                 // Capture final status JSON for diagnostics (after all measurements are done).
-                if let Ok(status_json) = http_request(ui_port, "GET", "/api/status") {
+                if let Ok(status_json) = http_request(ui_port, &token, "GET", "/api/status") {
                     let _ = fs::write(
                         args.out.join(format!("status-{}-{n}.json", args.session)),
                         status_json,
@@ -910,8 +911,8 @@ mod harness {
         Ok(())
     }
 
-    fn toggle_shelf(port: u16) -> Result<()> {
-        let resp = http_request(port, "POST", "/api/shelf/toggle")?;
+    fn toggle_shelf(port: u16, token: &Path) -> Result<()> {
+        let resp = http_request(port, token, "POST", "/api/shelf/toggle")?;
         let first = resp.lines().next().unwrap_or("");
         ensure!(
             first.contains(" 204 ") || first.contains(" 200 "),
@@ -920,13 +921,14 @@ mod harness {
         Ok(())
     }
 
-    fn http_request(port: u16, method: &str, path: &str) -> Result<String> {
+    fn http_request(port: u16, token: &Path, method: &str, path: &str) -> Result<String> {
+        let token = fs::read_to_string(token)?;
         let mut stream = TcpStream::connect(("127.0.0.1", port))
             .with_context(|| format!("connect 127.0.0.1:{port}"))?;
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         stream.set_write_timeout(Some(Duration::from_secs(5)))?;
         let req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Slipstream-Token: {token}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
         );
         stream.write_all(req.as_bytes())?;
         let mut buf = String::new();

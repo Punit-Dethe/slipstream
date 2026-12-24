@@ -2,6 +2,7 @@
 //! The desktop app is the only UI: the agent itself shows none and its local API serves JSON only.
 
 use std::{
+    ffi::OsString,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -10,6 +11,8 @@ use std::{
 pub const DESKTOP_EXE_NAME: &str = "cloudwind-desktop.exe";
 #[cfg(not(windows))]
 pub const DESKTOP_EXE_NAME: &str = "cloudwind-desktop";
+
+use crate::runtime::Runtime;
 
 pub const DEFAULT_PAGE: &str = "library";
 
@@ -25,14 +28,21 @@ pub fn normalize_page(page: Option<&str>) -> &'static str {
 }
 
 /// Build the CLI argument list passed to `cloudwind-desktop`:
-/// `--api <api_url> --page <page>`.
-pub fn build_launch_args(api_url: &str, page: Option<&str>) -> Vec<String> {
-    vec![
+/// `--api <api_url> --page <page> [--token-file <path>]`.
+pub fn build_launch_args(api_url: &str, page: Option<&str>, token_file: Option<&Path>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
         "--api".to_string(),
         api_url.trim_end_matches('/').to_string(),
         "--page".to_string(),
         normalize_page(page).to_string(),
     ]
+    .map(OsString::from)
+    .into();
+    if let Some(path) = token_file {
+        args.push("--token-file".into());
+        args.push(path.into());
+    }
+    args
 }
 
 /// Look for `cloudwind-desktop(.exe)` inside `dir`.
@@ -47,16 +57,18 @@ pub fn desktop_exe_near_current() -> Option<PathBuf> {
     desktop_exe_in_dir(cur.parent()?)
 }
 
-/// Open the native desktop app pointing at `api_url` on `page`. If `cloudwind-desktop(.exe)` is
+/// Open the native desktop app on `page`, pointing at the local API of `runtime`. If `cloudwind-desktop(.exe)` is
 /// missing or fails to start, tell the user (a message box on Windows) instead of silently doing
 /// nothing.
-pub fn open_desktop(api_url: &str, page: Option<&str>) {
+pub fn open_desktop(runtime: &Runtime, page: Option<&str>) {
+    let api_url = runtime.ui_url.as_str();
+    let token_file = runtime.config_path.as_deref().map(crate::web::token_file);
     if api_url.trim().is_empty() {
         return;
     }
     let problem = match desktop_exe_near_current() {
         Some(exe) => match Command::new(&exe)
-            .args(build_launch_args(api_url, page))
+            .args(build_launch_args(api_url, page, token_file.as_deref()))
             .stdin(std::process::Stdio::null())
             .spawn()
         {
@@ -108,23 +120,23 @@ mod tests {
     #[test]
     fn builds_expected_launch_args_and_normalizes_page() {
         assert_eq!(
-            build_launch_args("http://127.0.0.1:47616/", None),
+            build_launch_args("http://127.0.0.1:47616/", None, None),
             vec!["--api", "http://127.0.0.1:47616", "--page", "library"]
         );
         assert_eq!(
-            build_launch_args("http://127.0.0.1:47716", Some("send")),
+            build_launch_args("http://127.0.0.1:47716", Some("send"), None),
             vec!["--api", "http://127.0.0.1:47716", "--page", "send"]
         );
         assert_eq!(
-            build_launch_args("http://127.0.0.1:47716", Some("devices")),
+            build_launch_args("http://127.0.0.1:47716", Some("devices"), None),
             vec!["--api", "http://127.0.0.1:47716", "--page", "devices"]
         );
         assert_eq!(
-            build_launch_args("http://127.0.0.1:47716", Some("settings")),
+            build_launch_args("http://127.0.0.1:47716", Some("settings"), None),
             vec!["--api", "http://127.0.0.1:47716", "--page", "settings"]
         );
         assert_eq!(
-            build_launch_args("http://127.0.0.1:47716", Some("unknown")),
+            build_launch_args("http://127.0.0.1:47716", Some("unknown"), None),
             vec!["--api", "http://127.0.0.1:47716", "--page", "library"]
         );
     }

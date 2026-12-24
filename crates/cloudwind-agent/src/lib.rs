@@ -703,6 +703,7 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
 
     let ui_port = opts.ui_port.or(cfg.ui_port).unwrap_or(web::DEFAULT_UI_PORT);
 
+    create_private_dir(&state_dir).with_context(|| format!("could not create {state_dir:?}"))?;
     let state = Arc::new(state::State::load(&state_dir)?);
     let drop_store = Arc::new(drops::DropStore::load(&state_dir)?);
     let receive_dir = cfg
@@ -731,7 +732,7 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
     let (ui_server, ui_url) = if opts.no_ui {
         (None, String::new())
     } else {
-        match web::start(ui_port) {
+        match web::start(ui_port, &web::token_file(&opts.config_path)) {
             Ok(srv) => {
                 let url = format!("http://{}", srv.addr());
                 println!("local API at {url}");

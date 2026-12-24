@@ -17,6 +17,9 @@ object ReceivedNaming {
     private const val FALLBACK = "From PC"
     private const val MAX_LEN = 120
 
+    /** Change the text direction and can make an ending look like another one; same list as the PC and iPhone. */
+    private val DIRECTION_CONTROLS = Regex("[\\u061C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]")
+
     private val KNOWN = mapOf(
         "jpg" to "image/jpeg", "jpeg" to "image/jpeg", "png" to "image/png", "gif" to "image/gif", "webp" to "image/webp",
         "heic" to "image/heic", "mp4" to "video/mp4", "mov" to "video/quicktime", "mkv" to "video/x-matroska",
@@ -31,6 +34,7 @@ object ReceivedNaming {
         val cleaned = raw.orEmpty()
             .substringAfterLast('/')
             .substringAfterLast('\\')
+            .replace(DIRECTION_CONTROLS, "")
             .replace(Regex("[\\p{Cntrl}<>:\"|?*]"), "_")
             .trim()
             .trimStart('.')
@@ -86,6 +90,9 @@ object ReceivedNaming {
 enum class FromPcAction(val label: String) { COPY("Copy"), OPEN("Open"), VIEW("View") }
 
 object OutboxActions {
+    /** The only links the app opens itself; other schemes could start any app on the phone. */
+    fun opensInBrowser(url: String): Boolean = Regex("^https?://\\S+$", RegexOption.IGNORE_CASE).matches(url.trim())
+
     /** An http(s) URL we can hand to a browser. Anything else is treated as plain text. */
     fun isWebLink(text: String?): Boolean {
         val t = text?.trim().orEmpty()

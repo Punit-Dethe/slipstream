@@ -9,7 +9,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     net::{Ipv4Addr, SocketAddr},
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed},
         Arc, Mutex, OnceLock, Weak,
     },
     thread,
@@ -42,6 +42,9 @@ const REPLY_TTL: Duration = Duration::from_secs(15);
 const LEASE_TTL: Duration = Duration::from_secs(15);
 const LAN_PROBE_TIMEOUT: Duration = Duration::from_millis(600);
 const ATTEMPTS: u8 = 5;
+/// Wrong codes in all, over the replaced cards too, before typed codes are refused until
+/// "Add a device" is opened again. The QR code keeps working.
+const ATTEMPTS_WHILE_OPEN: u32 = 15;
 const MAX_EXCHANGES: usize = 4;
 
 #[derive(Default)]
@@ -51,6 +54,7 @@ pub(crate) struct AddDevices {
     open: AtomicBool,
     epoch: AtomicU64,
     joined_seq: AtomicU64,
+    wrong_codes: AtomicU32,
     searching: AtomicUsize,
     threads: AtomicUsize,
     waker: Mutex<Option<(u64, Arc<Waker>)>>,
@@ -406,6 +410,11 @@ impl Card {
             Clear::Find if self.receipt.is_none() => {
                 Frame::clear(&self.address, Some(from), &Clear::Ready)
             }
+            Clear::Hi { .. }
+                if directed && manager.add.wrong_codes.load(Relaxed) >= ATTEMPTS_WHILE_OPEN =>
+            {
+                Frame::clear(&self.address, Some(from), &Clear::Closed)
+            }
             Clear::Hi { msg } if directed && self.receipt.is_none() => {
                 self.trying
                     .retain(|_, exchange| exchange.opened.elapsed() < CARD_TTL);
@@ -461,6 +470,7 @@ impl Card {
                     Frame::sealed(&self.address, Some(from), 1, &exchange.keys.seal, &who)
                 } else {
                     self.wrong += 1;
+                    manager.add.wrong_codes.fetch_add(1, Relaxed);
                     exchange.rejected = Some(mac);
                     Frame::clear(&self.address, Some(from), &Clear::No)
                 }
@@ -658,8 +668,12 @@ impl AddDevices {
         let lease_until = now + LEASE_TTL;
         let mut host = self.host.lock().unwrap();
         let mut rotated = false;
+        let reopened = host.as_ref().is_none_or(|card| card.lease_expired(now));
+        if fresh || reopened {
+            self.wrong_codes.store(0, Relaxed);
+        }
         let spawn = if let Some(card) = host.as_mut() {
-            if fresh || card.expired(now) || card.lease_expired(now) {
+            if fresh || card.expired(now) || reopened {
                 *card = Card::new(lease_until);
                 rotated = true;
             } else {

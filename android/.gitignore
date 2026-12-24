@@ -5,3 +5,4 @@ build/
 .idea/
 google-services.json
 *service-account*.json
+.kotlin/

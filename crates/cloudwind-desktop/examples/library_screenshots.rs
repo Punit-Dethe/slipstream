@@ -5,6 +5,9 @@
 //! Usage: `cargo run -p cloudwind-desktop --example library_screenshots`
 
 #[allow(dead_code, unused_imports)]
+#[allow(dead_code)]
+#[path = "../src/api.rs"]
+mod api;
 #[path = "../src/library.rs"]
 mod library;
 #[path = "../src/notifications.rs"]

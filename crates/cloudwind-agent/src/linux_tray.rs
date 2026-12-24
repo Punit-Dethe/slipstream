@@ -197,7 +197,7 @@ mod imp {
 
         fn activate(&self, _x: i32, _y: i32) {
             if self.has_ui {
-                open_desktop(&self.runtime.ui_url, Some("library"));
+                open_desktop(&self.runtime, Some("library"));
             }
         }
 
@@ -283,7 +283,7 @@ mod imp {
             match id {
                 ID_OPEN => {
                     if self.has_ui {
-                        open_desktop(&self.runtime.ui_url, Some("library"));
+                        open_desktop(&self.runtime, Some("library"));
                     }
                 }
                 ID_SHELF => {
@@ -295,7 +295,7 @@ mod imp {
                 }
                 ID_SEND => {
                     if self.has_ui {
-                        open_desktop(&self.runtime.ui_url, Some("send"));
+                        open_desktop(&self.runtime, Some("send"));
                     }
                 }
                 ID_QUIT => {
