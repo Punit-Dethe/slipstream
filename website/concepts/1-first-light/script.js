@@ -69,7 +69,7 @@
   let ids = 0, pick = null, first = '';
   const age = at => { const m = Math.floor((Date.now() - at) / 6e4); return m < 1 ? 'now' : m < 60 ? m + 'm' : Math.floor(m / 60) + 'h'; };
   for (const w of $$('.card .w')) { const t = w.textContent.slice(3); w._at = Date.now() - (t === 'now' ? 0 : parseInt(t) * (t.endsWith('h') ? 6e4 * 60 : 6e4)); }
-  setInterval(() => $$('.card .w').forEach(w => { const s = ' · ' + age(w._at); if (w.textContent !== s) w.textContent = s; }), 5000);
+  setInterval(() => $$('.card .w').forEach(w => { if (!w._at) return; const s = ' · ' + age(w._at); if (w.textContent !== s) w.textContent = s; }), 5000);
   const count = () => { for (const l of lanes) $('.n-all i', l.closest('.shelf')).textContent = l.children.length; };
   const dress = c => { c.append($('#acts').content.cloneNode(true)); c.tabIndex = -1; c.setAttribute('role', 'option'); };
   proto.remove(); lanes[1].setAttribute('role', 'listbox'); lanes[1].setAttribute('aria-label', 'Copied items');
@@ -95,7 +95,7 @@
     rove(lanes[1].firstElementChild, false); count();
   }
   function take(hex, own) {            // one colour, everywhere it turns up later
-    pick = hex; const at = Date.now(); if (own) root.classList.add('mine-own');
+    pick = hex; root.style.setProperty('--pick', hex); const at = Date.now(); if (own) root.classList.add('mine-own');
     if (own) $$('.mine').forEach(e => e.textContent = 'This one is yours, out of the sunrise.');
     $$('.pick').forEach(c => { if (!c.closest('#heroShelf,#live')) tint(c, hex, at); });
     const c = proto.cloneNode(true); tint(c, hex, at); add(c);
@@ -126,12 +126,12 @@
   const ridge = () => wide.matches ? [.603, .8] : [.603, .797];
   const cell = (u, v) => { const i = (clamp(Math.floor(v * SH), 0, SH - 1) * SW + clamp(Math.floor(u * SW), 0, SW - 1)) * 4; return px.subarray(i, i + 3); };
   const shade = (u, v) => '#' + [...cell(u, v)].map(n => n.toString(16).padStart(2, '0')).join('');
-  function cover() { const W = wallEl.offsetWidth, H = wallEl.offsetHeight, s = Math.max(W / 1.6, H), [ox, oy] = getComputedStyle(wallEl).objectPosition.split(' ').map(v => parseFloat(v) / 100); return { w: s * 1.6, h: s, x: wallEl.offsetLeft + (W - s * 1.6) * ox, y: wallEl.offsetTop + (H - s) * oy }; }
+  function cover(wallEl_ = wallEl) { const wallEl = wallEl_, W = wallEl.offsetWidth, H = wallEl.offsetHeight, s = Math.max(W / 1.6, H), [ox, oy] = getComputedStyle(wallEl).objectPosition.split(' ').map(v => parseFloat(v) / 100); return { w: s * 1.6, h: s, x: wallEl.offsetLeft + (W - s * 1.6) * ox, y: wallEl.offsetTop + (H - s) * oy }; }
   const uv = (x, y) => { const c = M.cover; return [(x - c.x) / c.w, (y - c.y) / c.h]; }, xy = (u, v) => { const c = M.cover; return [c.x + u * c.w, c.y + v * c.h]; };
-  let lensKey = '';
+  let lensKey = ''; const slip = window.slip = {};
   function look(x, y) {
     loupe.style.translate = `${x}px ${y}px`; if (!px) return; const [u, v] = uv(x, y), key = Math.floor(u * SW) + ',' + Math.floor(v * SH); if (key === lensKey) return; lensKey = key;
-    const im = lens.createImageData(13, 13); for (let j = 0; j < 13; j++) for (let i = 0; i < 13; i++) { const c = cell(u + (i - 6) / SW, v + (j - 6) / SH), k = (j * 13 + i) * 4; im.data[k] = c[0]; im.data[k + 1] = c[1]; im.data[k + 2] = c[2]; im.data[k + 3] = 255; }
+    const im = lens.createImageData(13, 13); for (let j = 0; j < 13; j++) for (let i = 0; i < 13; i++) { const k = (j * 13 + i) * 4, c = cell(u + (i - 6) / SW, v + (j - 6) / SH); im.data[k] = c[0]; im.data[k + 1] = c[1]; im.data[k + 2] = c[2]; im.data[k + 3] = 255; }
     lens.putImageData(im, 0, 0); const h = shade(u, v); loupe.style.setProperty('--c', h); $('span', loupe).textContent = h.toUpperCase();
   }
   const ptr = { x: 0, y: 0, own: false, held: 0, p: 0 };
@@ -204,7 +204,7 @@
   });
 
   /* ---------- Scenes ---------- */
-  const display = $('#display'), blind = $('.blind'), head = $('.head'), cursor = $('.screen>.cursor'), says = $$('.say'), macro = $('.macro'), track = $('.track'), send = $('.hand'), flyer = $('#flyer'), grid = $('#grid'), qs = $('.qs', send), light = $('.hush'), leaf = $('.leaf'), under = $('.under:not(.far)'), far = $('.under.far'), air = $('.air');
+  const display = $('#display'), blind = $('.blind'), head = $('.head'), cursor = $('.screen>.cursor'), says = $$('.say'), macro = $('.macro'), track = $('.track'), send = $('.hand'), flyer = $('#flyer'), phone = $('.hand .phone'), qs = $('.qs', send);
   const M = { heroEnd: 0 }, cur = {}; let intro = false;
   function measure() {
     root.classList.toggle('wide', !calm && wide.matches);
@@ -212,9 +212,9 @@
     [hero, live, note, desk, deskNote].forEach(p => p.measure());
     M.run = 0; if (!calm && wide.matches) { M.run = Math.max(0, track.scrollWidth - M.vw); macro.style.height = M.vh + M.run * 1.15 + 'px'; } else { macro.style.height = ''; track.style.removeProperty('--tx'); }
     const pin = send.firstElementChild.getBoundingClientRect(), r = e => { const b = e.getBoundingClientRect(); return { x: b.left - pin.left, y: b.top - pin.top, w: b.width, h: b.height }; };
-    M.qs = r(qs); M.card = r($('.pick', desk.el));
-    for (const s of [open, macro, send, light]) { s._top = s.getBoundingClientRect().top + scrollY; s._len = s.offsetHeight - M.vh; }
-    M.heroEnd = calm ? 0 : open._top + open._len * .97; const a = air.getBoundingClientRect(), lp = light.firstElementChild.getBoundingClientRect(); const cw = leaf.offsetWidth / 2, ax = a.left - lp.left; M.air = { x: ax, y: a.top - lp.top, rx: Math.max(6, Math.min(ax, M.vw - ax) - cw - 14), ry: Math.max(20, a.top - lp.top - leaf.offsetHeight / 2 - 24) };
+    M.qs = r(qs); M.card = r($('.photo', desk.el));
+    for (const s of [open, macro, send]) { s._top = s.getBoundingClientRect().top + scrollY; s._len = s.offsetHeight - M.vh; }
+    M.heroEnd = calm ? 0 : open._top + open._len * .97;
   }
   function ensure(x, y) { if (pick || taking || !px) return; if (x === undefined) take(first, false); else snap(x, y, false); }
   function drawOpen(p, was) {
@@ -235,65 +235,34 @@
     heroEl.style.transform = d > 0 ? `translate3d(0,${d * 34}%,0)` : ''; heroEl.style.opacity = d > 0 ? 1 - span(d, .45, .85) : ''; display.style.setProperty('--scrim', Math.max(a, b));
   }
   function drawMacro(p) { if (M.run) track.style.setProperty('--tx', -p * M.run + 'px'); }
-  function got(on) {
-    if (send.classList.contains('got') === on) return; const kids = [...grid.children], a = kids.map(k => k.getBoundingClientRect()); send.classList.toggle('got', on);
-    kids.forEach((k, i) => { const b = k.getBoundingClientRect(); if (!b.width) return; if (!a[i].width) return k.animate([{ opacity: 0, transform: 'scale(.7)' }, { opacity: 1, transform: 'none' }], { duration: 460, easing: 'cubic-bezier(.2,.9,.25,1)' }); k.animate([{ transform: `translate(${a[i].x - b.x}px,${a[i].y - b.y}px)` }, { transform: 'none' }], { duration: 460, easing: 'cubic-bezier(.2,.8,.2,1)' }); });
-  }
+  function got(p) { phone.classList.toggle('told', p > .63 && p < .87); phone.classList.toggle('tap', p > .83 && p < .87); phone.classList.toggle('seen', p >= .87); }   // the notice drops in, is tapped, and opens
   function drawSend(p) {
     const q = M.qs, c = M.card, a = io(span(p, .13, .40)), b = span(p, .44, .53), k = .62;
     const sx = c.x + 8, sy = c.y + 16, ex = q.x + q.w / 2 - c.w * k / 2, ey = q.y + q.h / 2 - c.h * k / 2; let x = mix(sx, ex, a), y = mix(sy, ey, a) + Math.sin(a * Math.PI) * c.h * .5, s = mix(1, k, a), o = span(p, .1, .13);
     if (b) { const f = b * b; x = ex + c.w * k / 2 * f; y = ey + c.h * k / 2 * f; s = k * (1 - f); o = 1 - f * f; }
     flyer.style.transform = `translate3d(${x}px,${y}px,0) scale(${Math.max(s, .001)}) rotate(${Math.sin(a * Math.PI) * -4}deg)`; flyer.style.opacity = o;
     desk.el.classList.toggle('drag', p > .1 && p < .56); desk.el.classList.toggle('hot', p > .36 && p < .5);
-    desk.t = p > .015 && p < .59 ? 1 : 0; const n = p > .62 && p < .9 ? 1 : 0; if (n && !deskNote.t) { deskNote.since = performance.now(); } deskNote.t = n; got(p > .62);
-  }
-
-  /* next to nothing: one card, and the air your cursor moves */
-  const L = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, a: 0, b: 0, c: -5, va: 0, vb: 0, fly: false, met: false }, gust = { x: 0, y: 0, vx: 0, vy: 0, t: -1 };
-  let px0 = null;
-  light.addEventListener('pointermove', e => { const n = performance.now(); if (px0 && n - px0.t < 80 && e.pointerType !== 'touch') { const d = Math.max(8, n - px0.t) / 1000; gust.vx = mix(gust.vx, (e.clientX - px0.x) / d, .5); gust.vy = mix(gust.vy, (e.clientY - px0.y) / d, .5); gust.x = e.clientX; gust.y = e.clientY; gust.t = n; L.awake = true; kick(); } px0 = { x: e.clientX, y: e.clientY, t: n }; }, { passive: true });
-  let lift = 0, gulped = false;
-  function breeze(dt, now) {
-    if (calm || !L.awake) return false; const b = light.firstElementChild.getBoundingClientRect(), R = 200, dx = gust.x - (b.left + M.air.x + L.x), dy = gust.y - (b.top + M.air.y + L.y);
-    const w = Math.exp(-(dx * dx + dy * dy) / (2 * R * R)) * Math.exp(-(now - gust.t) / 90), sp = Math.min(2600, Math.hypot(gust.vx, gust.vy)), up = L.z > .4;
-    for (let n = 4, h = dt / 4; n--;) {
-      L.vz += (sp * w * 2.4 - 820) * h; L.vz *= Math.exp(-h * (L.vz > 0 ? 4 : 11)); L.z += L.vz * h; if (L.z <= 0) { L.z = 0; L.vz = 0; } if (L.z > 170) { L.z = 170; L.vz = 0; }
-      const g = up ? 1 : 0, sway = g * Math.sin(now / 330) * Math.min(L.z, 60) * 5;
-      L.vx += ((clamp(gust.vx, -2200, 2200) * w * 1.9 - L.x * 1.5 * g) + sway) * h; L.vy += (clamp(gust.vy, -2200, 2200) * w * 1.9 - L.y * 1.5 * g) * h; const f = Math.exp(-h * (up ? 1.5 : 16)); L.vx *= f; L.vy *= f; L.x += L.vx * h; L.y += L.vy * h; if (Math.abs(L.x) > M.air.rx) { L.x = Math.sign(L.x) * M.air.rx; L.vx *= -.2; } if (Math.abs(L.y) > M.air.ry) { L.y = Math.sign(L.y) * M.air.ry; L.vy *= -.2; }
-      const free = Math.min(1, L.z / 26), ta = clamp(dy / R * sp * w * .03 - L.vy * .05, -19, 19) * free, tb = clamp(-dx / R * sp * w * .03 + L.vx * .055 + sway * .02, -19, 19) * free;
-      L.va += ((ta - L.a) * 70 - L.va * 6) * h; L.vb += ((tb - L.b) * 70 - L.vb * 6) * h; L.a = clamp(L.a + L.va * h, -23, 23); L.b = clamp(L.b + L.vb * h, -23, 23); if (!up) { L.a *= Math.exp(-h * 22); L.b *= Math.exp(-h * 22); } L.c = clamp(L.c + L.vx * h * .035 * g, -14, 14);
-    }
-    hang(); const still = L.z === 0 && Math.abs(L.vx) + Math.abs(L.vy) < 2 && Math.abs(L.a) + Math.abs(L.b) < .05 && w * sp < 60; if (still) L.awake = false; return !still;
-  }
-  function hang() {
-    const q = io(lift), E = live.edge, W = M.vw, H = M.vh, to = { top: [W / 2, -30], bottom: [W / 2, H + 30], left: [-30, H / 2], right: [W + 30, H / 2] }[E], x = mix(L.x, to[0] - M.air.x, q), y = mix(L.y, to[1] - M.air.y, q), z = L.z;
-    leaf.style.transform = `translate3d(${x}px,${y - z * .3}px,${z}px) scale(${mix(1, .3, q * q)}) rotateX(${L.a}deg) rotateY(${L.b}deg) rotateZ(${mix(L.c, 0, q)}deg)`; leaf.style.opacity = 1 - span(lift, .93, 1);
-    const gone = 1 - span(lift, 0, .3); under.style.transform = `translate3d(${L.x + z * .05}px,${L.y + 5 + z * .16}px,0) scale(${.97 - z * .001}) rotate(${L.c}deg)`; under.style.opacity = .3 * Math.exp(-z / 34) * gone;
-    far.style.transform = `translate3d(${L.x + z * .1}px,${L.y + 22 + z * .3}px,0) scale(${.9 + z * .0004}) rotate(${L.c}deg)`; far.style.opacity = (.24 - z * .0005) * gone;
-  }
-  function drawLight(p) {
-    lift = span(p, .5, .8); const g = lift >= 1; if (g !== gulped) { gulped = g; if (g && !live.t && live.r === 0) { live.v = 4.2; live.r = .001; } }
-    if (!L.met && p > 0) { L.met = true; L.z = 120; L.x = 26; L.a = 14; L.b = -16; L.awake = true; } hang();
+    desk.t = p > .015 && p < .59 ? 1 : 0; const n = p > .62 && p < .9 ? 1 : 0; if (n && !deskNote.t) { deskNote.since = performance.now(); } deskNote.t = n; got(p);
   }
 
   /* ---------- One loop, and only while something moves ---------- */
-  const scenes = calm ? [] : [['o', open, drawOpen], ['m', macro, drawMacro], ['s', send, drawSend], ['l', light, drawLight]];
-  let raf = 0, last = 0, lastY = scrollY;
+  const scenes = calm ? [] : [['o', open, drawOpen], ['m', macro, drawMacro], ['s', send, drawSend]];
+  let raf = 0, last = 0;
   function frame(now) {
     raf = 0; const dt = Math.min(.034, (now - last) / 1000 || .016); last = now; let busy = false;
-    if (!calm) { const v = (scrollY - lastY) / Math.max(dt, .008); lastY = scrollY; if (Math.abs(v) > 60 && cur.l > 0 && lift < .2 && (now - gust.t > 200)) { gust.vx = clamp(v * .06, -260, 260); gust.vy = clamp(-v * .5, -1500, 1500); const b = light.firstElementChild.getBoundingClientRect(); gust.x = b.left + M.air.x - 60; gust.y = b.top + M.air.y + 90; gust.t = now - 110; L.awake = true; } }
     for (const [k, s, draw] of scenes) {
       const g = clamp((scrollY - s._top) / Math.max(1, s._len)), was = cur[k]; let v = was === undefined ? g : was + (g - was) * (1 - Math.exp(-dt * 13));
       if (Math.abs(g - v) < .0004) v = g; else busy = true; if (v !== was || k === 'o' && g > .19 && g < .55) { cur[k] = v; draw(v, was); }
     }
     if (!calm) { const p = cur.o; hero.t = (intro && p < .1) || (p > .54 && p < 1) || (hover && inHero()) ? 1 : 0; }
     wants(); for (const p of [hero, live, note, desk, deskNote]) if (p.step(dt)) busy = true;
-    if (breeze(dt, now)) busy = true; if (loupe.classList.contains('up') || now < ptr.held && ptr.held - now < 1000) busy = true;
+    if (loupe.classList.contains('up') || now < ptr.held && ptr.held - now < 1000) busy = true;
     if (busy) kick(); else last = 0;
   }
   function kick() { raf ||= requestAnimationFrame(frame); }
   function reset() { measure(); for (const k in cur) if (k !== 'o') delete cur[k]; kick(); }
   addEventListener('scroll', kick, { passive: true }); let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(reset, 60); }); wide.addEventListener('change', reset);
+  Object.assign(slip, { root, calm, wide, clamp, span, mix, io, hero, live, desk, note, cover, cur, kick, reset, cursor, display, get pick() { return pick || first || '#e2b88f'; } });
   if (calm) { hero.r = hero.t = 1; desk.r = desk.t = 1; }
   place(); for (const s of [$('.pin', edgesEl), lastEl]) s.dataset.win = val('edge');
   reset(); hero.rest(); addEventListener('load', () => { reset(); (window.requestIdleCallback || setTimeout)(() => $$('img[loading]').forEach(i => { i.loading = 'eager'; i.decode?.().catch(() => { }); })); }); document.fonts?.ready.then(reset); setTimeout(() => { intro = true; kick(); }, 650);

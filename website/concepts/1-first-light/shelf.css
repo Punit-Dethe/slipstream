@@ -87,7 +87,8 @@
 .card .f{position:absolute;left:calc(12*var(--u));right:calc(10*var(--u));bottom:calc(12*var(--u));height:calc(15*var(--u));display:flex;align-items:center;font:400 calc(10*var(--u))/calc(15*var(--u)) var(--small);letter-spacing:calc(.2*var(--u));color:var(--meta);white-space:nowrap}
 .card .f b{font-weight:430;color:var(--type);overflow:hidden;text-overflow:ellipsis}
 .card .f .w{white-space:pre;flex:none}
-.src{display:grid;place-items:center;width:calc(15*var(--u));height:calc(15*var(--u));margin-right:calc(6*var(--u));border-radius:28%;background:var(--s);color:#fff;font:700 calc(7.5*var(--u))/calc(15.5*var(--u)) var(--sans);letter-spacing:0;flex:none}
+.src{display:grid;place-items:center;width:calc(15*var(--u));height:calc(15*var(--u));margin-right:calc(6*var(--u));border-radius:28%;background:color-mix(in srgb,currentColor 17%,transparent);color:inherit;flex:none}
+.src svg{font-size:calc(10*var(--u));stroke-width:2.2}
 .src.gl{background:none;color:inherit}.src.gl svg{font-size:calc(15*var(--u));stroke-width:.98}.src.gl.ph svg{stroke-width:2.24}
 .card .g{position:absolute;left:50%;top:calc(var(--gy,18)*var(--u));margin-left:calc(-17*var(--u));font-size:calc(34*var(--u))}
 .card .g svg{stroke:url(#g-steel);stroke-width:2.12}.card.link .g svg{stroke:url(#g-globe);stroke-width:1.59}.card.secret .g svg{stroke:url(#g-bronze)}
