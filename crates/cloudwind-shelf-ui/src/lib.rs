@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(not(target_os = "linux"))]
 use cloudwind_platform::{start_drag, ShelfWindowHandle};
 use cloudwind_shelf_core::{
     secrets::SecretKind, suggest_search_filters, CardSize, Category, CategoryId, Counts, DeviceId,
@@ -4039,6 +4040,69 @@ impl ShelfController {
         ]
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn begin_linux_card_drag(&self, id: &ItemId) -> bool {
+        let (ids, card) = {
+            let mut state = self.state.borrow_mut();
+            if state.dragging || !state.contains_item_id(id) {
+                return false;
+            }
+            state.last_card_click = None;
+            let card = state.visible_model.iter().find(|card| card.id.as_str() == id.0.as_str());
+            (state.drag_ids_for(id), card)
+        };
+        self.window.set_drag_preview_image(card.as_ref().map(|card| card.thumbnail.clone()).unwrap_or_default());
+        let label = if ids.len() > 1 { format!("{} items", ids.len()).into() } else {
+            card.map(|card| card.type_label).unwrap_or_else(|| "Item".into())
+        };
+        self.window.set_drag_preview_label(label);
+        ControllerState::begin_card_drag(&self.state, &self.window, id, ids);
+        let preview = Rc::clone(&self.state.borrow().preview);
+        preview.close_now();
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn linux_drag_payload(&self) -> Option<cloudwind_platform::DragPayload> {
+        let ids = self.dragged_items();
+        self.state.borrow().build_card_drag_payload(&self.window, &ids)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn linux_card_drag_over(&self, position: Option<slint::LogicalPosition>) {
+        self.window.set_drag_preview_visible(position.is_some());
+        if let Some(position) = position {
+            self.window.set_drag_preview_x(position.x);
+            self.window.set_drag_preview_y(position.y);
+        }
+        let target = position.and_then(|point| self.linux_card_drop_target(point));
+        self.set_card_drop_tab(target.as_deref().unwrap_or_default());
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn linux_card_drop_target(&self, point: slint::LogicalPosition) -> Option<String> {
+        self.card_drop_tab_at(point.x, point.y).or_else(|| {
+            self.window.invoke_card_send_target_at(point.x, point.y)
+                .then(|| tab_drop::CARD_SEND_TARGET.to_owned())
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn finish_linux_card_drag(&self, target: Option<&str>) {
+        let ids = self.dragged_items();
+        self.clear_card_drag();
+        self.window.set_drag_preview_visible(false);
+        self.window.set_drag_preview_image(Default::default());
+        if let Some(target) = target {
+            self.drop_cards_on_target(&ids, target);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn show_linux_drag_error(&self, message: &str) {
+        self.state.borrow().show_error(&self.window, message);
+    }
+
     /// While one of our own cards is being dragged, the drop target under the window point
     /// (logical pixels): a droppable tab pill (Favorites or a category), or
     /// [`tab_drop::CARD_SEND_TARGET`] for the in-shelf Quick Send box when a phone can take it.
@@ -4202,19 +4266,21 @@ impl ShelfController {
             (Some(id), Some(ids)) => {
                 ControllerState::begin_card_drag(&self.state, &self.window, id, ids)
             }
-            _ => {
-                let (reduced, card_send_motion) = {
-                    let mut state = self.state.borrow_mut();
-                    state.dragging = false;
-                    state.drag_item = None;
-                    state.drag_ids.clear();
-                    (state.reduced_motion, Rc::clone(&state.card_send_motion))
-                };
-                self.window.set_card_drop_tab("".into());
-                self.window.set_card_dragging(false);
-                card_send_motion.hide(reduced);
-            }
+            _ => self.clear_card_drag(),
         }
+    }
+
+    fn clear_card_drag(&self) {
+        let (reduced, card_send_motion) = {
+            let mut state = self.state.borrow_mut();
+            state.dragging = false;
+            state.drag_item = None;
+            state.drag_ids.clear();
+            (state.reduced_motion, Rc::clone(&state.card_send_motion))
+        };
+        self.window.set_card_drop_tab("".into());
+        self.window.set_card_dragging(false);
+        card_send_motion.hide(reduced);
     }
 
     /// Deterministically advance the drag-to-send box fade-in/out by `dt` (for tests and
@@ -5769,7 +5835,8 @@ impl ShelfController {
             });
         }
 
-        // Pointer drag-out -> cloudwind_platform::start_drag
+        // Linux supplies its own pointer routing in the winit host.
+        #[cfg(not(target_os = "linux"))]
         {
             let st = Rc::clone(state);
             let weak = window.as_weak();
@@ -5836,9 +5903,7 @@ impl ShelfController {
                                         }
                                         Ok(_) => {}
                                         Err(err) => {
-                                            state
-                                                .borrow()
-                                                .show_error(&w, format!("Drag error: {err}"));
+                                            state.borrow().show_error(&w, format!("Drag error: {err}"));
                                         }
                                     }
                                 }
@@ -5858,10 +5923,12 @@ impl ShelfController {
                                     TimerMode::Repeated,
                                     Duration::from_millis(32),
                                     move || {
-                                        if !cloudwind_platform::macos::drag_in_progress() {
-                                            poll_ref.borrow_mut().take();
-                                            finish_drag(&weak_poll, &state_poll);
+                                        #[cfg(target_os = "macos")]
+                                        if cloudwind_platform::macos::drag_in_progress() {
+                                            return;
                                         }
+                                        poll_ref.borrow_mut().take();
+                                        finish_drag(&weak_poll, &state_poll);
                                     },
                                 );
                             }

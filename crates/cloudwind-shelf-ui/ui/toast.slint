@@ -12,6 +12,7 @@ export component ShelfToast inherits Rectangle {
     in property <string> action;
     in property <bool> interactive: true;
     in property <length> limit-width: 360px;
+    in property <bool> multiline: false;
     callback action-clicked();
 
     private property <bool> action-only: root.has-action && root.limit-width < 106px;
@@ -20,7 +21,7 @@ export component ShelfToast inherits Rectangle {
     private property <bool> has-action: root.action != "";
 
     width: min(row.preferred-width, max(0px, root.limit-width));
-    height: 22px;
+    height: root.multiline ? 42px : 22px;
     border-radius: 11px;
     background: Theme.toast-bg;
     border-width: 1px;
@@ -35,19 +36,19 @@ export component ShelfToast inherits Rectangle {
         alignment: center;
 
         if root.has-icon && root.kind == "success" : CheckIcon {
-            y: (22px - self.height) / 2;
+            y: (root.height - self.height) / 2;
             width: 11px;
             height: 11px;
             icon-color: Theme.toast-icon;
         }
         if root.has-icon && root.kind == "deleted" : TrashIcon {
-            y: (22px - self.height) / 2;
+            y: (root.height - self.height) / 2;
             width: 11px;
             height: 11px;
             icon-color: Theme.toast-icon;
         }
         if root.has-icon && root.kind == "error" : AlertIcon {
-            y: (22px - self.height) / 2;
+            y: (root.height - self.height) / 2;
             width: 11px;
             height: 11px;
             icon-color: Theme.toast-error;
@@ -62,6 +63,7 @@ export component ShelfToast inherits Rectangle {
             font-size: 11px;
             font-weight: 500;
             vertical-alignment: center;
+            wrap: root.multiline ? word-wrap : no-wrap;
             overflow: elide;
         }
 

@@ -909,6 +909,12 @@ export component ShelfWindow inherits Window {
     in property <float> pill-phase-progress: 1.0;
     in property <int> pill-anim-count: 1;
     in property <bool> card-dragging: false;
+    in property <bool> drag-preview-visible: false;
+    in property <image> drag-preview-image;
+    in property <string> drag-preview-label;
+    in property <length> drag-preview-x;
+    in property <length> drag-preview-y;
+
     // Smooth 0..1 fade/slide progress for the in-shelf Quick Send box (F1, driven by CardSendMotion).
     in-out property <float> card-send-reveal: 0.0;
     // Where the Quick Send box sits while a shelf card is dragged: the start of the card row
@@ -1586,6 +1592,42 @@ export component ShelfWindow inherits Window {
     }
 
     // Top-level keyboard navigation scope
+    // Linux keeps the drag feedback inside the Shelf while the X11 worker handles external targets.
+    if root.drag-preview-visible && root.card-dragging : Rectangle {
+        z: 100;
+        width: 82px;
+        height: root.drag-preview-image.width > 0 ? 58px : 26px;
+        x: clamp(root.drag-preview-x + 10px, 0px, max(0px, root.width - self.width - 4px));
+        y: clamp(root.drag-preview-y + 12px, 0px, max(0px, root.height - self.height - 4px));
+        border-radius: 9px;
+        border-width: 1px;
+        border-color: Theme.accent;
+        background: Theme.toast-bg;
+        opacity: 0.94;
+        clip: true;
+
+        if root.drag-preview-image.width > 0 : Image {
+            width: 100%;
+            height: parent.height - 23px;
+            source: root.drag-preview-image;
+            image-fit: cover;
+        }
+
+        Text {
+            y: parent.height - 24px;
+            width: parent.width;
+            height: 23px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            font-family: Theme.font-sans;
+            font-size: 11px;
+            font-weight: 600;
+            color: Theme.ink;
+            text: root.drag-preview-label;
+            overflow: elide;
+        }
+    }
+
     key-scope := FocusScope {
         width: 100%;
         height: 100%;
@@ -2497,12 +2539,13 @@ export component ShelfWindow inherits Window {
                 // Side mounts have a card's width. Keep feedback below the input so
                 // the compact controls and a live query remain usable together.
                 if root.vertical && root.toast-live : Rectangle {
-                    height: 28px;
+                    height: root.toast-kind == "error" ? 48px : 28px;
                     ShelfToast {
                         x: parent.width - self.width;
                         y: 4px + (1 - root.toast-opacity) * 3px;
                         opacity: root.toast-opacity;
                         limit-width: parent.width;
+                        multiline: root.toast-kind == "error";
                         text: root.toast-text;
                         kind: root.toast-kind;
                         action: root.toast-label;

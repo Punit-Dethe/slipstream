@@ -1,11 +1,15 @@
 //! Linux display and clipboard bindings.
 
 mod clipboard;
+mod drag;
 mod paste_watch;
 mod secrets;
 mod wayland;
 mod x11;
 pub(crate) mod selection;
+
+pub use drag::{cancel_drag, drag_error_message, drag_is_cancelled, poll_drag_result};
+pub(crate) use drag::start_drag;
 
 pub use x11::{accept_keyboard, place, prepare_window, release_display, sample_pick_keys, window_id};
 pub use x11::{sample_pointer, xdnd_active, Input, PointerSample, PointerWatch, X11Inputs};

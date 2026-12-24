@@ -30,7 +30,7 @@ use cloudwind_shelf_ui::{
     slint::{
         self,
         winit_030::{winit, EventResult, WinitWindowAccessor},
-        ComponentHandle, LogicalSize, PhysicalSize, Timer, TimerMode,
+        ComponentHandle, LogicalPosition, LogicalSize, PhysicalSize, Timer, TimerMode,
     },
     PickKeySample, ShelfController, ShelfMode, ShelfWindow, ThemeMode, UiShelfMode,
 };
@@ -40,7 +40,8 @@ use winit::platform::{
 };
 use winit::window::ActivationToken;
 use winit::{
-    event::WindowEvent, platform::wayland::WindowAttributesExtWayland,
+    event::{ElementState, MouseButton, WindowEvent},
+    keyboard::{Key, NamedKey}, platform::wayland::WindowAttributesExtWayland,
     platform::x11::EventLoopBuilderExtX11,
 };
 
@@ -211,6 +212,10 @@ impl DesktopShelf {
             outside_press: Cell::new(false),
             opened_for_drag: Cell::new(false),
             drag_close_timer: Timer::default(),
+            card_drag_cursor: Cell::new(None),
+            native_drag_error: Cell::new(None),
+            owns_native_drag: Cell::new(false),
+            native_drag_timer: Timer::default(),
             arrival_timer: Timer::default(),
             pick_timer: Timer::default(),
             pick_keys: Cell::new(PickKeySample::default()),
@@ -285,6 +290,10 @@ struct Host {
     outside_press: Cell<bool>,
     opened_for_drag: Cell<bool>,
     drag_close_timer: Timer,
+    card_drag_cursor: Cell<Option<LogicalPosition>>,
+    native_drag_error: Cell<Option<&'static str>>,
+    owns_native_drag: Cell<bool>,
+    native_drag_timer: Timer,
     arrival_timer: Timer,
     pick_timer: Timer,
     pick_keys: Cell<PickKeySample>,
@@ -351,17 +360,17 @@ impl Host {
             hover: settings.hover_open_enabled,
             drag: settings.hot_zone_enabled,
         });
+        let settings = self.runtime.shelf_settings();
+        let placement = self.placement.get();
+        let edge_changed = placement.is_some_and(|(_, edge)| edge != platform_edge(settings.position));
         if !config.enabled {
             super::paste_stack_host::stop();
             self.report(self.hide());
-        } else if let Some(controller) = self.controller.borrow().clone() {
-            let settings = self.runtime.shelf_settings();
-            let placement = self.placement.get();
-            let edge_changed = placement
-                .is_some_and(|(_, edge)| edge != platform_edge(settings.position));
-            if self.visibility.is_open() && edge_changed {
-                self.report(self.hide());
-            } else {
+        } else if self.visibility.is_open() && edge_changed {
+            self.report(self.hide());
+        } else {
+            let controller = self.controller.borrow().clone();
+            if let Some(controller) = controller {
                 let (floating, edge_gap) = self.style_for(settings.style, placement.is_some());
                 controller.set_shelf_style(floating, edge_gap);
                 controller.set_shelf_breadth(settings.effective_shelf_breadth());
@@ -370,7 +379,7 @@ impl Host {
                     settings.effective_card_text_weight(),
                 );
                 controller.set_card_tone(settings.effective_card_tone());
-        controller.set_shelf_bg_tone(settings.effective_shelf_bg_tone());
+                controller.set_shelf_bg_tone(settings.effective_shelf_bg_tone());
                 controller.set_theme(self.resolve_linux_theme(settings.appearance, false));
                 controller.set_card_size(settings.card_size);
                 controller.set_previews_enabled(settings.show_previews);
@@ -707,6 +716,93 @@ impl Host {
         }
     }
 
+    fn start_card_drag(&self, id: ItemId) {
+        let controller = self.controller.borrow().clone();
+        let Some(controller) = controller.filter(|c| c.begin_linux_card_drag(&id)) else {
+            return;
+        };
+        controller.linux_card_drag_over(self.card_drag_cursor.get());
+        self.native_drag_error.set(None);
+
+        if linux::is_wayland() {
+            self.native_drag_error.set(Some("Wayland drag-out unavailable. Use Copy and Paste."));
+            return;
+        }
+        let Some(payload) = controller.linux_drag_payload() else {
+            return;
+        };
+        if matches!(payload, cloudwind_platform::DragPayload::Opaque(_)) {
+            self.native_drag_error.set(Some("Use Copy for protected items."));
+            return;
+        }
+        let window = controller.window().window().window_handle();
+        let Ok(handle) = ShelfWindowHandle::from_window(&window) else {
+            self.native_drag_error.set(Some("Drag-out unavailable. Use Copy and Paste."));
+            return;
+        };
+        match cloudwind_platform::start_drag(&handle, payload, None) {
+            Ok(cloudwind_platform::DragOutcome::Started) => {
+                self.owns_native_drag.set(true);
+                self.native_drag_timer.start(TimerMode::Repeated, Duration::from_millis(16), || {
+                    with_host(Host::poll_card_drag);
+                });
+            }
+            Err(err) => self.native_drag_error.set(Some(linux::drag_error_message(&err))),
+            Ok(_) => {}
+        }
+    }
+
+    fn poll_card_drag(&self) {
+        // Escape can cancel a native drag even when this no-focus window doesn't get the key.
+        let cancelled = linux::drag_is_cancelled();
+        let Some(result) = linux::poll_drag_result() else {
+            return;
+        };
+        self.native_drag_timer.stop();
+        let owns_drag = self.owns_native_drag.replace(false);
+        if cancelled && owns_drag {
+            self.end_card_drag(false);
+        } else if let Err(err) = result {
+            self.native_drag_error.set(Some(linux::drag_error_message(&err)));
+            let controller = self.controller.borrow().clone();
+            if let Some(controller) = controller.filter(|c| !c.is_dragging()) {
+                if self.card_drag_cursor.get().is_none() {
+                    controller.show_linux_drag_error(linux::drag_error_message(&err));
+                }
+            }
+        }
+    }
+
+    fn move_card_drag(&self, position: Option<LogicalPosition>) {
+        let controller = self.controller.borrow().clone();
+        let Some(controller) = controller else { return };
+        let ui = controller.window();
+        let position = position.filter(|point|
+            point.x >= 0.0 && point.x < ui.get_shelf_canvas_width()
+                && point.y >= 0.0 && point.y < ui.get_shelf_canvas_height()
+        );
+        self.card_drag_cursor.set(position);
+        if controller.is_dragging() {
+            controller.linux_card_drag_over(position);
+        }
+    }
+
+    fn end_card_drag(&self, commit: bool) {
+        let controller = self.controller.borrow().clone();
+        let Some(controller) = controller.filter(|c| c.is_dragging()) else { return };
+        let owns_drag = self.owns_native_drag.replace(false);
+        let commit = commit && !(owns_drag && linux::drag_is_cancelled());
+        let pointer = self.card_drag_cursor.get();
+        let target = if commit { pointer.and_then(|point| controller.linux_card_drop_target(point)) } else { None };
+        if owns_drag && (!commit || target.is_some()) {
+            linux::cancel_drag();
+        }
+        controller.finish_linux_card_drag(target.as_deref());
+        if let Some(message) = self.native_drag_error.take().filter(|_| commit && pointer.is_none()) {
+            controller.show_linux_drag_error(message);
+        }
+    }
+
     fn create_controller(&self) -> Result<Rc<ShelfController>> {
         let ui = ShelfWindow::new()?;
         ui.set_native_host(true);
@@ -715,6 +811,7 @@ impl Host {
         // The session's one Paste Stack: it outlives this controller (dropped on every hide).
         controller.set_paste_stack(super::paste_stack_host::shared_stack());
         let ui = controller.window();
+        ui.on_card_drag_started(|id| with_host(|host| host.start_card_drag(ItemId(id.to_string()))));
         ui.on_request_close(|| SlintShelfUi.hide());
         let runtime = self.runtime.clone();
         ui.on_category_shortcut(move |id| {
@@ -868,8 +965,20 @@ impl Host {
         ui.on_menu_canvas_changed(resize);
         ui.on_stack_canvas_changed(resize);
         controller.on_preview_canvas_changed(resize);
-        ui.window().on_winit_window_event(move |_, event| {
+        ui.window().on_winit_window_event(move |window, event| {
             match event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    let position = position.to_logical::<f32>(f64::from(window.scale_factor()));
+                    with_host(|host| host.move_card_drag(Some(LogicalPosition::new(position.x, position.y))));
+                }
+                WindowEvent::CursorLeft { .. } => with_host(|host| host.move_card_drag(None)),
+                WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
+                    with_host(|host| host.end_card_drag(true));
+                }
+                WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed
+                    && event.logical_key == Key::Named(NamedKey::Escape) => {
+                    with_host(|host| host.end_card_drag(false));
+                }
                 WindowEvent::HoveredFile(_) => with_host(|host| {
                     host.sync_pick_keys();
                     host.set_drop_mode(true);
@@ -1519,6 +1628,10 @@ impl Host {
         }
         self.hover_timer.stop();
         self.drag_close_timer.stop();
+        linux::cancel_drag();
+        self.owns_native_drag.set(false);
+        self.card_drag_cursor.set(None);
+        self.native_drag_error.set(None);
         self.keep_open.set(false);
         self.outside_press.set(false);
         self.opened_for_drag.set(false);

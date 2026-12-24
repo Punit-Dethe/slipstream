@@ -3,3 +3,6 @@
 *.keystore
 keystore.properties
 /dist
+
+# Local Slipstream development profile and Rust toolchain
+/.slipstream-dev/

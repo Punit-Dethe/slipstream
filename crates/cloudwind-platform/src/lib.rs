@@ -483,6 +483,12 @@ pub fn start_drag(
     p: DragPayload,
     preview: Option<Image>,
 ) -> Result<DragOutcome> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = preview;
+        linux::start_drag(h, p)
+    }
+    #[cfg(not(target_os = "linux"))]
     imp::start_drag(h, p, preview)
 }
 

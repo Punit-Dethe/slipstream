@@ -94,6 +94,7 @@ export component QuickSendBox inherits Rectangle {
     private property <bool> qs-hot: (root.hovered-drop-target == "quick-send"
         || (qs-ta.has-hover && !root.send-status.active))
         && root.has-sendable-device;
+    private property <bool> needs-phone: root.hovered-drop-target == "quick-send" && !root.has-sendable-device;
 
     horizontal-stretch: 0;
     width: root.quick-size;
@@ -107,6 +108,7 @@ export component QuickSendBox inherits Rectangle {
     border-width: 1px;
     border-color:
         root.qs-hot ? Theme.accent :
+        root.needs-phone ? Theme.ink-2 :
         root.send-status.is-error ? Theme.red-border-strong :
         root.send-status.is-done ? Theme.green-border-strong :
         root.send-status.active ? Theme.quick-send-border :
@@ -186,7 +188,7 @@ export component QuickSendBox inherits Rectangle {
             color: root.qs-hot ? Theme.accent : Theme.ink-2;
             font-family: Theme.font-sans;
             font-size: 10px;
-            font-weight: root.qs-hot ? 600 : 400;
+            font-weight: root.qs-hot || root.needs-phone ? 600 : 400;
             horizontal-alignment: center;
             wrap: root.send-status.is-error ? word-wrap : no-wrap;
             overflow: elide;
