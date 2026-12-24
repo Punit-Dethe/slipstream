@@ -7,6 +7,10 @@ main = "src/index.js"
 compatibility_date = "2025-01-01"
 workers_dev = true
 
+# No request logs: the relay keeps nothing about its callers.
+[observability]
+enabled = false
+
 [vars]
 # "0" skips the FCM dry run at /v1/register (only for local testing without Google).
 VALIDATE_ON_REGISTER = "1"
