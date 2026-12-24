@@ -32,6 +32,11 @@ internal object HubWire {
     }.getOrNull()
 
     fun generation(path: String): Long? = keyPath.matchEntire(path)?.groupValues?.get(1)?.toLong(16)
+    /**
+     * The number of a key is at most the seconds since 1970 at the [latest] time that counts. Every
+     * device has the same limit, and it always leaves room for the next key.
+     */
+    fun counts(path: String, latest: Long) = generation(path)?.let { it in 1..latest / 1000 } == true
     fun keyPath(generation: Long) = "$PREFIX${generation.toString(16).padStart(8, '0')}-${randomId()}.json"
 
     @Serializable private class Key(val v: Int, val key: String)

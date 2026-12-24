@@ -258,6 +258,82 @@ class CloudHubTest {
         }
     }
 
+    @Test fun theKeyOfARemovedDeviceCarriesNoRecordsAndRemovesNobody() = runBlocking {
+        val now = System.currentTimeMillis()
+        val a = Signer.computer("a")
+        val (me, x) = List(2) { Signer.phone() }
+        val members = listOf(a.admit(a, now - 9), a.admit(me, now - 8), a.admit(x, now - 7))
+        val accounts = listOf(a, me).associate { it.id to Field<String?>("a".repeat(64), it.stamp(now - 6)) }
+        val old = GroupHubKey.newAfter(null)
+        val key = HubKey(old.bytes()!!)
+        val server = FakeHub(key)
+        val pc = CloudPhone(1, drive, root)
+        val phone = CloudPhone(2, drive, root)
+        var current = DeviceList(me.id, members, ClockState(now), accounts = accounts, hub = old)
+        val hub = CloudHub.group(
+            "https://hub.example", me.id, phone.device.db, phone.library, server, { phone.engine }, { current },
+            { sender, list -> current = current.mergeExchange(sender, list, now + 100) }, {},
+        )!!
+        val from = key.address(a.id)
+        val to = key.address(me.id)
+        fun tell(note: HubWire.Note) = server.deliver(to, from, to, key.seal(from, to, note.encode()))
+        val collection = pc.library.createCollection("Notes")
+        fun tellRecords(text: String) {
+            pc.library.addText(collection, "text", text, "Computer")
+            val records = pc.engine.hubRecords(0, pc.library.revision)
+            tell(HubWire.Note("records", collections = records.mapNotNull { it.collection }, items = records.mapNotNull { it.item }))
+        }
+        fun has(text: String) = phone.library.viewSince(0).items.any { it.text == text }
+        fun sent(kind: String) = server.messages.toList().map { HubWire.packet(it)!! }
+            .count { HubWire.note(key.open(to, it.to, it.b!!) ?: return@count false)?.k == kind }
+        val job = launch { hub.follow(MutableStateFlow(0L), {}, {}) }
+        try {
+            hub.update(old)
+            until { hub.presence.value.connected }
+            server.socket(URI("wss://hub.example/v1/connect"), key.secret, from).open()
+            until { hub.presence.value.online(a.id) }
+            tell(HubWire.Note("members", backup = true))
+            tellRecords("before")
+            until { has("before") }
+            phone.library.addText(phone.library.createCollection("Own"), "text", "one", "Phone")
+            hub.edited()
+            until { sent("records") > 0 }
+
+            // The phone hears that X was removed, but the new key is not there yet.
+            current = current.mergeExchange(a.id, MemberList(listOf(a.remove(members[2], now + 1))), now + 100)
+            assertTrue(current.awaitsKey)
+            val before = sent("records")
+            tellRecords("after")
+            tell(HubWire.Note("members", members = listOf(x.remove(members[0], now)), backup = true))
+            tell(HubWire.Note("members", members = listOf(a.describe(members[0], now + 3, "Renamed")), backup = true,
+                accounts = mapOf(a.id to Field("b".repeat(64), a.stamp(now + 3)))))
+            until { current.group()[a.id]!!.name.v == "Renamed" }
+            assertTrue(current.group()[a.id]!!.live && current.cloudWith(a.id))
+            assertFalse(has("after"))
+            // It still says that there is something new in Drive, but not what.
+            phone.library.addText(phone.library.createCollection("Own"), "text", "two", "Phone")
+            hub.edited()
+            hub.published(CloudWire.BLOB + "0".repeat(64))
+            until { sent("look") > 0 }
+            assertEquals(before, sent("records"))
+
+            current = current.mergeExchange(a.id, MemberList(current.records, hub = GroupHubKey.newAfter(old)), now + 100)
+            assertFalse(current.awaitsKey)
+            tellRecords("later")
+            until { has("later") }
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
+    @Test fun aKeyWithAnImplausibleNumberIsRemovedFromDrive() {
+        val phone = CloudPhone(1, drive, root)
+        val hub = phone.hub(FakeHub())
+        drive.seed(HubWire.PREFIX + "ffffffff-" + "0".repeat(32) + ".json", HubWire.keyBody(ByteArray(32)))
+        phone.engine.sync { hub.keys() }
+        assertEquals(1L, drive.keys.single { HubWire.generation(it) != null }.let(HubWire::generation))
+    }
+
     @Test fun reconnectBumpsBackoffAndAReplacementWaitsForTheNetwork() = runBlocking {
         val phone = CloudPhone(1, drive, root)
         val server = FakeHub()

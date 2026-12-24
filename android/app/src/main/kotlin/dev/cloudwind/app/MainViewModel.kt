@@ -1395,7 +1395,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun removeDevice(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
-            if (YourDevices.remove(app, id, cloud::sendMembership) != null) cloud.rotateHub()
+            if (YourDevices.remove(app, id, cloud::sendMembership) != null && !cloud.rotateHub()) {
+                message("The device was removed, but it can still connect to your other devices over the internet. " +
+                    "Slipstream will try again to change the connection key.")
+            }
         }
     }
 

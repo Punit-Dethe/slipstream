@@ -61,13 +61,18 @@ class CloudHub private constructor(
     fun published(key: String) { if (cloudActive()) connection?.published(key) }
 
     /** Runs after the engine has seen the complete inventory and after device removals merge. */
-    @Synchronized fun keys(rotate: Boolean = false, stop: () -> Boolean = DriveStore.NEVER, store: DriveStore? = drive) {
+    @Synchronized fun keys(
+        rotate: Boolean = false, stop: () -> Boolean = DriveStore.NEVER, store: DriveStore? = drive, now: Long = wall(),
+    ) {
         val drive = store ?: return
-        val candidates = db.query(
+        val list = group?.invoke()
+        val latest = Stamps.latest(list?.clock ?: ClockState(), now)
+        val objects = db.query(
             "SELECT id, key, size, sha256, modified FROM cloud_objects WHERE key >= ? AND key < ? ORDER BY key DESC, id DESC",
             HubWire.PREFIX, HubWire.PREFIX.dropLast(1) + "0",
         ) { DriveObject(it.string(0), it.string(1), it.long(2), it.text(3), it.text(4), null) }
             .filter { HubWire.generation(it.key) != null }
+        val candidates = objects.filter { HubWire.counts(it.key, latest) }
 
         val current = candidates.firstNotNullOfOrNull { file ->
             chosen?.takeIf {
@@ -76,12 +81,12 @@ class CloudHub private constructor(
             } ?: load(drive, file, stop)
         }
         var winner = current
-        val local = group?.invoke()?.hub
+        val local = list?.hub?.takeIf { it.counts(latest) }
         val newer = local?.takeIf { it.path > current?.file?.key.orEmpty() && it.bytes() != null }
         if (rotate || current == null || newer != null) {
             val generation = maxOf(current?.let { HubWire.generation(it.file.key) } ?: 0,
                 local?.let { HubWire.generation(it.path) } ?: 0) + 1
-            if (generation > 0xffff_ffffL) throw cloudError(Reason.INVALID)
+            if (generation > latest / 1000) throw cloudError(Reason.INVALID)
             val pending = if (newer != null && !rotate) Draft(newer.path, HubWire.keyBody(newer.bytes()!!), newer)
                 else draft?.takeIf { HubWire.generation(it.path) == generation } ?: ByteArray(32).also(HubWire.random::nextBytes)
                     .let { raw -> GroupHubKey.from(HubWire.keyPath(generation), raw).let { Draft(it.path, HubWire.keyBody(raw), it) } }
@@ -106,7 +111,7 @@ class CloudHub private constructor(
             chosen = winner
             if (group == null) update(winner.key) else keepKey?.invoke(winner.key)
         }
-        for (file in candidates) if (file.id != winner.file.id) {
+        for (file in objects) if (file.id != winner.file.id) {
             try {
                 drive.delete(file.id)
                 db.run("DELETE FROM cloud_objects WHERE id = ?", file.id)
@@ -180,7 +185,9 @@ class CloudHub private constructor(
         private val discoveries = Channel<Unit>(Channel.CONFLATED)
         private val keys = LinkedHashSet<String>()
         private val lookLock = Any()
-        @Volatile private var awaitingKey = false
+
+        /** Whether a removed device can still read this room and write in it. */
+        private fun awaitsKey() = group?.invoke()?.awaitsKey == true
 
         fun close() { runCatching { socket.close() } }
 
@@ -229,7 +236,6 @@ class CloudHub private constructor(
                             delay(wait)
                             if (cloudActive() && unknownDevices()) look(emptyList())
                         }
-                        awaitingKey = false
                     }
                 }
                 launch(Dispatchers.IO) {
@@ -274,8 +280,8 @@ class CloudHub private constructor(
         }
 
         private fun unknownDevices(): Boolean {
-            if (awaitingKey) return true
             val list = group?.invoke() ?: return false
+            if (list.awaitsKey) return true
             val known = list.records.mapTo(HashSet()) { key.address(it.id) }
             return online.any { it !in known }
         }
@@ -306,13 +312,15 @@ class CloudHub private constructor(
                         "members" -> {
                             val before = group?.invoke() ?: return
                             val sender = before.devices.firstOrNull { it.live && key.address(it.id) == from } ?: return
-                            mergeDevices?.invoke(sender.id, MemberList(note.members, note.accounts))
+                            // While waiting, the rest comes from the local network, from Drive or with the new key.
+                            mergeDevices?.invoke(sender.id,
+                                if (before.awaitsKey) MemberList(note.members.map(DeviceMember::keepOwnRemoval))
+                                else MemberList(note.members, note.accounts))
                             val after = group.invoke()
                             val removedOther = after != null && before.devices.any {
                                 it.live && it.id != own && after.records.none { r -> r.id == it.id && r.live }
                             }
                             if (removedOther && cloudActive()) {
-                                awaitingKey = true
                                 look(emptyList())
                                 discoveries.trySend(Unit)
                             }
@@ -320,7 +328,7 @@ class CloudHub private constructor(
                                 if (eligible.put(from, sender.id) == null) publications.trySend(Unit)
                             } else eligible.remove(from)
                         }
-                        "records" -> if ((group == null || packet.to != null) && cloudSender(from)) engine()?.hubReceive(note)?.let(relay)
+                        "records" -> if ((group == null || packet.to != null) && !awaitsKey() && cloudSender(from)) engine()?.hubReceive(note)?.let(relay)
                         "look" -> if (cloudActive() && (group == null || packet.to != null &&
                             (cloudSender(from) || group.invoke()?.records?.none { key.address(it.id) == from } == true))) {
                             note.keys.take(64).filter(HubWire::objectKey).takeIf { it.isNotEmpty() }?.let(look)
@@ -361,7 +369,7 @@ class CloudHub private constructor(
             var bytes = EMPTY_RECORDS
             var sent = 0
             fun flush() {
-                sendCloud("{\"k\":\"records\",\"collections\":[${collections.joinToString(",")}],\"items\":[${items.joinToString(",")}]}")
+                if (!awaitsKey()) sendCloud("{\"k\":\"records\",\"collections\":[${collections.joinToString(",")}],\"items\":[${items.joinToString(",")}]}")
                 collections.clear()
                 items.clear()
                 bytes = EMPTY_RECORDS

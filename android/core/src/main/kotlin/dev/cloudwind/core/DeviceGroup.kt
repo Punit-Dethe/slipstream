@@ -11,6 +11,7 @@ import java.security.interfaces.RSAPublicKey
 import java.security.spec.ECFieldFp
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
+import kotlin.math.abs
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -50,14 +51,42 @@ val groupJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicit
     /** A phone that no computer has admitted yet only vouches for itself. */
     val admitted: Boolean get() = isComputer || admissions.any { it.by != id && it.t > removed?.t.orEmpty() }
 
+    /** What decides membership; the name and the other profile values do not. */
+    internal val membershipFloor: String get() = maxOf(admissions.maxOf(MemberProof::t), removed?.t.orEmpty())
+
     fun activeAt(stamp: String) = live || removed != null && stamp < removed.t
     override fun toString() = "DeviceMember(kind=$kind, live=$live)"
+
+    internal fun keepOwnRemoval() = if (removed != null && removed.by != id) copy(removed = null) else this
+
+    /** Whether anything in this record is stamped after [latest]. */
+    internal fun ahead(latest: Long) =
+        !((admissions + listOfNotNull(removed, profile)).all { Stamps.counts(it.t, latest) } && Stamps.counts(name.t, latest))
+
+    /**
+     * This record without what is stamped after [latest]. Without any admission left it keeps an
+     * unsigned one at time zero: that admits nobody, but a removal stays on record.
+     */
+    internal fun forgetAhead(latest: Long): DeviceMember {
+        if (!ahead(latest)) return this
+        val kept = admissions.filter { Stamps.counts(it.t, latest) }
+        val first = if (Stamps.counts(added.t, latest)) added
+            else kept.maxWithOrNull(compareBy(MemberProof::t, MemberProof::by)) ?: MemberProof(id, "000000000000-0000-${id.take(16)}", "")
+        val next = copy(added = first, grants = kept.filter { it.by != first.by },
+            removed = removed?.takeIf { Stamps.counts(it.t, latest) })
+        return if (Stamps.counts(name.t, latest) && profile?.let { Stamps.counts(it.t, latest) } != false) next else next.withoutDetails()
+    }
+
+    internal fun withoutDetails() = copy(
+        name = Field(if (isComputer) "Computer" else "Phone", added.t),
+        addrs = emptyList(), port = 0, push = null, profile = null,
+    )
 
     internal fun keepGrant(grant: MemberProof): DeviceMember {
         if (admissions.any { it.by == grant.by && it.t >= grant.t }) return this
         // What a phone says about itself only counts until a computer admits it.
         val settled = !isComputer && grant.by != id && grant.t > removed?.t.orEmpty()
-        val all = admissions.filter { it.by != grant.by && !(settled && it.by == id && it.t <= grant.t) } + grant
+        val all = admissions.filter { it.sig.isNotEmpty() && it.by != grant.by && !(settled && it.by == id && it.t <= grant.t) } + grant
         // Approvals of one admission share its stamp; every device then shows the same one first.
         val latest = all.maxWith(compareBy(MemberProof::t, MemberProof::by))
         return copy(added = latest, grants = all.filter { it.by != latest.by }.sortedBy(MemberProof::by))
@@ -84,20 +113,22 @@ val groupJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicit
         GroupIdentity.decode(key).takeIf { it.size == 32 && GroupIdentity.encode(it) == key }
     }.getOrNull()
 
+    fun counts(latest: Long) = HubWire.counts(path, latest)
     override fun toString() = "GroupHubKey"
 
     companion object {
         fun newAfter(current: GroupHubKey?): GroupHubKey {
             val generation = (current?.let { HubWire.generation(it.path) } ?: 0) + 1
-            require(generation <= 0xffff_ffffL)
-            val path = HubWire.keyPath(generation)
-            return from(path, ByteArray(32).also(HubWire.random::nextBytes))
+            return from(HubWire.keyPath(generation), ByteArray(32).also(HubWire.random::nextBytes))
         }
 
         internal fun from(path: String, bytes: ByteArray) =
             GroupHubKey(path.removePrefix(HubWire.PREFIX).removeSuffix(".json"), GroupIdentity.encode(bytes))
     }
 }
+
+/** A removed device still knows the key with this name and the ones before it. */
+@Serializable data class RetiredKey(val name: String, val since: Long)
 
 fun groupAccountId(permissionId: String): String = sha256Hex("slipstream-account/1\n$permissionId".toByteArray())
 
@@ -226,6 +257,10 @@ class DeviceGroup(
     var clock = clock
         private set
 
+    /** Since when a new key is due, because a device was removed. The one that removed it makes the key at once. */
+    internal var keyDue: Long? = null
+        private set
+
     operator fun get(id: String) = records[id]
     fun snapshot(): List<DeviceMember> = records.values.toList()
     internal fun signIns() = cloudSince.toMap()
@@ -234,11 +269,16 @@ class DeviceGroup(
         val removal = records[member.id]?.removed?.t.orEmpty()
         return member.live && member.admissions.any { it.t > removal && admits(member, it) }
     }
-    fun digest(): String = sha256Hex(records.values.joinToString("") { "${it.id} ${it.newest}\n" }.toByteArray())
+    /** A profile that is newer than the removal does not reach every device. */
+    fun digest(): String = sha256Hex(records.values.joinToString("") {
+        "${it.id} ${if (it.live) it.newest else it.removed!!.t}\n"
+    }.toByteArray())
+
+    internal fun counting(member: DeviceMember, now: Long) = member.forgetAhead(Stamps.latest(clock, now))
 
     /** [anchorId] is the fingerprint from the scanned code; everything else follows from signatures. */
     fun join(anchorId: String, ownId: String, incoming: List<DeviceMember>, now: Long): Boolean {
-        val anchor = incoming.firstOrNull { it.id == anchorId }
+        val anchor = incoming.firstOrNull { it.id == anchorId }?.let { counting(it, now) }
             ?.takeIf { it.isComputer && it.live && valid(it) } ?: return false
         if (!live(anchorId)) records[anchorId] = anchor.withoutDetails()
         mergeRecords(incoming, now)
@@ -247,7 +287,8 @@ class DeviceGroup(
 
     /** The signed introduction is local evidence of when this computer joined. A phone
      * keeps that time alongside the actual signed record it can pass to other devices. */
-    internal fun joinCloud(writer: DeviceMember, incoming: List<DeviceMember>, since: Long, now: Long): Boolean {
+    internal fun joinCloud(offered: DeviceMember, incoming: List<DeviceMember>, since: Long, now: Long): Boolean {
+        val writer = counting(offered, now)
         val known = records[writer.id]
         if (known == null && records.size >= LIMIT) return false
         val stamp = Stamps.format(ClockState(since), writer.id)
@@ -307,9 +348,38 @@ class DeviceGroup(
         val target = records[id]?.takeIf { live(id) } ?: return false
         if (!live(by)) return false
         val signedIn = cloudSince[id]?.let { Stamps.format(ClockState(it), id) }.orEmpty()
-        val stamp = nextStamp(by, maxOf(target.newest, signedIn), now)
+        val stamp = nextStamp(by, maxOf(target.membershipFloor, signedIn), now)
         records[id] = target.copy(removed = MemberProof(by, stamp, sign(GroupIdentity.removalInput(id, stamp))))
+        if (id != by) keyDue = 0
         return true
+    }
+
+    /**
+     * Stored values that do not count are absent. What this phone signed while its own clock was
+     * ahead is signed again with the right time.
+     */
+    internal fun settle(own: String, now: Long, sign: (String) -> String): Boolean {
+        val latest = Stamps.latest(clock, now)
+        val signIns = cloudSince.values.removeAll { it > latest }
+        val ahead = records.values.filter { it.ahead(latest) }
+        for (old in ahead) {
+            val removal = old.removed?.takeIf { !old.live && it.by == own && !Stamps.counts(it.t, latest) }
+            var next = old.forgetAhead(latest)
+            if (removal != null) {
+                val stamp = nextStamp(own, next.membershipFloor, now)
+                next = next.copy(removed = MemberProof(own, stamp, sign(GroupIdentity.removalInput(next.id, stamp))))
+            } else if (next.id == own && next.added.sig.isEmpty() && next.removed == null) {
+                val stamp = nextStamp(own, next.membershipFloor, now)
+                next = next.keepGrant(MemberProof(own, stamp, sign(GroupIdentity.admissionInput(own, next.kind, stamp))))
+            }
+            if (next.added.sig.isEmpty() && next.removed == null) {
+                records.remove(next.id)
+                continue
+            }
+            records[next.id] = next
+            if (next.id == own && next.profile == null) describeOwn(next, old.name.v, old.push, now, sign)
+        }
+        return signIns || ahead.isNotEmpty()
     }
 
     /** This phone's own details. A change is signed by the phone itself, so any computer can pass it on. */
@@ -317,10 +387,14 @@ class DeviceGroup(
         val own = records[id]?.takeIf(DeviceMember::live) ?: return false
         val clean = GroupIdentity.cleanName(name) ?: own.name.v
         if (own.name.v == clean && own.push?.fcm_token == push?.fcm_token && own.push?.ticket == push?.ticket) return false
-        val stamp = nextStamp(id, own.newest, now)
-        val next = own.copy(name = Field(clean, stamp), push = push, addrs = emptyList(), port = 0)
-        records[id] = next.copy(profile = MemberProof(id, stamp, sign(GroupIdentity.profileInput(next, stamp))))
+        describeOwn(own, clean, push, now, sign)
         return true
+    }
+
+    private fun describeOwn(own: DeviceMember, name: String, push: MemberPush?, now: Long, sign: (String) -> String) {
+        val stamp = nextStamp(own.id, own.newest, now)
+        val next = own.copy(name = Field(name, stamp), push = push, addrs = emptyList(), port = 0)
+        records[own.id] = next.copy(profile = MemberProof(own.id, stamp, sign(GroupIdentity.profileInput(next, stamp))))
     }
 
     private fun nextStamp(by: String, newest: String, now: Long): String {
@@ -334,7 +408,8 @@ class DeviceGroup(
     }
 
     private fun mergeRecords(incoming: List<DeviceMember>, now: Long): Boolean {
-        val batch = incoming.take(MAX_BATCH).filter(::valid)
+        val latest = Stamps.latest(clock, now)
+        val batch = incoming.take(MAX_BATCH).filter(::valid).map { it.forgetAhead(latest) }
         var changed = false
         // Each pass can establish another accepted computer; the order on the wire is irrelevant.
         do {
@@ -369,8 +444,11 @@ class DeviceGroup(
                     push = offered.push, profile = details)
             }
             if (next != known) {
+                val wasLive = live(offered.id)
                 records[offered.id] = next
                 changed = true
+                // Whoever removes another device makes the new key. A device that leaves does not.
+                if (wasLive && !live(offered.id) && next.removed?.by != offered.id) keyDue = minOf(keyDue ?: now, now)
             }
         }
         return changed
@@ -395,11 +473,6 @@ class DeviceGroup(
             ownStamp(profile) && (live(signer.id) || signer.activeAt(profile.t)) &&
             GroupIdentity.verify(signer, GroupIdentity.profileInput(offered, profile.t), profile.sig)
     }
-
-    private fun DeviceMember.withoutDetails() = copy(
-        name = Field(if (isComputer) "Computer" else "Phone", added.t),
-        addrs = emptyList(), port = 0, push = null, profile = null,
-    )
 
     companion object {
         const val LIMIT = 128
@@ -435,6 +508,7 @@ class DeviceGroup(
     val cloudSince: Map<String, Long> = emptyMap(),
     val accounts: Map<String, Field<String?>> = emptyMap(),
     val hub: GroupHubKey? = null,
+    val retired: RetiredKey? = null,
 ) {
     val ownRecord: DeviceMember? get() = records.firstOrNull { it.id == own }
     val devices: List<DeviceMember> get() = records.filter { it.live || cloudLive(it, cloudSince[it.id]) }
@@ -473,14 +547,52 @@ class DeviceGroup(
 
     fun cloudWith(id: String): Boolean = !setAside(id) && accounts[own]?.v?.let { it == accounts[id]?.v } == true
 
-    fun account(value: String?, now: Long): DeviceList {
-        if (accounts[own]?.v == value) return this
-        val next = Stamps.tick(clock, now)
+    fun account(value: String?, now: Long): DeviceList =
+        if (accounts[own]?.v == value) this else sayAccount(value, now)
+
+    private fun sayAccount(value: String?, now: Long): DeviceList {
+        val next = Stamps.tick(accounts[own]?.let { Stamps.observe(clock, it.t, now) } ?: clock, now)
         return copy(clock = next, accounts = accounts + (own to Field(value, Stamps.format(next, own))))
     }
 
+    /** A key that a removed device still knows is not passed on. */
     fun exchange(id: String) = MemberList(records, accounts,
-        hub.takeIf { !setAside(id) && ownRecord?.live == true && records.any { it.id == id && it.live } })
+        hub.takeIf { !awaitsKey && !setAside(id) && ownRecord?.live == true && records.any { it.id == id && it.live } })
+
+    fun latest(now: Long) = Stamps.latest(clock, now)
+
+    /** Whether a removed device still knows the current key. */
+    val awaitsKey: Boolean get() = hub != null && retired != null && hub.name <= retired.name
+
+    /** How long until this phone makes the new key itself, unless it arrives. Null when none is due. */
+    fun keyDueIn(now: Long): Long? =
+        if (retired != null && awaitsKey) (KEY_WAIT_MS - abs(now - retired.since)).coerceAtLeast(0) else null
+
+    /** Makes a key if there is none that removed devices do not know, unless its number does not count yet. */
+    fun renewKey(now: Long): DeviceList = if (hub == null || awaitsKey) keep(GroupHubKey.newAfter(hub), now) else this
+
+    /** This list with [key] if that is later than the current one and counts. */
+    fun keep(key: GroupHubKey, now: Long): DeviceList =
+        if (key.name > hub?.name.orEmpty() && key.bytes() != null && key.counts(latest(now))) copy(hub = key, retired = null) else this
+
+    /** The hub told the time. Only this turns the own clock back, by more than [tolerance]. */
+    fun correctClock(now: Long, tolerance: Long, sign: (String) -> String): DeviceList =
+        (if (clock.millis > now + tolerance) copy(clock = ClockState(now)) else this).settle(now, sign)
+
+    /**
+     * Stored values that do not count are absent. What this phone said itself while its own clock
+     * was ahead, it says again with the right time.
+     */
+    fun settle(now: Long, sign: (String) -> String): DeviceList {
+        val latest = latest(now)
+        val group = group()
+        val settled = if (group.settle(own, now, sign)) with(group) else this
+        val counting = if (settled.hub?.counts(latest) == false) settled.copy(hub = null, retired = null) else settled
+        val kept = counting.accounts.filterValues { Stamps.counts(it.t, latest) }
+        if (kept.size == accounts.size) return counting
+        val next = counting.copy(accounts = kept)
+        return if (own in kept || own !in accounts) next else next.sayAccount(accounts.getValue(own).v, now)
+    }
 
     fun mergeExchange(sender: String, exchange: MemberList, now: Long): DeviceList {
         val group = group()
@@ -491,14 +603,15 @@ class DeviceGroup(
     fun mergeMetadata(sender: String, incoming: Map<String, Field<String?>>, key: GroupHubKey?, now: Long): DeviceList {
         val accepted = records.filter { it.live }.mapTo(HashSet()) { it.id }
         if (sender !in accepted || own !in accepted) return this
+        val latest = latest(now)
         var nextClock = clock
         val changed = incoming.filter { (id, field) ->
-            id != own && id in accepted && validAccount(id, field) && field.t > accounts[id]?.t.orEmpty()
+            id != own && id in accepted && validAccount(id, field) && Stamps.counts(field.t, latest) &&
+                field.t > accounts[id]?.t.orEmpty()
         }
         changed.values.forEach { nextClock = Stamps.observe(nextClock, it.t, now) }
         val next = if (changed.isEmpty()) this else copy(clock = nextClock, accounts = accounts + changed)
-        return if (!next.setAside(sender) && key != null && key.name > next.hub?.name.orEmpty() && key.bytes() != null)
-            next.copy(hub = key) else next
+        return if (!next.setAside(sender) && key != null) next.keep(key, now) else next
     }
 
     fun computer(id: String?): DeviceMember? = computers.firstOrNull { it.id == id }
@@ -506,9 +619,14 @@ class DeviceGroup(
     override fun toString() = "DeviceList(devices=${records.size})"
 
     fun group() = DeviceGroup(records, clock, cloudSince)
-    fun with(group: DeviceGroup) = copy(records = group.snapshot(), clock = group.clock, cloudSince = group.signIns())
+    fun with(group: DeviceGroup) = copy(records = group.snapshot(), clock = group.clock, cloudSince = group.signIns(),
+        retired = if (group.keyDue == null || hub == null) retired
+            else RetiredKey(hub.name, minOf(group.keyDue!!, retired?.since?.takeIf { awaitsKey } ?: Long.MAX_VALUE)))
 
     companion object {
+        /** How long to wait for the new key after a removal before making it here. */
+        private const val KEY_WAIT_MS = 3_600_000L
+
         /** A phone without a computer, which it can then add or be added by. */
         fun start(key: String, name: String, push: MemberPush?, now: Long, sign: (String) -> String): DeviceList {
             val id = GroupIdentity.id(GroupIdentity.decode(key))
