@@ -1,0 +1,24 @@
+/* Things people copy. Every one is ten of its own units tall, so it scales with one number: font-size. */
+@font-face{font-family:"Geist Mono";src:url(fonts/GeistMono-Medium.woff2) format("woff2");font-weight:500;font-display:swap}
+.cl{position:relative;height:10em;flex:none;line-height:1;letter-spacing:0;font-family:"Host Grotesk",system-ui,sans-serif}
+.cl *{box-sizing:border-box}
+.cl b,.cl pre,.cl i,.cl span{margin:0;font-style:normal}
+.cl.code{width:12.4em;border-radius:.75em;padding:1.15em 1.25em;color:#fff;background:linear-gradient(168deg,#16244a 6%,#7a4f78 44%,#e8866c 74%,#ffd49a);box-shadow:0 1.2em 2.4em -1.1em #2b1d3a99}
+.cl.code pre{font:500 .98em/1.57 "Geist Mono",monospace;letter-spacing:-.02em;white-space:pre}.cl.code .d{color:#ffffffa8}.cl.code .v{color:#ffe3b8}
+.cl.frame{width:13.4em;outline:.09em solid #1f6bff;outline-offset:0}.cl.frame img{width:100%;height:100%;object-fit:cover}.cl.frame s{position:absolute;width:.55em;height:.55em;margin:-.275em;background:#fff;border:.09em solid #1f6bff}
+.cl.frame em{position:absolute;left:50%;top:100%;transform:translate(-50%,.55em);background:#1f6bff;color:#fff;font:600 .62em/1 "Host Grotesk";padding:.42em .6em;border-radius:.35em;white-space:nowrap}
+.cl.moon{width:10em}.cl.moon img{width:100%;height:100%}
+.cl.words{width:max-content;font:italic 400 4.4em/1.02 Newsreader,serif;height:auto;letter-spacing:-.045em}.cl.words span{display:block;width:max-content;background:#b7d3ff;padding:0 .06em .06em .04em}.cl.words span{position:relative}.cl.words span:first-child::before,.cl.words span:last-child::after{content:"";position:absolute;width:.035em;background:#1f6bff;top:0;bottom:0}.cl.words span:first-child::before{left:-.02em}.cl.words span:last-child::after{right:-.02em}
+.cl.vector{width:9.7em}.cl.vector svg{width:100%;height:100%;overflow:visible;display:block}
+.cl.swatch{width:10em;border-radius:50%;background:var(--c)}
+.cl.term{width:max-content;height:10em;border-radius:2.6em;padding:0 3.4em;background:#15161a;color:#f1f1ee;display:flex;align-items:center;font:500 3.9em/1 "Geist Mono",monospace;height:2.56em;padding:0 .95em;border-radius:.62em;letter-spacing:-.03em}.cl.term i{color:#7fd1a6;margin-right:.6em}
+.cl.page{width:11.6em;border-radius:.8em;overflow:hidden;background:#fff;box-shadow:0 0 0 .06em #0000001a,0 1.2em 2.4em -1.2em #1a1a1a66}.cl.page img{width:100%;height:6.6em;object-fit:cover}.cl.page b{display:block;padding:.62em .8em .3em;font-weight:600;font-size:.98em;line-height:1.15;letter-spacing:-.02em;white-space:nowrap}.cl.page span{display:block;padding:0 1em;font-size:.8em;color:#77746c}
+.cl.key{display:flex;align-items:center;width:max-content;height:auto;font-size:0}.cl.key span{display:flex;align-items:center;gap:.6em;font:600 3.6em/1 "Host Grotesk";height:2.7em;padding:0 1em;border-radius:99px;background:#efeee9;letter-spacing:.14em}
+.cl.key svg{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.cl.ticket{width:19em;display:flex;filter:drop-shadow(0 1em 1.3em #1a1a1a38)}.cl.ticket>div{background:#f4d85f;padding:1em 1.1em;-webkit-mask:radial-gradient(circle .62em at 100% 0,#0000 98%,#000) 0 0/100% 51% no-repeat,radial-gradient(circle .62em at 100% 100%,#0000 98%,#000) 0 100%/100% 51% no-repeat;mask:radial-gradient(circle .62em at 100% 0,#0000 98%,#000) 0 0/100% 51% no-repeat,radial-gradient(circle .62em at 100% 100%,#0000 98%,#000) 0 100%/100% 51% no-repeat;flex:1;border-radius:.6em 0 0 .6em;display:flex;flex-direction:column;justify-content:space-between}
+.cl.ticket>div+div{flex:0 0 5.2em;border-radius:0 .6em .6em 0;transform:scaleX(-1);border-right:.1em dashed #14130f55}.cl.ticket>div+div>*{transform:scaleX(-1)}
+.cl.ticket b{font-weight:600;font-size:2.7em;letter-spacing:-.055em;display:flex;align-items:center;gap:.25em}.cl.ticket small{font-size:.78em;font-weight:500;line-height:1.35}.cl.ticket .bar2{height:100%;background:repeating-linear-gradient(0deg,#14130f 0 .16em,transparent .16em .34em,#14130f .34em .42em,transparent .42em .74em,#14130f .74em 1.02em,transparent 1.02em 1.2em)}
+.cl.flower{width:6.9em}.cl.flower img{height:100%;width:100%;object-fit:contain}
+.cl.print{width:14.6em}.cl.print img{width:100%;height:100%;object-fit:cover;box-shadow:0 .1em .25em #0002,0 1.4em 2.6em -1.3em #17232c88}
+.cl.fan{width:12em}.cl.fan i{position:absolute;left:50%;bottom:0;width:4.6em;height:8.4em;margin-left:-2.3em;border-radius:.42em;transform-origin:50% 118%;background:var(--c);box-shadow:0 .2em .8em #0000001f}.cl.fan i::after{content:attr(data-h);position:absolute;inset:auto 0 0;height:1.9em;padding:.62em .5em;font:500 .62em/1 "Geist Mono",monospace;background:#fff;border-radius:0 0 .62em .62em;height:2.6em;padding:1em .7em;color:#14130f}
+.cl.code.pine{width:17.6em;background:#123a34}.cl.code.pine .v{color:#f2b8a0}.cl.code.pine .d{color:#ffffff94}
