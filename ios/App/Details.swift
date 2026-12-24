@@ -843,7 +843,7 @@ struct ItemDetail: View {
     @State private var loading = false
     @State private var error: String?
     @State private var saving = false
-    @State private var exporter: URL?
+    @State private var saved = false
     @State private var expandedReading = false
     @State private var copiedFeedback = false
 
@@ -864,6 +864,8 @@ struct ItemDetail: View {
     private var file: URL? { loadedURL ?? received.flatMap { model.receivedFile($0) } }
     private var mime: String? { current?.mime ?? received?.item.mime }
     private var fileName: String? { current?.custom_title ?? current?.name ?? received?.filename ?? current?.label }
+    /// What the copy in the Files app is known by.
+    private var savedID: String? { current.map { $0.blobHash ?? $0.id } ?? received.map { "received:" + $0.id } }
     private var fileSize: Int64 { current?.size ?? received?.item.size ?? 0 }
     private var isImage: Bool { mime?.hasPrefix("image/") == true || current?.kind == "image" }
     private var isVideo: Bool { mime?.hasPrefix("video/") == true }
@@ -937,7 +939,9 @@ struct ItemDetail: View {
             let words = bodyText.split(whereSeparator: \.isWhitespace).count
             if words > 1 { parts.append("\(words) words") }
         }
-        if let current, model.cloudFileIsRemote(current) {
+        if saved {
+            parts.append("On this \(UIDevice.current.model)")
+        } else if let current, model.cloudFileIsRemote(current) {
             parts.append("In Google Drive")
         }
         return parts.joined(separator: " · ")
@@ -1079,6 +1083,7 @@ struct ItemDetail: View {
                 if loadedURL == nil, let current, let cached = model.cachedClipFile(current) {
                     loadedURL = cached
                 }
+                saved = savedID.flatMap { SavedFiles().find($0) } != nil
             }
             .task(id: current.map { "\($0.updated)-\(model.hasThumbnail($0))" }) {
                 guard let current, model.hasThumbnail(current), isMedia,
@@ -1099,9 +1104,6 @@ struct ItemDetail: View {
                 Button("Cancel", role: .cancel) {}
             }
             .quickLookPreview($preview)
-            .sheet(item: Binding(get: { exporter.map(ExportFile.init) }, set: { exporter = $0?.url })) { file in
-                FilesExport(url: file.url)
-            }
             .alert("Slipstream", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK") { error = nil }
             } message: { Text(error ?? "") }
@@ -1369,23 +1371,11 @@ struct ItemDetail: View {
             .tint(.white)
             .foregroundStyle(.black)
         } else if isFileHero || isMedia {
-            if let file {
+            if file != nil || current?.has_file == true {
                 Button {
-                    exporter = file
+                    keep { url, _ in preview = url }
                 } label: {
-                    Label("Save to Files", systemImage: "folder")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.white)
-                .foregroundStyle(.black)
-            } else if current?.has_file == true {
-                Button {
-                    load { url in preview = url }
-                } label: {
-                    Label("Open File", systemImage: "arrow.down.circle")
+                    Label("Open", systemImage: "eye")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
@@ -1434,13 +1424,18 @@ struct ItemDetail: View {
                 }
                 .buttonStyle(.bordered)
             } else if isFileHero || isMedia {
-                if let file {
-                    Button { preview = file } label: {
-                        Label("Preview", systemImage: "eye")
+                if !saved, file != nil || current?.has_file == true {
+                    Button {
+                        keep { _, failure in if let failure { throw failure } }
+                    } label: {
+                        Label("Save to \(UIDevice.current.model)", systemImage: "arrow.down.circle")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
-
+                }
+                if let file {
                     ShareLink(item: file) {
                         Label("Share", systemImage: "square.and.arrow.up")
                             .frame(maxWidth: .infinity)
@@ -1455,14 +1450,6 @@ struct ItemDetail: View {
                         .buttonStyle(.bordered)
                         .disabled(saving)
                     }
-                } else if current?.has_file == true {
-                    Button {
-                        load { url in exporter = url }
-                    } label: {
-                        Label("Save to Files", systemImage: "folder")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
                 }
             } else if let bodyText {
                 if isLongText || (current?.has_file == true && text == nil) {
@@ -1543,6 +1530,22 @@ struct ItemDetail: View {
         }
     }
 
+    /// Loads the file if needed and keeps a copy in the Files app. Opening still works when that copy fails.
+    private func keep(_ completion: @escaping (URL, Error?) throws -> Void) {
+        let save = { (url: URL) throws in
+            var failure: Error?
+            if let savedID {
+                do {
+                    try SavedFiles().save(url, id: savedID, name: url.lastPathComponent)
+                    saved = true
+                } catch { failure = error }
+            }
+            try completion(url, failure)
+        }
+        guard let file else { return load(save) }
+        do { try save(file) } catch { self.error = error.localizedDescription }
+    }
+
     private func savePhotos(_ file: URL) {
         saving = true
         Task {
@@ -1561,19 +1564,4 @@ struct ItemDetail: View {
             } catch { self.error = error.localizedDescription }
         }
     }
-}
-
-private struct ExportFile: Identifiable {
-    var url: URL
-    var id: URL { url }
-}
-
-private struct FilesExport: UIViewControllerRepresentable {
-    var url: URL
-
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        UIDocumentPickerViewController(forExporting: [url], asCopy: true)
-    }
-
-    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
 }

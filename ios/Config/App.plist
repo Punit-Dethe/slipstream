@@ -50,6 +50,10 @@
     <string>Scan the pairing QR code shown on another device.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>Save photos and videos from your PC to Photos.</string>
+    <key>UIFileSharingEnabled</key>
+    <true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true/>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UISupportedInterfaceOrientations</key>

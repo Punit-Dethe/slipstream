@@ -1443,6 +1443,7 @@ final class ShelfModel: ObservableObject {
         SharedConfig.lastComputer = nil
         SharedConfig.clockOffset = 0
         if let oldRoot { try? FileManager.default.removeItem(at: oldRoot) }
+        SavedFiles().forgetAll()
     }
 
     /// "Restore from a copy" replaces this device's data, so it is offered only before syncing starts: signed out and
