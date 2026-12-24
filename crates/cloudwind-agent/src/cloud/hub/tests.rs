@@ -98,6 +98,8 @@ fn serve(listener: TcpListener, network: Arc<FakeNetwork>) {
     let mut held = None;
     while !network.stop.load(Relaxed) {
         if let Ok((tcp, _)) = listener.accept() {
+            // Windows hands down the mode of the listener, and the request can come a moment later.
+            tcp.set_nonblocking(false).unwrap();
             tcp.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
             let mut room = String::new();
             let mut address = String::new();
