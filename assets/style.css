@@ -1,0 +1,23 @@
+@font-face{font-family:Hanken;src:url(hanken-grotesk-latin.woff2) format("woff2");font-weight:100 900;font-display:swap}
+:root{--ink:#0b0c0e;--soft:#565c66;--line:#e4e6ea;--bg:#fff;--link:#0b0c0e;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--ink:#f3f4f6;--soft:#a2a8b3;--line:#26282c;--bg:#0b0b0c;--link:#f3f4f6}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 18px/1.6 Hanken,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+header,main,footer{width:min(1080px,100% - 40px);margin-inline:auto}
+header{display:flex;align-items:center;gap:28px;height:76px}
+.brand{display:flex;align-items:center;gap:10px;margin-right:auto;font-weight:600;font-size:19px;letter-spacing:-.02em;text-decoration:none}
+.brand img{width:26px;height:26px;border-radius:7px}
+a{color:var(--link);text-decoration-thickness:1px;text-underline-offset:4px}
+header nav{display:flex;gap:24px;font-size:16px}header nav a{color:var(--soft);text-decoration:none}header nav a:hover{color:var(--ink)}
+:focus-visible{outline:3px solid #0a6cff;outline-offset:3px;border-radius:6px}
+h1{margin:clamp(40px,8vw,96px) 0 .35em;font-size:clamp(38px,6vw,72px);font-weight:600;line-height:1.04;letter-spacing:-.036em;text-wrap:balance}
+h2{margin:2.2em 0 .5em;font-size:26px;font-weight:600;line-height:1.2;letter-spacing:-.022em}
+p,ul{margin:0 0 1em}ul{padding-left:1.15em}li{margin:.35em 0}
+.lede{max-width:34em;font-size:21px;color:var(--soft);text-wrap:pretty}
+.btn{display:inline-flex;align-items:center;height:50px;margin:10px 0 0;padding:0 26px;border-radius:99px;background:var(--ink);color:var(--bg);font-weight:600;text-decoration:none}
+.shot{display:block;width:100%;height:auto;margin:56px 0 0;border-radius:20px}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px 48px;margin-top:64px}
+.facts h2{margin:0 0 .3em;font-size:21px}.facts p{color:var(--soft)}
+.text{max-width:720px}.text .date{color:var(--soft)}
+footer{display:flex;flex-wrap:wrap;gap:10px 26px;margin-top:96px;padding:28px 0 48px;border-top:1px solid var(--line);font-size:16px;color:var(--soft)}footer span{margin-right:auto}
+@media (max-width:560px){header nav{gap:16px}.shot{border-radius:12px;margin-top:40px}}

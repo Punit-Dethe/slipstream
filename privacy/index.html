@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Privacy policy · Slipstream</title>
+<meta name="description" content="What Slipstream does with your data, including Google Drive data.">
+<link rel="icon" href="../assets/icon.png">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<header><a class="brand" href="../"><img src="../assets/icon.png" alt="">Slipstream</a><nav><a href="https://github.com/Punit-Dethe/slipstream">GitHub</a><a href="../privacy/">Privacy</a></nav></header>
+<main>
+<div class="text">
+<h1>Privacy policy</h1>
+<p class="date">Last updated 25 December 2026</p>
+<p>Slipstream is an open-source app for Windows, macOS, Linux, Android and iPhone, maintained by <a href="https://github.com/Punit-Dethe">Punit-Dethe on GitHub</a>. It keeps what you copy and save on your own devices. It has no advertising and no analytics, and we do not sell your data.</p>
+
+<h2>What stays on your devices</h2>
+<p>Your clipboard history, collections, files and settings are stored on the devices you use. Clipboard history on a computer is off until you turn it on. The phone apps do not read your clipboard in the background. Copies that look like passwords, keys or card numbers are masked, encrypted with your operating system's protection, kept out of sync and deleted on schedule.</p>
+<p>Devices you connect to each other exchange collections and files directly over your local network, through an encrypted connection.</p>
+
+<h2 id="google">Google account and Google Drive</h2>
+<p>Signing in with Google is optional. If you do, Slipstream asks for one permission: to see, create, change and delete <strong>only the files it created itself</strong> in your Google Drive (<code>drive.file</code>). It cannot see your other files.</p>
+<p><strong>What it accesses.</strong> The files in its own Slipstream folder, how much storage space is left, and your account's email address and Drive account identifier.</p>
+<p><strong>What it uses them for.</strong> To back up your collections and bring them to your other devices, to show which account is signed in, and to recognise devices that use the same account. Nothing else.</p>
+<p><strong>What it stores in your Drive.</strong> The collections you back up, with their text, links, colours, pictures, files and small previews; the names of your devices and the information they need to find each other; and a key your devices use to talk to each other. A full clipboard history is only added if you turn that on. Private collections and detected secrets are not uploaded.</p>
+<p>These files are protected by your Google account. Slipstream does not add its own encryption to them, so anyone who can open your Drive can read them.</p>
+<p><strong>What it stores on your device.</strong> The sign-in tokens from Google, in the protected storage of your operating system, and your email address, to show it in the settings.</p>
+<p><strong>Who it is shared with.</strong> Your devices read and write your Drive directly, not through us. When you change a backed-up collection, your devices also tell each other through our small server, encrypted so that we cannot read it. Google data is not sold, used for advertising or used to train AI models. Your own connected devices receive a scrambled form (a hash) of the account identifier, to tell whether they use the same account.</p>
+<p>Slipstream's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+
+<h2>Deleting your Google Drive data</h2>
+<ul>
+<li>When you sign out on a computer, you can choose to delete the backup from Drive. Other devices that still use the backup will upload theirs again until you turn it off there too.</li>
+<li>You can delete the Slipstream folder in Google Drive yourself at any time.</li>
+<li>You can take away Slipstream's access in your <a href="https://myaccount.google.com/connections">Google account settings</a>.</li>
+<li>When you delete something in a backed-up collection, it is removed from the backup. A file it contained can stay in your Drive for about 30 days, so that an undo still works.</li>
+</ul>
+
+<h2>Our two small servers</h2>
+<p>Both run on Cloudflare. Neither keeps your content.</p>
+<p><strong>Keeping devices in touch.</strong> Connected devices use a small server to see which of them are online and to tell each other about changes. Messages are encrypted on your device with a key the server does not have. For devices without Google backup they contain only device information, such as names and network addresses. With backup turned on they also contain changes to your collections, which can include text. The server passes messages on and does not store or log them.</p>
+<p><strong>Waking an Android phone.</strong> So that a computer can reach an Android phone while the app is closed, the phone registers with Google's Firebase Cloud Messaging and gets a random push address. Our server uses that address to send a signal that only says "wake up". It carries no content.</p>
+<p>Like any server, Cloudflare and Google see your IP address and the time of a connection. Cloudflare may keep short technical logs of these for a few days. They never contain your content.</p>
+
+<h2>Link previews</h2>
+<p>Link previews are off by default. If you turn them on, your device opens the pages you copied links to in order to show their title and picture. Those websites then see a visit from your IP address. No cookies are sent.</p>
+
+<h2>Reports you send us</h2>
+<p>Slipstream sends no crash or usage reports. If you open an issue on GitHub, what you write there is public.</p>
+
+<h2>Changes and contact</h2>
+<p>If this policy changes, the new version appears on this page with a new date. For questions, open an <a href="https://github.com/Punit-Dethe/slipstream/issues">issue on GitHub</a>. Please do not post private information there.</p>
+</div>
+</main>
+<footer><span>Slipstream</span><a href="../privacy/">Privacy policy</a><a href="../terms/">Terms</a><a href="https://github.com/Punit-Dethe/slipstream/issues">Contact</a></footer>
+</body>
+</html>
