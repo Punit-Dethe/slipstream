@@ -1,5 +1,5 @@
 (() => {
-  const { $, $$, calm, clamp, span, mix, io, out, html, card, shelf, home, clips, loop, kick, through, seen, Panel } = kit, root = document.documentElement;
+  const { $, $$, calm, clamp, span, mix, io, out, smooth, html, card, shelf, home, clips, loop, kick, through, seen, Panel } = kit, root = document.documentElement;
   if (!calm) root.classList.add('js');
   const img = n => `img/${n}.webp`, cut = (n, w, bg) => { const c = card({ kind: 'photo', img: img(n), when: w }); c.classList.add('cut'); if (bg) c.style.background = bg; return c; };
   const narrow = () => innerWidth <= 860;
@@ -11,7 +11,7 @@
     { n: 'frame', x: 87.500, y: 24, h: 26, d: .9, m: [84, 24, 17], c: '2m' },
     { n: 'swatch', x: 66.500, y: 12, h: 9, d: .5, m: [60, 12, 7], c: '6m' },
     { n: 'moon', x: 11, y: 82, h: 42, d: 1.6, m: [12, 96, 32], c: '11m' },
-    { n: 'words', x: 34.500, y: 86, h: 13, d: 1, m: [66, 79, 8], c: '19m' },
+    { n: 'words', x: 33, y: 89, h: 12.500, d: 1, m: [66, 79, 8], c: '19m' },
     { n: 'page', x: 71, y: 87, h: 28, d: 1.1, m: [80, 95, 19], c: '34m' },
     { n: 'vector', x: 90.500, y: 68, h: 33, d: 1.4, m: [86, 61, 12] },
     { n: 'term', x: 37, y: 10, h: 6.500, d: .6, m: [30, 26.500, 4.600] },
@@ -159,10 +159,12 @@
     night.style.opacity = span(p, .9, .985); lp.t = p > .52 && p < .85 ? 1 : 0; lp.step(dt); return true;
   }
 
-  /* one sheet of paper: its color follows the section under the middle of the screen */
-  const lit = () => { const b = hand.getBoundingClientRect(), p = -b.top / (b.height - innerHeight); return p > .9 ? '#0d0c0a' : p > .43 ? '#93abc3' : '#e3e8e4'; };
-  const sheet = [[hand, lit], [$('.get'), () => '#0d0c0a']]; let paper = '';
-  function ink() { if (calm) return false; let c = '#fff'; for (const [e, f] of sheet) if (e.getBoundingClientRect().top < innerHeight * .55) c = f(); if (c !== paper) document.body.style.backgroundColor = paper = c; return false; }
+  /* one sheet of paper: its color follows the scroll, so no section has an edge */
+  const inks = [[255, 255, 255], [227, 232, 228], [147, 171, 195], [13, 12, 10]]; let paper = '';
+  function ink() {
+    if (calm) return false; const b = hand.getBoundingClientRect(), H = innerHeight, p = -b.top / (b.height - H), t = smooth(span(b.top, H * .95, H * .15)) + smooth(span(p, .405, .475)) + span(p, .955, .985), i = Math.min(2, Math.floor(t));
+    const c = `rgb(${inks[i].map((v, j) => Math.round(mix(v, inks[i + 1][j], t - i))).join(',')})`; if (c !== paper) document.body.style.backgroundColor = paper = c; return false;
+  }
 
   const relay = () => { lay(); if (calm) for (const t of T) t.el.style.transform = `translate(${t.cx - t.w / 2}px,${t.cy - t.hh / 2}px)`; pack(); B = null; ep.measure(); lp.measure(); kick(); }; relay(); addEventListener('resize', relay); addEventListener('load', relay); document.fonts?.ready.then(relay); $$('.it img').forEach(i => i.complete || (i.onload = relay));
   loop(gather); loop(read); loop(sort); loop(take); loop(ink);
