@@ -13,11 +13,13 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -245,7 +247,7 @@ class CloudHubTest {
             val to = key.address(mobile.id)
             // Bring computer online and drain any look triggered by "on".
             val pcSocket = server.socket(URI("wss://hub.example/v1/connect"), key.secret, from)
-            pcSocket.open()
+            withContext(Dispatchers.IO) { pcSocket.open() }
             until { hub.presence.value.online(computer.id) }
             looks.clear()
             // Computer sends a members message removing thirdId; phone must look at Drive right away.
@@ -290,7 +292,7 @@ class CloudHubTest {
         try {
             hub.update(old)
             until { hub.presence.value.connected }
-            server.socket(URI("wss://hub.example/v1/connect"), key.secret, from).open()
+            withContext(Dispatchers.IO) { server.socket(URI("wss://hub.example/v1/connect"), key.secret, from).open() }
             until { hub.presence.value.online(a.id) }
             tell(HubWire.Note("members", backup = true))
             tellRecords("before")
@@ -389,6 +391,9 @@ class CloudHubTest {
         @Volatile var dropMessages = false
         private val connected = LinkedHashMap<String, FakeSocket>()
         val messages = java.util.Collections.synchronizedList(ArrayList<String>())
+        /** The tests follow the hub where the app does: on the thread of the screen, which Android keeps off the network. */
+        private val screen = Thread.currentThread()
+        private fun offScreen() = check(Thread.currentThread() !== screen) { "The connection was used on the screen's thread" }
 
         fun key() = local ?: HubKey(HubWire.key(drive.objects.values.single { HubWire.generation(it.key) != null }.file.readBytes())!!)
         fun address(id: String) = key().address(id)
@@ -408,6 +413,7 @@ class CloudHubTest {
         private inner class FakeSocket(private val address: String) : HubSocket {
             private val inbox = LinkedBlockingQueue<Any>()
             override fun open() = synchronized(this@FakeHub) {
+                offScreen()
                 if (failures > 0) {
                     failures--
                     throw IOException("Offline")
@@ -423,13 +429,14 @@ class CloudHubTest {
                 else -> throw IOException("Test read timed out")
             }
             override fun send(text: String) = synchronized(this@FakeHub) {
+                offScreen()
                 messages.add(text)
                 val packet = assertNotNull(HubWire.packet(text))
                 connected.keys.filter { !dropMessages && it != address && (packet.to == null || packet.to == it) }.forEach {
                     deliver(it, address, packet.to, packet.b!!)
                 }
             }
-            override fun ping(bytes: ByteArray) = Unit
+            override fun ping(bytes: ByteArray) = offScreen()
             override fun gotPong(bytes: ByteArray) = true
             override fun close() = end(IOException("Closed"))
             fun end(error: IOException): Unit = synchronized(this@FakeHub) {

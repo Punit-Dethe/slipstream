@@ -222,12 +222,12 @@ class CloudHub private constructor(
                 }
                 deadline.cancel()
                 val offset = hello.now!! + (ticks() - started) / 2 - wall()
-                time(if (abs(offset) >= 2_000) offset else 0)
+                withContext(Dispatchers.IO) { time(if (abs(offset) >= 2_000) offset else 0) }
                 showOnline(hello.online.take(64).filter { isHex(it, 32) }.toSet() - address)
                 connected()
                 if (cloudActive()) look(emptyList())
                 if (unknownDevices()) discoveries.trySend(Unit)
-                tellDevices(full = true)
+                withContext(Dispatchers.IO) { tellDevices(full = true) }
                 launch(Dispatchers.IO) {
                     while (isActive) {
                         discoveries.receive()
