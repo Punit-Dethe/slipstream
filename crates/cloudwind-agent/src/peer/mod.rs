@@ -17,7 +17,7 @@ mod routes;
 pub(crate) mod sessions;
 mod store;
 
-pub(crate) use link::{NoopFeed, PeerManager};
+pub(crate) use link::{KeyKept, NoopFeed, PeerManager};
 pub(crate) use members::{key_id as member_key_id, MAX_LIST_BODY};
 pub(crate) use members::{Kind as MemberKind, Member};
 pub(crate) use pairing::Failure as MeshFailure;

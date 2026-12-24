@@ -204,7 +204,7 @@ final class DeviceGroupTests: XCTestCase {
         list.accounts?[String(repeating: "0", count: 64)] = example.exchange.accounts?.values.first
         XCTAssertTrue(list.accountDigest == example.accounts_digest)
         let revisionBefore = list.metadataRevision
-        list.hub = try GroupHubKey.next(after: list.hub)
+        list.hub = GroupHubKey.next(after: list.hub)
         XCTAssertNotEqual(list.metadataRevision, revisionBefore)
         list.hub = example.exchange.hub
         XCTAssertEqual(list.hub?.bytes?.count, 32)
@@ -446,6 +446,167 @@ final class DeviceGroupTests: XCTestCase {
         list.merge([gone], sender: b.id, now: now + 5)
         list.merge([takenOver], sender: b.id, now: now + 6)
         XCTAssertEqual(list.records[other.id]?.live, false)
+    }
+
+    func testEverythingStampedTooFarAheadIsAbsent() throws {
+        struct Fixture: Decodable {
+            struct Case: Decodable {
+                let name, device_name: String
+                let record: DeviceMember
+                let admitted, live: Bool
+            }
+            struct Account: Decodable { let id: String; let account: DeviceAccount; let counts: Bool }
+            struct Key: Decodable { let name: String; let counts: Bool }
+            struct Removal: Decodable { let record: DeviceMember; let after: String }
+            struct Digest: Decodable { let members: [DeviceMember]; let sha256: String }
+            let now, latest: Int64
+            let trusted: [DeviceMember]
+            let members: [Case]
+            let accounts: [Account]
+            let keys: [Key]
+            let removal: Removal
+            let digest: Digest
+        }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "time_limit", withExtension: "json"))
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        let now = fixture.now
+        let phone = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let trusted = Dictionary(uniqueKeysWithValues: fixture.trusted.map { ($0.id, $0) })
+        XCTAssertEqual(LibraryClock().latest(now: now), fixture.latest)
+        for scenario in fixture.members {
+            var received = DeviceList(records: trusted)
+            received.merge([scenario.record], sender: fixture.trusted[0].id, now: now)
+            var stored = DeviceList(records: trusted)
+            stored.records[scenario.record.id] = scenario.record
+            try stored.settle(identity: phone, now: now)
+            for list in [received, stored] {
+                let kept = list.records[scenario.record.id]
+                XCTAssertEqual(kept != nil, scenario.admitted, scenario.name)
+                guard let kept else { continue }
+                XCTAssertEqual(kept.live, scenario.live, scenario.name)
+                XCTAssertEqual(kept.name.v, scenario.device_name, scenario.name)
+            }
+        }
+        for scenario in fixture.accounts {
+            var list = DeviceList(records: trusted)
+            list.accounts = [scenario.id: scenario.account]
+            try list.settle(identity: phone, now: now)
+            XCTAssertEqual(list.accounts?.count, scenario.counts ? 1 : 0)
+        }
+        for scenario in fixture.keys {
+            XCTAssertEqual(GroupHubKey.counts(scenario.name, latest: fixture.latest), scenario.counts, scenario.name)
+            XCTAssertEqual(HubKey.counts(HubKey.prefix + scenario.name + ".json", latest: fixture.latest), scenario.counts)
+        }
+        let stamp = LibraryClock.at(now, 0, phone.id)
+        var list = DeviceList(records: trusted)
+        list.records[fixture.removal.record.id] = fixture.removal.record
+        list.records[phone.id] = DeviceMember(id: phone.id, kind: "phone", os: "ios", key: phone.publicKey.base64EncodedString(),
+            name: Field(v: "iPhone", t: stamp), addrs: [], port: 0, added: .init(by: phone.id, t: stamp, sig: "AAAA"))
+        try list.remove(fixture.removal.record.id, identity: phone, now: now)
+        XCTAssertEqual(list.records[fixture.removal.record.id]?.removed.map { String($0.t.prefix(17)) }, fixture.removal.after)
+        let removed = Dictionary(uniqueKeysWithValues: fixture.digest.members.map { ($0.id, $0) })
+        XCTAssertEqual(DeviceList(records: removed).digest, fixture.digest.sha256)
+    }
+
+    /// A computer, this phone and another phone, each admitted by the computer.
+    private func makeGroup(now: Int64) throws -> (computer: TestCert.ComputerIdentity, phone: PhoneIdentity, other: PhoneIdentity,
+                                                  list: DeviceList) {
+        let computer = try TestCert.makeP256()
+        let phone = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let other = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let stamp = { LibraryClock.at(now, $0, computer.id) }
+        let records = [
+            try makeComputerMember(computer, os: "macos", name: "Mac", addrs: [], port: 1, signer: computer,
+                                   addStamp: stamp(0), profileStamp: stamp(1)),
+            try makePhoneMember(phone, os: "ios", name: "iPhone", signer: computer, addStamp: stamp(2), profileStamp: stamp(3)),
+            try makePhoneMember(other, os: "android", name: "Pixel", signer: computer, addStamp: stamp(4), profileStamp: stamp(5))
+        ]
+        let list = DeviceList(records: Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) }),
+                              clock: LibraryClock(millis: now, counter: 5))
+        return (computer, phone, other, list)
+    }
+
+    func testWhatThisPhoneSaidWithAWrongClockIsSaidAgain() throws {
+        let now: Int64 = 1_900_000_000_000
+        let day = LibraryClock.maximumAhead
+        let (computer, phone, other, start) = try makeGroup(now: now)
+        let account = String(repeating: "a", count: 64)
+        var wrong = start
+        wrong.clock = LibraryClock(millis: now + 3 * day)
+        wrong.setAccount(account, own: phone.id, now: now + 3 * day)
+        try wrong.rename("Mine", identity: phone, now: now + 3 * day)
+        try wrong.remove(other.id, identity: phone, now: now + 3 * day)
+        // The time falls back without the hub: nothing is lost here, and the others do not take it.
+        XCTAssertFalse(wrong.ahead(now: now - 400 * day))
+        var elsewhere = start
+        elsewhere.merge(wrong.wire, sender: phone.id, now: now + 10)
+        elsewhere.mergeMetadata(accounts: wrong.accounts, hub: nil, sender: phone.id, own: computer.id, now: now + 10)
+        XCTAssertEqual(elsewhere, start)
+
+        wrong.correctClock(now: now + 10, tolerance: 2_000)
+        XCTAssertTrue(wrong.ahead(now: now + 10))
+        try wrong.settle(identity: phone, now: now + 10)
+        XCTAssertFalse(wrong.ahead(now: now + 10))
+        XCTAssertEqual(wrong.records[phone.id]?.name.v, "Mine")
+        XCTAssertEqual(wrong.records[other.id]?.live, false)
+        XCTAssertEqual(wrong.accounts?[phone.id]?.v, account)
+        elsewhere.merge(wrong.wire, sender: phone.id, now: now + 20)
+        elsewhere.mergeMetadata(accounts: wrong.accounts, hub: nil, sender: phone.id, own: computer.id, now: now + 20)
+        XCTAssertEqual(elsewhere.records[other.id]?.live, false)
+        XCTAssertEqual(elsewhere.digest, wrong.digest)
+        XCTAssertEqual(elsewhere.accountDigest, wrong.accountDigest)
+    }
+
+    func testAfterARemovalTheKeyIsReplaced() throws {
+        let now: Int64 = 1_900_000_000_000
+        let (computer, phone, other, start) = try makeGroup(now: now)
+        var list = start
+        try list.renewKey(now: now)
+        let key = try XCTUnwrap(list.hub)
+        XCTAssertFalse(list.awaitsKey)
+        let stamp = LibraryClock.at(now + 5, 0, computer.id)
+        var gone = try XCTUnwrap(list.records[other.id])
+        gone.removed = .init(by: computer.id, t: stamp, sig: try computer.sign(DeviceMember.removalInput(id: other.id, stamp: stamp)))
+        var told = list
+        told.merge([gone], sender: computer.id, now: now + 6)
+        var heard = try JSONDecoder().decode(DeviceList.self, from: JSONEncoder().encode(told))
+        XCTAssertEqual(heard, told)
+        XCTAssertTrue(heard.awaitsKey)
+        XCTAssertEqual(heard.keyDue(now: now + 6), 3_600_000)
+        XCTAssertEqual(heard.keyDue(now: now + 3_600_006), 0)
+        heard.mergeMetadata(accounts: nil, hub: key, sender: computer.id, own: phone.id, now: now + 7)
+        XCTAssertTrue(heard.awaitsKey)
+        let next = GroupHubKey.next(after: key)
+        heard.mergeMetadata(accounts: nil, hub: next, sender: computer.id, own: phone.id, now: now + 8)
+        XCTAssertEqual(heard.hub, next)
+        XCTAssertFalse(heard.awaitsKey)
+        XCTAssertNil(heard.keyDue(now: now + 8))
+        // Whoever removes a device makes the key at once.
+        var removed = list
+        try removed.remove(other.id, identity: phone, now: now + 5)
+        XCTAssertEqual(removed.keyDue(now: now + 5), 0)
+        try removed.renewKey(now: now + 5)
+        XCTAssertFalse(removed.awaitsKey)
+
+        func numbered(_ number: Int64) -> GroupHubKey {
+            GroupHubKey(name: String(format: "%08llx", number) + "-" + String(repeating: "0", count: 32), key: key.key)
+        }
+        let limit = (now + LibraryClock.maximumAhead) / 1_000
+        for number in [limit + 1, 0xffff_ffff] {
+            var other = list
+            other.mergeMetadata(accounts: nil, hub: numbered(number), sender: computer.id, own: phone.id, now: now)
+            XCTAssertEqual(other, list)
+            other.hub = numbered(number)
+            try other.settle(identity: phone, now: now)
+            XCTAssertNil(other.hub)
+        }
+        // Also after a jump up to the limit there is a next key, a second later.
+        list.mergeMetadata(accounts: nil, hub: numbered(limit), sender: computer.id, own: phone.id, now: now)
+        XCTAssertEqual(list.hub, numbered(limit))
+        try list.remove(other.id, identity: phone, now: now)
+        XCTAssertThrowsError(try list.renewKey(now: now)) { XCTAssertEqual(($0 as? LANError)?.code, "key_kept") }
+        try list.renewKey(now: now + 1_000)
+        XCTAssertFalse(list.awaitsKey)
     }
 
     func testNullableFieldEncodesExplicitNull() throws {

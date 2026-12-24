@@ -14,12 +14,14 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 
 /** A device with its private key, able to make every signature the protocol has. */
 class Signer(val kind: String, encoded: ByteArray, private val key: PrivateKey, private val algorithm: String) {
@@ -286,11 +288,126 @@ class DeviceGroupTest {
         val a = computer("a")
         val me = phone()
         val group = DeviceGroup(listOf(a.admit(a, now), a.admit(me, now + 1)), ClockState(now))
-        assertTrue(group.merge(a.id, listOf(a.describe(group[a.id]!!, now + 5L * 365 * 24 * 3600 * 1000, "Ahead")), now + 5))
+        assertFalse(group.merge(a.id, listOf(a.describe(group[a.id]!!, now + 5L * 365 * 24 * 3600 * 1000, "Ahead")), now + 5))
+        assertEquals("Device", group[a.id]!!.name.v)
         assertEquals(now, group.clock.millis)
         assertTrue(group.remove(a.id, me.id, now + 6, me::sign))
         assertTrue(group[a.id]!!.removed!!.t > group[a.id]!!.name.t)
         assertEquals(now + 6, group.clock.millis)
+    }
+
+    @Test fun everythingStampedTooFarAheadIsAbsent() {
+        val limit = groupJson.parseToJsonElement(File(System.getProperty("wireFixtures"), "time_limit.json").readText()).jsonObject
+        val now = limit.getValue("now").jsonPrimitive.long
+        val latest = limit.getValue("latest").jsonPrimitive.long
+        val trusted = limit.getValue("trusted").jsonArray.map { member(it.jsonObject) }
+        val nobody = "0".repeat(64)
+        assertEquals(latest, Stamps.latest(ClockState(), now))
+        for (case in limit.getValue("members").jsonArray.map { it.jsonObject }) {
+            val name = case.getValue("name").jsonPrimitive.content
+            val record = member(case.getValue("record").jsonObject)
+            val received = DeviceGroup(trusted).apply { merge(trusted.first().id, listOf(record), now) }
+            val stored = DeviceGroup(trusted + record).apply { settle(nobody, now) { error("nothing to sign") } }
+            for (group in listOf(received, stored)) {
+                val kept = group[record.id]
+                assertEquals(case.getValue("admitted").jsonPrimitive.boolean, kept != null, name)
+                if (kept == null) continue
+                assertEquals(case.getValue("live").jsonPrimitive.boolean, kept.live, name)
+                assertEquals(case.getValue("device_name").jsonPrimitive.content, kept.name.v, name)
+            }
+        }
+        for (case in limit.getValue("accounts").jsonArray.map { it.jsonObject }) {
+            val account = groupJson.decodeFromString(MemberList.serializer(), "{\"members\":[],\"accounts\":{${case["id"]}:${case["account"]}}}").accounts
+            val kept = DeviceList(nobody, trusted, accounts = account).settle(now) { error("nothing to sign") }.accounts
+            assertEquals(case.getValue("counts").jsonPrimitive.boolean, kept.isNotEmpty())
+        }
+        for (case in limit.getValue("keys").jsonArray.map { it.jsonObject }) {
+            val name = case.getValue("name").jsonPrimitive.content
+            assertEquals(case.getValue("counts").jsonPrimitive.boolean, GroupHubKey(name, "").counts(latest), name)
+        }
+        val removal = limit.getValue("removal").jsonObject
+        val record = member(removal.getValue("record").jsonObject)
+        val me = phone()
+        val group = DeviceGroup(trusted + record + computer("a").admit(me, now))
+        assertTrue(group.remove(record.id, me.id, now, me::sign))
+        assertEquals(removal.getValue("after").jsonPrimitive.content, group[record.id]!!.removed!!.t.take(17))
+        val digest = limit.getValue("digest").jsonObject
+        val members = digest.getValue("members").jsonArray.map { member(it.jsonObject) }
+        assertEquals(digest.getValue("sha256").jsonPrimitive.content, DeviceGroup(members).digest())
+    }
+
+    @Test fun whatThisPhoneSaidWithAWrongClockIsSaidAgain() {
+        val a = computer("a")
+        val (me, other) = List(2) { phone() }
+        val day = 86_400_000L
+        val account = "a".repeat(64)
+        val records = listOf(a.admit(a, now), a.admit(me, now + 1), a.admit(other, now + 2))
+        val start = DeviceList(me.id, records, ClockState(now + 3 * day)).account(account, now + 3 * day)
+        val group = start.group()
+        assertTrue(group.updateOwn(me.id, "Mine", null, now + 3 * day, me::sign))
+        assertTrue(group.remove(other.id, me.id, now + 3 * day, me::sign))
+        val wrong = start.with(group)
+        // The time falls back without the hub: nothing is lost here, and the others do not take it.
+        assertSame(wrong, wrong.settle(now - 400 * day, me::sign))
+        val elsewhere = DeviceList(a.id, records, ClockState(now + 5))
+        assertSame(elsewhere, elsewhere.mergeExchange(me.id, wrong.exchange(a.id), now + 10))
+        val right = wrong.correctClock(now + 10, 0, me::sign)
+        assertEquals("Mine", right.ownRecord!!.name.v)
+        assertFalse(right.group()[other.id]!!.live)
+        assertEquals(account, right.accounts[me.id]!!.v)
+        val told = elsewhere.mergeExchange(me.id, right.exchange(a.id), now + 20)
+        assertFalse(told.group()[other.id]!!.live)
+        assertEquals(right.digest, told.digest)
+        assertEquals(right.accountsDigest, told.accountsDigest)
+        assertSame(right, right.correctClock(now + 20, day, me::sign))
+    }
+
+    @Test fun aKeyThatARemovedDeviceKnowsIsNotPassedOn() {
+        val a = computer("a")
+        val (me, other) = List(2) { phone() }
+        val records = listOf(a.admit(a, now), a.admit(me, now + 1), a.admit(other, now + 2))
+        val key = GroupHubKey.newAfter(null)
+        val list = DeviceList(me.id, records, ClockState(now + 2), hub = key)
+        val told = list.mergeExchange(a.id, MemberList(listOf(a.remove(records[2], now + 5))), now + 6)
+        val heard = DeviceList.decode(told.encode())!!
+        assertEquals(told, heard)
+        assertTrue(heard.awaitsKey)
+        assertNull(heard.exchange(a.id).hub)
+        assertEquals(3_600_000L, heard.keyDueIn(now + 6))
+        assertEquals(0L, heard.keyDueIn(now + 3_600_006))
+        assertTrue(heard.mergeExchange(a.id, MemberList(heard.records, hub = key), now + 7).awaitsKey)
+        val next = GroupHubKey.newAfter(key)
+        val moved = heard.mergeExchange(a.id, MemberList(heard.records, hub = next), now + 8)
+        assertFalse(moved.awaitsKey)
+        assertEquals(next, moved.exchange(a.id).hub)
+        assertNull(moved.keyDueIn(now + 8))
+        // Whoever removes a device makes the key at once. A device that leaves needs none.
+        val group = list.group()
+        assertTrue(group.remove(other.id, me.id, now + 5, me::sign))
+        val removed = list.with(group)
+        assertEquals(0L, removed.keyDueIn(now + 5))
+        assertFalse(removed.renewKey(now + 5).awaitsKey)
+        assertFalse(list.mergeExchange(a.id, MemberList(listOf(other.remove(records[2], now + 5))), now + 6).awaitsKey)
+    }
+
+    @Test fun aKeyWithAnImplausibleNumberIsAbsent() {
+        val a = computer("a")
+        val me = phone()
+        fun key(number: Long) = GroupHubKey("%08x-%s".format(number, "0".repeat(32)), GroupIdentity.encode(ByteArray(32)))
+        val records = listOf(a.admit(a, now), a.admit(me, now + 1))
+        val list = DeviceList(me.id, records, ClockState(now + 1), hub = key(3))
+        val limit = (now + Stamps.MAX_AHEAD_MS) / 1000
+        for (number in listOf(limit + 1, 0xffff_ffffL)) {
+            assertEquals(key(3), list.mergeExchange(a.id, MemberList(records, hub = key(number)), now).hub)
+            assertNull(list.copy(hub = key(number)).settle(now, me::sign).hub)
+        }
+        // Also after a jump up to the limit there is a next key, a second later.
+        val jumped = list.mergeExchange(a.id, MemberList(records, hub = key(limit)), now)
+        assertEquals(key(limit), jumped.hub)
+        assertSame(jumped, jumped.renewKey(now + 1000))
+        val last = jumped.copy(retired = RetiredKey(key(limit).name, 0))
+        assertSame(last, last.renewKey(now))
+        assertFalse(last.renewKey(now + 1000).awaitsKey)
     }
 
     // ==================== Sessions ====================

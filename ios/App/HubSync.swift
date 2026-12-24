@@ -14,7 +14,8 @@ final class HubSync {
     var own: String?
     private var memberUpdate: Task<Void, Never>?
     private var fullMembers = false
-    private var awaitingKey = false
+    /// Whether a removed device can still read this room and write in it.
+    private var awaitsKey: Bool { devices?()?.awaitsKey == true }
     private var eligible: [String: String] = [:]
 
     private var looking: Task<Void, Never>?
@@ -31,12 +32,22 @@ final class HubSync {
         client.connectedChanged = { [weak self] connected in
             guard let self else { return }
             connectionChanged?(connected)
-            if connected { awaitingKey = false; if cloudEnabled?() ?? true { look([]) }; membershipChanged(full: true) }
+            if connected { if cloudEnabled?() ?? true { look([]) }; membershipChanged(full: true) }
             else { clear(); eligible.removeAll() }
         }
         client.received = { [weak self] message, from, directed in
             guard let self else { return }
             if message.k == "members" {
+                var message = message
+                if awaitsKey {
+                    // The rest comes from the local network, from Drive or with the new key.
+                    message.members = message.members?.map { offered -> DeviceMember in
+                        var member = offered
+                        member.keepOwnRemoval()
+                        return member
+                    }
+                    message.accounts = nil
+                }
                 guard let key = client.key, let own, let sender = devices?()?.wire.first(where: {
                     $0.live && key.address($0.id) == from
                 }), let list = receiveDevices?(message, sender.id) else { return }
@@ -53,7 +64,7 @@ final class HubSync {
             case "look":
                 let known = client.key.map { key in self.devices?()?.wire.contains { key.address($0.id) == from } == true } ?? true
                 if allowed || (directed && !known), let keys = message.keys, !keys.isEmpty { look(Set(keys)) }
-            case "records": if allowed { await merge?(message) }
+            case "records": if allowed, !awaitsKey { await merge?(message) }
             default: break
             }
         }
@@ -120,7 +131,7 @@ final class HubSync {
             do {
                 for body in try await records?(revision) ?? [] {
                     try Task.checkCancellation()
-                    try await sendCloud(body)
+                    if !awaitsKey { try await sendCloud(body) }
                 }
             } catch {}
         }
@@ -155,13 +166,12 @@ final class HubSync {
 
     func awaitKey() {
         guard cloudEnabled?() ?? true, client.connected else { return }
-        awaitingKey = true
         look([])
     }
 
     private func awaitingDevices() -> Bool {
-        if awaitingKey { return true }
         guard let list = devices?(), let key = client.key else { return false }
+        if list.awaitsKey { return true }
         let known = Set(list.wire.map { key.address($0.id) })
         return !client.online.isSubset(of: known)
     }
@@ -181,7 +191,6 @@ final class HubSync {
                 waiting = missing
                 if waiting.isEmpty && !awaitingDevices() { break }
             }
-            awaitingKey = false
             waiting.removeAll()
             looking = nil
         }
@@ -191,7 +200,6 @@ final class HubSync {
         memberUpdate?.cancel()
         memberUpdate = nil
         fullMembers = false
-        awaitingKey = false
         looking?.cancel()
         looking = nil
         waiting.removeAll()

@@ -3,7 +3,6 @@ package dev.cloudwind.app
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import dev.cloudwind.core.ClockState
 import dev.cloudwind.core.DeviceGroup
 import dev.cloudwind.core.DeviceKeeper
 import dev.cloudwind.core.DeviceList
@@ -41,6 +40,12 @@ internal object YourDevices {
     fun current(ctx: Context): DeviceList? = known ?: synchronized(lock) {
         known ?: SecureStore(ctx).loadGroup()
             ?.let(DeviceList::decode)
+            ?.let { stored ->
+                // The time may have been set, or something was stored that does not count.
+                val settled = runCatching { stored.settle(HubClock.now(), ::sign) }.getOrDefault(stored)
+                if (settled !== stored) SecureStore(ctx).saveGroup(settled.encode())
+                settled
+            }
             ?.also { known = it }
     }
 
@@ -91,7 +96,10 @@ internal object YourDevices {
             }
             val group = before?.group() ?: DeviceGroup()
             val offered = reply.members.filterNot { it.id == own } + record
-            if (!group.join(anchor, own, offered, HubClock.now())) throw IOException("Invalid device list")
+            if (!group.join(anchor, own, offered, HubClock.now())) {
+                val early = !Stamps.counts(record.added.t, Stamps.latest(group.clock, HubClock.now()))
+                throw IOException(if (early) WRONG_TIME else "Invalid device list")
+            }
             val joined = (before ?: DeviceList(own, emptyList())).with(group)
                 .mergeMetadata(anchor, reply.accounts, reply.hub, HubClock.now())
             save(ctx, joined.copy(waiting = joined.waiting - anchor))
@@ -145,9 +153,13 @@ internal object YourDevices {
     }
 
     fun keepKey(ctx: Context, key: GroupHubKey) {
-        change(ctx) { list ->
-            if (key.name > list.hub?.name.orEmpty() && !list.setAside(list.own)) list.copy(hub = key) else list
-        }
+        change(ctx) { if (it.setAside(it.own)) it else it.keep(key, HubClock.now()) }
+    }
+
+    /** Makes a key that removed devices do not know. False when they still know the current one. */
+    fun renewKey(ctx: Context): Boolean {
+        change(ctx) { if (it.setAside(it.own)) it else it.renewKey(HubClock.now()) }
+        return current(ctx)?.awaitsKey != true
     }
 
     private fun DeviceList.revision() = "$digest/$accountsDigest/${hub?.name.orEmpty()}"
@@ -162,8 +174,8 @@ internal object YourDevices {
         return current(ctx)
     }
 
-    fun correctClock(ctx: Context, now: Long) {
-        change(ctx) { list -> if (list.clock.millis > now) list.copy(clock = ClockState(now)) else list }
+    fun correctClock(ctx: Context, now: Long, tolerance: Long) {
+        change(ctx) { it.correctClock(now, tolerance, ::sign) }
     }
 
     /** Removes a device for all of them, or this phone itself. The others learn it from the signed record. */
@@ -263,4 +275,5 @@ internal object YourDevices {
 
     /** Stands where texts otherwise name the paired computer. */
     const val SEVERAL = "your computers"
+    private const val WRONG_TIME = "The date is wrong on this phone or on the computer. Correct it, then try again."
 }

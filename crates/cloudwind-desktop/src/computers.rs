@@ -537,8 +537,8 @@ impl Controller {
                                 .and_then(|v| serde_json::from_value::<Snapshot>(v).ok());
                             done(c, w, snap);
                         }
-                        Err(_) => {
-                            crate::notifications::show(&c.window, "Couldn't save the change", true);
+                        Err(error) => {
+                            crate::notifications::show(&c.window, change_error(&error), true);
                         }
                     }
                     c.fetch(c.visible.get());
@@ -1157,6 +1157,16 @@ fn error_code(error: &CallError) -> &str {
     match error {
         CallError::Status { error, .. } => error,
         CallError::Failed => "",
+    }
+}
+
+fn change_error(error: &CallError) -> &'static str {
+    match error_code(error) {
+        "key_kept" => {
+            "Device removed, but it can still connect to your other devices over the internet. \
+             Slipstream will try again to change the connection key."
+        }
+        _ => "Couldn't save the change",
     }
 }
 

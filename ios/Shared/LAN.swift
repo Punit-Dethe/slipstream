@@ -13,6 +13,8 @@ struct LANError: LocalizedError {
         case "removed": "This iPhone was removed. Scan a computer’s pairing code to join again."
         case "account_conflict": "These devices use different Google accounts. Sign in with the same one on both."
         case "invalid_pair_token", "offer_closed": "That code is no longer shown. Open Add a device on the other computer again."
+        case "wrong_time": "The date is wrong on this phone or on the computer. Correct it, then try again."
+        case "key_kept": "The device was removed, but it can still connect to your other devices over the internet. Slipstream will try again to change the connection key."
         case "too_large": "This item is too large for a category."
         case "offline": "The PC is offline."
         case "offer_unreachable": "Couldn't reach the other device. Check the internet connection, or connect both to the same Wi-Fi."

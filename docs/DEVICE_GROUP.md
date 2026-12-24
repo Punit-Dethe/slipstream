@@ -45,7 +45,12 @@ This document replaces the per-pair token model in [DEVICE_SYNC.md](DEVICE_SYNC.
   signer's admission, so a returning computer verifies the removal before it forgets the group. A later code, QR or cloud sign-in can supersede the removal.
 - **Leaving** is removing yourself.
 - Stamp a removal (including leaving) or an explicit re-join with the local clock, at least one counter step after the newest stamp
-  already on the target record, including grants. Bumping the record stamp for this rule does not advance the local clock.
+  that decides whether the target is in the group: `added`, `removed` and the grants, not its profile. Bumping the record stamp for this rule does not advance the local clock.
+- **Only stamps up to a day ahead count.** The latest time that counts is 24 hours after now, by the clock that the hub corrected ([HUB.md](HUB.md#when-a-device-is-connected)), or the
+  device's own stamp clock if that is later. An admission, grant, removal, profile or [account entry](ACCOUNT_AND_ALL.md#3a-one-group-one-google-account) with a later stamp is ignored on every route, and the rest of its
+  record is still used. A stored one counts as absent. Nothing is lost by that: every exchange carries the whole list, so an ignored entry is taken once its time counts.
+- A device whose own clock was more than a day ahead signs what it said itself (its profile, account entry, removals and, on a computer, approvals) again with the right time once the hub has told it. Only the
+  hub's time turns its stamp clock back.
 
 ## Joining
 
@@ -81,7 +86,7 @@ Errors: `401 unknown_device`, `removed`, `session_expired` (get a new session), 
 
 - `POST /lan/v1/mesh/members` `{"members":[…]}` → `{"members":[…]}`: both sides merge. Done after a session starts when the digests differ, and
   whenever the list changes. `digest` = SHA-256 over the UTF-8 lines `<id> <newest stamp in the record, not counting grants>\n` sorted by id,
-  including the final LF. Hex digests use lowercase.
+  including the final LF. For a removed device the stamp is that of its removal. Hex digests use lowercase.
 - Computers may use `/peer/*`, `/outbox*`, `/file`, `/quick`. Phones may use everything phones use today plus `/peer/library` and
   `/peer/blob?item=`. The clip feed is for computers only.
 
@@ -116,3 +121,4 @@ the other has not seen. The order in which they sync does not matter.
 "Later" is the moment of the change, not of the sync. Deleting something from plain History stays on that computer.
 
 The generated [device-group fixtures](fixtures/device_group.json) include verification cases, the digest encoding and a phone session signature.
+The [time limit fixtures](fixtures/time_limit.json) hold the cases for stamps and hub key numbers that count or not. All three apps test against both.

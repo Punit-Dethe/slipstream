@@ -163,7 +163,11 @@ pub fn attach(window: &MainWindow, api: Api) {
                             apply_devices(&w, data);
                             crate::notifications::show(&weak2, "Device removed", false);
                         }
-                        Err(err) => crate::notifications::show(&weak2, &format!("{err}"), true),
+                        Err(err) => {
+                            crate::notifications::show(&weak2, &format!("{err}"), true);
+                            // The device can be gone although its key could not be changed.
+                            refresh(&w);
+                        }
                     }
                 });
             });

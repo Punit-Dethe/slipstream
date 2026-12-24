@@ -27,7 +27,7 @@ extension LAN {
         let check = isCurrent ?? { self.pairing.matchesConnection(PairingStore.load()) }
         let own = try PhoneIdentity.load().id
         let allowed = proposed.records[pairing.fingerprint]?.live == true && proposed.records[own]?.live == true &&
-            !proposed.setAside(pairing.fingerprint, own: own)
+            !proposed.setAside(pairing.fingerprint, own: own) && !proposed.awaitsKey
         let exchange = DeviceExchange(members: proposed.wire, accounts: proposed.accounts, hub: allowed ? proposed.hub : nil)
         let data = try await payload("mesh/members", method: "POST", body: JSONEncoder().encode(exchange))
         let response = try JSONDecoder().decode(DeviceExchange.self, from: data)

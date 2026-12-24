@@ -326,6 +326,9 @@ final class HubTests: XCTestCase {
         let secret = Data(repeating: 7, count: 32).base64EncodedString()
         let path = HubKey.prefix + "00000002-" + String(repeating: "2", count: 32) + ".json"
         let rotated = try XCTUnwrap(HubKey(path: path, body: Data("{\"v\":1,\"key\":\"\(secret)\"}".utf8)))
+        var list = DeviceList()
+        list.hub = key.groupKey
+        sync.devices = { list }
         sync.checkDrive = { _ in
             checks += 1
             if checks >= 3 {
@@ -335,10 +338,103 @@ final class HubTests: XCTestCase {
         }
         client.update(active: true, key: key)
         try await waitFor { client.connected && checks == 1 }
+        list.retired = RetiredKey(name: key.groupKey.name, since: 0)
         sync.awaitKey()
         try await waitFor { client.key == rotated }
         XCTAssertGreaterThanOrEqual(checks, 3)
         client.update(active: false, key: nil)
+    }
+
+    @MainActor
+    func testTheKeyOfARemovedDeviceCarriesNoRecordsAndRemovesNobody() async throws {
+        let (fixture, key) = try fixture()
+        let fake = FakeHub()
+        let url = try XCTUnwrap(HubClient.endpoint("https://hub.example"))
+        let own = fixture.devices[0].id, other = fixture.devices[1].id
+        func member(_ id: String, removedBy signer: String? = nil) -> DeviceMember {
+            DeviceMember(id: id, kind: "computer", os: "macos", key: "", name: Field(v: "Mac", t: LibraryClock.at(1, 0, id)),
+                         addrs: [], port: 0, added: .init(by: id, t: LibraryClock.at(1, 0, id), sig: "AAAA"),
+                         removed: signer.map { DeviceMember.Removal(by: $0, t: LibraryClock.at(3, 0, $0), sig: "AAAA") })
+        }
+        let accounts = Dictionary(uniqueKeysWithValues: [own, other].map {
+            ($0, DeviceAccount(v: String(repeating: "a", count: 64), t: LibraryClock.at(2, 0, $0)))
+        })
+        var list = DeviceList(records: [own: member(own), other: member(other)])
+        list.accounts = accounts
+        list.hub = key.groupKey
+        let client = HubClient(url: url, own: own, connect: fake.connect)
+        let peer = HubClient(url: url, own: other, connect: fake.connect)
+        let sync = HubSync(client: client, sleep: { _ in try await Task.sleep(for: .milliseconds(10)) })
+        defer {
+            client.update(active: false, key: nil)
+            peer.update(active: false, key: nil)
+        }
+        sync.own = own
+        sync.devices = { list }
+        var received: [HubMessage] = []
+        sync.receiveDevices = { message, _ in received.append(message); return list }
+        var merged = 0
+        sync.merge = { _ in merged += 1 }
+        sync.records = { _ in [Data(#"{"k":"records","collections":[],"items":[]}"#.utf8)] }
+        var kinds: [String] = []
+        peer.received = { message, _, _ in kinds.append(message.k) }
+        func tell(_ message: HubMessage) async throws {
+            try await peer.send(JSONEncoder().encode(message), to: key.address(own))
+        }
+        client.update(active: true, key: key)
+        peer.update(active: true, key: key)
+        try await waitFor { client.online.count == 1 && peer.online.count == 1 }
+        try await tell(HubMessage(k: "members", members: [], backup: true))
+        try await tell(HubMessage(k: "records", collections: [], items: []))
+        try await waitFor { received.count == 1 && merged == 1 }
+        sync.localChange(after: 0)
+        try await waitFor { kinds.contains("records") }
+
+        // Another device was removed, but the new key is not there yet.
+        list.retired = RetiredKey(name: key.groupKey.name, since: 0)
+        let before = kinds.filter { $0 == "records" }.count
+        let left = String(repeating: "c", count: 64)
+        try await tell(HubMessage(k: "records", collections: [], items: []))
+        try await tell(HubMessage(k: "members", members: [member(own, removedBy: other), member(left, removedBy: left)],
+                                  accounts: accounts, backup: true))
+        try await waitFor { received.count == 2 }
+        XCTAssertEqual(received[1].members?.map { $0.removed == nil }, [true, false])
+        XCTAssertNil(received[1].accounts)
+        XCTAssertEqual(merged, 1)
+        // It still says that there is something new in Drive, but not what.
+        sync.localChange(after: 0)
+        try await Task.sleep(for: .milliseconds(50))
+        sync.publish([CloudWire.blob + String(repeating: "0", count: 64)])
+        try await waitFor { kinds.contains("look") }
+        XCTAssertEqual(kinds.filter { $0 == "records" }.count, before)
+
+        list.hub = GroupHubKey.next(after: list.hub)
+        try await tell(HubMessage(k: "records", collections: [], items: []))
+        try await waitFor { merged == 2 }
+    }
+
+    func testAKeyWithAnImplausibleNumberIsRemovedFromDrive() async throws {
+        let (fixture, key) = try fixture()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        do {
+            try CloudKeychain.save(Data([1]), as: "hub-test")
+            try CloudKeychain.remove("hub-test")
+        } catch { throw XCTSkip("This simulator has no keychain") }
+        let drive = try FakeDrive(root: root)
+        let body = try key.body()
+        try drive.seed(key.path, body)
+        try drive.seed(HubKey.prefix + "ffffffff-" + String(repeating: "0", count: 32) + ".json", body)
+        let store = drive.store()
+        let keys = HubKeys(drive: store, directory: root, account: fixture.room)
+        let objects = try await store.list()
+        let (chosen, publication) = try await keys.sync(Dictionary(uniqueKeysWithValues: objects.map { ($0.id, $0) }))
+        XCTAssertEqual(chosen, key)
+        XCTAssertNil(publication)
+        let left = try await store.list()
+        XCTAssertEqual(left.compactMap(\.key).filter { HubKey.generation($0) != nil }, [key.path])
+        try await keys.clear()
     }
 
     @MainActor

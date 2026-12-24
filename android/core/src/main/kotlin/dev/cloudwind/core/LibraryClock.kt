@@ -34,6 +34,14 @@ object Stamps {
         ClockState(stamp.substring(0, 12).toLong(16), stamp.substring(13, 17).toInt(16))
     }.getOrNull()
 
+    /**
+     * The latest time that counts, in the list of devices too (docs/DEVICE_GROUP.md). The own clock is
+     * part of it, so that a phone whose time falls back does not lose the devices it knows.
+     */
+    fun latest(clock: ClockState, now: Long) = maxOf(now + MAX_AHEAD_MS, clock.millis)
+
+    fun counts(stamp: String, latest: Long) = clock(stamp)?.let { it.millis <= latest } ?: true
+
     /** The clock after it has seen [stamp]. Times more than a day ahead never move it. */
     fun observe(clock: ClockState, stamp: String, now: Long): ClockState {
         val seen = clock(stamp) ?: return clock

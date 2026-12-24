@@ -59,6 +59,21 @@ pub(crate) struct PeerManager {
     addresses: Box<dyn Fn() -> Vec<Ipv4Addr> + Send + Sync>,
 }
 
+/// A device was removed, but the key it knows is still in use.
+#[derive(Debug)]
+pub(crate) struct KeyKept;
+
+impl std::fmt::Display for KeyKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "The device was removed, but it can still connect to your other devices over the \
+             internet. Slipstream will try again to change the connection key.",
+        )
+    }
+}
+
+impl std::error::Error for KeyKept {}
+
 struct Local {
     device: Device,
     port: u16,
@@ -598,8 +613,9 @@ impl PeerManager {
     }
 
     pub(crate) fn membership_changed(self: &Arc<Self>, source: Option<&str>) -> anyhow::Result<()> {
+        // A missing key must not keep a removed device connected. The next change tries again.
         #[cfg(feature = "shelf")]
-        self.members.ensure_hub(false)?;
+        let _ = self.members.ensure_hub(false);
         let old = self.store.list();
         let dropped = !self.members.own().live();
         if dropped {
@@ -649,6 +665,7 @@ impl PeerManager {
         Ok(())
     }
 
+    /// Fails with `KeyKept` when the device is removed but still knows the key of the others.
     pub(crate) fn remove_member(self: &Arc<Self>, id: &str) -> anyhow::Result<bool> {
         if !self.members.remove(id)? {
             return Ok(false);
@@ -691,6 +708,8 @@ impl PeerManager {
             #[cfg(feature = "shelf")]
             self.cloud_leaving.store(true, Ordering::Relaxed);
             self.membership_changed(None)?;
+        } else if self.members.awaits_key() {
+            return Err(KeyKept.into());
         }
         Ok(true)
     }

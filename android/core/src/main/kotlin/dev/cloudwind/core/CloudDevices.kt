@@ -171,7 +171,7 @@ class CloudDevices(
     internal enum class Case { MERGE, JOIN, IGNORE }
 
     internal fun case(group: DeviceGroup, found: Introduction): Case {
-        val writer = found.writer
+        val writer = group.counting(found.writer, now())
         val known = group[found.id]
         if (group.live(writer.id) || group.rejoins(writer)) return Case.MERGE
         val afterRemovals = listOfNotNull(known?.removed, writer.removed)
@@ -203,7 +203,8 @@ class CloudDevices(
             val waiting = group.snapshot().filter { it.isComputer && it.id !in before }.mapTo(list.waiting.toMutableSet(), DeviceMember::id)
             waiting.retainAll { id ->
                 group.live(id) && introduction(id)?.let { found ->
-                    found.writer.live && found.members.any { it.id == list.own && group.confirms(it) }
+                    group.counting(found.writer, at).live &&
+                        found.members.any { it.id == list.own && group.confirms(group.counting(it, at)) }
                 } != true
             }
             val next = list.with(group).copy(waiting = waiting)

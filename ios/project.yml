@@ -58,6 +58,8 @@ targets:
         buildPhase: resources
       - path: ../docs/fixtures/device_group.json
         buildPhase: resources
+      - path: ../docs/fixtures/time_limit.json
+        buildPhase: resources
       - path: ../docs/fixtures/cloud_state.json
         buildPhase: resources
       - path: ../docs/fixtures/cloud_devices.json

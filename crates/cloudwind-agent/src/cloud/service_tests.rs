@@ -927,6 +927,111 @@ fn removing_a_device_moves_the_others_to_a_new_hub_and_disconnects_the_removed_o
     c_peers.shutdown();
 }
 
+#[test]
+fn the_key_of_a_removed_device_carries_no_records_and_removes_nobody() {
+    let server = hub::tests::FakeHub::start();
+    let store = Fake::default();
+    let device = || {
+        let mut auth = FakeLogin::new(Account::SignedOut);
+        auth.store = store.clone();
+        local_group_device(&server.url, auth)
+    };
+    let (_a_dir, _a_rt, a, a_peers) = device();
+    let (_b_dir, _b_rt, b, b_peers) = device();
+    let (_x_dir, _x_rt, x, x_peers) = device();
+    let (_source_dir, _source_rt, source) = setup(None);
+    source.shelf.hub_capture(true).unwrap();
+    let write = |service: &Service<FakeLogin>, text: &str| {
+        let category = super::super::tests::cat(&service.shelf, text);
+        super::super::tests::note(&service.shelf, &category, text);
+    };
+    let live = |id: &str| b_peers.members.get(id).is_some_and(|member| member.live());
+    a.action(Action::SignIn).unwrap();
+    wait_for(|| store.keys().iter().any(|key| key.contains("/device/")));
+    b.action(Action::SignIn).unwrap();
+    x.action(Action::SignIn).unwrap();
+    wait_for(|| {
+        b.hub_online(&a.device)
+            && b.hub_online(&x.device)
+            && x.hub_online(&a.device)
+            && b_peers.members.cloud_with(&a.device)
+            && x_peers.members.live_ids().len() == 3
+            && a_peers.members.live_ids().len() == 3
+    });
+
+    // X and A go offline. A sync that still runs would tell B about the removals below.
+    let old = b_peers.members.own_hub().unwrap();
+    let key = old.open().unwrap();
+    x.shutdown();
+    a.shutdown();
+    let idle = |service: &Service<FakeLogin>| service.state.lock().unwrap().job.is_none();
+    wait_for(|| idle(&x) && idle(&a) && !b.hub_online(&a.device) && !b.hub_online(&x.device));
+    assert!(x_peers.members.remove(&a.device).unwrap());
+    let mut holder = hub::tests::Holder::connect(&server.url, &key, &a.device);
+    let members = |list: Vec<crate::peer::Member>| {
+        serde_json::to_vec(&json!({"k": "members", "members": list, "backup": true})).unwrap()
+    };
+    holder.send(&members(Vec::new()), None);
+    write(&source, "before");
+    holder.send_records(&source.shelf, &b.device);
+    wait_for(|| notes(&b) == 1);
+
+    // B hears that A removed X, but the new key is not there yet.
+    assert!(a_peers.members.remove(&x.device).unwrap());
+    b_peers
+        .members
+        .merge(&a.device, &a_peers.members.list())
+        .unwrap();
+    b_peers.membership_changed(None).unwrap();
+    assert!(b_peers.members.awaits_key() && !live(&x.device));
+    let sent = holder.kinds(&server, &b.device);
+    let count = |kinds: &[String], kind: &str| kinds.iter().filter(|k| *k == kind).count();
+    write(&source, "after");
+    holder.send_records(&source.shelf, &b.device);
+    holder.send(&members(x_peers.members.list()), None);
+    a_peers
+        .members
+        .update_local("Renamed".into(), Vec::new(), 1)
+        .unwrap();
+    let other = json!({"v": "b".repeat(64), "t": format!("{:012x}-0000-{}", b_peers.members.now_ms(), &a.device[..16])});
+    let last = json!({"k": "members", "members": [a_peers.members.own()], "accounts": {&a.device: other}, "backup": true});
+    holder.send(&serde_json::to_vec(&last).unwrap(), None);
+    // The last message has arrived, so the ones before it have too.
+    wait_for(|| b_peers.members.get(&a.device).unwrap().name.v == "Renamed");
+    assert!(live(&a.device) && b_peers.members.cloud_with(&a.device));
+    assert_eq!(notes(&b), 1);
+    // B still says that there is something new in Drive, but not what.
+    write(&b, "own");
+    b.action(Action::SyncNow).unwrap();
+    wait_for(|| count(&holder.kinds(&server, &b.device), "look") > count(&sent, "look"));
+    assert_eq!(
+        count(&holder.kinds(&server, &b.device), "records"),
+        count(&sent, "records")
+    );
+
+    // The new key ends this.
+    a_peers.members.ensure_hub(false).unwrap();
+    assert!(b_peers
+        .members
+        .accept_hub(&a.device, a_peers.members.hub_for(&b.device))
+        .unwrap());
+    b_peers.membership_changed(None).unwrap();
+    assert!(!b_peers.members.awaits_key());
+    let new = b_peers.members.own_hub().unwrap();
+    assert!(new.name > old.name);
+    let mut holder = hub::tests::Holder::connect(&server.url, &new.open().unwrap(), &a.device);
+    wait_for(|| b.hub_online(&a.device));
+    holder.send(&members(Vec::new()), None);
+    write(&source, "later");
+    holder.send_records(&source.shelf, &b.device);
+    wait_for(|| notes(&b) == 3);
+
+    b.shutdown();
+    for peers in [&a_peers, &b_peers, &x_peers] {
+        peers.shutdown();
+    }
+}
+
 fn add_note(service: &Service<FakeLogin>, text: &str) {
     use cloudwind_shelf_core::{ItemStore, Lane, NewItem, Origin};
 

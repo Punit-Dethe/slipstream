@@ -321,8 +321,9 @@ actor CloudEngine {
         try checkGroupAccount()
         if let hubKeys {
             do {
-                let local = try groupStore?.load().hub.flatMap { HubKey($0) }
-                let (key, publication) = try await hubKeys.sync(inventory.objects, local: local)
+                let list = try groupStore?.load() ?? DeviceList()
+                let (key, publication) = try await hubKeys.sync(inventory.objects, local: list.hub.flatMap { HubKey($0) },
+                                                                latest: list.clock.latest(now: LibraryClock.wallTime()))
                 try Task.checkCancellation()
                 try checkGroupAccount()
                 hubKey = key

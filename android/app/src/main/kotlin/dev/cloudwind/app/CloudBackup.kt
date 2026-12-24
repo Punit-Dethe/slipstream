@@ -51,6 +51,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -162,13 +163,11 @@ internal class CloudBackup(
 
     private fun correctClock(offset: Long) {
         val before = HubClock.offset
-        if (before == offset) return
         HubClock.keep(ctx, offset)
-        if (offset < before) {
-            val now = HubClock.now()
-            ShelfDb(ctx).library.correctClock(now)
-            YourDevices.correctClock(ctx, now)
-        }
+        val now = HubClock.now()
+        if (offset < before) ShelfDb(ctx).library.correctClock(now)
+        // The time of the phone itself may have been set as well.
+        YourDevices.correctClock(ctx, now, if (offset < before) 0 else Stamps.MAX_AHEAD_MS)
     }
 
     /** One signed-in account until it is signed out. */
@@ -505,6 +504,12 @@ internal class CloudBackup(
                         }
                     }
                     launch {
+                        DataChangeBus.devicesVersion.collectLatest {
+                            delay(YourDevices.current(ctx)?.keyDueIn(HubClock.now()) ?: return@collectLatest)
+                            withContext(Dispatchers.IO) { rotateHub() }
+                        }
+                    }
+                    launch {
                         combine(hub.presence, DataChangeBus.devicesVersion) { presence, _ ->
                             if (!presence.connected) null
                             else YourDevices.current(ctx)?.let { list ->
@@ -558,7 +563,9 @@ internal class CloudBackup(
         schedule.ask()
         while (true) {
             val current = if (_state.value.signInAgain) null else withContext(Dispatchers.IO) { session() }
-            val wait = current?.let { schedule.due(allConnected(), groupHub?.presence?.value?.connected == true) }
+            // Without the new key the hub does not carry changes, so Drive is looked at as often as without it.
+            val live = groupHub?.presence?.value?.connected == true && YourDevices.current(ctx)?.awaitsKey != true
+            val wait = current?.let { schedule.due(allConnected(), live) }
             when {
                 wait == null || wait > 0 -> pause(wait, current)
                 withContext(Dispatchers.IO) { pass(current, foreground = true) { !isActive } } == null -> {
@@ -589,11 +596,13 @@ internal class CloudBackup(
 
     fun sendMembership(list: DeviceList) { groupHub?.flushMembership(list) }
 
-    fun rotateHub() {
-        if (hubForGroup() == null) return
-        val current = YourDevices.current(ctx) ?: return
-        YourDevices.keepKey(ctx, dev.cloudwind.core.GroupHubKey.newAfter(current.hub))
+    /** False when a removed device still knows the key of the others. [follow] tries again. */
+    fun rotateHub(): Boolean {
+        val current = YourDevices.current(ctx) ?: return true
+        if (hubForGroup() == null && current.hub == null) return true
+        val renewed = try { YourDevices.renewKey(ctx) } catch (_: IOException) { false }
         ask()
+        return renewed
     }
 
     /** Waits until something happens or [wait] is over, and lets go of connections that nobody uses. */
@@ -633,7 +642,7 @@ internal class CloudBackup(
                 }
                 if (foreground) hubForGroup()?.let { hub ->
                     try {
-                        hub.keys(stop = until, store = current.drive)
+                        hub.keys(stop = until, store = current.drive, now = HubClock.now())
                     } catch (error: CloudException) {
                         if (error.reason in ONLY_THE_USER || error.reason == Reason.STOPPED) throw error
                         // Hub provisioning is retried on the next Drive look.

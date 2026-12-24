@@ -30,6 +30,7 @@ fn admit(
     records: &[Member],
     since: u64,
 ) -> Result<()> {
+    let writer = &counting(std::slice::from_ref(writer), data.latest(now))[0];
     ensure!(
         reader_case(data, writer, since) == ReaderCase::Join,
         "This sign-in is no longer current."
@@ -147,12 +148,12 @@ impl Members {
                 .removed
                 .as_ref()
                 .map_or(now, |removal| now.max(removal.t.clock() + 1));
-            let departed = !own.live();
             // Also covers a removal that this device has not heard about yet.
-            own.keep_grant(sign_admission(key, &own, sign_in_stamp(&key.id, since))?);
-            if departed {
-                sign_profile(data, key, clock, &mut own)?;
-            }
+            let t = sign_in_stamp(&key.id, since);
+            data.observe(&t, clock);
+            own.keep_grant(sign_admission(key, &own, t)?);
+            // Devices that already know this one take the newer profile, not the admission.
+            sign_profile(data, key, clock, &mut own)?;
             data.records.insert(key.id.clone(), own);
             Ok((since, true))
         })
@@ -160,6 +161,8 @@ impl Members {
 
     pub(crate) fn reader_case(&self, writer: &Member, since: u64) -> ReaderCase {
         let data = self.data.lock().unwrap();
+        let latest = data.latest(now_ms().saturating_add_signed(data.clock_offset));
+        let writer = &counting(std::slice::from_ref(writer), latest)[0];
         match reader_case(&data, writer, since) {
             ReaderCase::Join if !data.records[&self.key.id].live() => ReaderCase::Ignore,
             case => case,
