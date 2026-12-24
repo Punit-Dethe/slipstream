@@ -1,0 +1,143 @@
+// Drawn devices. The picture carries the state: a reachable device is awake with Slipstream on its
+// screen, one that is offline has a dark screen. `u` scales the whole drawing.
+import { DesktopTheme } from "desktop_theme.slint";
+
+component MiniCard inherits Rectangle {
+    in property <length> u: 1px;
+    border-radius: 1.5 * root.u;
+    background: #2b2b2f;
+}
+
+// The Shelf, docked to the top edge of the screen.
+component MiniShelf inherits Rectangle {
+    in property <length> u: 1px;
+    width: 66 * root.u;
+    height: 21 * root.u;
+
+    // Flares out where it meets the screen edge.
+    Path {
+        x: -4 * root.u;
+        width: 74 * root.u;
+        height: 21 * root.u;
+        viewbox-width: 74;
+        viewbox-height: 21;
+        fill: #000000;
+        commands: "M 0 0 L 74 0 A 4 4 0 0 0 70 4 L 70 17 A 4 4 0 0 1 66 21 L 8 21 A 4 4 0 0 1 4 17 L 4 4 A 4 4 0 0 0 0 0 Z";
+    }
+
+    Rectangle { x: 4 * root.u; y: 2.8 * root.u; width: 6 * root.u; height: 2.6 * root.u; border-radius: 1.3 * root.u; background: #ffffff; }
+    Rectangle { x: 11.5 * root.u; y: 2.8 * root.u; width: 8 * root.u; height: 2.6 * root.u; border-radius: 1.3 * root.u; background: #24508f; }
+    Rectangle { x: 21 * root.u; y: 2.8 * root.u; width: 7 * root.u; height: 2.6 * root.u; border-radius: 1.3 * root.u; background: #28563a; }
+
+    MiniCard { u: root.u; x: 4 * root.u; y: 7.6 * root.u; width: 13 * root.u; height: 10 * root.u; background: #e06d53; }
+    MiniCard { u: root.u; x: 19 * root.u; y: 7.6 * root.u; width: 13 * root.u; height: 10 * root.u;
+        Rectangle { x: 2 * root.u; y: 5 * root.u; width: 8 * root.u; height: 1 * root.u; background: #8d8d94; }
+        Rectangle { x: 2 * root.u; y: 7.2 * root.u; width: 5 * root.u; height: 1 * root.u; background: #5c5c63; }
+    }
+    MiniCard { u: root.u; x: 34 * root.u; y: 7.6 * root.u; width: 13 * root.u; height: 10 * root.u; background: @linear-gradient(180deg, #34558f 0%, #b97f5a 100%); }
+    MiniCard { u: root.u; x: 49 * root.u; y: 7.6 * root.u; width: 13 * root.u; height: 10 * root.u; background: #e3b341; }
+}
+
+export component ComputerFigure inherits Rectangle {
+    in property <length> u: 1px;
+    in property <bool> awake: true;
+    width: 104 * root.u;
+    height: 80 * root.u;
+
+    // Stand
+    Rectangle {
+        x: 43 * root.u;
+        y: 64 * root.u;
+        width: 18 * root.u;
+        height: 13 * root.u;
+        background: DesktopTheme.dark ? #333337 : #c6c6cb;
+    }
+    Rectangle {
+        x: 33 * root.u;
+        y: 76.5 * root.u;
+        width: 38 * root.u;
+        height: 2.5 * root.u;
+        border-radius: 1.25 * root.u;
+        background: DesktopTheme.dark ? #48484d : #b3b3b9;
+    }
+
+    Rectangle {
+        width: 104 * root.u;
+        height: 66 * root.u;
+        border-radius: 6 * root.u;
+        background: DesktopTheme.dark ? #050506 : #161618;
+        border-width: DesktopTheme.dark ? 1px : 0px;
+        border-color: #ffffff2e;
+
+        Rectangle {
+            x: 3 * root.u;
+            y: 3 * root.u;
+            width: 98 * root.u;
+            height: 60 * root.u;
+            border-radius: 3.5 * root.u;
+            background: root.awake ? @linear-gradient(180deg, #9db7cf 0%, #dfe0d4 78%) : #242427;
+
+            if root.awake: Path {
+                width: 100%;
+                height: 100%;
+                viewbox-width: 98;
+                viewbox-height: 60;
+                fill: #7f9b6e;
+                commands: "M 0 42 C 18 34 34 35 52 41 C 70 47 84 39 98 35 L 98 56.5 A 3.5 3.5 0 0 1 94.5 60 L 3.5 60 A 3.5 3.5 0 0 1 0 56.5 Z";
+            }
+            if root.awake: Path {
+                width: 100%;
+                height: 100%;
+                viewbox-width: 98;
+                viewbox-height: 60;
+                fill: #5d7d52;
+                commands: "M 0 52 C 22 45 44 47 62 52 C 76 56 88 51 98 47 L 98 56.5 A 3.5 3.5 0 0 1 94.5 60 L 3.5 60 A 3.5 3.5 0 0 1 0 56.5 Z";
+            }
+            if root.awake: MiniShelf { u: root.u; x: 16 * root.u; y: 0px; }
+        }
+    }
+}
+
+export component PhoneFigure inherits Rectangle {
+    in property <length> u: 1px;
+    in property <bool> awake: true;
+    in property <bool> iphone: false;
+    width: 38 * root.u;
+    height: 78 * root.u;
+    border-radius: 8 * root.u;
+    background: DesktopTheme.dark ? #050506 : #161618;
+    border-width: DesktopTheme.dark ? 1px : 0px;
+    border-color: #ffffff2e;
+
+    Rectangle {
+        x: 2 * root.u;
+        y: 2 * root.u;
+        width: 34 * root.u;
+        height: 74 * root.u;
+        border-radius: 6 * root.u;
+        background: root.awake ? #000000 : #242427;
+
+        if root.awake: Rectangle {
+            Rectangle { x: 3.5 * root.u; y: 12 * root.u; width: 6 * root.u; height: 2.6 * root.u; border-radius: 1.3 * root.u; background: #ffffff; }
+            Rectangle { x: 11 * root.u; y: 12 * root.u; width: 8 * root.u; height: 2.6 * root.u; border-radius: 1.3 * root.u; background: #24508f; }
+            Rectangle { x: 20.5 * root.u; y: 12 * root.u; width: 7 * root.u; height: 2.6 * root.u; border-radius: 1.3 * root.u; background: #28563a; }
+
+            MiniCard { u: root.u; x: 3.5 * root.u; y: 18 * root.u; width: 12.7 * root.u; height: 15 * root.u; background: #e06d53; }
+            MiniCard { u: root.u; x: 17.8 * root.u; y: 18 * root.u; width: 12.7 * root.u; height: 15 * root.u; }
+            MiniCard { u: root.u; x: 3.5 * root.u; y: 34.6 * root.u; width: 12.7 * root.u; height: 15 * root.u; background: @linear-gradient(180deg, #34558f 0%, #b97f5a 100%); }
+            MiniCard { u: root.u; x: 17.8 * root.u; y: 34.6 * root.u; width: 12.7 * root.u; height: 15 * root.u; background: #e3b341; }
+            MiniCard { u: root.u; x: 3.5 * root.u; y: 51.2 * root.u; width: 12.7 * root.u; height: 15 * root.u; }
+            MiniCard { u: root.u; x: 17.8 * root.u; y: 51.2 * root.u; width: 12.7 * root.u; height: 15 * root.u; background: #35684a; }
+        }
+
+        // Camera: a pill on an iPhone, a punch hole on the others.
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 3 * root.u;
+            width: root.iphone ? 10 * root.u : 3 * root.u;
+            height: 3 * root.u;
+            border-radius: 1.5 * root.u;
+            background: root.awake ? #1f1f22 : #0f0f11;
+        }
+    }
+}

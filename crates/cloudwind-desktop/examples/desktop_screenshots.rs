@@ -27,6 +27,8 @@ use slint::{
 slint::include_modules!();
 
 const SCALE: f32 = 2.0;
+/// Where "Largest file" sits in the mixed-devices scene.
+const MENU_Y: f32 = 822.0;
 
 thread_local! {
     static CURRENT_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
@@ -378,11 +380,39 @@ fn phone_device(name: &str, status: &str, tone: &str, detail: &str, legacy: bool
         },
         connected: tone == "green",
         needs_pairing: false,
+        iphone: detail.starts_with("iOS"),
         legacy,
         from_devices_api: false,
         can_remove: true,
         ..Default::default()
     }
+}
+
+/// Click "Largest file" open, step down twice with the keyboard, photograph it, then choose.
+fn menu_shot(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    let state = window.global::<ComputersState>();
+    let chosen = Rc::new(std::cell::Cell::new(0));
+    state.on_set_max_file({
+        let chosen = chosen.clone();
+        move |mb| chosen.set(mb)
+    });
+    render_window_to_png(window, 820.0, 1040.0, &out.join("33_menu_closed.png"))?;
+    let position = slint::LogicalPosition::new(735.0, MENU_Y);
+    let button = PointerEventButton::Left;
+    let send = |event| window.window().dispatch_event(event);
+    send(WindowEvent::PointerMoved { position });
+    send(WindowEvent::PointerPressed { position, button });
+    send(WindowEvent::PointerReleased { position, button });
+    let press = |key: Key| {
+        send(WindowEvent::KeyPressed { text: key.into() });
+        send(WindowEvent::KeyReleased { text: key.into() });
+    };
+    press(Key::DownArrow);
+    render_window_to_png(window, 820.0, 1040.0, &out.join("33_menu_open.png"))?;
+    press(Key::Return);
+    println!("menu chose {} MB (expected 1024)", chosen.get());
+    Ok(())
 }
 
 /// Unified "Your devices" scenes on the Send page.
@@ -414,7 +444,7 @@ fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_this_name("Studio PC".into());
     s.set_this_os("Windows".into());
     reset_add(&s);
-    s.set_expanded_device_id("".into());
+    s.set_selected_device_id("".into());
     s.set_confirm_remove_id("".into());
     s.set_confirm_leave(false);
     s.set_sync_on(true);
@@ -469,15 +499,18 @@ fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     shot("21_devices_mixed_collapsed.png", 920.0)?;
 
     // 3. One computer expanded (3 switches + per-switch note + Remove button)
-    s.set_expanded_device_id("Studio Mac".into());
+    s.set_selected_device_id("Studio Mac".into());
     shot("22_devices_computer_expanded.png", 1040.0)?;
 
     // 4. Remove confirmation (inside expanded Work Laptop)
-    s.set_expanded_device_id("Work Laptop".into());
+    s.set_selected_device_id("Work Laptop".into());
     s.set_confirm_remove_id("Work Laptop".into());
     shot("23_devices_remove_confirm.png", 1040.0)?;
     s.set_confirm_remove_id("".into());
-    s.set_expanded_device_id("".into());
+    s.set_selected_device_id("".into());
+
+    // 4a. A value list, opened with a click and moved with the keyboard
+    menu_shot(window, out)?;
 
     // 4b. Leave confirmation (in this device row)
     s.set_confirm_leave(true);
@@ -676,8 +709,10 @@ fn main() -> anyhow::Result<()> {
     populate_settings_fake(&window);
     window.show()?;
 
-    if std::env::args().nth(1).as_deref() == Some("computers") {
-        window.global::<DesktopTheme>().set_dark(true);
+    if let Some(scene @ ("computers" | "computers-light")) = std::env::args().nth(1).as_deref() {
+        window
+            .global::<DesktopTheme>()
+            .set_dark(scene == "computers");
         return computers_shots(&window, &out);
     }
 
@@ -717,6 +752,7 @@ fn main() -> anyhow::Result<()> {
         ("Clipboard", "05_clipboard_light.png", 820.0, 700.0),
         ("Shortcuts", "06_shortcuts_light.png", 820.0, 660.0),
         ("General", "07_general_light.png", 820.0, 640.0),
+        ("About", "08_about_light.png", 820.0, 620.0),
     ] {
         settings.set_category(category.into());
         render_window_to_png(&window, width, height, &out.join(name))?;
@@ -763,8 +799,8 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
         s.set_cloud_email("".into());
         s.set_cloud_activity("".into());
         s.set_cloud_activity_tone("neutral".into());
-        s.set_cloud_usage("".into());
-        s.set_cloud_counts("".into());
+        s.set_cloud_backed_up("".into());
+        s.set_cloud_free("".into());
         s.set_cloud_message("".into());
         s.set_cloud_enabled(false);
         s.set_cloud_can_sync(false);
@@ -805,8 +841,8 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_cloud_toggle(true);
     s.set_cloud_activity("Syncing…".into());
     s.set_cloud_activity_tone("blue".into());
-    s.set_cloud_usage("1.4 GB used by Slipstream · 12.6 GB free in Google Drive".into());
-    s.set_cloud_counts("124 backed up · 3 waiting".into());
+    s.set_cloud_backed_up("124 items · 1.4 GB · 3 waiting".into());
+    s.set_cloud_free("12.6 GB".into());
     render_window_to_png(window, 820.0, 720.0, &out.join("cb_03_syncing_dark.png"))?;
 
     // 4. Up to date (dark + light)
@@ -818,8 +854,8 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_cloud_toggle(true);
     s.set_cloud_activity("Up to date · checked 2 minutes ago".into());
     s.set_cloud_activity_tone("green".into());
-    s.set_cloud_usage("1.4 GB used by Slipstream · 12.6 GB free in Google Drive".into());
-    s.set_cloud_counts("127 backed up".into());
+    s.set_cloud_backed_up("127 items · 1.4 GB".into());
+    s.set_cloud_free("12.6 GB".into());
     render_window_to_png(window, 820.0, 720.0, &out.join("cb_04_up_to_date_dark.png"))?;
     window.global::<DesktopTheme>().set_dark(false);
     render_window_to_png(
@@ -841,8 +877,8 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_cloud_toggle(true);
     s.set_cloud_activity("Some changes could not sync.".into());
     s.set_cloud_activity_tone("red".into());
-    s.set_cloud_usage("9.8 GB used by Slipstream · 0.4 GB free in Google Drive".into());
-    s.set_cloud_counts("120 backed up · 4 waiting · 3 over the limit".into());
+    s.set_cloud_backed_up("120 items · 9.8 GB · 4 waiting · 3 over the limit".into());
+    s.set_cloud_free("0.4 GB".into());
     s.set_cloud_message("Google Drive returned a temporary server error while uploading large attachments. Slipstream will keep trying automatically.".into());
     render_window_to_png(
         window,
@@ -887,8 +923,8 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_cloud_toggle(true);
     s.set_cloud_activity("Up to date · checked 2 minutes ago".into());
     s.set_cloud_activity_tone("green".into());
-    s.set_cloud_usage("1.4 GB used by Slipstream · 12.6 GB free in Google Drive".into());
-    s.set_cloud_counts("127 backed up".into());
+    s.set_cloud_backed_up("127 items · 1.4 GB".into());
+    s.set_cloud_free("12.6 GB".into());
     s.set_cloud_confirming(true);
     render_window_to_png(
         window,

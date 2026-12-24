@@ -1,5 +1,5 @@
-//! Native pickers for saving and restoring a copy of this computer's data. Each one blocks, so
-//! call them off the UI thread. `Ok(None)` means the user cancelled.
+//! Native pickers: a copy of this computer's data to save or restore, and the folder for received
+//! files. Each one blocks, so call them off the UI thread. `Ok(None)` means the user cancelled.
 
 use std::path::PathBuf;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -117,6 +117,48 @@ fn dialog(save: bool, name: &str) -> anyhow::Result<Option<PathBuf>> {
     picked(output)
 }
 
+#[cfg(windows)]
+fn folder_dialog(start: &str) -> anyhow::Result<Option<PathBuf>> {
+    Ok(cloudwind_platform::pick_folder(
+        "Choose a folder for received files",
+        std::path::Path::new(start),
+    )?)
+}
+
+#[cfg(target_os = "macos")]
+fn folder_dialog(_start: &str) -> anyhow::Result<Option<PathBuf>> {
+    picked(
+        Command::new("/usr/bin/osascript")
+            .stdin(Stdio::null())
+            .args([
+                "-e",
+                "POSIX path of (choose folder with prompt \"Choose a folder for received files\")",
+            ])
+            .output(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn folder_dialog(start: &str) -> anyhow::Result<Option<PathBuf>> {
+    let output = Command::new("zenity")
+        .stdin(Stdio::null())
+        .args(["--file-selection", "--directory"])
+        .arg(format!("--filename={start}/"))
+        .output();
+    if output
+        .as_ref()
+        .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+    {
+        return picked(
+            Command::new("kdialog")
+                .stdin(Stdio::null())
+                .args(["--getexistingdirectory", start])
+                .output(),
+        );
+    }
+    picked(output)
+}
+
 /// Every picker here exits 1 on cancel and prints the path on success.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn picked(output: std::io::Result<Output>) -> anyhow::Result<Option<PathBuf>> {
@@ -138,6 +180,11 @@ pub fn save(name: &str) -> anyhow::Result<Option<PathBuf>> {
 /// A copy to restore from.
 pub fn open() -> anyhow::Result<Option<PathBuf>> {
     dialog(false, "").map_err(|_| anyhow::anyhow!(FAILED))
+}
+
+/// A folder for received files, starting at `start`.
+pub fn folder(start: &str) -> anyhow::Result<Option<PathBuf>> {
+    folder_dialog(start).map_err(|_| anyhow::anyhow!("Could not open a folder picker."))
 }
 
 #[cfg(test)]

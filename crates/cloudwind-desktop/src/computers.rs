@@ -208,7 +208,7 @@ pub fn attach(window: &MainWindow, api: Api) {
     s.on_open_add(|| with(Controller::open_add));
     s.on_open_code(|| with(Controller::open_code));
     s.on_close_add(|| with(Controller::close_add));
-    s.on_toggle_expand(|id| with(|_, w| toggle_expand(w, &id)));
+    s.on_select_device(|id| with(|_, w| select_device(w, &id)));
     s.on_pair_address(|address| {
         let address: String = address.chars().filter(|c| !c.is_whitespace()).collect();
         if !address.is_empty() {
@@ -266,18 +266,13 @@ pub fn set_devices_fallback(this_name: String, phones: Vec<FallbackPhone>, unpai
     });
 }
 
-fn toggle_expand(w: &MainWindow, id: &str) {
+/// Show `id` under the line-up; empty is this computer. Open questions about another one close.
+fn select_device(w: &MainWindow, id: &str) {
     let s = w.global::<ComputersState>();
-    if s.get_expanded_device_id().as_str() == id {
-        s.set_expanded_device_id("".into());
-        if s.get_confirm_remove_id().as_str() == id {
-            s.set_confirm_remove_id("".into());
-        }
-    } else {
-        s.set_expanded_device_id(id.into());
-        if s.get_confirm_remove_id().as_str() != id {
-            s.set_confirm_remove_id("".into());
-        }
+    s.set_selected_device_id(id.into());
+    s.set_confirm_leave(false);
+    if s.get_confirm_remove_id().as_str() != id {
+        s.set_confirm_remove_id("".into());
     }
 }
 
@@ -384,14 +379,9 @@ impl Controller {
         s.set_syncs_collections(built.syncs_collections);
         s.set_connected_count(built.connected_count as i32);
 
-        let expanded = s.get_expanded_device_id().to_string();
-        if !expanded.is_empty()
-            && !built
-                .devices
-                .iter()
-                .any(|d| d.id.as_str() == expanded && d.kind == "computer")
-        {
-            s.set_expanded_device_id("".into());
+        let selected = s.get_selected_device_id();
+        if !selected.is_empty() && !built.devices.iter().any(|d| d.id == selected) {
+            s.set_selected_device_id("".into());
         }
         let confirm = s.get_confirm_remove_id().to_string();
         if !confirm.is_empty() && !built.devices.iter().any(|d| d.id.as_str() == confirm) {
@@ -581,8 +571,8 @@ impl Controller {
             json!({}),
             move |c, w, snap| {
                 let s = w.global::<ComputersState>();
-                if s.get_expanded_device_id().as_str() == id_str {
-                    s.set_expanded_device_id("".into());
+                if s.get_selected_device_id().as_str() == id_str {
+                    s.set_selected_device_id("".into());
                 }
                 if let Some(data) = snap {
                     c.apply(w, data);
@@ -599,7 +589,7 @@ impl Controller {
         s.set_confirm_remove_id("".into());
         self.change_optional("/api/peers/leave".into(), json!({}), |c, w, snap| {
             w.global::<ComputersState>()
-                .set_expanded_device_id("".into());
+                .set_selected_device_id("".into());
             if let Some(data) = snap {
                 c.apply(w, data);
             }
@@ -1075,6 +1065,7 @@ fn device_view(p: &PeerDevice, now: u64) -> DeviceView {
         connected,
         needs_pairing: kind == "computer" && p.state == "needs_pairing",
         legacy: p.legacy,
+        iphone: os == "iOS",
         from_devices_api: false,
         can_remove: true,
         sync_collections: p.sync_collections,
@@ -1116,6 +1107,7 @@ fn fallback_phone_view(phone: &FallbackPhone, unpair_supported: bool, now: u64) 
         connected: phone.online,
         needs_pairing: false,
         legacy: phone.legacy,
+        iphone: false,
         from_devices_api: true,
         can_remove: unpair_supported,
         sync_collections: false,

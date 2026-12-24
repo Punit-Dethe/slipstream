@@ -35,7 +35,7 @@ export component NotificationToast inherits Rectangle {
     visible: self.opacity > 0;
     clip: true;
     border-radius: 11px;
-    background: NotificationState.error ? DesktopTheme.danger-bg : DesktopTheme.card-bg;
+    background: NotificationState.error ? DesktopTheme.danger-bg : DesktopTheme.raised-bg;
     border-width: 1px;
     border-color: NotificationState.error ? DesktopTheme.danger-border : DesktopTheme.card-border;
     drop-shadow-blur: 14px;
@@ -80,7 +80,7 @@ export component NotificationToast inherits Rectangle {
         width: 26px;
         height: 26px;
         border-radius: 13px;
-        background: close.has-hover || focus.has-focus ? DesktopTheme.nav-hover-bg : transparent;
+        background: close.has-hover || focus.ring ? DesktopTheme.nav-hover-bg : transparent;
         accessible-role: button;
         accessible-label: "Dismiss notification";
         accessible-action-default => { NotificationState.dismiss(); }

@@ -1,85 +1,80 @@
-// Independent Light & Dark design tokens for the Slipstream desktop Settings app.
-// Completely separate from the Shelf's theme so the user can toggle desktop appearance freely.
+// Independent Light & Dark design tokens for the Slipstream desktop app.
+// Neutral ink on quiet surfaces, like the Shelf itself: colour is kept for state (green dot, red
+// for destructive), never for decoration. Separate from the Shelf's theme so the user can toggle
+// desktop appearance freely.
 
 export global DesktopTheme {
-    // Independent desktop theme mode (false = Crisp Light, true = macOS Dark).
+    // Independent desktop theme mode (false = light, true = dark).
     in-out property <bool> dark: false;
 
-    // Core surfaces
-    out property <color> sidebar-bg: dark ? #1a1b1f : #ffffff;
-    out property <color> canvas-bg: dark ? #121316 : #f5f6f8;
-    out property <color> card-bg: dark ? #1d1e23 : #ffffff;
-    out property <color> card-border: dark ? #ffffff14 : #e6e8ee;
-    out property <color> card-shadow: dark ? #00000028 : #0000000a;
-    out property <color> hairline: dark ? #ffffff0e : #eef0f4;
-    out property <color> divider: dark ? #ffffff14 : #e6e8ee;
+    // Page titles only; the same system font file as the shelf's text face.
+    out property <string> font-display: "Segoe UI Variable Display";
 
-    // Controls & recessed tracks
-    out property <color> recessed-bg: dark ? #131418 : #edeff3;
-    out property <color> recessed-border: dark ? #ffffff14 : #e0e3ea;
-    out property <color> seg-thumb: dark ? #31333c : #ffffff;
-    out property <color> seg-thumb-border: dark ? #ffffff1a : #00000012;
-    out property <color> seg-thumb-shadow: dark ? #00000038 : #00000014;
+    // Core surfaces: a plain canvas, with groups as a soft fill instead of outlined cards.
+    out property <color> sidebar-bg: dark ? #131314 : #f6f6f7;
+    out property <color> canvas-bg: dark ? #0c0c0d : #ffffff;
+    out property <color> card-bg: dark ? #18181a : #f6f6f7;
+    out property <color> raised-bg: dark ? #252528 : #ffffff;
+    out property <color> raised-shadow: dark ? #00000040 : #00000016;
+    out property <color> card-border: dark ? #ffffff14 : #e4e4e7;
+    out property <color> hairline: dark ? #ffffff12 : #e6e6e9;
+    out property <color> divider: dark ? #ffffff10 : #ebebed;
 
-    // Typography (all three levels clear WCAG AA >= 4.5:1 on cards & recessed surfaces)
-    out property <color> ink: dark ? #f5f5f7 : #111318;
-    out property <color> ink-2: dark ? #9ea3af : #525866;
-    out property <color> ink-3: dark ? #858a98 : #666d7a;
+    // Fields & recessed tracks
+    out property <color> field-bg: dark ? #0e0e0f : #ffffff;
+    out property <color> recessed-bg: dark ? #28282b : #e9e9eb;
+    out property <color> recessed-border: dark ? #ffffff1a : #dcdce0;
+    out property <color> seg-thumb: dark ? #4a4a4f : #ffffff;
+    out property <color> seg-thumb-shadow: dark ? #00000040 : #0000001c;
 
-    // Single restrained Apple system accent
-    out property <color> accent: dark ? #0a84ff : #007aff;
-    out property <color> accent-hover: dark ? #2a94ff : #0066d6;
-    out property <color> accent-pressed: dark ? #006be0 : #0058ba;
+    // Typography (all three levels clear WCAG AA >= 4.5:1 on canvas & groups)
+    out property <color> ink: dark ? #f4f4f5 : #0c0c0d;
+    out property <color> ink-2: dark ? #a3a3a8 : #5b5b61;
+    out property <color> ink-3: dark ? #8b8b91 : #6b6b72;
+
+    // Ink is the accent; blue only marks keyboard focus.
+    out property <color> accent: dark ? #f4f4f5 : #0c0c0d;
+    out property <color> accent-hover: dark ? #ffffff : #2a2a2d;
+    out property <color> accent-pressed: dark ? #d4d4d8 : #3d3d41;
+    out property <color> on-accent: dark ? #0c0c0d : #ffffff;
+    out property <color> focus: dark ? #6ea0ff : #2f6bff;
 
     // Sidebar navigation states
-    out property <color> nav-active-bg: dark ? #0a84ff26 : #e9f2ff;
-    out property <color> nav-active-fg: dark ? #5aa9ff : #0066d6;
-    out property <color> nav-hover-bg: dark ? #ffffff0b : #f3f4f7;
-    out property <color> nav-pressed-bg: dark ? #ffffff15 : #e6e8ee;
-    out property <color> nav-ink: dark ? #a4a8b3 : #4b5260;
-    out property <color> nav-icon: dark ? #868b98 : #6b7280;
+    out property <color> nav-active-bg: dark ? #ffffff17 : #e6e6e9;
+    out property <color> nav-active-fg: ink;
+    out property <color> nav-hover-bg: dark ? #ffffff0c : #0000000a;
+    out property <color> nav-pressed-bg: dark ? #ffffff17 : #00000014;
+    out property <color> nav-ink: dark ? #b1b1b6 : #45454b;
+    out property <color> nav-icon: dark ? #97979d : #5f5f66;
 
-    // Buttons & Keycaps
-    out property <color> btn-bg: dark ? #262830 : #ffffff;
-    out property <color> btn-hover: dark ? #2f323c : #f3f4f6;
-    out property <color> btn-pressed: dark ? #383b47 : #e8eaef;
-    out property <color> btn-border: dark ? #ffffff16 : #d8dce4;
+    // Buttons & keycaps
+    out property <color> btn-bg: dark ? #2a2a2d : #e8e8ea;
+    out property <color> btn-hover: dark ? #353539 : #dedee1;
+    out property <color> btn-pressed: dark ? #404045 : #d2d2d6;
 
-    out property <color> keycap-bg: dark ? #282a33 : #f0f2f6;
-    out property <color> keycap-hover: dark ? #323540 : #e5e8ef;
-    out property <color> keycap-border: dark ? #ffffff18 : #dde1e8;
-    out property <color> keycap-ink: dark ? #eef0f5 : #1f242d;
+    out property <color> keycap-bg: dark ? #28282b : #ffffff;
+    out property <color> keycap-hover: dark ? #323236 : #f0f0f2;
+    out property <color> keycap-border: dark ? #ffffff18 : #dcdce0;
+    out property <color> keycap-ink: ink;
 
-    // Toggle & Slider
-    out property <color> toggle-off: dark ? #383a44 : #d2d6df;
-    out property <color> slider-track: dark ? #ffffff20 : #dcdfe6;
-    out property <color> slider-tick: dark ? #ffffff38 : #b8beca;
-    out property <color> slider-tick-center: dark ? #ffffff75 : #7b8394;
+    // Toggle & slider
+    out property <color> toggle-off: dark ? #3f3f44 : #d1d1d6;
+    out property <color> slider-track: dark ? #ffffff24 : #d9d9dd;
+    out property <color> slider-tick: dark ? #ffffff38 : #bcbcc2;
+    out property <color> slider-tick-center: dark ? #ffffff75 : #7d7d84;
 
-    // Semantic (used sparingly for online dot & destructive actions)
-    out property <color> green: dark ? #30d158 : #16a34a;
-    out property <color> green-tint: dark ? #30d15824 : #dcfce7;
-    out property <color> danger-bg: dark ? #2c1b1e : #fef2f2;
-    out property <color> danger-hover: dark ? #3a2024 : #fee2e2;
-    out property <color> danger-pressed: dark ? #47262b : #fecaca;
-    out property <color> danger-border: dark ? #ff453a3c : #fecaca;
-    out property <color> danger-fg: dark ? #ff6961 : #dc2626;
-
-    // Soft squircle icon-badge tints (subtle Apple/CrossPaste row accents)
-    out property <color> tile-blue-bg: dark ? #0a84ff24 : #e8f2ff;
-    out property <color> tile-blue-fg: dark ? #5aa9ff : #0066d6;
-    out property <color> tile-green-bg: dark ? #30d15822 : #e6f9ed;
-    out property <color> tile-green-fg: dark ? #4cd964 : #15803d;
-    out property <color> tile-purple-bg: dark ? #8b5cf624 : #f1ecfe;
-    out property <color> tile-purple-fg: dark ? #a78bfa : #6d28d9;
-    out property <color> tile-amber-bg: dark ? #f59e0b22 : #fef3e2;
-    out property <color> tile-amber-fg: dark ? #fbbf24 : #b45309;
-    out property <color> tile-slate-bg: dark ? #ffffff12 : #eef0f4;
-    out property <color> tile-slate-fg: dark ? #c4c8d4 : #4b5563;
+    // Semantic: state only
+    out property <color> green: dark ? #30d158 : #1fa34a;
+    out property <color> danger-bg: dark ? #2b1a1b : #fdf0ef;
+    out property <color> danger-border: dark ? #ff453a3c : #f6cfcc;
+    out property <color> danger-fg: dark ? #ff7a72 : #c4281c;
+    out property <color> danger-fill: dark ? #d6382d : #cf2e22;
+    out property <color> danger-fill-hover: dark ? #e2463b : #b9271c;
+    out property <color> danger-fill-pressed: dark ? #b92e24 : #a32118;
 
     // Window caption buttons
-    out property <color> caption-glyph: dark ? #ffffffcc : #374151;
-    out property <color> caption-glyph-inactive: dark ? #ffffff55 : #9ca3af;
+    out property <color> caption-glyph: dark ? #ffffffcc : #38383d;
+    out property <color> caption-glyph-inactive: dark ? #ffffff55 : #a1a1a8;
     out property <color> caption-hover: dark ? #ffffff14 : #0000000c;
     out property <color> caption-down: dark ? #ffffff22 : #00000018;
 }

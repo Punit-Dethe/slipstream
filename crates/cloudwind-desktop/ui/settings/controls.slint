@@ -1,9 +1,13 @@
-// Shared Light & Dark macOS-grade controls for Slipstream desktop Settings app.
+// Shared Light & Dark controls for the Slipstream desktop app.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
 
 export component ButtonFocus inherits FocusScope {
+    // True only when the keyboard moved focus here, so a mouse click leaves no ring behind.
+    out property <bool> ring: false;
     callback activate();
+    focus-gained(reason) => { root.ring = reason == FocusReason.tab-navigation; }
+    focus-lost => { root.ring = false; }
     key-pressed(e) => {
         if e.text == Key.Space || e.text == Key.Return { return accept; }
         reject
@@ -14,67 +18,86 @@ export component ButtonFocus inherits FocusScope {
     }
 }
 
+export component PageTitle inherits Text {
+    color: DesktopTheme.ink;
+    font-family: DesktopTheme.font-display;
+    font-size: 26px;
+    font-weight: 600;
+    letter-spacing: -0.5px;
+    vertical-alignment: center;
+}
+
 export component SectionHeader inherits HorizontalLayout {
     in property <string> title;
-    in property <string> badge: "";
-    in property <color> badge-fg: DesktopTheme.ink-2;
-    in property <color> badge-bg: DesktopTheme.recessed-bg;
-    spacing: 8px;
-    padding-left: 4px;
+    padding-bottom: 2px;
     alignment: start;
 
     Text {
         text: root.title;
-        color: DesktopTheme.ink-2;
+        color: DesktopTheme.ink;
         font-family: Theme.font-sans;
-        font-size: 12.5px;
+        font-size: 13.5px;
         font-weight: 600;
         vertical-alignment: center;
     }
-
-    if root.badge != "": Rectangle {
-        height: 18px;
-        border-radius: 9px;
-        background: root.badge-bg;
-        border-width: 1px;
-        border-color: DesktopTheme.card-border;
-        HorizontalLayout {
-            padding-left: 8px;
-            padding-right: 8px;
-            Text {
-                text: root.badge;
-                color: root.badge-fg;
-                font-family: Theme.font-sans;
-                font-size: 10.5px;
-                font-weight: 500;
-                vertical-alignment: center;
-            }
-        }
-    }
 }
 
+// A group of rows: a soft fill, no outline and no shadow.
 export component SurfaceCard inherits Rectangle {
     background: DesktopTheme.card-bg;
-    border-radius: 13px;
-    border-width: 1px;
-    border-color: DesktopTheme.card-border;
-    drop-shadow-blur: DesktopTheme.dark ? 0px : 10px;
-    drop-shadow-offset-y: DesktopTheme.dark ? 0px : 2px;
-    drop-shadow-color: DesktopTheme.card-shadow;
+    border-radius: 12px;
 }
 
 export component Hairline inherits Rectangle {
+    in property <length> inset: 16px;
     height: 1px;
-    background: DesktopTheme.hairline;
+    Rectangle {
+        x: root.inset;
+        width: max(0px, root.width - 2 * root.inset);
+        height: 1px;
+        background: DesktopTheme.hairline;
+    }
 }
 
-export component SettingIconBadge inherits Rectangle {
-    in property <color> bg: DesktopTheme.tile-slate-bg;
-    width: 30px;
-    height: 30px;
-    border-radius: 8px;
-    background: root.bg;
-    @children
+export component RowDetail inherits Text {
+    color: DesktopTheme.ink-2;
+    font-family: Theme.font-sans;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+// Title and quiet note on the left, one control on the right.
+export component SettingRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <int> title-weight: 450;
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-top: 12px;
+    padding-bottom: 12px;
+    spacing: 16px;
+    min-height: 50px;
+
+    VerticalLayout {
+        spacing: 2px;
+        horizontal-stretch: 1;
+        alignment: center;
+        Text {
+            text: root.title;
+            overflow: elide;
+            color: DesktopTheme.ink;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            font-weight: root.title-weight;
+        }
+        if root.subtitle != "": RowDetail { text: root.subtitle; }
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 0;
+        alignment: center;
+        @children
+    }
 }
 
 export component ToggleSwitch inherits Rectangle {
@@ -85,11 +108,9 @@ export component ToggleSwitch inherits Rectangle {
     width: 38px;
     height: 22px;
     border-radius: 11px;
-    background: !root.enabled ? DesktopTheme.recessed-bg : root.checked ? DesktopTheme.accent : DesktopTheme.toggle-off;
-    opacity: root.enabled ? 1.0 : 0.48;
+    background: root.checked ? DesktopTheme.accent : DesktopTheme.toggle-off;
+    opacity: root.enabled ? 1.0 : 0.4;
     animate background { duration: 130ms; }
-    border-width: focus.has-focus ? 1.5px : 0px;
-    border-color: DesktopTheme.accent;
     accessible-role: checkbox;
     accessible-checked: root.checked;
     function toggle() {
@@ -98,13 +119,23 @@ export component ToggleSwitch inherits Rectangle {
     }
     focus := ButtonFocus { enabled: root.enabled; activate => { root.toggle(); } }
 
+    if focus.ring: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: 14px;
+        border-width: 2px;
+        border-color: DesktopTheme.focus;
+    }
+
     Rectangle {
         x: root.checked ? parent.width - self.width - 2px : 2px;
         y: 2px;
         width: 18px;
         height: 18px;
         border-radius: 9px;
-        background: #ffffff;
+        background: root.checked ? DesktopTheme.on-accent : #ffffff;
         drop-shadow-blur: 3px;
         drop-shadow-offset-y: 1px;
         drop-shadow-color: #00000030;
@@ -123,29 +154,38 @@ export component ToggleSwitch inherits Rectangle {
 
 export component PillButton inherits Rectangle {
     in property <string> label;
-    // "default" | "primary" | "success" | "danger" | "ghost"
+    // "default" | "primary" | "danger" (confirms something destructive) | "ghost"
     in property <string> variant: "default";
     in property <bool> enabled: true;
     in property <length> btn-height: 30px;
     in property <length> hpad: 13px;
     callback clicked();
 
+    property <bool> hovered: root.enabled && ta.has-hover;
+    property <bool> pressed: root.enabled && ta.pressed;
+
     height: root.btn-height;
     horizontal-stretch: 0;
-    border-radius: 8px;
-    opacity: root.enabled ? 1.0 : 0.45;
+    border-radius: 7px;
+    opacity: root.enabled ? 1.0 : 0.4;
     background: root.variant == "primary"
-        ? (!root.enabled ? DesktopTheme.accent : ta.pressed ? DesktopTheme.accent-pressed : ta.has-hover ? DesktopTheme.accent-hover : DesktopTheme.accent)
+        ? (root.pressed ? DesktopTheme.accent-pressed : root.hovered ? DesktopTheme.accent-hover : DesktopTheme.accent)
         : root.variant == "danger"
-        ? (!root.enabled ? DesktopTheme.danger-bg : ta.pressed ? DesktopTheme.danger-pressed : ta.has-hover ? DesktopTheme.danger-hover : DesktopTheme.danger-bg)
+        ? (root.pressed ? DesktopTheme.danger-fill-pressed : root.hovered ? DesktopTheme.danger-fill-hover : DesktopTheme.danger-fill)
         : root.variant == "ghost"
-        ? (!root.enabled ? transparent : ta.pressed ? DesktopTheme.nav-pressed-bg : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent)
-        : (!root.enabled ? DesktopTheme.btn-bg : ta.pressed ? DesktopTheme.btn-pressed : ta.has-hover ? DesktopTheme.btn-hover : DesktopTheme.btn-bg);
-    border-width: focus.has-focus ? 1.5px : root.variant == "primary" || root.variant == "ghost" ? 0px : 1px;
-    border-color: focus.has-focus ? DesktopTheme.accent
-        : root.variant == "danger" ? DesktopTheme.danger-border
-        : DesktopTheme.btn-border;
+        ? (root.pressed ? DesktopTheme.nav-pressed-bg : root.hovered ? DesktopTheme.nav-hover-bg : transparent)
+        : (root.pressed ? DesktopTheme.btn-pressed : root.hovered ? DesktopTheme.btn-hover : DesktopTheme.btn-bg);
     animate background { duration: 90ms; }
+
+    if focus.ring: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: 10px;
+        border-width: 2px;
+        border-color: DesktopTheme.focus;
+    }
 
     HorizontalLayout {
         padding-left: root.hpad;
@@ -153,12 +193,13 @@ export component PillButton inherits Rectangle {
         alignment: center;
         Text {
             text: root.label;
-            color: root.variant == "primary" ? #ffffff
-                : root.variant == "danger" ? DesktopTheme.danger-fg
+            color: root.variant == "primary" ? DesktopTheme.on-accent
+                : root.variant == "danger" ? #ffffff
+                : root.variant == "ghost" ? DesktopTheme.ink-2
                 : DesktopTheme.ink;
             font-family: Theme.font-sans;
             font-size: 12.5px;
-            font-weight: root.variant == "primary" ? 550 : 500;
+            font-weight: 550;
             vertical-alignment: center;
         }
     }
@@ -174,52 +215,37 @@ export component PillButton inherits Rectangle {
     }
 }
 
-export component StatusPill inherits Rectangle {
+// State in words with one coloured dot. No capsule.
+export component StatusText inherits HorizontalLayout {
     in property <string> text;
-    // "neutral" | "green" | "blue" | "orange" | "red"
+    // "neutral" | "green" | "blue" | "red"
     in property <string> tone: "neutral";
-    in property <bool> show-dot: false;
+    in property <bool> centered: false;
+    in property <bool> wraps: false;
+    spacing: 6px;
+    alignment: root.centered ? center : start;
 
-    horizontal-stretch: 0;
-    max-width: 170px;
-    height: 22px;
-    border-radius: 11px;
-    background: root.tone == "green" ? DesktopTheme.green-tint
-        : root.tone == "blue" ? DesktopTheme.tile-blue-bg
-        : root.tone == "red" ? DesktopTheme.danger-bg
-        : DesktopTheme.recessed-bg;
-    border-width: 1px;
-    border-color: root.tone == "red" ? DesktopTheme.danger-border : DesktopTheme.card-border;
-
-    HorizontalLayout {
-        padding-left: 9px;
-        padding-right: 9px;
-        spacing: 6px;
+    VerticalLayout {
         alignment: center;
-
-        if root.show-dot: Rectangle {
+        Rectangle {
             width: 6px;
             height: 6px;
-            y: (parent.height - self.height) / 2;
             border-radius: 3px;
             background: root.tone == "green" ? DesktopTheme.green
-                : root.tone == "blue" ? DesktopTheme.accent
+                : root.tone == "blue" ? DesktopTheme.focus
                 : root.tone == "red" ? DesktopTheme.danger-fg
-                : DesktopTheme.ink-3;
+                : DesktopTheme.toggle-off;
         }
-
-        Text {
-            text: root.text;
-            overflow: elide;
-            color: root.tone == "green" ? DesktopTheme.green
-                : root.tone == "blue" ? DesktopTheme.tile-blue-fg
-                : root.tone == "red" ? DesktopTheme.danger-fg
-                : DesktopTheme.ink-2;
-            font-family: Theme.font-sans;
-            font-size: 11px;
-            font-weight: 550;
-            vertical-alignment: center;
-        }
+    }
+    Text {
+        text: root.text;
+        horizontal-stretch: root.centered ? 0 : 1;
+        overflow: elide;
+        wrap: root.wraps ? word-wrap : no-wrap;
+        color: root.tone == "red" ? DesktopTheme.danger-fg : DesktopTheme.ink-2;
+        font-family: Theme.font-sans;
+        font-size: 12px;
+        vertical-alignment: center;
     }
 }
 
@@ -240,10 +266,10 @@ export component DarkInput inherits Rectangle {
 
     height: 30px;
     opacity: root.enabled ? 1 : 0.45;
-    border-radius: 8px;
-    background: DesktopTheme.recessed-bg;
+    border-radius: 7px;
+    background: DesktopTheme.field-bg;
     border-width: ti.has-focus ? 1.5px : 1px;
-    border-color: ti.has-focus ? DesktopTheme.accent : DesktopTheme.recessed-border;
+    border-color: ti.has-focus ? DesktopTheme.focus : DesktopTheme.recessed-border;
 
     Rectangle {
         x: 10px;
@@ -305,9 +331,9 @@ export component SegChoice inherits Rectangle {
     min-width: 56px;
     border-radius: 6px;
     background: root.active ? DesktopTheme.seg-thumb : ta.pressed ? DesktopTheme.nav-pressed-bg : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-    border-width: focus.has-focus ? 1.5px : (root.active ? 1px : 0px);
-    border-color: focus.has-focus ? DesktopTheme.accent : DesktopTheme.seg-thumb-border;
-    drop-shadow-blur: root.active ? 4px : 0px;
+    border-width: focus.ring ? 2px : 0px;
+    border-color: DesktopTheme.focus;
+    drop-shadow-blur: root.active ? 3px : 0px;
     drop-shadow-offset-y: root.active ? 1px : 0px;
     drop-shadow-color: DesktopTheme.seg-thumb-shadow;
     animate background { duration: 90ms; }
@@ -321,7 +347,7 @@ export component SegChoice inherits Rectangle {
         alignment: center;
         Text {
             text: root.label;
-            color: root.active ? DesktopTheme.ink : ta.has-hover ? DesktopTheme.ink : DesktopTheme.ink-2;
+            color: root.active || ta.has-hover ? DesktopTheme.ink : DesktopTheme.ink-2;
             font-family: Theme.font-sans;
             font-size: 12px;
             font-weight: root.active ? 550 : 450;
@@ -339,8 +365,6 @@ export component SegmentedTrack inherits Rectangle {
     height: 28px;
     border-radius: 8px;
     background: DesktopTheme.recessed-bg;
-    border-width: 1px;
-    border-color: DesktopTheme.recessed-border;
 
     HorizontalLayout {
         padding: 2px;
@@ -349,37 +373,232 @@ export component SegmentedTrack inherits Rectangle {
     }
 }
 
-export component FeedbackBar inherits Rectangle {
-    in property <string> message;
-    in property <bool> is-error: false;
+// One of several things that can each be on or off, in the shape of the Shelf's collection pills.
+export component ChoicePill inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
 
-    height: 36px;
-    border-radius: 10px;
-    background: root.is-error ? DesktopTheme.danger-bg : DesktopTheme.card-bg;
-    border-width: 1px;
-    border-color: root.is-error ? DesktopTheme.danger-border : DesktopTheme.card-border;
+    height: 26px;
+    border-radius: 13px;
+    background: root.active ? (ta.has-hover ? DesktopTheme.accent-hover : DesktopTheme.accent)
+        : ta.has-hover ? DesktopTheme.btn-hover : DesktopTheme.btn-bg;
+    animate background { duration: 90ms; }
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checked: root.active;
+    focus := ButtonFocus { activate => { root.clicked(); } }
+
+    if focus.ring: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: 16px;
+        border-width: 2px;
+        border-color: DesktopTheme.focus;
+    }
 
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
+        Text {
+            text: root.label;
+            color: root.active ? DesktopTheme.on-accent : DesktopTheme.ink-2;
+            font-family: Theme.font-sans;
+            font-size: 12px;
+            font-weight: 550;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { focus.focus(); root.clicked(); }
+    }
+}
+
+component MenuChevrons inherits Path {
+    in property <color> icon-color: DesktopTheme.ink-2;
+    width: 10px;
+    height: 12px;
+    viewbox-width: 10;
+    viewbox-height: 12;
+    fill: transparent;
+    stroke: root.icon-color;
+    stroke-width: 1.4px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: "M 2 4.4 L 5 1.6 L 8 4.4 M 2 7.6 L 5 10.4 L 8 7.6";
+}
+
+// One value out of a list. Shows only the current value until it is opened.
+export component MenuSelect inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current: -1;
+    // Shown when the value is none of the options.
+    in property <string> unlisted: "";
+    property <string> value: root.current >= 0 && root.current < root.options.length ? root.options[root.current] : root.unlisted;
+    callback picked(int);
+
+    property <int> marked: 0;
+    property <length> row-h: 28px;
+
+    height: 28px;
+    horizontal-stretch: 0;
+    border-radius: 7px;
+    background: ta.pressed ? DesktopTheme.btn-pressed : ta.has-hover ? DesktopTheme.btn-hover : DesktopTheme.btn-bg;
+    animate background { duration: 90ms; }
+    accessible-role: combobox;
+    accessible-value: root.value;
+
+    function open() {
+        root.marked = max(0, root.current);
+        menu.show();
+    }
+
+    function pick(index: int) {
+        menu.close();
+        focus.focus();
+        if index != root.current { root.picked(index); }
+    }
+
+    focus := ButtonFocus { activate => { root.open(); } }
+
+    if focus.ring: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: 10px;
+        border-width: 2px;
+        border-color: DesktopTheme.focus;
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 9px;
         spacing: 8px;
-        alignment: start;
+        Text {
+            text: root.value;
+            color: DesktopTheme.ink;
+            font-family: Theme.font-sans;
+            font-size: 12.5px;
+            font-weight: 550;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            MenuChevrons { }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
+
+    menu := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + 4px;
+        width: 156px;
+        height: root.options.length * root.row-h + 10px;
+        close-policy: close-on-click-outside;
 
         Rectangle {
-            width: 6px;
-            height: 6px;
-            y: (parent.height - self.height) / 2;
-            border-radius: 3px;
-            background: root.is-error ? DesktopTheme.danger-fg : DesktopTheme.green;
-        }
+            background: DesktopTheme.raised-bg;
+            border-radius: 9px;
+            border-width: 1px;
+            border-color: DesktopTheme.card-border;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 5px;
+            drop-shadow-color: DesktopTheme.dark ? #00000070 : #00000024;
 
+            FocusScope {
+                init => { self.focus(); }
+                key-pressed(e) => {
+                    if e.text == Key.DownArrow {
+                        root.marked = min(root.options.length - 1, root.marked + 1);
+                        return accept;
+                    }
+                    if e.text == Key.UpArrow {
+                        root.marked = max(0, root.marked - 1);
+                        return accept;
+                    }
+                    if e.text == Key.Return || e.text == Key.Space {
+                        root.pick(root.marked);
+                        return accept;
+                    }
+                    if e.text == Key.Escape {
+                        menu.close();
+                        focus.focus();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+
+            for option[i] in root.options: Rectangle {
+                x: 5px;
+                y: 5px + i * root.row-h;
+                width: parent.width - 10px;
+                height: root.row-h;
+                border-radius: 5px;
+                background: root.marked == i ? DesktopTheme.nav-hover-bg : transparent;
+
+                if root.current == i: Path {
+                    x: 9px;
+                    y: (parent.height - self.height) / 2;
+                    width: 11px;
+                    height: 9px;
+                    viewbox-width: 11;
+                    viewbox-height: 9;
+                    fill: transparent;
+                    stroke: DesktopTheme.ink;
+                    stroke-width: 1.6px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    commands: "M 1.2 4.8 L 4 7.6 L 9.8 1.4";
+                }
+                Text {
+                    x: 28px;
+                    width: parent.width - 36px;
+                    height: 100%;
+                    text: option;
+                    color: DesktopTheme.ink;
+                    font-family: Theme.font-sans;
+                    font-size: 12.5px;
+                    font-weight: root.current == i ? 550 : 450;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                option-ta := TouchArea {
+                    changed has-hover => { if self.has-hover { root.marked = i; } }
+                    clicked => { root.pick(i); }
+                }
+            }
+        }
+    }
+}
+
+export component FeedbackBar inherits Rectangle {
+    in property <string> message;
+    in property <bool> is-error: false;
+
+    border-radius: 10px;
+    background: root.is-error ? DesktopTheme.danger-bg : DesktopTheme.card-bg;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 10px;
+        padding-bottom: 10px;
         Text {
+            horizontal-stretch: 1;
             text: root.message;
             color: root.is-error ? DesktopTheme.danger-fg : DesktopTheme.ink;
             font-family: Theme.font-sans;
-            font-size: 12px;
-            vertical-alignment: center;
-            overflow: elide;
+            font-size: 12.5px;
+            wrap: word-wrap;
         }
     }
 }

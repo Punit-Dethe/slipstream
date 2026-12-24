@@ -168,8 +168,8 @@ component SidebarItem inherits Rectangle {
     height: 33px;
     border-radius: 8px;
     background: root.active ? DesktopTheme.nav-active-bg : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-    border-width: focus.has-focus ? 1.5px : 0px;
-    border-color: DesktopTheme.accent;
+    border-width: focus.ring ? 2px : 0px;
+    border-color: DesktopTheme.focus;
     animate background { duration: 90ms; }
     accessible-role: button;
     accessible-label: root.label;
@@ -195,7 +195,7 @@ component SidebarItem inherits Rectangle {
             color: root.active ? DesktopTheme.nav-active-fg : ta.has-hover ? DesktopTheme.ink : DesktopTheme.nav-ink;
             font-family: Theme.font-sans;
             font-size: 13px;
-            font-weight: root.active ? 600 : 450;
+            font-weight: root.active ? 550 : 450;
             vertical-alignment: center;
         }
     }
@@ -366,8 +366,6 @@ export component MainWindow inherits Window {
                         height: 30px;
                         border-radius: 8px;
                         background: DesktopTheme.recessed-bg;
-                        border-width: 1px;
-                        border-color: DesktopTheme.recessed-border;
 
                         HorizontalLayout {
                             padding: 2px;
@@ -377,8 +375,6 @@ export component MainWindow inherits Window {
                                 horizontal-stretch: 1;
                                 border-radius: 6px;
                                 background: !DesktopTheme.dark ? DesktopTheme.seg-thumb : light-ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-                                border-width: !DesktopTheme.dark ? 1px : 0px;
-                                border-color: DesktopTheme.seg-thumb-border;
                                 light-ta := TouchArea {
                                     mouse-cursor: pointer;
                                     clicked => { DesktopTheme.dark = false; }
@@ -402,8 +398,6 @@ export component MainWindow inherits Window {
                                 horizontal-stretch: 1;
                                 border-radius: 6px;
                                 background: DesktopTheme.dark ? DesktopTheme.seg-thumb : dark-ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-                                border-width: DesktopTheme.dark ? 1px : 0px;
-                                border-color: DesktopTheme.seg-thumb-border;
                                 dark-ta := TouchArea {
                                     mouse-cursor: pointer;
                                     clicked => { DesktopTheme.dark = true; }
@@ -458,8 +452,8 @@ export component MainWindow inherits Window {
                     Text {
                         text: "Slipstream isn't running";
                         color: DesktopTheme.ink;
-                        font-family: Theme.font-sans;
-                        font-size: 20px;
+                        font-family: DesktopTheme.font-display;
+                        font-size: 24px;
                         font-weight: 600;
                         horizontal-alignment: center;
                     }

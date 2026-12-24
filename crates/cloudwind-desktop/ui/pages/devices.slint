@@ -1,11 +1,11 @@
 // Device identity & expandable Pairing QR components used by General and Send.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
+import { ComputerFigure } from "../figures.slint";
 import {
     SurfaceCard,
     PillButton,
-    StatusPill,
-    DarkInput,
+    RowDetail,
     FeedbackBar,
 } from "../settings/controls.slint";
 
@@ -55,22 +55,6 @@ export global DevicesState {
     callback request-unpair-phone(string);
     callback cancel-unpair-phone();
     callback confirm-unpair-phone(string);
-}
-
-component MonitorGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.tile-blue-fg;
-    width: 17px;
-    height: 17px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.7px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 4 5 A 2 2 0 0 1 6 3 H 18 A 2 2 0 0 1 20 5 V 14 A 2 2 0 0 1 18 16 H 6 A 2 2 0 0 1 4 14 Z M 8 20 H 16 M 12 16 V 20";
 }
 
 // One invitation, with the short code beside the QR link for copying on a phone.
@@ -160,76 +144,103 @@ export component PairingQrCard inherits SurfaceCard {
     }
 }
 
-// Embedded at the top of General settings.
-export component ThisDeviceCard inherits SurfaceCard {
-    HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 13px;
-        padding-bottom: 13px;
-        spacing: 14px;
-        alignment: space-between;
+// The device name, edited in place.
+component NameField inherits Rectangle {
+    height: 34px;
+    border-radius: 7px;
+    background: ti.has-focus ? DesktopTheme.field-bg : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
+    border-width: ti.has-focus ? 1.5px : 0px;
+    border-color: DesktopTheme.focus;
+    animate background { duration: 90ms; }
 
-        HorizontalLayout {
-            spacing: 12px;
-            horizontal-stretch: 1;
+    ta := TouchArea {
+        mouse-cursor: text;
+        clicked => { ti.focus(); }
+    }
 
-            Rectangle {
-                width: 36px;
-                height: 36px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 10px;
-                background: DesktopTheme.tile-blue-bg;
-                MonitorGlyph {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    icon-color: DesktopTheme.tile-blue-fg;
-                }
-            }
+    // Sizes the pencil to the name.
+    measure := Text {
+        visible: false;
+        text: ti.text;
+        font-family: ti.font-family;
+        font-size: ti.font-size;
+        font-weight: ti.font-weight;
+    }
 
-            VerticalLayout {
-                spacing: 2px;
-                alignment: center;
-                horizontal-stretch: 1;
-
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    Text {
-                        text: DevicesState.pc-name != "" ? DevicesState.pc-name : "This device";
-                        color: DesktopTheme.ink;
-                        font-family: Theme.font-sans;
-                        font-size: 13.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    StatusPill {
-                        y: (parent.height - self.height) / 2;
-                        text: "This device";
-                        tone: "blue";
-                    }
-                }
-
-                if DevicesState.pc-lan-info != "": Text {
-                    text: DevicesState.pc-lan-info;
-                    color: DesktopTheme.ink-2;
-                    font-family: Theme.font-mono;
-                    font-size: 11px;
-                    overflow: elide;
-                }
+    Rectangle {
+        x: 10px;
+        width: parent.width - 20px;
+        height: 100%;
+        clip: true;
+        if ti.text == "": Text {
+            x: 0px;
+            height: 100%;
+            text: "Device name";
+            color: DesktopTheme.ink-3;
+            font-family: Theme.font-sans;
+            font-size: 18px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        ti := TextInput {
+            width: 100%;
+            height: 100%;
+            text <=> DevicesState.pc-name;
+            accessible-label: "Device name";
+            enabled: !DevicesState.pc-name-saving;
+            color: DesktopTheme.ink;
+            font-family: Theme.font-sans;
+            font-size: 18px;
+            font-weight: 600;
+            vertical-alignment: center;
+            single-line: true;
+            edited => { DevicesState.pc-name-dirty = true; }
+            accepted => { if DevicesState.pc-name-dirty { DevicesState.save-pc-name(self.text); } }
+            changed has-focus => {
+                if !self.has-focus && DevicesState.pc-name-dirty { DevicesState.save-pc-name(self.text); }
             }
         }
+    }
 
-        DarkInput {
-            width: 175px;
-            y: (parent.height - self.height) / 2;
-            text <=> DevicesState.pc-name;
-            placeholder: "Device name";
-            enabled: !DevicesState.pc-name-saving;
-            edited(_) => { DevicesState.pc-name-dirty = true; }
-            accepted(name) => { if DevicesState.pc-name-dirty { DevicesState.save-pc-name(name); } }
-            blurred(name) => { if DevicesState.pc-name-dirty { DevicesState.save-pc-name(name); } }
+    if !ti.has-focus: Path {
+        x: min(root.width - 24px, 10px + measure.preferred-width + 9px);
+        y: (parent.height - self.height) / 2;
+        width: 13px;
+        height: 13px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: DesktopTheme.ink-3;
+        stroke-width: 1.4px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M 4 20 L 5 15.5 L 16.5 4 L 20 7.5 L 8.5 19 Z M 14 6.5 L 17.5 10";
+    }
+}
+
+// Embedded at the top of General settings.
+export component ThisDeviceCard inherits SurfaceCard {
+    in property <string> os;
+
+    HorizontalLayout {
+        padding: 20px;
+        spacing: 14px;
+
+        VerticalLayout {
+            alignment: center;
+            ComputerFigure { }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            NameField { }
+            HorizontalLayout {
+                padding-left: 10px;
+                RowDetail {
+                    text: root.os + (root.os != "" && DevicesState.pc-lan-info != "" ? " · " : "") + DevicesState.pc-lan-info;
+                }
+            }
         }
     }
 }

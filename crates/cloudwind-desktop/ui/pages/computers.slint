@@ -2,18 +2,20 @@
 // adding a device and sync settings.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
+import { ComputerFigure, PhoneFigure } from "../figures.slint";
 import {
     ButtonFocus,
     SectionHeader,
     SurfaceCard,
     Hairline,
-    SettingIconBadge,
+    RowDetail,
+    SettingRow,
+    StatusText,
     ToggleSwitch,
     PillButton,
-    StatusPill,
     DarkInput,
-    SegChoice,
-    SegmentedTrack,
+    ChoicePill,
+    MenuSelect,
 } from "../settings/controls.slint";
 
 export struct DeviceView {
@@ -22,14 +24,16 @@ export struct DeviceView {
     kind: string,
     name: string,
     status: string,
-    // StatusPill tone
+    // StatusText tone
     tone: string,
     detail: string,
-    // Short quiet note: collapsed switch summary for computers, or update hint for legacy phones.
+    // Short quiet note: switch summary for computers, or update hint for legacy phones.
     note: string,
     connected: bool,
     needs-pairing: bool,
     legacy: bool,
+    // Drawn as an iPhone instead of an Android phone.
+    iphone: bool,
     from-devices-api: bool,
     can-remove: bool,
     sync-collections: bool,
@@ -53,8 +57,8 @@ export global ComputersState {
     in-out property <bool> has-other-computers: false;
     in-out property <bool> syncs-collections: false;
     in-out property <int> connected-count: 0;
-    // Only one computer row can be expanded at a time; collapsed by default.
-    in-out property <string> expanded-device-id: "";
+    // The device whose details show under the line-up; empty for this computer.
+    in-out property <string> selected-device-id: "";
     in-out property <string> confirm-remove-id: "";
 
     in-out property <string> add-mode: "";
@@ -82,7 +86,7 @@ export global ComputersState {
     callback open-add();
     callback close-add();
     callback open-code();
-    callback toggle-expand(string);
+    callback select-device(string);
     callback pair-address(string);
     callback code-edited(string);
     callback retry-pair();
@@ -95,162 +99,11 @@ export global ComputersState {
     callback set-max-file(int);
 }
 
-component ComputerGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.tile-blue-fg;
-    width: 15px;
-    height: 15px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.7px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 4 5 A 2 2 0 0 1 6 3 H 18 A 2 2 0 0 1 20 5 V 14 A 2 2 0 0 1 18 16 H 6 A 2 2 0 0 1 4 14 Z M 8 20 H 16 M 12 16 V 20";
-}
-
-component PhoneDeviceGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.tile-blue-fg;
-    width: 15px;
-    height: 15px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.7px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 7 3 H 17 A 2 2 0 0 1 19 5 V 19 A 2 2 0 0 1 17 21 H 7 A 2 2 0 0 1 5 19 V 5 A 2 2 0 0 1 7 3 Z M 10.5 17.5 H 13.5";
-}
-
-component ChevronGlyph inherits Path {
-    in property <bool> expanded: false;
-    in property <color> icon-color: DesktopTheme.ink-3;
-    width: 14px;
-    height: 14px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.8px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: root.expanded ? "M 6 9 L 12 15 L 18 9" : "M 9 6 L 15 12 L 9 18";
-}
-
-component ComputerBadge inherits SettingIconBadge {
-    in property <bool> active: false;
-    in property <bool> neutral: false;
-    bg: root.active ? DesktopTheme.tile-green-bg : root.neutral ? DesktopTheme.tile-slate-bg : DesktopTheme.tile-blue-bg;
-    ComputerGlyph {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        icon-color: root.active ? DesktopTheme.tile-green-fg : root.neutral ? DesktopTheme.tile-slate-fg : DesktopTheme.tile-blue-fg;
-    }
-}
-
-component PhoneBadge inherits SettingIconBadge {
-    in property <bool> active: false;
-    in property <bool> neutral: false;
-    bg: root.active ? DesktopTheme.tile-green-bg : root.neutral ? DesktopTheme.tile-slate-bg : DesktopTheme.tile-blue-bg;
-    PhoneDeviceGlyph {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        icon-color: root.active ? DesktopTheme.tile-green-fg : root.neutral ? DesktopTheme.tile-slate-fg : DesktopTheme.tile-blue-fg;
-    }
-}
-
-component RowTitle inherits Text {
-    color: DesktopTheme.ink;
-    font-family: Theme.font-sans;
-    font-size: 13px;
-    font-weight: 550;
-    overflow: elide;
-}
-
-component RowDetail inherits Text {
-    color: DesktopTheme.ink-2;
-    font-family: Theme.font-sans;
-    font-size: 11.5px;
-    wrap: word-wrap;
-}
-
 component ErrorText inherits Text {
     color: DesktopTheme.danger-fg;
     font-family: Theme.font-sans;
     font-size: 12px;
     wrap: word-wrap;
-}
-
-component AlsoJoiningBanner inherits HorizontalLayout {
-    in property <string> text;
-    alignment: start;
-
-    Rectangle {
-        horizontal-stretch: 0;
-        max-width: parent.width;
-        border-radius: 11px;
-        background: DesktopTheme.tile-blue-bg;
-        border-width: 1px;
-        border-color: DesktopTheme.card-border;
-
-        HorizontalLayout {
-            padding-left: 12px;
-            padding-right: 12px;
-            padding-top: 6px;
-            padding-bottom: 6px;
-            alignment: start;
-            Text {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                text: root.text;
-                color: DesktopTheme.tile-blue-fg;
-                font-family: Theme.font-sans;
-                font-size: 11.5px;
-                font-weight: 550;
-                horizontal-alignment: left;
-                wrap: word-wrap;
-            }
-        }
-    }
-}
-
-// Title, quiet note and a switch; lines up with the text next to an icon badge.
-component SwitchRow inherits HorizontalLayout {
-    in property <string> title;
-    in property <string> note: "";
-    in-out property <bool> checked;
-    in property <bool> enabled: true;
-    callback toggled(bool);
-    spacing: 14px;
-
-    VerticalLayout {
-        horizontal-stretch: 1;
-        alignment: center;
-        spacing: 1px;
-        Text {
-            text: root.title;
-            color: DesktopTheme.ink;
-            font-family: Theme.font-sans;
-            font-size: 12.5px;
-            overflow: elide;
-        }
-        if root.note != "": RowDetail { text: root.note; }
-    }
-    VerticalLayout {
-        alignment: center;
-        ToggleSwitch {
-            checked <=> root.checked;
-            enabled: root.enabled;
-            toggled(on) => { root.toggled(on); }
-        }
-    }
 }
 
 component CodeInput inherits Rectangle {
@@ -259,9 +112,9 @@ component CodeInput inherits Rectangle {
     height: 48px;
     border-radius: 10px;
     opacity: root.enabled ? 1 : 0.65;
-    background: DesktopTheme.recessed-bg;
+    background: DesktopTheme.field-bg;
     border-width: root.enabled && ti.has-focus ? 1.5px : 1px;
-    border-color: root.enabled && ti.has-focus ? DesktopTheme.accent : DesktopTheme.recessed-border;
+    border-color: root.enabled && ti.has-focus ? DesktopTheme.focus : DesktopTheme.recessed-border;
     if ComputersState.pair-code == "": Text {
         x: 16px;
         width: parent.width - 32px;
@@ -314,11 +167,14 @@ export component EnterDeviceCodeCard inherits SurfaceCard {
             wrap: word-wrap;
         }
 
-        if ComputersState.pair-also-joining != "": AlsoJoiningBanner { text: ComputersState.pair-also-joining; }
-        if ComputersState.step == "done": RowDetail { text: ComputersState.pair-result; wrap: word-wrap; }
+        if ComputersState.pair-also-joining != "": RowDetail {
+            text: ComputersState.pair-also-joining;
+            color: DesktopTheme.ink;
+            font-weight: 550;
+        }
+        if ComputersState.step == "done": RowDetail { text: ComputersState.pair-result; }
         if ComputersState.step == "code" && !ComputersState.pair-confirm: RowDetail {
             text: "On your other computer, open Add a device. Type the code shown there.";
-            wrap: word-wrap;
         }
         if ComputersState.step == "code" && !ComputersState.pair-confirm: HorizontalLayout {
             alignment: start;
@@ -370,66 +226,217 @@ export component EnterDeviceCodeCard inherits SurfaceCard {
     }
 }
 
-component SyncSettingsCard inherits SurfaceCard {
-    property <bool> clipboard: ComputersState.has-other-computers && ComputersState.sync-on;
-    VerticalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 12px;
-        padding-bottom: 12px;
-        spacing: 11px;
+// One device in the line-up: its picture, its name and how it is doing.
+component DeviceTile inherits Rectangle {
+    in property <string> name;
+    in property <string> status;
+    in property <string> tone: "neutral";
+    in property <bool> phone;
+    in property <bool> iphone;
+    in property <bool> awake;
+    in property <bool> selected;
+    in property <bool> selectable: true;
+    callback clicked();
 
-        SwitchRow {
-            title: "Sync collections";
-            note: "The same collections on all your devices";
-            checked <=> ComputersState.sync-collections;
-            toggled(on) => { ComputersState.set-option("collections", on); }
+    border-radius: 10px;
+    background: root.selected ? DesktopTheme.raised-bg : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
+    drop-shadow-blur: root.selected ? 8px : 0px;
+    drop-shadow-offset-y: root.selected ? 2px : 0px;
+    drop-shadow-color: DesktopTheme.raised-shadow;
+    border-width: focus.ring ? 2px : 0px;
+    border-color: DesktopTheme.focus;
+    animate background { duration: 120ms; }
+    accessible-role: button;
+    accessible-label: root.name + ", " + root.status;
+
+    focus := ButtonFocus { enabled: root.selectable; activate => { root.clicked(); } }
+    ta := TouchArea {
+        enabled: root.selectable;
+        mouse-cursor: root.selectable ? pointer : default;
+        clicked => { focus.focus(); root.clicked(); }
+    }
+
+    if root.phone: PhoneFigure {
+        x: (parent.width - self.width) / 2;
+        y: 16px;
+        awake: root.awake;
+        iphone: root.iphone;
+    }
+    if !root.phone: ComputerFigure {
+        x: (parent.width - self.width) / 2;
+        y: 15px;
+        awake: root.awake;
+    }
+    Text {
+        x: 6px;
+        y: 105px;
+        width: parent.width - 12px;
+        text: root.name;
+        color: DesktopTheme.ink;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+    StatusText {
+        x: 6px;
+        y: 125px;
+        width: parent.width - 12px;
+        height: 16px;
+        text: root.status;
+        tone: root.tone;
+        centered: true;
+    }
+}
+
+// Asks before a device leaves; replaces the row it was opened from.
+component ConfirmRow inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> action;
+    callback confirmed();
+    callback cancelled();
+    padding: 16px;
+    spacing: 16px;
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        color: DesktopTheme.ink;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+        wrap: word-wrap;
+        vertical-alignment: center;
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            spacing: 6px;
+            PillButton { label: "Cancel"; variant: "ghost"; clicked => { root.cancelled(); } }
+            PillButton { label: root.action; variant: "danger"; clicked => { root.confirmed(); } }
         }
-        if ComputersState.has-other-computers: Hairline { }
-        if ComputersState.has-other-computers: SwitchRow {
-            title: "Share clipboard between computers";
-            note: "New copies go to your other computers' history and clipboard";
-            checked <=> ComputersState.sync-on;
-            toggled(on) => { ComputersState.set-option("enabled", on); }
+    }
+}
+
+component DeviceLineup inherits Rectangle {
+    property <length> tile-w: 132px;
+    property <length> tile-h: 154px;
+    property <int> total: ComputersState.devices.length + 1;
+    property <int> columns: max(1, min(root.total, floor((root.width - 24px) / root.tile-w)));
+    property <int> rows: ceil(root.total / root.columns);
+    property <bool> alone: ComputersState.devices.length == 0;
+
+    pure function tile-x(index: int) -> length {
+        // The last row is centred too when it is not full.
+        let row = floor(index / root.columns);
+        let in-row = row == root.rows - 1 ? root.total - row * root.columns : root.columns;
+        return (root.width - in-row * root.tile-w) / 2 + mod(index, root.columns) * root.tile-w;
+    }
+
+    height: root.rows * root.tile-h + 24px;
+
+    DeviceTile {
+        x: root.alone ? 16px : root.tile-x(0);
+        y: 12px;
+        width: root.tile-w;
+        height: root.tile-h;
+        name: ComputersState.this-name != "" ? ComputersState.this-name : "This device";
+        status: "This computer";
+        tone: "green";
+        awake: true;
+        selectable: !root.alone;
+        selected: !root.alone && ComputersState.selected-device-id == "";
+        clicked => { ComputersState.select-device(""); }
+    }
+    if root.alone: VerticalLayout {
+        x: root.tile-w + 40px;
+        y: 0px;
+        width: parent.width - self.x - 24px;
+        height: 100%;
+        alignment: center;
+        spacing: 4px;
+        Text {
+            text: "Only this computer so far";
+            color: DesktopTheme.ink;
+            font-family: Theme.font-sans;
+            font-size: 15px;
+            font-weight: 600;
+            wrap: word-wrap;
         }
-        if root.clipboard: SwitchRow {
-            title: "Put new items on my clipboard";
-            note: "When off, they only go to your history";
-            checked <=> ComputersState.write-clipboard;
-            toggled(on) => { ComputersState.set-option("write_clipboard", on); }
-        }
-        if root.clipboard: HorizontalLayout {
-            spacing: 14px;
-            Text {
-                horizontal-stretch: 1;
-                text: "New copies to share";
-                color: DesktopTheme.ink;
-                font-family: Theme.font-sans;
-                font-size: 12.5px;
-                vertical-alignment: center;
+        RowDetail { text: "Add your phone or another computer. Your collections show up on both, and you can send files between them."; }
+    }
+    for device[i] in ComputersState.devices: DeviceTile {
+        x: root.tile-x(i + 1);
+        y: 12px + floor((i + 1) / root.columns) * root.tile-h;
+        width: root.tile-w;
+        height: root.tile-h;
+        name: device.name;
+        status: device.status;
+        tone: device.tone;
+        phone: device.kind != "computer";
+        iphone: device.iphone;
+        awake: device.connected;
+        selected: ComputersState.selected-device-id == device.id;
+        clicked => { ComputersState.select-device(device.id); }
+    }
+}
+
+component SyncSettings inherits VerticalLayout {
+    property <bool> clipboard: ComputersState.has-other-computers && ComputersState.sync-on;
+    property <[int]> sizes: [64, 256, 512, 1024, 4096];
+    spacing: 8px;
+
+    SectionHeader { title: "What syncs"; }
+    SurfaceCard {
+        VerticalLayout {
+            SettingRow {
+                title: "Collections";
+                subtitle: "The same collections on all your devices";
+                ToggleSwitch {
+                    checked <=> ComputersState.sync-collections;
+                    toggled(on) => { ComputersState.set-option("collections", on); }
+                }
             }
-            SegmentedTrack {
-                SegChoice { label: "Text"; active: ComputersState.sync-text; clicked => { ComputersState.set-option("text", !ComputersState.sync-text); } }
-                SegChoice { label: "Links"; active: ComputersState.sync-links; clicked => { ComputersState.set-option("links", !ComputersState.sync-links); } }
-                SegChoice { label: "Images"; active: ComputersState.sync-images; clicked => { ComputersState.set-option("images", !ComputersState.sync-images); } }
-                SegChoice { label: "Files"; active: ComputersState.sync-files; clicked => { ComputersState.set-option("files", !ComputersState.sync-files); } }
+            if ComputersState.has-other-computers: Hairline { }
+            if ComputersState.has-other-computers: SettingRow {
+                title: "Clipboard between computers";
+                subtitle: "New copies go to your other computers' history and clipboard";
+                ToggleSwitch {
+                    checked <=> ComputersState.sync-on;
+                    toggled(on) => { ComputersState.set-option("enabled", on); }
+                }
             }
-        }
-        if root.clipboard || ComputersState.sync-collections: HorizontalLayout {
-            spacing: 14px;
-            Text {
-                horizontal-stretch: 1;
-                text: "Largest file";
-                color: DesktopTheme.ink;
-                font-family: Theme.font-sans;
-                font-size: 12.5px;
-                vertical-alignment: center;
+            if root.clipboard: Hairline { }
+            if root.clipboard: SettingRow {
+                title: "Put new items on my clipboard";
+                subtitle: "When off, they only go to your history";
+                ToggleSwitch {
+                    checked <=> ComputersState.write-clipboard;
+                    toggled(on) => { ComputersState.set-option("write_clipboard", on); }
+                }
             }
-            SegmentedTrack {
-                for mb in [64, 256, 512, 1024, 4096]: SegChoice {
-                    label: mb < 1024 ? mb + " MB" : mb / 1024 + " GB";
-                    active: ComputersState.max-file-mb == mb;
-                    clicked => { ComputersState.set-max-file(mb); }
+            if root.clipboard: Hairline { }
+            if root.clipboard: SettingRow {
+                title: "New copies to share";
+                HorizontalLayout {
+                    spacing: 6px;
+                    ChoicePill { label: "Text"; active: ComputersState.sync-text; clicked => { ComputersState.set-option("text", !ComputersState.sync-text); } }
+                    ChoicePill { label: "Links"; active: ComputersState.sync-links; clicked => { ComputersState.set-option("links", !ComputersState.sync-links); } }
+                    ChoicePill { label: "Images"; active: ComputersState.sync-images; clicked => { ComputersState.set-option("images", !ComputersState.sync-images); } }
+                    ChoicePill { label: "Files"; active: ComputersState.sync-files; clicked => { ComputersState.set-option("files", !ComputersState.sync-files); } }
+                }
+            }
+            if root.clipboard || ComputersState.sync-collections: Hairline { }
+            if root.clipboard || ComputersState.sync-collections: SettingRow {
+                title: "Largest file";
+                MenuSelect {
+                    options: ["64 MB", "256 MB", "512 MB", "1 GB", "4 GB"];
+                    current: ComputersState.max-file-mb == 64 ? 0
+                        : ComputersState.max-file-mb == 256 ? 1
+                        : ComputersState.max-file-mb == 512 ? 2
+                        : ComputersState.max-file-mb == 1024 ? 3
+                        : ComputersState.max-file-mb == 4096 ? 4 : -1;
+                    unlisted: ComputersState.max-file-mb + " MB";
+                    picked(i) => { ComputersState.set-max-file(root.sizes[i]); }
                 }
             }
         }
@@ -437,354 +444,100 @@ component SyncSettingsCard inherits SurfaceCard {
 }
 
 export component YourDevicesSection inherits VerticalLayout {
-    spacing: 8px;
-
-    SectionHeader {
-        title: "Your devices";
-        badge: ComputersState.devices.length > 0
-            ? (ComputersState.devices.length + 1) + " devices"
-            : "";
-    }
+    spacing: 28px;
 
     SurfaceCard {
         VerticalLayout {
-            // Row 0: This device (always first)
-            VerticalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                padding-top: 12px;
-                padding-bottom: 12px;
-                spacing: 10px;
+            DeviceLineup { }
 
-                HorizontalLayout {
-                    spacing: 11px;
-
-                    VerticalLayout {
-                        alignment: center;
-                        ComputerBadge { }
-                    }
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        spacing: 2px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            RowTitle {
-                                text: ComputersState.this-name != "" ? ComputersState.this-name : "This device";
-                                font-weight: 600;
-                                max-width: 240px;
-                                vertical-alignment: center;
-                            }
-                            StatusPill {
-                                y: (parent.height - self.height) / 2;
-                                text: "This device";
-                                tone: "blue";
-                            }
-                        }
-                        if ComputersState.this-os != "": RowDetail { text: ComputersState.this-os; }
-                    }
-                    if ComputersState.can-leave && !ComputersState.confirm-leave: VerticalLayout {
-                        alignment: center;
-                        PillButton {
-                            label: "Leave";
-                            variant: "default";
-                            btn-height: 27px;
-                            hpad: 11px;
-                            clicked => {
-                                ComputersState.confirm-remove-id = "";
-                                ComputersState.confirm-leave = true;
-                            }
+            // This computer
+            if ComputersState.selected-device-id == "" && ComputersState.can-leave: VerticalLayout {
+                Hairline { }
+                if !ComputersState.confirm-leave: SettingRow {
+                    title: ComputersState.this-name != "" ? ComputersState.this-name : "This device";
+                    title-weight: 600;
+                    subtitle: ComputersState.this-os != "" ? "This computer · " + ComputersState.this-os : "This computer";
+                    PillButton {
+                        label: "Leave your devices";
+                        btn-height: 28px;
+                        clicked => {
+                            ComputersState.confirm-remove-id = "";
+                            ComputersState.confirm-leave = true;
                         }
                     }
                 }
-
-                if ComputersState.confirm-leave: HorizontalLayout {
-                    spacing: 10px;
-                    ErrorText {
-                        horizontal-stretch: 1;
-                        text: "Leave your devices? This computer stops syncing and keeps its copy.";
-                        vertical-alignment: center;
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        VerticalLayout {
-                            alignment: center;
-                            PillButton {
-                                label: "Leave";
-                                variant: "danger";
-                                btn-height: 27px;
-                                clicked => { ComputersState.confirm-leave-group(); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            PillButton {
-                                label: "Cancel";
-                                btn-height: 27px;
-                                clicked => { ComputersState.confirm-leave = false; }
-                            }
-                        }
-                    }
+                if ComputersState.confirm-leave: ConfirmRow {
+                    text: "Leave your devices? This computer stops syncing and keeps its copy.";
+                    action: "Leave";
+                    confirmed => { ComputersState.confirm-leave-group(); }
+                    cancelled => { ComputersState.confirm-leave = false; }
                 }
             }
 
-            // Other devices: connected first, then others by last seen.
+            // The selected other device
             for device in ComputersState.devices: VerticalLayout {
-                Hairline { }
-
-                if device.kind == "computer": VerticalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    padding-top: 8px;
-                    padding-bottom: 8px;
-                    spacing: 8px;
-
-                    HorizontalLayout {
-                        spacing: 8px;
-
-                        row-btn := Rectangle {
-                            horizontal-stretch: 1;
-                            border-radius: 8px;
-                            background: row-ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-                            border-width: row-focus.has-focus ? 1.5px : 0px;
-                            border-color: DesktopTheme.accent;
-                            animate background { duration: 90ms; }
-                            accessible-role: button;
-                            accessible-label: device.name;
-
-                            row-focus := ButtonFocus {
-                                activate => { ComputersState.toggle-expand(device.id); }
-                            }
-                            row-ta := TouchArea {
-                                mouse-cursor: pointer;
+                if ComputersState.selected-device-id == device.id: VerticalLayout {
+                    Hairline { }
+                    if ComputersState.confirm-remove-id != device.id: SettingRow {
+                        title: device.name;
+                        title-weight: 600;
+                        subtitle: device.status
+                            + (device.detail != "" ? " · " + device.detail : "")
+                            + (device.note != "" ? " · " + device.note : "");
+                        HorizontalLayout {
+                            spacing: 6px;
+                            if device.can-remove: PillButton {
+                                label: "Remove";
+                                btn-height: 28px;
                                 clicked => {
-                                    row-focus.focus();
-                                    ComputersState.toggle-expand(device.id);
+                                    ComputersState.confirm-leave = false;
+                                    ComputersState.confirm-remove-id = device.id;
                                 }
                             }
-
-                            HorizontalLayout {
-                                padding: 4px;
-                                spacing: 11px;
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    ComputerBadge {
-                                        active: device.connected;
-                                        neutral: !device.connected;
-                                    }
-                                }
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    alignment: center;
-                                    spacing: 2px;
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        alignment: start;
-                                        RowTitle {
-                                            text: device.name;
-                                            font-weight: 600;
-                                            max-width: 230px;
-                                            vertical-alignment: center;
-                                        }
-                                        StatusPill {
-                                            y: (parent.height - self.height) / 2;
-                                            text: device.status;
-                                            tone: device.tone;
-                                            show-dot: true;
-                                        }
-                                    }
-                                    if ComputersState.expanded-device-id != device.id && (device.detail != "" || device.note != ""): RowDetail {
-                                        text: device.detail != "" && device.note != ""
-                                            ? device.detail + " · " + device.note
-                                            : device.detail != "" ? device.detail : device.note;
-                                    }
-                                    if ComputersState.expanded-device-id == device.id && device.detail != "": RowDetail {
-                                        text: device.detail;
-                                    }
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    ChevronGlyph {
-                                        expanded: ComputersState.expanded-device-id == device.id;
-                                    }
-                                }
-                            }
-                        }
-
-                        if device.needs-pairing: VerticalLayout {
-                            alignment: center;
-                            PillButton {
-                                label: "Add";
+                            if device.needs-pairing: PillButton {
+                                label: "Pair again";
                                 variant: "primary";
-                                btn-height: 27px;
-                                hpad: 13px;
+                                btn-height: 28px;
                                 enabled: !ComputersState.pair-busy;
                                 clicked => { ComputersState.open-code(); }
                             }
                         }
                     }
-
-                    if ComputersState.expanded-device-id == device.id: VerticalLayout {
-                        padding-left: 45px;
-                        padding-right: 4px;
-                        padding-top: 6px;
-                        padding-bottom: 4px;
-                        spacing: 9px;
-
-                        if !device.needs-pairing: VerticalLayout {
-                            spacing: 8px;
-                            SwitchRow {
-                                title: "Sync collections";
-                                note: device.collections-note;
+                    if ComputersState.confirm-remove-id == device.id: ConfirmRow {
+                        text: "Remove \"" + device.name + "\" from your devices? It stops syncing everywhere and keeps its own copy.";
+                        action: "Remove";
+                        confirmed => { ComputersState.confirm-remove(device.id, device.from-devices-api); }
+                        cancelled => { ComputersState.confirm-remove-id = ""; }
+                    }
+                    if device.kind == "computer" && !device.needs-pairing: VerticalLayout {
+                        Hairline { }
+                        SettingRow {
+                            title: "Sync collections";
+                            subtitle: device.collections-note;
+                            ToggleSwitch {
                                 checked <=> device.sync-collections;
                                 enabled: ComputersState.sync-on && ComputersState.sync-collections;
                                 toggled(on) => { ComputersState.set-allow(device.id, "sync_collections", on); }
                             }
-                            SwitchRow {
-                                title: "Send my clipboard to it";
-                                note: device.send-note;
+                        }
+                        Hairline { }
+                        SettingRow {
+                            title: "Send my clipboard to it";
+                            subtitle: device.send-note;
+                            ToggleSwitch {
                                 checked <=> device.allow-send;
                                 enabled: ComputersState.sync-on;
                                 toggled(on) => { ComputersState.set-allow(device.id, "allow_send", on); }
                             }
-                            SwitchRow {
-                                title: "Receive its clipboard";
-                                note: device.receive-note;
+                        }
+                        Hairline { }
+                        SettingRow {
+                            title: "Receive its clipboard";
+                            subtitle: device.receive-note;
+                            ToggleSwitch {
                                 checked <=> device.allow-receive;
                                 enabled: ComputersState.sync-on;
                                 toggled(on) => { ComputersState.set-allow(device.id, "allow_receive", on); }
-                            }
-                        }
-
-                        if !device.needs-pairing: Hairline { }
-
-                        if device.can-remove && ComputersState.confirm-remove-id != device.id: HorizontalLayout {
-                            alignment: end;
-                            PillButton {
-                                label: "Remove";
-                                variant: "danger";
-                                btn-height: 27px;
-                                hpad: 11px;
-                                clicked => {
-                                    ComputersState.confirm-leave = false;
-                                    ComputersState.confirm-remove-id = device.id;
-                                }
-                            }
-                        }
-
-                        if ComputersState.confirm-remove-id == device.id: HorizontalLayout {
-                            spacing: 10px;
-                            ErrorText {
-                                horizontal-stretch: 1;
-                                text: "Remove \"" + device.name + "\" from your devices? It stops syncing everywhere and keeps its own copy.";
-                                vertical-alignment: center;
-                            }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    PillButton {
-                                        label: "Remove";
-                                        variant: "danger";
-                                        btn-height: 27px;
-                                        clicked => { ComputersState.confirm-remove(device.id, device.from-devices-api); }
-                                    }
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    PillButton {
-                                        label: "Cancel";
-                                        btn-height: 27px;
-                                        clicked => { ComputersState.confirm-remove-id = ""; }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if device.kind != "computer": VerticalLayout {
-                    padding-left: 16px;
-                    padding-right: 16px;
-                    padding-top: 12px;
-                    padding-bottom: 12px;
-                    spacing: 10px;
-
-                    HorizontalLayout {
-                        spacing: 11px;
-
-                        VerticalLayout {
-                            alignment: center;
-                            PhoneBadge {
-                                active: device.connected;
-                                neutral: !device.connected;
-                            }
-                        }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            spacing: 2px;
-                            HorizontalLayout {
-                                spacing: 8px;
-                                alignment: start;
-                                RowTitle {
-                                    text: device.name;
-                                    font-weight: 600;
-                                    max-width: 230px;
-                                    vertical-alignment: center;
-                                }
-                                StatusPill {
-                                    y: (parent.height - self.height) / 2;
-                                    text: device.status;
-                                    tone: device.tone;
-                                    show-dot: true;
-                                }
-                            }
-                            if device.detail != "": RowDetail { text: device.detail; }
-                            if device.note != "": RowDetail { text: device.note; }
-                        }
-                        if device.can-remove && ComputersState.confirm-remove-id != device.id: VerticalLayout {
-                            alignment: center;
-                            PillButton {
-                                label: "Remove";
-                                variant: "danger";
-                                btn-height: 27px;
-                                hpad: 11px;
-                                clicked => {
-                                    ComputersState.confirm-leave = false;
-                                    ComputersState.confirm-remove-id = device.id;
-                                }
-                            }
-                        }
-                    }
-
-                    if ComputersState.confirm-remove-id == device.id: HorizontalLayout {
-                        spacing: 10px;
-                        ErrorText {
-                            horizontal-stretch: 1;
-                            text: "Remove \"" + device.name + "\" from your devices? It stops syncing everywhere and keeps its own copy.";
-                            vertical-alignment: center;
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            VerticalLayout {
-                                alignment: center;
-                                PillButton {
-                                    label: "Remove";
-                                    variant: "danger";
-                                    btn-height: 27px;
-                                    clicked => { ComputersState.confirm-remove(device.id, device.from-devices-api); }
-                                }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                PillButton {
-                                    label: "Cancel";
-                                    btn-height: 27px;
-                                    clicked => { ComputersState.confirm-remove-id = ""; }
-                                }
                             }
                         }
                     }
@@ -793,5 +546,5 @@ export component YourDevicesSection inherits VerticalLayout {
         }
     }
 
-    if ComputersState.available && ComputersState.syncs-collections: SyncSettingsCard { }
+    if ComputersState.available && ComputersState.syncs-collections: SyncSettings { }
 }

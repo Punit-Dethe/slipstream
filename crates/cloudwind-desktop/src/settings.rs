@@ -1,16 +1,20 @@
 //! Settings page controller: Shelf, Clipboard, Folders, Startup, and the
 //! session activity log. The desktop app is the only Cloudwind UI (the web dashboard is retired).
 
-use std::{cell::RefCell, collections::BTreeMap, thread};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread,
+};
 
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 
-use crate::{
-    api::Api,
-    send::fmt_ago,
-    ActivityView, MainWindow, SettingsState, ShortcutRowView,
-};
+use crate::{api::Api, send::fmt_ago, ActivityView, MainWindow, SettingsState, ShortcutRowView};
 
 /// Rows shown in the Recent activity list.
 const ACTIVITY_ROWS: usize = 8;
@@ -230,16 +234,22 @@ pub fn configure_platform(window: &MainWindow) {
     state.set_supports_hover(!wayland);
     state.set_paste_permission(cfg!(target_os = "macos"));
     state.set_compositor_shortcuts(wayland);
-    window.global::<crate::SendState>().set_is_macos(cfg!(target_os = "macos"));
-    window.global::<crate::LibraryState>().set_is_macos(cfg!(target_os = "macos"));
+    window
+        .global::<crate::SendState>()
+        .set_is_macos(cfg!(target_os = "macos"));
+    window
+        .global::<crate::LibraryState>()
+        .set_is_macos(cfg!(target_os = "macos"));
 }
 
 pub fn attach(window: &MainWindow, api: Api) {
     configure_platform(window);
     let weak = window.as_weak();
-    window.global::<crate::PathDisplay>().on_middle_elide(|path, max_chars| {
-        middle_elide_path(&path, max_chars.max(0) as usize).into()
-    });
+    window
+        .global::<crate::PathDisplay>()
+        .on_middle_elide(|path, max_chars| {
+            middle_elide_path(&path, max_chars.max(0) as usize).into()
+        });
     let s = window.global::<SettingsState>();
     // Refresh
     {
@@ -252,7 +262,12 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_shelf_enabled(move |v| {
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "enabled": v } }), "Shelf setting saved");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "enabled": v } }),
+                "Shelf setting saved",
+            );
         });
     }
     {
@@ -276,7 +291,8 @@ pub fn attach(window: &MainWindow, api: Api) {
             let (weak, api) = (weak.clone(), api.clone());
             thread::spawn(move || {
                 let res: anyhow::Result<SettingsPayload> = api.post(
-                    "/api/settings", &serde_json::json!({ "shelf": { "hotkey": hotkey.as_str() } }),
+                    "/api/settings",
+                    &serde_json::json!({ "shelf": { "hotkey": hotkey.as_str() } }),
                 );
                 let _: anyhow::Result<serde_json::Value> = api.post(
                     "/api/shelf/shortcuts/suspend",
@@ -300,7 +316,12 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_hot_zone_enabled(move |v| {
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "hot_zone_enabled": v } }), "Drag hot zone updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "hot_zone_enabled": v } }),
+                "Drag hot zone updated",
+            );
         });
     }
     {
@@ -308,9 +329,15 @@ pub fn attach(window: &MainWindow, api: Api) {
         s.on_set_shelf_position(move |edge| {
             let edge = edge.to_string();
             if let Some(w) = weak.upgrade() {
-                w.global::<SettingsState>().set_shelf_position(edge.as_str().into());
+                w.global::<SettingsState>()
+                    .set_shelf_position(edge.as_str().into());
             }
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "position": edge } }), "Shelf position updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "position": edge } }),
+                "Shelf position updated",
+            );
         });
     }
     {
@@ -318,9 +345,15 @@ pub fn attach(window: &MainWindow, api: Api) {
         s.on_set_shelf_style(move |style| {
             let style = normalize_shelf_style(&style).to_owned();
             if let Some(w) = weak.upgrade() {
-                w.global::<SettingsState>().set_shelf_style(style.as_str().into());
+                w.global::<SettingsState>()
+                    .set_shelf_style(style.as_str().into());
             }
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "style": style } }), "Shelf style updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "style": style } }),
+                "Shelf style updated",
+            );
         });
     }
     {
@@ -328,9 +361,15 @@ pub fn attach(window: &MainWindow, api: Api) {
         s.on_set_shelf_appearance(move |appearance| {
             let appearance = normalize_shelf_appearance(&appearance).to_owned();
             if let Some(w) = weak.upgrade() {
-                w.global::<SettingsState>().set_shelf_appearance(appearance.as_str().into());
+                w.global::<SettingsState>()
+                    .set_shelf_appearance(appearance.as_str().into());
             }
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "appearance": appearance } }), "Shelf theme updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "appearance": appearance } }),
+                "Shelf theme updated",
+            );
         });
     }
     {
@@ -343,7 +382,12 @@ pub fn attach(window: &MainWindow, api: Api) {
                 g.set_shelf_size(size.as_str().into());
                 g.set_shelf_breadth(breadth as i32);
             }
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "shelf_size": size } }), "Shelf breadth updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "shelf_size": size } }),
+                "Shelf breadth updated",
+            );
         });
     }
     {
@@ -351,9 +395,15 @@ pub fn attach(window: &MainWindow, api: Api) {
         s.on_set_shelf_breadth(move |breadth| {
             let clamped = breadth.clamp(0, 100) as u8;
             if let Some(w) = weak.upgrade() {
-                w.global::<SettingsState>().set_shelf_breadth(clamped as i32);
+                w.global::<SettingsState>()
+                    .set_shelf_breadth(clamped as i32);
             }
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "shelf_breadth": clamped } }), "Shelf breadth updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "shelf_breadth": clamped } }),
+                "Shelf breadth updated",
+            );
         });
     }
     {
@@ -367,7 +417,11 @@ pub fn attach(window: &MainWindow, api: Api) {
                 let weight = g.get_card_text_weight().clamp(300, 500) as u16;
                 update_typography_readouts(&g, &size, clamped, weight);
             }
-            patch_quiet(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "card_text_size_delta": clamped } }));
+            patch_quiet(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "card_text_size_delta": clamped } }),
+            );
         });
     }
     {
@@ -381,7 +435,11 @@ pub fn attach(window: &MainWindow, api: Api) {
                 let delta = g.get_card_text_size_delta().clamp(-10, 10) as i16;
                 update_typography_readouts(&g, &size, delta, clamped);
             }
-            patch_quiet(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "card_text_weight": clamped } }));
+            patch_quiet(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "card_text_weight": clamped } }),
+            );
         });
     }
     {
@@ -391,7 +449,12 @@ pub fn attach(window: &MainWindow, api: Api) {
             if let Some(w) = weak.upgrade() {
                 w.global::<SettingsState>().set_card_tone(clamped as i32);
             }
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "card_tone": clamped } }), "Card surface updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "card_tone": clamped } }),
+                "Card surface updated",
+            );
         });
     }
     {
@@ -399,9 +462,15 @@ pub fn attach(window: &MainWindow, api: Api) {
         s.on_set_shelf_bg_tone(move |tone| {
             let clamped = tone.clamp(0, 3) as u8;
             if let Some(w) = weak.upgrade() {
-                w.global::<SettingsState>().set_shelf_bg_tone(clamped as i32);
+                w.global::<SettingsState>()
+                    .set_shelf_bg_tone(clamped as i32);
             }
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "shelf_bg_tone": clamped } }), "Shelf background updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "shelf_bg_tone": clamped } }),
+                "Shelf background updated",
+            );
         });
     }
     {
@@ -430,19 +499,34 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_hover_open_enabled(move |v| {
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "hover_open_enabled": v } }), "Hover-open setting saved");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "hover_open_enabled": v } }),
+                "Hover-open setting saved",
+            );
         });
     }
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_save_hover_delay(move |ms| {
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "hover_open_delay_ms": ms } }), "Hover delay updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "hover_open_delay_ms": ms } }),
+                "Hover delay updated",
+            );
         });
     }
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_auto_reveal(move |v| {
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "auto_reveal": v } }), "Auto-reveal updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "auto_reveal": v } }),
+                "Auto-reveal updated",
+            );
         });
     }
     {
@@ -456,31 +540,56 @@ pub fn attach(window: &MainWindow, api: Api) {
                 let weight = g.get_card_text_weight().clamp(300, 500) as u16;
                 update_typography_readouts(&g, &size, delta, weight);
             }
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "card_size": size } }), "Card size updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "card_size": size } }),
+                "Card size updated",
+            );
         });
     }
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_show_previews(move |v| {
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "show_previews": v } }), "Card previews updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "show_previews": v } }),
+                "Card previews updated",
+            );
         });
     }
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_link_previews(move |v| {
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "link_preview_opt_in": v } }), "Link previews updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "link_preview_opt_in": v } }),
+                "Link previews updated",
+            );
         });
     }
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_keep_grain_out_of_all(move |v| {
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "keep_grain_out_of_all": v } }), "Grain visibility updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "keep_grain_out_of_all": v } }),
+                "Grain visibility updated",
+            );
         });
     }
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_clipboard_capture(move |v| {
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "clipboard_capture": v } }), "Clipboard capture updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "clipboard_capture": v } }),
+                "Clipboard capture updated",
+            );
         });
     }
     {
@@ -499,7 +608,11 @@ pub fn attach(window: &MainWindow, api: Api) {
                 return;
             }
             if !days.is_finite() || days < 1.0 {
-                crate::notifications::show(&weak, "History must keep items for at least 1 day", true);
+                crate::notifications::show(
+                    &weak,
+                    "History must keep items for at least 1 day",
+                    true,
+                );
                 return;
             }
             let secs = (days * 86_400.0).round() as u64;
@@ -555,7 +668,10 @@ pub fn attach(window: &MainWindow, api: Api) {
                 .iter()
                 .map(|s| s.to_string())
                 .collect();
-            if list.iter().any(|existing| existing.eq_ignore_ascii_case(&trimmed)) {
+            if list
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&trimmed))
+            {
                 state.set_new_excluded_app(SharedString::new());
                 crate::notifications::show(&weak, "App is already excluded", false);
                 return;
@@ -596,7 +712,9 @@ pub fn attach(window: &MainWindow, api: Api) {
         s.on_save_shortcut(move |target, spec| {
             let target_str = target.to_string();
             let spec_str = spec.to_string();
-            if let Some(owner) = SHORTCUTS.with_borrow(|cache| find_shortcut_conflict(cache, &target_str, &spec_str)) {
+            if let Some(owner) =
+                SHORTCUTS.with_borrow(|cache| find_shortcut_conflict(cache, &target_str, &spec_str))
+            {
                 suspend_shortcuts(api.clone(), false);
                 crate::notifications::show(
                     &weak,
@@ -623,9 +741,8 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_collection_keep_out_of_all(move |id, keep_out| {
-            let body = SHORTCUTS.with_borrow(|cache| {
-                collection_keep_out_patch(&cache.keys, id.as_str(), keep_out)
-            });
+            let body = SHORTCUTS
+                .with_borrow(|cache| collection_keep_out_patch(&cache.keys, id.as_str(), keep_out));
             patch(
                 weak.clone(),
                 api.clone(),
@@ -642,7 +759,9 @@ pub fn attach(window: &MainWindow, api: Api) {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_portal_slot(move |slot, choice| {
             let Some(slots) = SHORTCUTS.with_borrow(|cache| {
-                let slot = usize::try_from(slot).ok().filter(|slot| *slot < PORTAL_SLOTS)?;
+                let slot = usize::try_from(slot)
+                    .ok()
+                    .filter(|slot| *slot < PORTAL_SLOTS)?;
                 let mut slots = cache.slots.clone();
                 slots.resize(PORTAL_SLOTS, String::new());
                 slots[slot] = usize::try_from(choice)
@@ -655,27 +774,66 @@ pub fn attach(window: &MainWindow, api: Api) {
             }) else {
                 return;
             };
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "portal_capture_slots": slots } }), "Capture slot updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "portal_capture_slots": slots } }),
+                "Capture slot updated",
+            );
         });
     }
 
     // Folders & Quick Send
     {
         let (weak, api) = (weak.clone(), api.clone());
-        s.on_save_receive_dir(move |dir| {
-            patch(weak.clone(), api.clone(), serde_json::json!({ "receive_dir": dir.to_string() }), "Received folder updated");
+        let picking = Arc::new(AtomicBool::new(false));
+        s.on_choose_receive_dir(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if picking.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            let start = w.global::<SettingsState>().get_receive_dir().to_string();
+            let (weak, api, picking) = (weak.clone(), api.clone(), picking.clone());
+            thread::spawn(move || {
+                let chosen = crate::copy_dialog::folder(&start);
+                picking.store(false, Ordering::Relaxed);
+                match chosen {
+                    Ok(Some(dir)) => patch(
+                        weak,
+                        api,
+                        serde_json::json!({ "receive_dir": dir.to_string_lossy() }),
+                        "Received folder updated",
+                    ),
+                    Ok(None) => {}
+                    Err(err) => {
+                        let _ = weak.upgrade_in_event_loop(move |w| {
+                            crate::notifications::show(&w.as_weak(), err.to_string(), true);
+                        });
+                    }
+                }
+            });
         });
     }
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_open_receive_dir(move || {
-            post_open(weak.clone(), api.clone(), "/api/open-received", Some(serde_json::json!({ "temp": false })));
+            post_open(
+                weak.clone(),
+                api.clone(),
+                "/api/open-received",
+                Some(serde_json::json!({ "temp": false })),
+            );
         });
     }
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_quick_send_ttl(move |secs| {
-            patch(weak.clone(), api.clone(), serde_json::json!({ "quick_send_ttl_secs": secs as u64 }), "Quick Send expiry updated");
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "quick_send_ttl_secs": secs as u64 }),
+                "Quick Send expiry updated",
+            );
         });
     }
 
@@ -687,7 +845,11 @@ pub fn attach(window: &MainWindow, api: Api) {
                 weak.clone(),
                 api.clone(),
                 serde_json::json!({ "start_on_login": v }),
-                if v { "Launch at login enabled" } else { "Launch at login disabled" },
+                if v {
+                    "Launch at login enabled"
+                } else {
+                    "Launch at login disabled"
+                },
             );
         });
     }
@@ -707,10 +869,16 @@ pub fn attach(window: &MainWindow, api: Api) {
                         }
                         match warning {
                             Some(message) => crate::notifications::show(&weak2, &message, true),
-                            None => crate::notifications::show(&weak2, "Installed Slipstream to Windows Apps", false),
+                            None => crate::notifications::show(
+                                &weak2,
+                                "Installed Slipstream to Windows Apps",
+                                false,
+                            ),
                         }
                     }
-                    Err(err) => crate::notifications::show(&weak2, &format!("Install failed: {err}"), true),
+                    Err(err) => {
+                        crate::notifications::show(&weak2, &format!("Install failed: {err}"), true)
+                    }
                 });
             });
         });
@@ -724,7 +892,9 @@ pub fn attach(window: &MainWindow, api: Api) {
                 serde_json::json!({ "ui_port": port }),
                 "Local API port saved (applies next restart)",
             ),
-            Err(_) => crate::notifications::show(&weak, "Enter a port between 1024 and 65535", true),
+            Err(_) => {
+                crate::notifications::show(&weak, "Enter a port between 1024 and 65535", true)
+            }
         });
     }
     {
@@ -749,7 +919,6 @@ pub fn attach(window: &MainWindow, api: Api) {
             }
         });
     }
-
 }
 
 pub fn refresh(window: &MainWindow) {
@@ -758,7 +927,9 @@ pub fn refresh(window: &MainWindow) {
 
 pub fn refresh_activity(window: &MainWindow, api: Api) {
     let state = window.global::<SettingsState>();
-    if (state.get_category() != "About" && state.get_category() != "General") || !state.get_advanced_open() {
+    if (state.get_category() != "About" && state.get_category() != "General")
+        || !state.get_advanced_open()
+    {
         return;
     }
     let weak = window.as_weak();
@@ -774,7 +945,9 @@ pub fn refresh_activity(window: &MainWindow, api: Api) {
 }
 
 fn shortcut_label(raw: &str) -> String {
-    let Ok(spec) = cloudwind_platform::parse_hotkey(raw) else { return raw.into() };
+    let Ok(spec) = cloudwind_platform::parse_hotkey(raw) else {
+        return raw.into();
+    };
     if !cfg!(target_os = "macos") {
         return spec.to_string();
     }
@@ -815,13 +988,22 @@ pub fn handle_shortcut_event(
                 let key = event.key_without_modifiers();
                 match key {
                     Key::Named(NamedKey::Escape) => state.invoke_set_recording(false),
-                    Key::Named(NamedKey::Control | NamedKey::Shift | NamedKey::Alt | NamedKey::AltGraph | NamedKey::Super | NamedKey::Meta) => {}
+                    Key::Named(
+                        NamedKey::Control
+                        | NamedKey::Shift
+                        | NamedKey::Alt
+                        | NamedKey::AltGraph
+                        | NamedKey::Super
+                        | NamedKey::Meta,
+                    ) => {}
                     _ => match recorded_spec(&key, *modifiers) {
                         Ok(spec) => {
                             state.set_recording(false);
                             state.invoke_save_shortcut(state.get_recording_target(), spec.into());
                         }
-                        Err(message) => crate::notifications::show(&window.as_weak(), message, true),
+                        Err(message) => {
+                            crate::notifications::show(&window.as_weak(), message, true)
+                        }
                     },
                 }
             }
@@ -861,7 +1043,8 @@ fn recorded_spec(
             "]" => "BracketRight",
             "\\" => "Backslash",
             other => other,
-        }.to_owned(),
+        }
+        .to_owned(),
         _ => return Err("That key cannot be used in a shortcut."),
     };
     let mut raw = String::new();
@@ -932,7 +1115,12 @@ fn patch_quiet(weak: Weak<MainWindow>, api: Api, body: serde_json::Value) {
     });
 }
 
-fn post_open(weak: Weak<MainWindow>, api: Api, endpoint: &'static str, body: Option<serde_json::Value>) {
+fn post_open(
+    weak: Weak<MainWindow>,
+    api: Api,
+    endpoint: &'static str,
+    body: Option<serde_json::Value>,
+) {
     thread::spawn(move || {
         let res = match body {
             Some(b) => api.post::<_, serde_json::Value>(endpoint, &b).map(|_| ()),
@@ -1003,9 +1191,9 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
         Some(shelf) => {
             apply_shortcuts(&s, &shelf, snap.shelf_collections, snap.shortcut_focus);
             let allowed = |edge: &str| {
-                snap.shelf_allowed_edges.as_ref().is_none_or(|edges| {
-                    edges.iter().any(|candidate| candidate == edge)
-                })
+                snap.shelf_allowed_edges
+                    .as_ref()
+                    .is_none_or(|edges| edges.iter().any(|candidate| candidate == edge))
             };
             s.set_shelf_allow_top(allowed("top"));
             s.set_shelf_allow_bottom(allowed("bottom"));
@@ -1015,13 +1203,19 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
             s.set_shelf_enabled(shelf.enabled);
             s.set_hotkey_label(shortcut_label(&shelf.hotkey).into());
             s.set_hot_zone_enabled(shelf.hot_zone_enabled);
-            s.set_shelf_position(if shelf.position.is_empty() { "top".into() } else { shelf.position.into() });
+            s.set_shelf_position(if shelf.position.is_empty() {
+                "top".into()
+            } else {
+                shelf.position.into()
+            });
             s.set_hover_open_enabled(shelf.hover_open_enabled);
             s.set_hover_open_delay_ms(shelf.hover_open_delay_ms as f32);
             s.set_auto_reveal(shelf.auto_reveal);
             s.set_link_previews(shelf.link_preview_opt_in);
             s.set_card_size(normalize_card_size(&shelf.card_size).into());
-            s.set_shelf_style(normalize_shelf_style(shelf.style.as_deref().unwrap_or("docked")).into());
+            s.set_shelf_style(
+                normalize_shelf_style(shelf.style.as_deref().unwrap_or("docked")).into(),
+            );
             s.set_shelf_appearance(
                 normalize_shelf_appearance(shelf.appearance.as_deref().unwrap_or("dark")).into(),
             );
@@ -1091,7 +1285,6 @@ fn apply_status(w: &MainWindow, st: StatusPayload) {
     s.set_cert_fingerprint(st.cert_fingerprint.into());
 }
 
-
 /// Settings → Shortcuts: the per-collection map and collections the last settings load reported,
 /// used to build the replacement map a change sends (UI thread only).
 #[derive(Default)]
@@ -1155,10 +1348,26 @@ fn find_shortcut_conflict(cache: &ShortcutCache, target: &str, spec: &str) -> Op
         ("capture", cache.capture.as_str(), "Capture to All"),
         ("screenshot", cache.screenshot.as_str(), "Screenshot to All"),
         ("paste_stack", cache.paste_stack.as_str(), "Paste stack"),
-        ("paste_plain", cache.paste_plain.as_str(), "Paste as plain text"),
-        ("paste_primary", cache.paste_primary.as_str(), "Paste primary type only"),
-        ("paste_latest_local", cache.paste_latest_local.as_str(), "Paste latest local item"),
-        ("paste_latest_remote", cache.paste_latest_remote.as_str(), "Paste latest remote item"),
+        (
+            "paste_plain",
+            cache.paste_plain.as_str(),
+            "Paste as plain text",
+        ),
+        (
+            "paste_primary",
+            cache.paste_primary.as_str(),
+            "Paste primary type only",
+        ),
+        (
+            "paste_latest_local",
+            cache.paste_latest_local.as_str(),
+            "Paste latest local item",
+        ),
+        (
+            "paste_latest_remote",
+            cache.paste_latest_remote.as_str(),
+            "Paste latest remote item",
+        ),
     ];
     for (id, existing, label) in globals {
         if id != target && canonical_chord(existing).as_deref() == Some(needle.as_str()) {
@@ -1244,10 +1453,7 @@ fn collection_keep_out_patch(
     let mut keys = keys.clone();
     keys.entry(id.to_owned()).or_default().keep_out_of_all = keep_out;
     keys.retain(|_, k| {
-        k.open.is_some()
-            || k.capture.is_some()
-            || k.screenshot.is_some()
-            || k.keep_out_of_all
+        k.open.is_some() || k.capture.is_some() || k.screenshot.is_some() || k.keep_out_of_all
     });
     serde_json::json!({ "shelf": { "collection_shortcuts": keys } })
 }
@@ -1277,7 +1483,12 @@ fn shortcut_rows(cache: &ShortcutCache, focus: &str) -> Vec<ShortcutRowView> {
     rows
 }
 
-fn apply_shortcuts(s: &SettingsState, shelf: &ShelfPayload, collections: Vec<CollectionPayload>, focus: Option<String>) {
+fn apply_shortcuts(
+    s: &SettingsState,
+    shelf: &ShelfPayload,
+    collections: Vec<CollectionPayload>,
+    focus: Option<String>,
+) {
     s.set_open_all_label(shortcut_label(&shelf.open_all_hotkey).into());
     s.set_open_drop_label(shortcut_label(&shelf.open_drop_hotkey).into());
     s.set_capture_label(shortcut_label(&shelf.capture_hotkey).into());
@@ -1297,7 +1508,11 @@ fn apply_shortcuts(s: &SettingsState, shelf: &ShelfPayload, collections: Vec<Col
         .collect();
     let slot_choices: Vec<i32> = (0..PORTAL_SLOTS)
         .map(|i| {
-            let id = shelf.portal_capture_slots.get(i).map(String::as_str).unwrap_or("");
+            let id = shelf
+                .portal_capture_slots
+                .get(i)
+                .map(String::as_str)
+                .unwrap_or("");
             collections
                 .iter()
                 .position(|c| !id.is_empty() && c.id == id)
@@ -1325,14 +1540,19 @@ fn apply_shortcuts(s: &SettingsState, shelf: &ShelfPayload, collections: Vec<Col
 }
 
 fn save_shortcut(weak: Weak<MainWindow>, api: Api, target: String, spec: String) {
-    let Some(body) = SHORTCUTS.with_borrow(|cache| shortcut_patch(&cache.keys, &target, &spec)) else {
+    let Some(body) = SHORTCUTS.with_borrow(|cache| shortcut_patch(&cache.keys, &target, &spec))
+    else {
         return;
     };
     let Some(w) = weak.upgrade() else { return };
     let state = w.global::<SettingsState>();
     state.set_recording_target(target.as_str().into());
     state.set_saving_shortcut(true);
-    let message = if spec.trim().is_empty() { "Shortcut removed" } else { "Shortcut saved" };
+    let message = if spec.trim().is_empty() {
+        "Shortcut removed"
+    } else {
+        "Shortcut saved"
+    };
     thread::spawn(move || {
         let res: anyhow::Result<SettingsPayload> = api.post("/api/settings", &body);
         let _: anyhow::Result<serde_json::Value> = api.post(
@@ -1368,7 +1588,12 @@ fn default_card_tone() -> u8 {
     3
 }
 
-fn update_typography_readouts(s: &SettingsState<'_>, card_size: &str, delta_tenths: i16, weight: u16) {
+fn update_typography_readouts(
+    s: &SettingsState<'_>,
+    card_size: &str,
+    delta_tenths: i16,
+    weight: u16,
+) {
     let delta = delta_tenths.clamp(-10, 10) as f32 / 10.0;
     let (tier, base_body, base_meta, base_code) = match card_size {
         "small" => ("Small", 11.0_f32, 10.0_f32, 10.0_f32),
@@ -1530,7 +1755,10 @@ mod shortcut_tests {
         let mut keys = BTreeMap::new();
         keys.insert(
             "insp".to_owned(),
-            CollectionKeys { open: Some("Ctrl+Alt+I".into()), ..CollectionKeys::default() },
+            CollectionKeys {
+                open: Some("Ctrl+Alt+I".into()),
+                ..CollectionKeys::default()
+            },
         );
         assert_eq!(
             shortcut_patch(&keys, "open_all", " Alt+Shift+A "),
@@ -1563,10 +1791,7 @@ mod shortcut_tests {
             find_shortcut_conflict(&cache, "open_drop", "alt+q"),
             Some("Open Shelf".to_owned())
         );
-        assert_eq!(
-            find_shortcut_conflict(&cache, "open", "Alt+Q"),
-            None
-        );
+        assert_eq!(find_shortcut_conflict(&cache, "open", "Alt+Q"), None);
         assert_eq!(
             find_shortcut_conflict(&cache, "open_all", "Alt+Ctrl+i"),
             Some("Open Inspiration".to_owned())
@@ -1645,8 +1870,14 @@ mod shortcut_tests {
     fn requested_collection_row_comes_first() {
         let cache = ShortcutCache {
             collections: vec![
-                CollectionPayload { id: "a".into(), name: "Alpha".into() },
-                CollectionPayload { id: "b".into(), name: "Beta".into() },
+                CollectionPayload {
+                    id: "a".into(),
+                    name: "Alpha".into(),
+                },
+                CollectionPayload {
+                    id: "b".into(),
+                    name: "Beta".into(),
+                },
             ],
             ..ShortcutCache::default()
         };

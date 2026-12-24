@@ -31,6 +31,8 @@ pub(crate) use app_source::SourceProcess;
 mod clipboard;
 mod clipboard_write;
 pub(crate) use clipboard_write::{clipboard_token, write_peer_clipboard};
+mod folder_dialog;
+pub use folder_dialog::pick_folder;
 mod hotkey;
 mod layered;
 mod monitor;

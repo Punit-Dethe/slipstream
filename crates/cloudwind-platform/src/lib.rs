@@ -75,7 +75,7 @@ use win as imp;
 #[cfg(windows)]
 pub use win::{
     bump_display_epoch, client_area_animations, place_notch, place_notch_top_center,
-    shelf_monitor, wait_for_compositor_frame, LayeredSurface,
+    pick_folder, shelf_monitor, wait_for_compositor_frame, LayeredSurface,
 };
 #[cfg(windows)]
 #[doc(hidden)]

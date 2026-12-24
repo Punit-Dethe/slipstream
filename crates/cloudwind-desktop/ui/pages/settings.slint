@@ -2,18 +2,20 @@
 // Clean Apple macOS System Settings design system in independent Light & Dark mode.
 import { ComboBox } from "std-widgets.slint";
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
-import { CloudIcon } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
+import { ComputerFigure, PhoneFigure } from "../figures.slint";
 import { ThisDeviceCard, DevicesState } from "devices.slint";
 import { ComputersState } from "computers.slint";
 import {
+    ButtonFocus,
+    PageTitle,
     SectionHeader,
     SurfaceCard,
     Hairline,
-    SettingIconBadge,
+    SettingRow,
+    StatusText,
     ToggleSwitch,
     PillButton,
-    StatusPill,
     DarkInput,
     SegChoice,
     SegmentedTrack,
@@ -113,8 +115,8 @@ export global SettingsState {
     in property <string> cloud-email;
     in property <string> cloud-activity;
     in property <string> cloud-activity-tone: "neutral";
-    in property <string> cloud-usage;
-    in property <string> cloud-counts;
+    in property <string> cloud-backed-up;
+    in property <string> cloud-free;
     in property <string> cloud-message;
     in property <bool> cloud-enabled;
     in property <bool> cloud-can-sync;
@@ -188,7 +190,7 @@ export global SettingsState {
     callback add-excluded-app(string);
     callback remove-excluded-app(string);
 
-    callback save-receive-dir(string);
+    callback choose-receive-dir();
     callback open-receive-dir();
     callback set-quick-send-ttl(int);
 
@@ -201,288 +203,26 @@ export global SettingsState {
 
 // ---- Reusable setting row & iconography ----
 
-component SettingRow inherits HorizontalLayout {
-    in property <string> title;
-    in property <string> subtitle: "";
-    padding-left: 16px;
-    padding-right: 16px;
-    padding-top: 12px;
-    padding-bottom: 12px;
-    spacing: 14px;
-    min-height: 48px;
-    alignment: space-between;
-
-    VerticalLayout {
-        spacing: 2px;
-        horizontal-stretch: 1;
-        alignment: center;
-        Text {
-            text: root.title;
-            overflow: elide;
-            color: DesktopTheme.ink;
-            font-family: Theme.font-sans;
-            font-size: 13px;
-            font-weight: 500;
-        }
-        if root.subtitle != "": Text {
-            text: root.subtitle;
-            color: DesktopTheme.ink-2;
-            font-family: Theme.font-sans;
-            font-size: 11.5px;
-            wrap: word-wrap;
-        }
-    }
-
-    @children
-}
-
-component RocketGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.tile-blue-fg;
-    width: 16px;
-    height: 16px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.7px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 12 3 V 11 M 7.8 6.5 A 7.5 7.5 0 1 0 16.2 6.5";
-}
-
-component AppBoxGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.tile-purple-fg;
-    width: 16px;
-    height: 16px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.7px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 4 6 A 2 2 0 0 1 6 4 H 10 V 10 H 4 Z M 14 4 H 18 A 2 2 0 0 1 20 6 V 10 H 14 Z M 4 14 H 10 V 20 H 6 A 2 2 0 0 1 4 18 Z M 14 14 H 20 V 18 A 2 2 0 0 1 18 20 H 14 Z";
-}
-
-component ShieldGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.tile-green-fg;
-    width: 16px;
-    height: 16px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.7px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 12 3 L 5 6 V 11.5 C 5 16.2 8 19.8 12 21 C 16 19.8 19 16.2 19 11.5 V 6 Z";
-}
-
-component WrenchGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.tile-slate-fg;
-    width: 15px;
-    height: 15px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.7px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 14.5 5.5 A 4.5 4.5 0 0 0 9.6 12.1 L 4.5 17.2 A 1.6 1.6 0 0 0 6.8 19.5 L 11.9 14.4 A 4.5 4.5 0 0 0 18.5 9.5 L 16 12 L 12 8 Z";
-}
-
-component MiniMonitorGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.ink-2;
-    width: 18px;
-    height: 18px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.65px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 4 5 A 2 2 0 0 1 6 3 H 18 A 2 2 0 0 1 20 5 V 14 A 2 2 0 0 1 18 16 H 6 A 2 2 0 0 1 4 14 Z M 8 20 H 16 M 12 16 V 20";
-}
-
-component MiniPhoneGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.ink-2;
-    width: 17px;
-    height: 17px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.65px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 7 3 H 17 A 2 2 0 0 1 19 5 V 19 A 2 2 0 0 1 17 21 H 7 A 2 2 0 0 1 5 19 V 5 A 2 2 0 0 1 7 3 Z M 10.5 17.5 H 13.5";
-}
-
-// Bespoke artistic continuity centerpiece for Home (subtle orbital geometry + PC <-> Phone bridge)
-component HomeContinuityHero inherits Rectangle {
-    in property <bool> phone-online: false;
-    in property <int> phone-count: 0;
-
-    height: 224px;
-    clip: true;
+// This computer with the Shelf open on it, and the phone next to it once there is one.
+component HomeHero inherits SurfaceCard {
+    in property <bool> has-phone;
+    in property <bool> phone-online;
+    height: 252px;
     border-radius: 16px;
-    background: DesktopTheme.card-bg;
-    border-width: 1px;
-    border-color: DesktopTheme.card-border;
-    drop-shadow-blur: DesktopTheme.dark ? 0px : 12px;
-    drop-shadow-offset-y: DesktopTheme.dark ? 0px : 3px;
-    drop-shadow-color: DesktopTheme.card-shadow;
 
-    // Subtle concentric architectural rings
-    Rectangle {
-        width: 280px;
-        height: 280px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: 140px;
-        border-width: 1px;
-        border-color: DesktopTheme.dark ? #ffffff08 : #00000009;
-        background: transparent;
+    property <length> gap: 34px;
+    property <length> total: root.has-phone ? computer.width + root.gap + 60.8px : computer.width;
+
+    computer := ComputerFigure {
+        u: 2.3px;
+        x: (parent.width - root.total) / 2;
+        y: 34px;
     }
-
-    Rectangle {
-        width: 204px;
-        height: 204px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: 102px;
-        border-width: 1px;
-        border-color: DesktopTheme.dark ? #ffffff0c : #0000000c;
-        background: transparent;
-    }
-
-    Rectangle {
-        width: 132px;
-        height: 132px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: 66px;
-        border-width: 1px;
-        border-color: DesktopTheme.dark ? #0a84ff24 : #007aff1c;
-        background: DesktopTheme.dark ? #0a84ff0a : #007aff08;
-    }
-
-    // Horizontal continuity beam between PC and Phone nodes
-    Rectangle {
-        width: 260px;
-        height: 1px;
-        x: (parent.width - self.width) / 2;
-        y: parent.height / 2;
-        background: DesktopTheme.dark ? #ffffff14 : #d8dce6;
-    }
-
-    // Precision signal ticks along the continuity axis
-    Rectangle {
-        width: 4px;
-        height: 4px;
-        border-radius: 2px;
-        x: parent.width / 2 - 74px;
-        y: parent.height / 2 - 2px;
-        background: DesktopTheme.accent;
-        opacity: 0.7;
-    }
-    Rectangle {
-        width: 4px;
-        height: 4px;
-        border-radius: 2px;
-        x: parent.width / 2 + 70px;
-        y: parent.height / 2 - 2px;
-        background: root.phone-online ? DesktopTheme.green : DesktopTheme.accent;
-        opacity: 0.7;
-    }
-
-    // Left satellite node: PC
-    Rectangle {
-        width: 42px;
-        height: 42px;
-        x: parent.width / 2 - 152px;
-        y: (parent.height - self.height) / 2;
-        border-radius: 12px;
-        background: DesktopTheme.canvas-bg;
-        border-width: 1px;
-        border-color: DesktopTheme.card-border;
-        drop-shadow-blur: DesktopTheme.dark ? 0px : 8px;
-        drop-shadow-offset-y: 2px;
-        drop-shadow-color: DesktopTheme.card-shadow;
-        MiniMonitorGlyph {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            icon-color: DesktopTheme.ink;
-        }
-    }
-
-    // Right satellite node: Phone
-    Rectangle {
-        width: 42px;
-        height: 42px;
-        x: parent.width / 2 + 110px;
-        y: (parent.height - self.height) / 2;
-        border-radius: 12px;
-        background: DesktopTheme.canvas-bg;
-        border-width: 1px;
-        border-color: root.phone-online ? (DesktopTheme.dark ? #30d15840 : #16a34a38) : DesktopTheme.card-border;
-        drop-shadow-blur: DesktopTheme.dark ? 0px : 8px;
-        drop-shadow-offset-y: 2px;
-        drop-shadow-color: DesktopTheme.card-shadow;
-        MiniPhoneGlyph {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            icon-color: root.phone-online ? DesktopTheme.green : DesktopTheme.ink-2;
-        }
-        // Subtle live online dot on phone corner
-        if root.phone-online: Rectangle {
-            width: 8px;
-            height: 8px;
-            x: parent.width - 10px;
-            y: 4px;
-            border-radius: 4px;
-            background: DesktopTheme.green;
-            border-width: 1.5px;
-            border-color: DesktopTheme.canvas-bg;
-        }
-    }
-
-    // Center elevated Slipstream emblem
-    Rectangle {
-        width: 72px;
-        height: 72px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: 19px;
-        background: DesktopTheme.card-bg;
-        border-width: 1px;
-        border-color: DesktopTheme.card-border;
-        drop-shadow-blur: 18px;
-        drop-shadow-offset-y: 5px;
-        drop-shadow-color: DesktopTheme.dark ? #00000050 : #00000018;
-
-        Image {
-            x: 12px;
-            y: 12px;
-            width: 48px;
-            height: 48px;
-            source: @image-url("../../../../assets/brand/slipstream-icon-64.png");
-            image-fit: contain;
-        }
+    if root.has-phone: PhoneFigure {
+        u: 1.6px;
+        x: computer.x + computer.width + root.gap;
+        y: computer.y + computer.height - self.height - 2px;
+        awake: root.phone-online;
     }
 }
 
@@ -490,7 +230,6 @@ component HomeStatTile inherits Rectangle {
     in property <string> label;
     in property <string> value;
     in property <string> sub: "";
-    in property <bool> accent-dot: false;
     in property <bool> green-dot: false;
     callback clicked();
 
@@ -513,29 +252,28 @@ component HomeStatTile inherits Rectangle {
 
         Text {
             text: root.label;
-            color: DesktopTheme.ink-3;
+            color: DesktopTheme.ink-2;
             font-family: Theme.font-sans;
-            font-size: 11px;
-            font-weight: 600;
+            font-size: 12px;
         }
 
         HorizontalLayout {
             spacing: 6px;
             alignment: start;
 
-            if root.green-dot || root.accent-dot: Rectangle {
+            if root.green-dot: Rectangle {
                 width: 6px;
                 height: 6px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 3px;
-                background: root.green-dot ? DesktopTheme.green : DesktopTheme.accent;
+                background: DesktopTheme.green;
             }
 
             Text {
                 text: root.value;
                 color: DesktopTheme.ink;
                 font-family: Theme.font-sans;
-                font-size: 13.5px;
+                font-size: 14px;
                 font-weight: 600;
                 overflow: elide;
                 vertical-alignment: center;
@@ -626,7 +364,7 @@ component AppleSteppedSlider inherits Rectangle {
         border-radius: 8px;
         background: #ffffff;
         border-width: 1px;
-        border-color: ta.pressed ? DesktopTheme.accent : (DesktopTheme.dark ? #ffffff30 : #00000024);
+        border-color: DesktopTheme.dark ? #00000000 : (ta.pressed ? #00000050 : #0000001f);
         drop-shadow-blur: 4px;
         drop-shadow-offset-y: 1px;
         drop-shadow-color: #00000034;
@@ -667,28 +405,14 @@ component AppleSteppedSlider inherits Rectangle {
     }
 }
 
-component ValueBadge inherits Rectangle {
-    in property <string> text;
-    height: 22px;
-    min-width: 44px;
-    border-radius: 6px;
-    background: DesktopTheme.recessed-bg;
-    border-width: 1px;
-    border-color: DesktopTheme.recessed-border;
-
-    HorizontalLayout {
-        padding-left: 7px;
-        padding-right: 7px;
-        alignment: center;
-        Text {
-            text: root.text;
-            color: DesktopTheme.ink;
-            font-family: Theme.font-mono;
-            font-size: 11px;
-            font-weight: 500;
-            vertical-alignment: center;
-        }
-    }
+// Reads level with the slider track, which sits above the ticks.
+component ValueBadge inherits Text {
+    height: 24px;
+    color: DesktopTheme.ink-2;
+    font-family: Theme.font-sans;
+    font-size: 12.5px;
+    horizontal-alignment: right;
+    vertical-alignment: center;
 }
 
 component ShortcutKey inherits HorizontalLayout {
@@ -709,12 +433,12 @@ component ShortcutKey inherits HorizontalLayout {
         height: root.compact ? 26px : 28px;
         min-width: root.compact ? 64px : 84px;
         border-radius: 7px;
-        background: root.active ? DesktopTheme.nav-active-bg
+        background: root.active ? DesktopTheme.field-bg
             : root.has-value
                 ? (ta.has-hover ? DesktopTheme.keycap-hover : DesktopTheme.keycap-bg)
                 : (ta.has-hover ? DesktopTheme.keycap-bg : transparent);
         border-width: root.active ? 1.5px : (root.has-value || ta.has-hover ? 1px : 0px);
-        border-color: root.active ? DesktopTheme.accent : DesktopTheme.keycap-border;
+        border-color: root.active ? DesktopTheme.focus : DesktopTheme.keycap-border;
         animate background { duration: 90ms; }
 
         HorizontalLayout {
@@ -726,11 +450,11 @@ component ShortcutKey inherits HorizontalLayout {
                     : root.active ? "Press keys…"
                     : root.has-value ? root.label
                     : "Not set";
-                color: root.active ? DesktopTheme.nav-active-fg
+                color: root.active ? DesktopTheme.focus
                     : root.has-value ? DesktopTheme.keycap-ink
                     : DesktopTheme.ink-3;
-                font-family: root.has-value && !root.active ? Theme.font-mono : Theme.font-sans;
-                font-size: root.compact ? 11px : 12px;
+                font-family: Theme.font-sans;
+                font-size: root.compact ? 11.5px : 12px;
                 font-weight: root.has-value || root.active ? 550 : 450;
                 vertical-alignment: center;
             }
@@ -811,7 +535,7 @@ component PathInfoRow inherits HorizontalLayout {
             text: root.elide-path ? PathDisplay.middle-elide(root.value, floor(self.width / 7px)) : root.value;
             color: DesktopTheme.ink;
             font-family: Theme.font-mono;
-            font-size: 11.5px;
+            font-size: 12px;
             horizontal-alignment: right;
             vertical-alignment: center;
             overflow: elide;
@@ -841,12 +565,12 @@ component CloudLimit inherits HorizontalLayout {
         text: root.label;
         color: DesktopTheme.ink;
         font-family: Theme.font-sans;
-        font-size: 12.5px;
+        font-size: 13px;
         vertical-alignment: center;
         horizontal-stretch: 1;
         overflow: elide;
     }
-    field := DarkInput { width: 94px; mono: true; }
+    field := DarkInput { width: 94px; }
 }
 
 // "Restore from a copy": replaces this computer's data, so it asks before the file picker.
@@ -870,8 +594,35 @@ component CloudRestoreConfirm inherits VerticalLayout {
         }
         PillButton {
             label: "Cancel";
+            variant: "ghost";
             clicked => { SettingsState.cloud-restore-confirming = false; }
         }
+    }
+}
+
+// One fact: what it is on the left, the value on the right.
+component ValueRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+    spacing: 16px;
+    Text {
+        text: root.label;
+        color: DesktopTheme.ink-2;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.value;
+        color: DesktopTheme.ink;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+        horizontal-alignment: right;
+        overflow: elide;
     }
 }
 
@@ -879,181 +630,97 @@ component CloudBackupSection inherits VerticalLayout {
     spacing: 8px;
     property <bool> signed-in: SettingsState.cloud-account == "signed_in";
     property <bool> waiting: SettingsState.cloud-account == "waiting_for_browser";
-    property <bool> sign-in-again: SettingsState.cloud-account == "sign_in_again";
     property <bool> busy: SettingsState.cloud-busy || SettingsState.cloud-deleting || SettingsState.cloud-replacing;
-    property <bool> is-error: SettingsState.cloud-activity-tone == "red";
-    property <bool> is-green: SettingsState.cloud-activity-tone == "green";
-    property <bool> is-blue: SettingsState.cloud-activity-tone == "blue";
     property <string> file-gb: SettingsState.cloud-file-gb;
     property <string> total-gb: SettingsState.cloud-total-gb;
     property <string> reserve-gb: SettingsState.cloud-reserve-gb;
-    SectionHeader { title: "Cloud backup"; }
+    SectionHeader { title: "Google Drive backup"; }
     SurfaceCard {
         VerticalLayout {
             if !root.signed-in: VerticalLayout {
-                padding: 16px;
-                spacing: 10px;
+                padding: 20px;
+                spacing: 14px;
 
-                HorizontalLayout {
-                    spacing: 11px;
-                    alignment: start;
-
-                    SettingIconBadge {
-                        bg: root.is-error || root.sign-in-again || SettingsState.cloud-delete-pending
-                            ? DesktopTheme.danger-bg
-                            : DesktopTheme.tile-blue-bg;
-                        y: 1px;
-                        CloudIcon {
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            width: 16px;
-                            height: 16px;
-                            icon-color: root.is-error || root.sign-in-again || SettingsState.cloud-delete-pending
-                                ? DesktopTheme.danger-fg
-                                : DesktopTheme.tile-blue-fg;
-                        }
+                VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Your collections, safe and in sync everywhere";
+                        color: DesktopTheme.ink;
+                        font-family: Theme.font-sans;
+                        font-size: 15px;
+                        font-weight: 600;
+                        wrap: word-wrap;
                     }
+                    CloudNote {
+                        text: "Every device you sign in on joins your devices, with nothing else to set up. Slipstream stores your files in your Google Drive without adding its own encryption.";
+                    }
+                }
+
+                if SettingsState.cloud-activity != "": StatusText {
+                    text: SettingsState.cloud-activity;
+                    tone: SettingsState.cloud-delete-pending ? "red" : SettingsState.cloud-activity-tone;
+                    wraps: true;
+                }
+
+                if SettingsState.cloud-message != "": CloudErrorNote { text: SettingsState.cloud-message; }
+
+                if !SettingsState.cloud-restore-confirming: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    PillButton {
+                        label: root.waiting ? "Cancel" : "Sign in with Google";
+                        variant: root.waiting ? "default" : "primary";
+                        enabled: !root.busy;
+                        clicked => { SettingsState.cloud-action(root.waiting ? "cancel" : "sign_in"); }
+                    }
+                    if !root.waiting && !SettingsState.cloud-delete-pending: PillButton {
+                        label: "Restore from a copy";
+                        variant: "ghost";
+                        enabled: !root.busy;
+                        clicked => { SettingsState.cloud-restore-confirming = true; }
+                    }
+                }
+                if SettingsState.cloud-restore-confirming: CloudRestoreConfirm { busy: root.busy; }
+            }
+
+            if root.signed-in: VerticalLayout {
+                // Account and state
+                HorizontalLayout {
+                    padding: 16px;
+                    spacing: 16px;
 
                     VerticalLayout {
                         horizontal-stretch: 1;
                         min-width: 0px;
                         spacing: 3px;
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            Text {
-                                text: "Google Drive";
-                                color: DesktopTheme.ink;
-                                font-family: Theme.font-sans;
-                                font-size: 13px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-                            if root.waiting: StatusPill {
-                                y: (parent.height - self.height) / 2;
-                                text: "Waiting";
-                                tone: "blue";
-                                show-dot: true;
-                            }
+                        alignment: center;
+                        Text {
+                            text: SettingsState.cloud-email;
+                            font-family: Theme.font-sans;
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: DesktopTheme.ink;
+                            overflow: elide;
                         }
-
-                        CloudNote {
-                            text: "Keeps your collections safe and in sync on every device you sign in on. They become your devices, with nothing else to set up.";
+                        if SettingsState.cloud-activity != "": StatusText {
+                            text: SettingsState.cloud-activity;
+                            tone: SettingsState.cloud-activity-tone;
+                            wraps: true;
                         }
                     }
-                }
-
-                VerticalLayout {
-                    padding-left: 41px;
-                    spacing: 10px;
-
-                    CloudNote {
-                        text: "Slipstream stores your files in your Google Drive without adding its own encryption.";
-                    }
-
-                    if SettingsState.cloud-activity != "": Text {
-                        text: SettingsState.cloud-activity;
-                        font-family: Theme.font-sans;
-                        font-size: 12px;
-                        font-weight: 500;
-                        color: root.is-error || root.sign-in-again || SettingsState.cloud-delete-pending
-                            ? DesktopTheme.danger-fg
-                            : root.waiting ? DesktopTheme.tile-blue-fg : DesktopTheme.ink-2;
-                        wrap: word-wrap;
-                    }
-
-                    if SettingsState.cloud-message != "": CloudErrorNote { text: SettingsState.cloud-message; }
-
-                    if !SettingsState.cloud-restore-confirming: HorizontalLayout {
-                        padding-top: 2px;
-                        spacing: 8px;
-                        alignment: start;
-                        PillButton {
-                            label: root.waiting ? "Cancel" : "Sign in with Google";
-                            variant: root.waiting ? "default" : "primary";
-                            enabled: !root.busy;
-                            clicked => { SettingsState.cloud-action(root.waiting ? "cancel" : "sign_in"); }
-                        }
-                        if !root.waiting && !SettingsState.cloud-delete-pending: PillButton {
-                            label: "Restore from a copy";
-                            enabled: !root.busy;
-                            clicked => { SettingsState.cloud-restore-confirming = true; }
-                        }
-                    }
-                    if SettingsState.cloud-restore-confirming: CloudRestoreConfirm { busy: root.busy; }
-                }
-            }
-
-            if root.signed-in: VerticalLayout {
-                // Account & status header
-                HorizontalLayout {
-                    padding-left: 16px;
-                    padding-right: 16px;
-                    padding-top: 13px;
-                    padding-bottom: 13px;
-                    spacing: 12px;
-                    alignment: space-between;
-
-                    HorizontalLayout {
-                        spacing: 11px;
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-
-                        SettingIconBadge {
-                            bg: root.is-error ? DesktopTheme.danger-bg
-                                : root.is-green ? DesktopTheme.tile-green-bg
-                                : root.is-blue ? DesktopTheme.tile-blue-bg
-                                : DesktopTheme.tile-slate-bg;
-                            y: (parent.height - self.height) / 2;
-                            CloudIcon {
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                                width: 16px;
-                                height: 16px;
-                                icon-color: root.is-error ? DesktopTheme.danger-fg
-                                    : root.is-green ? DesktopTheme.tile-green-fg
-                                    : root.is-blue ? DesktopTheme.tile-blue-fg
-                                    : DesktopTheme.tile-slate-fg;
-                            }
-                        }
-
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            min-width: 0px;
-                            spacing: 2px;
-                            alignment: center;
-
-                            Text {
-                                text: SettingsState.cloud-email;
-                                font-family: Theme.font-sans;
-                                font-size: 13px;
-                                font-weight: 600;
-                                color: DesktopTheme.ink;
-                                overflow: elide;
-                            }
-
-                            if SettingsState.cloud-activity != "": Text {
-                                text: SettingsState.cloud-activity;
-                                font-family: Theme.font-sans;
-                                font-size: 11.5px;
-                                color: root.is-error ? DesktopTheme.danger-fg : DesktopTheme.ink-2;
-                                wrap: word-wrap;
-                            }
-                        }
-                    }
-
-                    ToggleSwitch {
-                        y: (parent.height - self.height) / 2;
-                        checked <=> SettingsState.cloud-toggle;
-                        enabled: !root.busy && !SettingsState.cloud-delete-pending && !SettingsState.cloud-switching;
-                        toggled(value) => {
-                            SettingsState.cloud-toggle = SettingsState.cloud-enabled;
-                            if value { SettingsState.cloud-action("enable"); }
-                            else {
-                                SettingsState.cloud-editing = false;
-                                SettingsState.cloud-turning-off = true;
-                                SettingsState.cloud-confirming = true;
+                    VerticalLayout {
+                        alignment: center;
+                        ToggleSwitch {
+                            checked <=> SettingsState.cloud-toggle;
+                            enabled: !root.busy && !SettingsState.cloud-delete-pending && !SettingsState.cloud-switching;
+                            toggled(value) => {
+                                SettingsState.cloud-toggle = SettingsState.cloud-enabled;
+                                if value { SettingsState.cloud-action("enable"); }
+                                else {
+                                    SettingsState.cloud-editing = false;
+                                    SettingsState.cloud-turning-off = true;
+                                    SettingsState.cloud-confirming = true;
+                                }
                             }
                         }
                     }
@@ -1063,17 +730,14 @@ component CloudBackupSection inherits VerticalLayout {
 
                 // A different Google account: nothing syncs until this is answered.
                 if SettingsState.cloud-switching: VerticalLayout {
-                    padding-left: 16px;
-                    padding-right: 16px;
-                    padding-top: 12px;
-                    padding-bottom: 14px;
+                    padding: 16px;
                     spacing: 10px;
 
                     Text {
                         text: "This is a different Google account";
                         color: DesktopTheme.ink;
                         font-family: Theme.font-sans;
-                        font-size: 12.5px;
+                        font-size: 15px;
                         font-weight: 600;
                         wrap: word-wrap;
                     }
@@ -1088,22 +752,30 @@ component CloudBackupSection inherits VerticalLayout {
                     if SettingsState.cloud-message != "": CloudErrorNote { text: SettingsState.cloud-message; }
 
                     HorizontalLayout {
-                        spacing: 12px;
-                        Text {
-                            text: "Save a copy first";
-                            color: DesktopTheme.ink;
-                            font-family: Theme.font-sans;
-                            font-size: 12.5px;
-                            vertical-alignment: center;
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+                        spacing: 16px;
+                        VerticalLayout {
                             horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "Save a copy first";
+                                color: DesktopTheme.ink;
+                                font-family: Theme.font-sans;
+                                font-size: 13px;
+                            }
+                            CloudNote {
+                                text: "One file with All, every category and their files, saved to a folder you pick. Restore it later from Settings.";
+                            }
                         }
-                        ToggleSwitch {
-                            checked <=> SettingsState.cloud-save-copy;
-                            enabled: !root.busy;
+                        VerticalLayout {
+                            alignment: center;
+                            ToggleSwitch {
+                                checked <=> SettingsState.cloud-save-copy;
+                                enabled: !root.busy;
+                            }
                         }
-                    }
-                    if SettingsState.cloud-save-copy: CloudNote {
-                        text: "One file with All, every category and their files, saved to a folder you pick. Restore it later from Settings.";
                     }
 
                     HorizontalLayout {
@@ -1117,40 +789,39 @@ component CloudBackupSection inherits VerticalLayout {
                         }
                         PillButton {
                             label: "Cancel";
+                            variant: "ghost";
                             enabled: !root.busy;
                             clicked => { SettingsState.cloud-action("cancel_switch"); }
                         }
                     }
                 }
 
-                // Storage details, errors, and actions
-                if !SettingsState.cloud-switching: VerticalLayout {
-                    padding-left: 16px;
-                    padding-right: 16px;
-                    padding-top: 12px;
-                    padding-bottom: 14px;
-                    spacing: 10px;
+                if !SettingsState.cloud-switching && !SettingsState.cloud-delete-pending && SettingsState.cloud-backed-up != "": VerticalLayout {
+                    ValueRow { label: "Backed up"; value: SettingsState.cloud-backed-up; }
+                    if SettingsState.cloud-free != "": Hairline { }
+                    if SettingsState.cloud-free != "": ValueRow { label: "Free in Google Drive"; value: SettingsState.cloud-free; }
+                    Hairline { }
+                }
 
-                    if !SettingsState.cloud-delete-pending && (SettingsState.cloud-usage != "" || SettingsState.cloud-counts != ""): VerticalLayout {
-                        spacing: 3px;
-                        if SettingsState.cloud-usage != "": CloudNote { text: SettingsState.cloud-usage; }
-                        if SettingsState.cloud-counts != "": CloudNote { text: SettingsState.cloud-counts; }
-                    }
+                if !SettingsState.cloud-switching: VerticalLayout {
+                    padding: 16px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 12px;
 
                     if SettingsState.cloud-message != "": CloudErrorNote { text: SettingsState.cloud-message; }
 
                     if SettingsState.cloud-restore-confirming: CloudRestoreConfirm { busy: root.busy; }
 
                     if !SettingsState.cloud-confirming && !SettingsState.cloud-editing && !SettingsState.cloud-restore-confirming: HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
+                        spacing: 6px;
                         if !SettingsState.cloud-delete-pending: PillButton {
                             label: "Sync now";
                             enabled: !root.busy && SettingsState.cloud-can-sync;
                             clicked => { SettingsState.cloud-action("sync_now"); }
                         }
                         if !SettingsState.cloud-delete-pending: PillButton {
-                            label: "Limits";
+                            label: "Limits…";
                             enabled: !root.busy;
                             clicked => {
                                 root.file-gb = SettingsState.cloud-file-gb;
@@ -1171,8 +842,10 @@ component CloudBackupSection inherits VerticalLayout {
                             enabled: !root.busy;
                             clicked => { SettingsState.cloud-action("delete_backup"); }
                         }
+                        Rectangle { horizontal-stretch: 1; }
                         PillButton {
                             label: "Sign out";
+                            variant: "ghost";
                             enabled: !root.busy;
                             clicked => {
                                 SettingsState.cloud-turning-off = false;
@@ -1182,7 +855,9 @@ component CloudBackupSection inherits VerticalLayout {
                     }
 
                     if SettingsState.cloud-confirming: VerticalLayout {
-                        spacing: 10px;
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+                        spacing: 12px;
                         CloudNote {
                             text: "Keep your backup in Google Drive, or delete it? Your collections stay on this computer. Other devices that still use cloud backup will upload theirs again.";
                         }
@@ -1191,6 +866,7 @@ component CloudBackupSection inherits VerticalLayout {
                             alignment: start;
                             PillButton {
                                 label: "Keep backup";
+                                variant: "primary";
                                 clicked => {
                                     SettingsState.cloud-confirming = false;
                                     SettingsState.cloud-action(SettingsState.cloud-turning-off ? "disable" : "sign_out");
@@ -1206,18 +882,21 @@ component CloudBackupSection inherits VerticalLayout {
                             }
                             PillButton {
                                 label: "Cancel";
+                                variant: "ghost";
                                 clicked => { SettingsState.cloud-confirming = false; }
                             }
                         }
                     }
 
                     if SettingsState.cloud-editing: VerticalLayout {
+                        padding-top: 4px;
+                        padding-bottom: 4px;
                         spacing: 9px;
                         CloudLimit { label: "Maximum per file (GB)"; value <=> root.file-gb; }
                         CloudLimit { label: "Maximum backup size (GB)"; value <=> root.total-gb; }
                         CloudLimit { label: "Free space to keep in Drive (GB)"; value <=> root.reserve-gb; }
                         HorizontalLayout {
-                            padding-top: 2px;
+                            padding-top: 4px;
                             spacing: 8px;
                             alignment: start;
                             PillButton {
@@ -1230,6 +909,7 @@ component CloudBackupSection inherits VerticalLayout {
                             }
                             PillButton {
                                 label: "Cancel";
+                                variant: "ghost";
                                 clicked => { SettingsState.cloud-editing = false; }
                             }
                         }
@@ -1276,15 +956,15 @@ export component SettingsPage inherits Rectangle {
             }
 
             // =====================================================
-            // 1. HOME (Artistic Continuity Centerpiece)
+            // 1. HOME
             // =====================================================
             if SettingsState.category == "Home": VerticalLayout {
                 spacing: 20px;
                 padding-top: 8px;
 
-                HomeContinuityHero {
-                    phone-online: ComputersState.connected-count > 0 || DevicesState.phone-online;
-                    phone-count: ComputersState.devices.length;
+                HomeHero {
+                    has-phone: DevicesState.phone-paired;
+                    phone-online: DevicesState.phone-online;
                 }
 
                 VerticalLayout {
@@ -1292,14 +972,14 @@ export component SettingsPage inherits Rectangle {
                     Text {
                         text: "Slipstream";
                         color: DesktopTheme.ink;
-                        font-family: Theme.font-sans;
-                        font-size: 24px;
-                        font-weight: 700;
-                        letter-spacing: -0.5px;
+                        font-family: DesktopTheme.font-display;
+                        font-size: 30px;
+                        font-weight: 600;
+                        letter-spacing: -0.7px;
                         horizontal-alignment: center;
                     }
                     Text {
-                        text: "Seamless clipboard and file continuity across your devices.";
+                        text: "Your clipboard, collections and devices, one gesture away.";
                         color: DesktopTheme.ink-2;
                         font-family: Theme.font-sans;
                         font-size: 13px;
@@ -1318,7 +998,6 @@ export component SettingsPage inherits Rectangle {
                             label: "This device";
                             value: DevicesState.pc-name != "" ? DevicesState.pc-name : "This device";
                             sub: DevicesState.pc-lan-info != "" ? DevicesState.pc-lan-info : "Ready on local network";
-                            accent-dot: true;
                             clicked => { SettingsState.category = "General"; }
                         }
 
@@ -1389,21 +1068,13 @@ export component SettingsPage inherits Rectangle {
             // 2. SHELF
             // =====================================================
             if SettingsState.category == "Shelf" && SettingsState.shelf-available: VerticalLayout {
-                spacing: 18px;
+                spacing: 28px;
 
                 HorizontalLayout {
                     alignment: space-between;
                     spacing: 12px;
 
-                    Text {
-                        text: "Shelf";
-                        color: DesktopTheme.ink;
-                        font-family: Theme.font-sans;
-                        font-size: 21px;
-                        font-weight: 650;
-                        letter-spacing: -0.35px;
-                        vertical-alignment: center;
-                    }
+                    PageTitle { text: "Shelf"; }
 
                     HorizontalLayout {
                         spacing: 8px;
@@ -1434,7 +1105,6 @@ export component SettingsPage inherits Rectangle {
                             SettingRow {
                                 title: "Position";
                                 SegmentedTrack {
-                                    y: (parent.height - self.height) / 2;
                                     if SettingsState.shelf-allow-top: SegChoice {
                                         label: "Top";
                                         active: SettingsState.shelf-position == "top";
@@ -1463,7 +1133,6 @@ export component SettingsPage inherits Rectangle {
                             SettingRow {
                                 title: "Style";
                                 SegmentedTrack {
-                                    y: (parent.height - self.height) / 2;
                                     SegChoice {
                                         label: "Docked";
                                         active: SettingsState.shelf-style == "docked";
@@ -1483,7 +1152,6 @@ export component SettingsPage inherits Rectangle {
                                 title: "Shelf width";
                                 subtitle: "Double-click slider to reset";
                                 AppleSteppedSlider {
-                                    y: (parent.height - self.height) / 2;
                                     min-val: 0;
                                     max-val: 96;
                                     step: 8;
@@ -1507,7 +1175,6 @@ export component SettingsPage inherits Rectangle {
                             SettingRow {
                                 title: "Card size";
                                 SegmentedTrack {
-                                    y: (parent.height - self.height) / 2;
                                     SegChoice {
                                         label: "Small";
                                         active: SettingsState.card-size == "small";
@@ -1539,7 +1206,6 @@ export component SettingsPage inherits Rectangle {
                             SettingRow {
                                 title: "Shelf theme";
                                 SegmentedTrack {
-                                    y: (parent.height - self.height) / 2;
                                     SegChoice {
                                         label: "Dark";
                                         active: SettingsState.shelf-appearance == "dark";
@@ -1562,7 +1228,6 @@ export component SettingsPage inherits Rectangle {
                             if SettingsState.shelf-appearance != "light": SettingRow {
                                 title: "Background";
                                 AppleSteppedSlider {
-                                    y: (parent.height - self.height) / 2;
                                     min-val: 0;
                                     max-val: 3;
                                     step: 1;
@@ -1585,7 +1250,6 @@ export component SettingsPage inherits Rectangle {
                             if SettingsState.shelf-appearance != "light": SettingRow {
                                 title: "Card surface";
                                 AppleSteppedSlider {
-                                    y: (parent.height - self.height) / 2;
                                     min-val: 0;
                                     max-val: 3;
                                     step: 1;
@@ -1612,11 +1276,9 @@ export component SettingsPage inherits Rectangle {
                                     spacing: 10px;
                                     alignment: end;
                                     ValueBadge {
-                                        y: (parent.height - self.height) / 2;
                                         text: SettingsState.card-text-size-badge;
                                     }
                                     AppleSteppedSlider {
-                                        y: (parent.height - self.height) / 2;
                                         min-val: -10;
                                         max-val: 10;
                                         step: 2;
@@ -1645,11 +1307,9 @@ export component SettingsPage inherits Rectangle {
                                     spacing: 10px;
                                     alignment: end;
                                     ValueBadge {
-                                        y: (parent.height - self.height) / 2;
                                         text: SettingsState.card-text-weight-badge;
                                     }
                                     AppleSteppedSlider {
-                                        y: (parent.height - self.height) / 2;
                                         min-val: 300;
                                         max-val: 500;
                                         step: 50;
@@ -1684,7 +1344,6 @@ export component SettingsPage inherits Rectangle {
                                 title: "Open on hover";
                                 subtitle: "Slide open when your cursor touches the screen edge";
                                 ToggleSwitch {
-                                    y: (parent.height - self.height) / 2;
                                     checked <=> SettingsState.hover-open-enabled;
                                     toggled(v) => { SettingsState.set-hover-open-enabled(v); }
                                 }
@@ -1697,11 +1356,9 @@ export component SettingsPage inherits Rectangle {
                                     spacing: 10px;
                                     alignment: end;
                                     ValueBadge {
-                                        y: (parent.height - self.height) / 2;
                                         text: root.format-hover-delay(SettingsState.hover-open-delay-ms);
                                     }
                                     AppleSteppedSlider {
-                                        y: (parent.height - self.height) / 2;
                                         min-val: 0;
                                         max-val: 2000;
                                         step: 200;
@@ -1726,7 +1383,6 @@ export component SettingsPage inherits Rectangle {
                                 title: "Card previews";
                                 subtitle: "Show thumbnails and text snippets on cards";
                                 ToggleSwitch {
-                                    y: (parent.height - self.height) / 2;
                                     checked <=> SettingsState.show-previews;
                                     toggled(v) => { SettingsState.set-show-previews(v); }
                                 }
@@ -1738,7 +1394,6 @@ export component SettingsPage inherits Rectangle {
                                 title: "Link previews";
                                 subtitle: "Fetch page titles and icons for saved links";
                                 ToggleSwitch {
-                                    y: (parent.height - self.height) / 2;
                                     checked <=> SettingsState.link-previews;
                                     toggled(v) => { SettingsState.set-link-previews(v); }
                                 }
@@ -1749,7 +1404,6 @@ export component SettingsPage inherits Rectangle {
                                 title: "Drag to open";
                                 subtitle: "Open the Shelf while dragging files toward its edge";
                                 ToggleSwitch {
-                                    y: (parent.height - self.height) / 2;
                                     checked <=> SettingsState.hot-zone-enabled;
                                     toggled(v) => { SettingsState.set-hot-zone-enabled(v); }
                                 }
@@ -1761,7 +1415,6 @@ export component SettingsPage inherits Rectangle {
                                 title: "Show on arrival";
                                 subtitle: "Briefly reveal the Shelf when a phone transfer arrives";
                                 ToggleSwitch {
-                                    y: (parent.height - self.height) / 2;
                                     checked <=> SettingsState.auto-reveal;
                                     toggled(v) => { SettingsState.set-auto-reveal(v); }
                                 }
@@ -1775,16 +1428,9 @@ export component SettingsPage inherits Rectangle {
             // 3. CLIPBOARD
             // =====================================================
             if SettingsState.category == "Clipboard" && SettingsState.shelf-available: VerticalLayout {
-                spacing: 18px;
+                spacing: 28px;
 
-                Text {
-                    text: "Clipboard";
-                    color: DesktopTheme.ink;
-                    font-family: Theme.font-sans;
-                    font-size: 21px;
-                    font-weight: 650;
-                    letter-spacing: -0.35px;
-                }
+                PageTitle { text: "Clipboard"; }
 
                 // Capture
                 VerticalLayout {
@@ -1796,7 +1442,6 @@ export component SettingsPage inherits Rectangle {
                                 title: "Auto-capture clipboard";
                                 subtitle: "Save copied text, links, and images to your history";
                                 ToggleSwitch {
-                                    y: (parent.height - self.height) / 2;
                                     checked <=> SettingsState.clipboard-capture;
                                     toggled(v) => { SettingsState.set-clipboard-capture(v); }
                                 }
@@ -1806,7 +1451,6 @@ export component SettingsPage inherits Rectangle {
                                 title: "Keep Grain out of All";
                                 subtitle: "Show voice transcripts only in the Grain collection";
                                 ToggleSwitch {
-                                    y: (parent.height - self.height) / 2;
                                     checked <=> SettingsState.keep-grain-out-of-all;
                                     toggled(v) => { SettingsState.set-keep-grain-out-of-all(v); }
                                 }
@@ -1829,8 +1473,6 @@ export component SettingsPage inherits Rectangle {
                                     alignment: end;
                                     DarkInput {
                                         width: 66px;
-                                        y: (parent.height - self.height) / 2;
-                                        mono: true;
                                         text <=> SettingsState.clipboard-max-items;
                                         placeholder: "500";
                                         accepted(_) => { SettingsState.save-clipboard-retention(SettingsState.clipboard-max-items, SettingsState.clipboard-max-days); }
@@ -1844,8 +1486,6 @@ export component SettingsPage inherits Rectangle {
                                     }
                                     DarkInput {
                                         width: 56px;
-                                        y: (parent.height - self.height) / 2;
-                                        mono: true;
                                         text <=> SettingsState.clipboard-max-days;
                                         placeholder: "15";
                                         accepted(_) => { SettingsState.save-clipboard-retention(SettingsState.clipboard-max-items, SettingsState.clipboard-max-days); }
@@ -1858,7 +1498,6 @@ export component SettingsPage inherits Rectangle {
                                         vertical-alignment: center;
                                     }
                                     PillButton {
-                                        y: (parent.height - self.height) / 2;
                                         label: "Save";
                                         variant: "default";
                                         btn-height: 30px;
@@ -1881,7 +1520,6 @@ export component SettingsPage inherits Rectangle {
                                 title: "Hide detected secrets";
                                 subtitle: "Mask API keys, tokens, and passwords automatically";
                                 ToggleSwitch {
-                                    y: (parent.height - self.height) / 2;
                                     checked <=> SettingsState.detect-secrets;
                                     toggled(v) => { SettingsState.set-detect-secrets(v); }
                                 }
@@ -1891,7 +1529,6 @@ export component SettingsPage inherits Rectangle {
                                 title: "Require authentication";
                                 subtitle: "Verify with system biometrics before revealing secrets";
                                 ToggleSwitch {
-                                    y: (parent.height - self.height) / 2;
                                     enabled: SettingsState.detect-secrets;
                                     checked <=> SettingsState.require-auth-for-secrets;
                                     toggled(v) => { SettingsState.set-require-auth-for-secrets(v); }
@@ -1916,26 +1553,24 @@ export component SettingsPage inherits Rectangle {
                                             color: DesktopTheme.ink;
                                             font-family: Theme.font-sans;
                                             font-size: 13px;
-                                            font-weight: 500;
+                                            font-weight: 450;
                                         }
                                         Text {
                                             text: "Never capture clipboard items copied from these apps";
                                             color: DesktopTheme.ink-2;
                                             font-family: Theme.font-sans;
-                                            font-size: 11.5px;
+                                            font-size: 12px;
                                         }
                                     }
                                     HorizontalLayout {
                                         spacing: 6px;
                                         DarkInput {
                                             width: 155px;
-                                            y: (parent.height - self.height) / 2;
                                             text <=> SettingsState.new-excluded-app;
                                             placeholder: "App name…";
                                             accepted(v) => { SettingsState.add-excluded-app(v); }
                                         }
                                         PillButton {
-                                            y: (parent.height - self.height) / 2;
                                             label: "Add";
                                             variant: "default";
                                             btn-height: 30px;
@@ -1962,13 +1597,12 @@ export component SettingsPage inherits Rectangle {
                                                 text: app;
                                                 color: DesktopTheme.ink;
                                                 font-family: Theme.font-sans;
-                                                font-size: 11.5px;
+                                                font-size: 12px;
                                                 vertical-alignment: center;
                                             }
                                             Rectangle {
                                                 width: 14px;
                                                 height: 14px;
-                                                y: (parent.height - self.height) / 2;
                                                 border-radius: 7px;
                                                 background: rm-ta.has-hover ? DesktopTheme.danger-bg : transparent;
                                                 Text {
@@ -1996,19 +1630,12 @@ export component SettingsPage inherits Rectangle {
             // 4. SHORTCUTS (Global: Open Shelf + Paste stack; Collections: All + user collections)
             // =====================================================
             if SettingsState.category == "Shortcuts" && SettingsState.shelf-available: VerticalLayout {
-                spacing: 18px;
+                spacing: 28px;
 
-                Text {
-                    text: "Shortcuts";
-                    color: DesktopTheme.ink;
-                    font-family: Theme.font-sans;
-                    font-size: 21px;
-                    font-weight: 650;
-                    letter-spacing: -0.35px;
-                }
+                PageTitle { text: "Shortcuts"; }
 
                 if !SettingsState.compositor-shortcuts: VerticalLayout {
-                    spacing: 18px;
+                    spacing: 28px;
 
                     // Global shortcuts: Open Shelf at top, Paste stack right below
                     VerticalLayout {
@@ -2019,7 +1646,6 @@ export component SettingsPage inherits Rectangle {
                                 SettingRow {
                                     title: "Open Shelf";
                                     ShortcutKey {
-                                        y: (parent.height - self.height) / 2;
                                         label: SettingsState.hotkey-label;
                                         target: "open";
                                         clearable: false;
@@ -2029,7 +1655,6 @@ export component SettingsPage inherits Rectangle {
                                 SettingRow {
                                     title: "Paste stack";
                                     ShortcutKey {
-                                        y: (parent.height - self.height) / 2;
                                         label: SettingsState.paste-stack-label;
                                         target: "paste_stack";
                                     }
@@ -2048,7 +1673,6 @@ export component SettingsPage inherits Rectangle {
                                     title: "Paste as plain text";
                                     subtitle: "Strip rich formatting and paste raw text";
                                     ShortcutKey {
-                                        y: (parent.height - self.height) / 2;
                                         label: SettingsState.paste-plain-label;
                                         target: "paste_plain";
                                     }
@@ -2058,7 +1682,6 @@ export component SettingsPage inherits Rectangle {
                                     title: "Paste primary type only";
                                     subtitle: "Paste only the primary clipboard format (files, image, or text)";
                                     ShortcutKey {
-                                        y: (parent.height - self.height) / 2;
                                         label: SettingsState.paste-primary-label;
                                         target: "paste_primary";
                                     }
@@ -2068,7 +1691,6 @@ export component SettingsPage inherits Rectangle {
                                     title: "Paste latest local item";
                                     subtitle: "Paste the most recent item copied on this device";
                                     ShortcutKey {
-                                        y: (parent.height - self.height) / 2;
                                         label: SettingsState.paste-latest-local-label;
                                         target: "paste_latest_local";
                                     }
@@ -2078,7 +1700,6 @@ export component SettingsPage inherits Rectangle {
                                     title: "Paste latest remote item";
                                     subtitle: "Paste the most recent item received from a paired device";
                                     ShortcutKey {
-                                        y: (parent.height - self.height) / 2;
                                         label: SettingsState.paste-latest-remote-label;
                                         target: "paste_latest_remote";
                                     }
@@ -2266,7 +1887,6 @@ export component SettingsPage inherits Rectangle {
                                                 width: 82px;
                                                 alignment: end;
                                                 ToggleSwitch {
-                                                    y: (parent.height - self.height) / 2;
                                                     checked: row.keep-out-of-all;
                                                     toggled(v) => { SettingsState.set-collection-keep-out-of-all(row.id, v); }
                                                 }
@@ -2302,23 +1922,11 @@ export component SettingsPage inherits Rectangle {
             // 5. GENERAL (includes This device at top!)
             // =====================================================
             if SettingsState.category == "General": VerticalLayout {
-                spacing: 18px;
+                spacing: 28px;
 
-                Text {
-                    text: "General";
-                    color: DesktopTheme.ink;
-                    font-family: Theme.font-sans;
-                    font-size: 21px;
-                    font-weight: 650;
-                    letter-spacing: -0.35px;
-                }
+                PageTitle { text: "General"; }
 
-                // This device (moved here from Devices)
-                VerticalLayout {
-                    spacing: 8px;
-                    SectionHeader { title: "This device"; }
-                    ThisDeviceCard { }
-                }
+                ThisDeviceCard { os: ComputersState.this-os; }
 
                 if SettingsState.cloud-account != "not_available": CloudBackupSection { }
 
@@ -2328,172 +1936,42 @@ export component SettingsPage inherits Rectangle {
 
                     SurfaceCard {
                         VerticalLayout {
-                            HorizontalLayout {
-                                padding-left: 16px;
-                                padding-right: 16px;
-                                padding-top: 12px;
-                                padding-bottom: 12px;
-                                spacing: 12px;
-                                alignment: space-between;
-
-                                HorizontalLayout {
-                                    spacing: 11px;
-                                    horizontal-stretch: 1;
-                                    SettingIconBadge {
-                                        bg: DesktopTheme.tile-blue-bg;
-                                        y: (parent.height - self.height) / 2;
-                                        RocketGlyph {
-                                            x: (parent.width - self.width) / 2;
-                                            y: (parent.height - self.height) / 2;
-                                            icon-color: DesktopTheme.tile-blue-fg;
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        spacing: 1px;
-                                        alignment: center;
-                                        Text {
-                                            text: "Launch at login";
-                                            color: DesktopTheme.ink;
-                                            font-family: Theme.font-sans;
-                                            font-size: 13px;
-                                            font-weight: 500;
-                                        }
-                                        Text {
-                                            text: "Start Slipstream automatically when you sign in";
-                                            color: DesktopTheme.ink-2;
-                                            font-family: Theme.font-sans;
-                                            font-size: 11.5px;
-                                        }
-                                    }
-                                }
-
+                            SettingRow {
+                                title: "Launch at login";
+                                subtitle: "Start Slipstream automatically when you sign in";
                                 ToggleSwitch {
-                                    y: (parent.height - self.height) / 2;
                                     checked <=> SettingsState.start-on-login;
                                     toggled(v) => { SettingsState.set-start-on-login(v); }
                                 }
                             }
 
-                            if SettingsState.supports-install: Hairline { }
-                            if SettingsState.supports-install: HorizontalLayout {
-                                padding-left: 16px;
-                                padding-right: 16px;
-                                padding-top: 12px;
-                                padding-bottom: 12px;
-                                spacing: 12px;
-                                alignment: space-between;
-
-                                HorizontalLayout {
-                                    spacing: 11px;
-                                    horizontal-stretch: 1;
-                                    SettingIconBadge {
-                                        bg: DesktopTheme.tile-purple-bg;
-                                        y: (parent.height - self.height) / 2;
-                                        AppBoxGlyph {
-                                            x: (parent.width - self.width) / 2;
-                                            y: (parent.height - self.height) / 2;
-                                            icon-color: DesktopTheme.tile-purple-fg;
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        spacing: 1px;
-                                        alignment: center;
-                                        Text {
-                                            text: "Start menu shortcut";
-                                            color: DesktopTheme.ink;
-                                            font-family: Theme.font-sans;
-                                            font-size: 13px;
-                                            font-weight: 500;
-                                        }
-                                        Text {
-                                            text: SettingsState.installed ? "Installed in Windows Apps" : "Install to Windows Apps for quick launch";
-                                            color: DesktopTheme.ink-2;
-                                            font-family: Theme.font-sans;
-                                            font-size: 11.5px;
-                                        }
-                                    }
-                                }
-
-                                HorizontalLayout {
-                                    alignment: end;
-                                    if SettingsState.installed: StatusPill {
-                                        y: (parent.height - self.height) / 2;
-                                        text: "Installed";
-                                        tone: "green";
-                                        show-dot: true;
-                                    }
-                                    if !SettingsState.installed: PillButton {
-                                        y: (parent.height - self.height) / 2;
-                                        label: "Install";
-                                        variant: "primary";
-                                        btn-height: 28px;
-                                        clicked => { SettingsState.install-app(); }
-                                    }
+                            // Only while there is something to do.
+                            if SettingsState.supports-install && !SettingsState.installed: Hairline { }
+                            if SettingsState.supports-install && !SettingsState.installed: SettingRow {
+                                title: "Start menu shortcut";
+                                subtitle: "Install to Windows Apps for quick launch";
+                                PillButton {
+                                    label: "Install";
+                                    btn-height: 28px;
+                                    clicked => { SettingsState.install-app(); }
                                 }
                             }
 
                             if SettingsState.paste-permission: Hairline { }
-                            if SettingsState.paste-permission: HorizontalLayout {
-                                padding-left: 16px;
-                                padding-right: 16px;
-                                padding-top: 12px;
-                                padding-bottom: 12px;
-                                spacing: 12px;
-                                alignment: space-between;
-
-                                HorizontalLayout {
-                                    spacing: 11px;
-                                    horizontal-stretch: 1;
-                                    SettingIconBadge {
-                                        bg: DesktopTheme.tile-green-bg;
-                                        y: (parent.height - self.height) / 2;
-                                        ShieldGlyph {
-                                            x: (parent.width - self.width) / 2;
-                                            y: (parent.height - self.height) / 2;
-                                            icon-color: DesktopTheme.tile-green-fg;
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        spacing: 1px;
-                                        alignment: center;
-                                        Text {
-                                            text: "Accessibility permission";
-                                            color: DesktopTheme.ink;
-                                            font-family: Theme.font-sans;
-                                            font-size: 13px;
-                                            font-weight: 500;
-                                        }
-                                        Text {
-                                            text: "Required for direct paste into other apps";
-                                            color: DesktopTheme.ink-2;
-                                            font-family: Theme.font-sans;
-                                            font-size: 11.5px;
-                                        }
-                                    }
-                                }
-
-                                HorizontalLayout {
-                                    alignment: end;
-                                    if SettingsState.accessibility-granted: StatusPill {
-                                        y: (parent.height - self.height) / 2;
-                                        text: "Allowed";
-                                        tone: "green";
-                                        show-dot: true;
-                                    }
-                                    if !SettingsState.accessibility-granted: PillButton {
-                                        y: (parent.height - self.height) / 2;
-                                        label: "Open Settings";
-                                        variant: "default";
-                                        btn-height: 28px;
-                                        clicked => { SettingsState.open-accessibility-settings(); }
-                                    }
+                            if SettingsState.paste-permission: SettingRow {
+                                title: "Accessibility permission";
+                                subtitle: "Required for direct paste into other apps";
+                                if SettingsState.accessibility-granted: StatusText { text: "Allowed"; tone: "green"; }
+                                if !SettingsState.accessibility-granted: PillButton {
+                                    label: "Open Settings";
+                                    btn-height: 28px;
+                                    clicked => { SettingsState.open-accessibility-settings(); }
                                 }
                             }
                         }
                     }
                 }
 
-                // Advanced collapsible card
                 VerticalLayout {
                     spacing: 8px;
                     SectionHeader { title: "Advanced"; }
@@ -2502,60 +1980,33 @@ export component SettingsPage inherits Rectangle {
                         VerticalLayout {
                             Rectangle {
                                 background: adv-ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-                                border-radius: 13px;
+                                border-radius: 12px;
+                                border-width: adv-focus.ring ? 2px : 0px;
+                                border-color: DesktopTheme.focus;
+                                accessible-role: button;
+                                accessible-label: "Local API and session log";
 
-                                HorizontalLayout {
-                                    padding-left: 16px;
-                                    padding-right: 16px;
-                                    padding-top: 12px;
-                                    padding-bottom: 12px;
-                                    spacing: 12px;
-                                    alignment: space-between;
-
-                                    HorizontalLayout {
-                                        spacing: 11px;
-                                        horizontal-stretch: 1;
-                                        SettingIconBadge {
-                                            bg: DesktopTheme.tile-slate-bg;
-                                            y: (parent.height - self.height) / 2;
-                                            WrenchGlyph {
-                                                x: (parent.width - self.width) / 2;
-                                                y: (parent.height - self.height) / 2;
-                                                icon-color: DesktopTheme.tile-slate-fg;
-                                            }
-                                        }
-                                        VerticalLayout {
-                                            spacing: 1px;
-                                            alignment: center;
-                                            Text {
-                                                text: "Local API & session log";
-                                                color: DesktopTheme.ink;
-                                                font-family: Theme.font-sans;
-                                                font-size: 13px;
-                                                font-weight: 500;
-                                            }
-                                            Text {
-                                                text: "Port " + SettingsState.ui-port;
-                                                color: DesktopTheme.ink-2;
-                                                font-family: Theme.font-mono;
-                                                font-size: 11px;
-                                            }
-                                        }
-                                    }
-
-                                    Text {
-                                        text: SettingsState.advanced-open ? "Hide" : "Show";
-                                        color: DesktopTheme.accent;
-                                        font-family: Theme.font-sans;
-                                        font-size: 12px;
-                                        font-weight: 550;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
+                                adv-focus := ButtonFocus { activate => { SettingsState.advanced-open = !SettingsState.advanced-open; } }
                                 adv-ta := TouchArea {
                                     mouse-cursor: pointer;
                                     clicked => { SettingsState.advanced-open = !SettingsState.advanced-open; }
+                                }
+
+                                SettingRow {
+                                    title: "Local API and session log";
+                                    subtitle: "Port " + SettingsState.ui-port;
+                                    Path {
+                                        width: 12px;
+                                        height: 12px;
+                                        viewbox-width: 24;
+                                        viewbox-height: 24;
+                                        fill: transparent;
+                                        stroke: DesktopTheme.ink-2;
+                                        stroke-width: 1.5px;
+                                        stroke-line-cap: round;
+                                        stroke-line-join: round;
+                                        commands: SettingsState.advanced-open ? "M 4 8.5 L 12 16.5 L 20 8.5" : "M 8.5 4 L 16.5 12 L 8.5 20";
+                                    }
                                 }
                             }
 
@@ -2567,19 +2018,13 @@ export component SettingsPage inherits Rectangle {
                                     subtitle: "Applies on next restart";
                                     HorizontalLayout {
                                         spacing: 6px;
-                                        alignment: end;
                                         DarkInput {
                                             width: 90px;
-                                            y: (parent.height - self.height) / 2;
-                                            mono: true;
                                             text <=> SettingsState.ui-port;
                                             accepted(v) => { SettingsState.save-ui-port(v); }
                                         }
                                         PillButton {
-                                            y: (parent.height - self.height) / 2;
                                             label: "Save";
-                                            variant: "default";
-                                            btn-height: 30px;
                                             clicked => { SettingsState.save-ui-port(SettingsState.ui-port); }
                                         }
                                     }
@@ -2587,36 +2032,32 @@ export component SettingsPage inherits Rectangle {
 
                                 if SettingsState.activity.length > 0: Hairline { }
                                 if SettingsState.activity.length > 0: VerticalLayout {
-                                    padding-left: 16px;
-                                    padding-right: 16px;
-                                    padding-top: 10px;
-                                    padding-bottom: 12px;
-                                    spacing: 6px;
+                                    padding: 16px;
+                                    padding-top: 12px;
+                                    spacing: 7px;
 
                                     Text {
                                         text: "Recent activity";
-                                        color: DesktopTheme.ink-2;
+                                        color: DesktopTheme.ink;
                                         font-family: Theme.font-sans;
-                                        font-size: 11.5px;
-                                        font-weight: 600;
+                                        font-size: 13px;
                                     }
 
                                     for ev in SettingsState.activity: HorizontalLayout {
-                                        spacing: 8px;
-                                        alignment: space-between;
+                                        spacing: 12px;
                                         Text {
                                             horizontal-stretch: 1;
                                             text: ev.message;
-                                            color: ev.kind == "error" ? DesktopTheme.danger-fg : DesktopTheme.ink;
+                                            color: ev.kind == "error" ? DesktopTheme.danger-fg : DesktopTheme.ink-2;
                                             font-family: Theme.font-sans;
-                                            font-size: 11.5px;
+                                            font-size: 12px;
                                             overflow: elide;
                                         }
                                         Text {
                                             text: ev.ago;
                                             color: DesktopTheme.ink-3;
                                             font-family: Theme.font-sans;
-                                            font-size: 11px;
+                                            font-size: 12px;
                                         }
                                     }
                                 }
@@ -2630,16 +2071,9 @@ export component SettingsPage inherits Rectangle {
             // 6. ABOUT
             // =====================================================
             if SettingsState.category == "About": VerticalLayout {
-                spacing: 18px;
+                spacing: 28px;
 
-                Text {
-                    text: "About";
-                    color: DesktopTheme.ink;
-                    font-family: Theme.font-sans;
-                    font-size: 21px;
-                    font-weight: 650;
-                    letter-spacing: -0.35px;
-                }
+                PageTitle { text: "About"; }
 
                 VerticalLayout {
                     padding-top: 8px;
@@ -2649,25 +2083,11 @@ export component SettingsPage inherits Rectangle {
 
                     HorizontalLayout {
                         alignment: center;
-                        Rectangle {
-                            width: 68px;
-                            height: 68px;
-                            border-radius: 17px;
-                            background: DesktopTheme.card-bg;
-                            border-width: 1px;
-                            border-color: DesktopTheme.card-border;
-                            drop-shadow-blur: 14px;
-                            drop-shadow-offset-y: 4px;
-                            drop-shadow-color: DesktopTheme.dark ? #00000040 : #00000014;
-
-                            Image {
-                                x: 10px;
-                                y: 10px;
-                                width: 48px;
-                                height: 48px;
-                                source: @image-url("../../../../assets/brand/slipstream-icon-64.png");
-                                image-fit: contain;
-                            }
+                        Image {
+                            width: 88px;
+                            height: 88px;
+                            source: @image-url("../../../../assets/brand/slipstream-icon-192.png");
+                            image-fit: contain;
                         }
                     }
 
@@ -2677,8 +2097,8 @@ export component SettingsPage inherits Rectangle {
                             text: "Slipstream";
                             color: DesktopTheme.ink;
                             font-family: Theme.font-sans;
-                            font-size: 20px;
-                            font-weight: 700;
+                            font-size: 22px;
+                            font-weight: 600;
                             letter-spacing: -0.35px;
                             horizontal-alignment: center;
                         }

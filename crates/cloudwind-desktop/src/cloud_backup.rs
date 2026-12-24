@@ -17,6 +17,7 @@ use crate::{api::Api, MainWindow, SettingsState};
 const ENDPOINT: &str = "/api/cloud-backup";
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
+const TIB: u64 = 1024 * GIB;
 
 #[derive(Deserialize)]
 struct Snapshot {
@@ -297,14 +298,7 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
         ("signed_in", "up_to_date") if snapshot.enabled => "green",
         _ => "neutral",
     };
-    let usage = match snapshot.drive_free {
-        Some(free) => format!(
-            "{} used by Slipstream · {} free in Google Drive",
-            size(snapshot.bytes_used),
-            size(free)
-        ),
-        None => format!("{} used by Slipstream", size(snapshot.bytes_used)),
-    };
+    let free = snapshot.drive_free.map(size).unwrap_or_default();
     if snapshot.account != "signed_in" {
         settings.set_cloud_confirming(false);
         settings.set_cloud_editing(false);
@@ -335,15 +329,19 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
     settings.set_cloud_delete_pending(snapshot.deletion_pending);
     settings.set_cloud_activity(activity.into());
     settings.set_cloud_activity_tone(activity_tone.into());
-    settings.set_cloud_usage(usage.into());
-    let mut counts = format!("{} backed up", snapshot.backed_up);
+    let mut backed_up = match snapshot.backed_up {
+        1 => "1 item".to_owned(),
+        n => format!("{n} items"),
+    };
+    backed_up += &format!(" · {}", size(snapshot.bytes_used));
     if snapshot.waiting > 0 {
-        counts += &format!(" · {} waiting", snapshot.waiting);
+        backed_up += &format!(" · {} waiting", snapshot.waiting);
     }
     if snapshot.over_limit > 0 {
-        counts += &format!(" · {} over the limit", snapshot.over_limit);
+        backed_up += &format!(" · {} over the limit", snapshot.over_limit);
     }
-    settings.set_cloud_counts(counts.into());
+    settings.set_cloud_backed_up(backed_up.into());
+    settings.set_cloud_free(free.into());
     settings.set_cloud_file_gb(gigabytes(snapshot.limits.file_bytes));
     settings.set_cloud_total_gb(gigabytes(snapshot.limits.total_bytes));
     settings.set_cloud_reserve_gb(gigabytes(snapshot.limits.reserve_bytes));
@@ -359,6 +357,7 @@ fn size(bytes: u64) -> String {
     match bytes {
         0 => "0 MB".into(),
         1..MIB => "less than 1 MB".into(),
+        _ if bytes >= TIB => format!("{:.1} TB", bytes as f64 / TIB as f64),
         _ if bytes >= GIB => format!("{:.1} GB", bytes as f64 / GIB as f64),
         _ => format!("{:.0} MB", bytes as f64 / MIB as f64),
     }
@@ -394,7 +393,16 @@ pub(crate) fn opened(api: &crate::api::Api) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ago_from, changes_not_reached, Snapshot};
+    use super::{ago_from, changes_not_reached, size, Snapshot, GIB, MIB};
+
+    #[test]
+    fn sizes_use_the_largest_fitting_unit() {
+        assert_eq!(size(0), "0 MB");
+        assert_eq!(size(10), "less than 1 MB");
+        assert_eq!(size(183 * MIB), "183 MB");
+        assert_eq!(size(12 * GIB + GIB / 2), "12.5 GB");
+        assert_eq!(size(5_119 * GIB), "5.0 TB");
+    }
 
     #[test]
     fn the_switch_warning_reads_from_the_snapshot() {

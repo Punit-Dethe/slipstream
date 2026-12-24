@@ -2,7 +2,6 @@
 import { LibCard } from "../library/types.slint";
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
-import { LinkIcon } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { DevicesState, PairingQrCard } from "devices.slint";
 import {
     EnterDeviceCodeCard,
@@ -11,15 +10,16 @@ import {
 } from "computers.slint";
 import { SettingsState } from "settings.slint";
 import {
+    PageTitle,
     SectionHeader,
     SurfaceCard,
     Hairline,
-    SettingIconBadge,
+    SettingRow,
+    RowDetail,
     PillButton,
-    DarkInput,
-    SegChoice,
-    SegmentedTrack,
+    MenuSelect,
     FeedbackBar,
+    PathDisplay,
 } from "../settings/controls.slint";
 
 export struct SendTarget {
@@ -91,69 +91,6 @@ export global SendState {
     callback open-received-folder();
 }
 
-component FolderGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.tile-blue-fg;
-    width: 16px;
-    height: 16px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.7px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 3 7 A 2 2 0 0 1 5 5 H 9.5 L 11.5 7.5 H 19 A 2 2 0 0 1 21 9.5 V 17 A 2 2 0 0 1 19 19 H 5 A 2 2 0 0 1 3 17 Z";
-}
-
-component ClockGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.tile-amber-fg;
-    width: 16px;
-    height: 16px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.7px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 12 21 A 9 9 0 1 0 12 3 A 9 9 0 1 0 12 21 Z M 12 7.5 V 12 L 15 14";
-}
-
-component FileDocGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.tile-blue-fg;
-    width: 15px;
-    height: 15px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.65px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 14 3 H 7 A 2 2 0 0 0 5 5 V 19 A 2 2 0 0 0 7 21 H 17 A 2 2 0 0 0 19 19 V 8 Z M 14 3 V 8 H 19";
-}
-
-component TextNoteGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.tile-slate-fg;
-    width: 15px;
-    height: 15px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.65px;
-    stroke-line-cap: round;
-    commands: "M 5 7 H 19 M 5 12 H 19 M 5 17 H 13";
-}
-
 export component SendPage inherits Rectangle {
     clip: true;
     background: DesktopTheme.canvas-bg;
@@ -170,35 +107,27 @@ export component SendPage inherits Rectangle {
             padding-right: 28px;
             padding-top: 12px;
             padding-bottom: 28px;
-            spacing: 18px;
+            spacing: 28px;
             alignment: start;
 
             HorizontalLayout {
                 alignment: space-between;
                 spacing: 12px;
 
-                Text {
-                    text: "Send";
-                    color: DesktopTheme.ink;
-                    font-family: Theme.font-sans;
-                    font-size: 21px;
-                    font-weight: 650;
-                    letter-spacing: -0.35px;
-                    vertical-alignment: center;
-                }
+                PageTitle { text: "Send"; }
 
                 HorizontalLayout {
-                    spacing: 8px;
+                    padding-top: 3px;
+                    padding-bottom: 2px;
+                    spacing: 4px;
                     if ComputersState.add-mode != "enter": PillButton {
                         label: "Enter a code";
-                        btn-height: 29px;
+                        variant: "ghost";
                         clicked => { ComputersState.open-code(); }
                     }
                     if ComputersState.add-mode == "": PillButton {
                         label: "Add a device";
                         variant: "primary";
-                        btn-height: 29px;
-                        hpad: 13px;
                         clicked => { ComputersState.toggle-add(); }
                     }
                 }
@@ -223,259 +152,113 @@ export component SendPage inherits Rectangle {
                 sign-in => { SettingsState.cloud-action("sign_in"); }
             }
 
-            // 1. Your devices (this device, computers, and phones in one card)
             YourDevicesSection { }
 
-            // 2. Quick Send settings (Received folder inline + Expiry TTL)
+            // Quick Send
             VerticalLayout {
+                property <[int]> ttls: [3600, 21600, 43200, 86400, 259200, 604800];
                 spacing: 8px;
 
                 SectionHeader { title: "Quick Send"; }
 
                 SurfaceCard {
                     VerticalLayout {
-                        VerticalLayout {
-                            padding-left: 16px;
-                            padding-right: 16px;
-                            padding-top: 13px;
-                            padding-bottom: 13px;
-                            spacing: 10px;
-
+                        SettingRow {
+                            title: "Received files";
+                            subtitle: PathDisplay.middle-elide(SettingsState.receive-dir, 48);
                             HorizontalLayout {
-                                spacing: 12px;
-                                alignment: space-between;
-
-                                HorizontalLayout {
-                                    spacing: 11px;
-                                    horizontal-stretch: 1;
-                                    SettingIconBadge {
-                                        bg: DesktopTheme.tile-blue-bg;
-                                        y: (parent.height - self.height) / 2;
-                                        FolderGlyph {
-                                            x: (parent.width - self.width) / 2;
-                                            y: (parent.height - self.height) / 2;
-                                            icon-color: DesktopTheme.tile-blue-fg;
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        spacing: 1px;
-                                        alignment: center;
-                                        Text {
-                                            text: "Received folder";
-                                            color: DesktopTheme.ink;
-                                            font-family: Theme.font-sans;
-                                            font-size: 13px;
-                                            font-weight: 500;
-                                        }
-                                        Text {
-                                            text: "All received drops sit here; temporary ones auto-delete unless kept";
-                                            color: DesktopTheme.ink-2;
-                                            font-family: Theme.font-sans;
-                                            font-size: 11.5px;
-                                        }
-                                    }
-                                }
-
+                                spacing: 6px;
                                 PillButton {
-                                    min-width: 60px;
-                                    y: (parent.height - self.height) / 2;
-                                    label: SendState.is-macos ? "Reveal" : "Open";
-                                    variant: "default";
+                                    label: "Change…";
+                                    variant: "ghost";
                                     btn-height: 28px;
-                                    hpad: 11px;
+                                    clicked => { SettingsState.choose-receive-dir(); }
+                                }
+                                PillButton {
+                                    label: SendState.is-macos ? "Show in Finder" : "Open folder";
+                                    btn-height: 28px;
                                     clicked => { SettingsState.open-receive-dir(); }
                                 }
                             }
-
-                            HorizontalLayout {
-                                padding-left: 41px;
-                                spacing: 8px;
-                                DarkInput {
-                                    horizontal-stretch: 1;
-                                    mono: true;
-                                    path: true;
-                                    text <=> SettingsState.receive-dir;
-                                    placeholder: "Default Downloads/Slipstream folder";
-                                    accepted(v) => { SettingsState.save-receive-dir(v); }
-                                }
-                                PillButton {
-                                    min-width: 60px;
-                                    label: "Save";
-                                    variant: "default";
-                                    btn-height: 30px;
-                                    hpad: 12px;
-                                    clicked => { SettingsState.save-receive-dir(SettingsState.receive-dir); }
-                                }
-                            }
                         }
-
                         Hairline { }
-
-                        HorizontalLayout {
-                            padding-left: 16px;
-                            padding-right: 16px;
-                            padding-top: 12px;
-                            padding-bottom: 12px;
-                            spacing: 14px;
-                            alignment: space-between;
-
-                            HorizontalLayout {
-                                spacing: 11px;
-                                horizontal-stretch: 1;
-                                SettingIconBadge {
-                                    bg: DesktopTheme.tile-amber-bg;
-                                    y: (parent.height - self.height) / 2;
-                                    ClockGlyph {
-                                        x: (parent.width - self.width) / 2;
-                                        y: (parent.height - self.height) / 2;
-                                        icon-color: DesktopTheme.tile-amber-fg;
-                                    }
-                                }
-                                VerticalLayout {
-                                    spacing: 1px;
-                                    alignment: center;
-                                    Text {
-                                        text: "Keep Quick Send files";
-                                        color: DesktopTheme.ink;
-                                        font-family: Theme.font-sans;
-                                        font-size: 13px;
-                                        font-weight: 500;
-                                    }
-                                    Text {
-                                        text: "Unsaved drops expire automatically";
-                                        color: DesktopTheme.ink-2;
-                                        font-family: Theme.font-sans;
-                                        font-size: 11.5px;
-                                    }
-                                }
-                            }
-
-                            SegmentedTrack {
-                                y: (parent.height - self.height) / 2;
-                                SegChoice { min-width: 34px; label: "1h"; active: SettingsState.quick-send-ttl-secs == 3600; clicked => { SettingsState.set-quick-send-ttl(3600); } }
-                                SegChoice { min-width: 34px; label: "6h"; active: SettingsState.quick-send-ttl-secs == 21600; clicked => { SettingsState.set-quick-send-ttl(21600); } }
-                                SegChoice { min-width: 36px; label: "12h"; active: SettingsState.quick-send-ttl-secs == 43200; clicked => { SettingsState.set-quick-send-ttl(43200); } }
-                                SegChoice { min-width: 36px; label: "24h"; active: SettingsState.quick-send-ttl-secs == 86400; clicked => { SettingsState.set-quick-send-ttl(86400); } }
-                                SegChoice { min-width: 34px; label: "3d"; active: SettingsState.quick-send-ttl-secs == 259200; clicked => { SettingsState.set-quick-send-ttl(259200); } }
-                                SegChoice { min-width: 34px; label: "7d"; active: SettingsState.quick-send-ttl-secs == 604800; clicked => { SettingsState.set-quick-send-ttl(604800); } }
+                        SettingRow {
+                            title: "Delete unsaved files after";
+                            subtitle: "Anything you save or add to a collection stays";
+                            MenuSelect {
+                                options: ["1 hour", "6 hours", "12 hours", "1 day", "3 days", "7 days"];
+                                current: SettingsState.quick-send-ttl-secs == 3600 ? 0
+                                    : SettingsState.quick-send-ttl-secs == 21600 ? 1
+                                    : SettingsState.quick-send-ttl-secs == 43200 ? 2
+                                    : SettingsState.quick-send-ttl-secs == 86400 ? 3
+                                    : SettingsState.quick-send-ttl-secs == 259200 ? 4
+                                    : SettingsState.quick-send-ttl-secs == 604800 ? 5 : -1;
+                                unlisted: round(SettingsState.quick-send-ttl-secs / 3600) + " hours";
+                                picked(i) => { SettingsState.set-quick-send-ttl(ttls[i]); }
                             }
                         }
                     }
                 }
             }
 
-            // 3. Transfer queue
-            VerticalLayout {
+            // Transfers, only while there are any
+            if SendState.outgoing.length > 0: VerticalLayout {
                 spacing: 8px;
 
-                SectionHeader {
-                    title: "Queue";
-                    badge: SendState.outgoing.length > 0 ? SendState.outgoing.length : "";
-                }
+                SectionHeader { title: "Sending"; }
 
-                if SendState.outgoing.length == 0: SurfaceCard {
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        padding-top: 15px;
-                        padding-bottom: 15px;
-                        alignment: center;
-                        Text {
-                            text: "No active transfers";
-                            color: DesktopTheme.ink-3;
-                            font-family: Theme.font-sans;
-                            font-size: 12.5px;
-                        }
-                    }
-                }
-
-                if SendState.outgoing.length > 0: SurfaceCard {
+                SurfaceCard {
                     VerticalLayout {
                         for item[idx] in SendState.outgoing: VerticalLayout {
                             if idx > 0: Hairline { }
 
-                            VerticalLayout {
+                            HorizontalLayout {
                                 padding-left: 16px;
                                 padding-right: 16px;
                                 padding-top: 12px;
                                 padding-bottom: 12px;
-                                spacing: 9px;
+                                spacing: 16px;
 
-                                HorizontalLayout {
-                                    spacing: 12px;
-                                    alignment: space-between;
-
-                                    HorizontalLayout {
-                                        spacing: 11px;
-                                        horizontal-stretch: 1;
-
-                                        SettingIconBadge {
-                                            bg: item.kind-label == "FILE" ? DesktopTheme.tile-blue-bg
-                                                : item.kind-label == "LINK" ? DesktopTheme.tile-purple-bg
-                                                : DesktopTheme.tile-slate-bg;
-                                            y: (parent.height - self.height) / 2;
-                                            if item.kind-label == "FILE": FileDocGlyph {
-                                                x: (parent.width - self.width) / 2;
-                                                y: (parent.height - self.height) / 2;
-                                                icon-color: DesktopTheme.tile-blue-fg;
-                                            }
-                                            if item.kind-label == "LINK": LinkIcon {
-                                                x: (parent.width - self.width) / 2;
-                                                y: (parent.height - self.height) / 2;
-                                                width: 15px;
-                                                height: 15px;
-                                                icon-color: DesktopTheme.tile-purple-fg;
-                                            }
-                                            if item.kind-label != "FILE" && item.kind-label != "LINK": TextNoteGlyph {
-                                                x: (parent.width - self.width) / 2;
-                                                y: (parent.height - self.height) / 2;
-                                                icon-color: DesktopTheme.tile-slate-fg;
-                                            }
-                                        }
-
-                                        VerticalLayout {
-                                            spacing: 2px;
-                                            alignment: center;
-                                            horizontal-stretch: 1;
-                                            Text {
-                                                text: item.title;
-                                                color: DesktopTheme.ink;
-                                                font-family: Theme.font-sans;
-                                                font-size: 13px;
-                                                font-weight: 550;
-                                                overflow: elide;
-                                            }
-                                            Text {
-                                                text: item.target-name + " · " + item.size-text + " · " + item.status-text;
-                                                color: DesktopTheme.ink-2;
-                                                font-family: Theme.font-sans;
-                                                font-size: 11.5px;
-                                                overflow: elide;
-                                            }
-                                        }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 3px;
+                                    alignment: center;
+                                    Text {
+                                        text: item.title;
+                                        color: DesktopTheme.ink;
+                                        font-family: Theme.font-sans;
+                                        font-size: 13px;
+                                        font-weight: 500;
+                                        overflow: elide;
                                     }
-
-                                    PillButton {
-                                        y: (parent.height - self.height) / 2;
-                                        label: "Cancel";
-                                        variant: "danger";
-                                        btn-height: 26px;
-                                        hpad: 11px;
-                                        clicked => { SendState.cancel-outgoing(item.id); }
+                                    RowDetail {
+                                        text: "To " + item.target-name + " · " + item.size-text + " · " + item.status-text;
+                                        wrap: no-wrap;
+                                        overflow: elide;
+                                    }
+                                    if item.sending: VerticalLayout {
+                                        padding-top: 6px;
+                                        Rectangle {
+                                            height: 3px;
+                                            border-radius: 1.5px;
+                                            background: DesktopTheme.recessed-bg;
+                                            Rectangle {
+                                                x: 0px;
+                                                width: parent.width * max(0.03, min(1.0, item.progress));
+                                                height: 3px;
+                                                border-radius: 1.5px;
+                                                background: DesktopTheme.accent;
+                                            }
+                                        }
                                     }
                                 }
 
-                                Rectangle {
-                                    height: 3.5px;
-                                    border-radius: 1.75px;
-                                    background: DesktopTheme.recessed-bg;
-                                    Rectangle {
-                                        x: 0px;
-                                        width: item.sending ? parent.width * max(0.03, min(1.0, item.progress)) : 0px;
-                                        visible: item.sending;
-                                        height: 3.5px;
-                                        border-radius: 1.75px;
-                                        background: DesktopTheme.accent;
+                                VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        label: "Cancel";
+                                        btn-height: 28px;
+                                        clicked => { SendState.cancel-outgoing(item.id); }
                                     }
                                 }
                             }
