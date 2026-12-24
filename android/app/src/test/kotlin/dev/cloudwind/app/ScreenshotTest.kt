@@ -331,6 +331,32 @@ class ScreenshotTest {
     }
 
     @Test
+    fun file_detail_dark() = paparazzi.snapshot {
+        val state = sampleShelfState()
+        val file = state.shelfItems[4].copy(
+            kind = "file", name = "Trip plan.pdf", title = null, text = null, url = null, mime = "application/pdf", size = 2_400_000, has_file = true,
+        )
+        CloudwindTheme(dark = true, dynamic = false) {
+            Column(Modifier.fillMaxSize().background(dev.cloudwind.app.ui.CwTheme.colors.sheetBg)) {
+                for (saved in listOf(false, true)) dev.cloudwind.app.ui.ClipDetailContent(
+                    item = file,
+                    categories = state.shelfCategories,
+                    thumbPath = null,
+                    onDismiss = {},
+                    onMoveCategory = {},
+                    onToggleFavorite = {},
+                    onDelete = {},
+                    onCopy = {},
+                    onOpen = {},
+                    onShare = {},
+                    inCloud = !saved,
+                    savedHere = saved,
+                )
+            }
+        }
+    }
+
+    @Test
     fun shelf_settings_dark() = paparazzi.snapshot {
         CloudwindTheme(dark = true, dynamic = false) {
             Surface(Modifier.fillMaxSize()) {

@@ -227,10 +227,10 @@ class OutboxStore(context: Context) {
  * Writes into the public Downloads folder through MediaStore (no storage permission on Android 10+).
  * The row stays `IS_PENDING` (hidden from other apps) while bytes arrive, so a half-written file never shows.
  */
-class DownloadsWriter(context: Context) {
+class DownloadsWriter(context: Context, folder: String? = null) {
     private val resolver: ContentResolver = context.applicationContext.contentResolver
     private val collection: Uri = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-    private val relPath = Environment.DIRECTORY_DOWNLOADS + "/"
+    private val relPath = Environment.DIRECTORY_DOWNLOADS + "/" + folder?.let { "$it/" }.orEmpty()
 
     private fun nameTaken(name: String): Boolean {
         val args = Bundle().apply {
@@ -288,6 +288,12 @@ class DownloadsWriter(context: Context) {
         } catch (e: Exception) {
             null
         }
+    }
+
+    /** Where the file is on disk, or null if it is gone or in the bin. */
+    @Suppress("DEPRECATION")
+    fun path(uri: Uri): String? = resolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
     }
 
     fun delete(uri: Uri) { try { resolver.delete(uri, null, null) } catch (_: Exception) {} }

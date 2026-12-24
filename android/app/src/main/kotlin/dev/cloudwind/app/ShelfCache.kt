@@ -6,10 +6,12 @@ import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.pdf.PdfRenderer
 import android.media.ThumbnailUtils
+import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.util.Log
 import android.util.Size
+import androidx.core.content.FileProvider
 import dev.cloudwind.core.Crypto
 import dev.cloudwind.core.LanClient
 import dev.cloudwind.core.LanRevoked
@@ -19,6 +21,7 @@ import dev.cloudwind.core.LocalOriginal
 import dev.cloudwind.core.Outbox
 import dev.cloudwind.core.SharedLibrary
 import dev.cloudwind.core.ShelfFileFetch
+import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
 import dev.cloudwind.core.ShelfThumbFetch
 import dev.cloudwind.core.StagedFile
@@ -35,6 +38,12 @@ import java.util.concurrent.ConcurrentHashMap
 sealed interface ShelfFileResult {
     data class Ready(val file: File) : ShelfFileResult
     data class Failed(val message: String) : ShelfFileResult
+}
+
+sealed interface KeptFile {
+    /** [saved] is false when the file could be loaded but not copied to Downloads. */
+    data class Ready(val uri: Uri, val mime: String, val saved: Boolean) : KeptFile
+    data class Failed(val message: String) : KeptFile
 }
 
 /**
@@ -379,6 +388,33 @@ object ShelfCache {
         }
     }
 
+    /** Whether opening the file needs no download. */
+    fun isHere(ctx: Context, item: ShelfItem): Boolean {
+        if (SavedFiles.find(ctx, SavedFiles.key(item)) != null) return true
+        val hash = Outbox.normalizeSha256(item.sha256)
+        val library = ShelfDb(ctx).library
+        if (hash == null || !library.active) return File(fileDir(ctx), "${safeKey(item.id)}-${ReceivedNaming.sanitize(item.name ?: item.id)}").length() > 0L
+        return library.original(hash)?.let { File(it.path).isFile } == true || cachedContent(ctx, hash) != null
+    }
+
+    /** Downloads a file the user asked for, if needed, and keeps it on the phone in Downloads/Slipstream. */
+    fun keepFile(ctx: Context, item: ShelfItem): KeptFile {
+        val key = SavedFiles.key(item)
+        SavedFiles.find(ctx, key)?.let { return KeptFile.Ready(it.uri, it.mime, saved = true) }
+        val file = when (val result = fetchFullFileResult(ctx, item.id, item.name, item.size, item.sha256)) {
+            is ShelfFileResult.Failed -> return KeptFile.Failed(result.message)
+            is ShelfFileResult.Ready -> result.file
+        }
+        val saved = SavedFiles.save(ctx, key, file, item.name, item.mime)
+        if (saved == null) {
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            return KeptFile.Ready(uri, item.mime ?: "application/octet-stream", saved = false)
+        }
+        // The cache would drop a file this large next time anyway.
+        if (file.length() > FILE_MAX_BYTES && file.parentFile == fileDir(ctx)) file.delete()
+        return KeptFile.Ready(saved.uri, saved.mime, saved = true)
+    }
+
     /** An original has a random name on disk; whoever opens or shares it sees the real one. */
     private fun named(ctx: Context, original: File, sha256: String, displayName: String?): File {
         val name = ReceivedNaming.sanitize(displayName ?: return original)
@@ -449,6 +485,7 @@ object ShelfCache {
         thumbDir(ctx).deleteRecursively()
         fileDir(ctx).deleteRecursively()
         stageDir(ctx).deleteRecursively()
+        SavedFiles.forgetAll(ctx)
     }
 
     /**

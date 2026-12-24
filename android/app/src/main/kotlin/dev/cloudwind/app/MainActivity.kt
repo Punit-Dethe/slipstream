@@ -17,7 +17,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
@@ -115,6 +114,7 @@ import dev.cloudwind.app.ui.SignOutChoiceSheet
 import dev.cloudwind.app.ui.springClickable
 import dev.cloudwind.core.SharedLibrary
 import dev.cloudwind.core.ShelfCategory
+import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -650,9 +650,6 @@ private fun shareTextIntent(text: String): Intent = Intent.createChooser(
     "Share clip",
 )
 
-private fun fileUriFor(ctx: Context, file: java.io.File): Uri =
-    FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
-
 @Composable
 fun ClipboardFirstHost(
     vm: MainViewModel,
@@ -708,9 +705,16 @@ fun ClipboardFirstHost(
     }
 
 
-    fun showDownloading(sha256: String?) = showToast(
-        "Downloading from ${if (sha256 in ui.onlyInCloud && !ui.pcOnNetwork) "Google Drive" else ui.pcName.ifBlank { "computer" }}…",
-    )
+    /** The file of a clip, kept on the phone. Says so only when it has to be downloaded. */
+    suspend fun keptFile(item: ShelfItem): KeptFile.Ready? {
+        if (!vm.isFileHere(item)) {
+            showToast("Downloading from ${if (item.sha256 in ui.onlyInCloud && !ui.pcOnNetwork) "Google Drive" else ui.pcName.ifBlank { "computer" }}…")
+        }
+        return when (val file = vm.keepClipFile(item)) {
+            is KeptFile.Failed -> null.also { showToast(file.message) }
+            is KeptFile.Ready -> file
+        }
+    }
 
     fun quickSend(uris: List<Uri>) {
         if (!ui.paired) return onPair()
@@ -844,6 +848,7 @@ fun ClipboardFirstHost(
                 categories = ui.shelfCategories,
                 thumbPath = ui.shelfThumbPaths[selectedClip.id],
                 inCloud = selectedClip.sha256 in ui.onlyInCloud,
+                savedHere = SavedFiles.key(selectedClip) in ui.savedFiles,
                 onDismiss = { selectedClipId = null },
                 onMoveCategory = { newCatId ->
                     vm.moveItemCategory(selectedClip, newCatId)
@@ -893,13 +898,8 @@ fun ClipboardFirstHost(
                     scope.launch {
                         when (selectedClip.kind) {
                             ShelfSync.KIND_FILE, ShelfSync.KIND_IMAGE -> {
-                                showDownloading(selectedClip.sha256)
-                                when (val res = vm.downloadClipFileResult(selectedClip)) {
-                                    is ShelfFileResult.Failed -> showToast(res.message)
-                                    is ShelfFileResult.Ready -> {
-                                        val saved = copyFileToDownloads(ctx, res.file, selectedClip.name ?: res.file.name, selectedClip.mime)
-                                        showToast(if (saved) "Saved to Downloads" else "Downloaded to cache")
-                                    }
+                                keptFile(selectedClip)?.let {
+                                    showToast(if (it.saved) "Saved in Downloads › Slipstream" else "Couldn't save the file to Downloads")
                                 }
                             }
                             else -> {
@@ -928,20 +928,14 @@ fun ClipboardFirstHost(
                                 }
                             }
                         } else {
-                            showDownloading(selectedClip.sha256)
-                            when (val res = vm.downloadClipFileResult(selectedClip)) {
-                                is ShelfFileResult.Failed -> showToast(res.message)
-                                is ShelfFileResult.Ready -> {
-                                    val uri = fileUriFor(ctx, res.file)
-                                    val mime = selectedClip.mime ?: "application/octet-stream"
-                                    val intent = Intent(Intent.ACTION_VIEW)
-                                        .setDataAndType(uri, mime)
-                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    try {
-                                        ctx.startActivity(intent)
-                                    } catch (_: Exception) {
-                                        showToast("No app on this phone can open that")
-                                    }
+                            keptFile(selectedClip)?.let { file ->
+                                val intent = Intent(Intent.ACTION_VIEW)
+                                    .setDataAndType(file.uri, file.mime)
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                try {
+                                    ctx.startActivity(intent)
+                                } catch (_: Exception) {
+                                    showToast("No app on this phone can open that")
                                 }
                             }
                         }
@@ -951,19 +945,13 @@ fun ClipboardFirstHost(
                     scope.launch {
                         when (selectedClip.kind) {
                             ShelfSync.KIND_FILE, ShelfSync.KIND_IMAGE -> {
-                                showDownloading(selectedClip.sha256)
-                                when (val res = vm.downloadClipFileResult(selectedClip)) {
-                                    is ShelfFileResult.Failed -> showToast(res.message)
-                                    is ShelfFileResult.Ready -> {
-                                        val uri = fileUriFor(ctx, res.file)
-                                        val mime = selectedClip.mime ?: "*/*"
-                                        val intent = Intent(Intent.ACTION_SEND).apply {
-                                            type = mime
-                                            putExtra(Intent.EXTRA_STREAM, uri)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        ctx.startActivity(Intent.createChooser(intent, "Share clip"))
+                                keptFile(selectedClip)?.let { file ->
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = file.mime
+                                        putExtra(Intent.EXTRA_STREAM, file.uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
+                                    ctx.startActivity(Intent.createChooser(intent, "Share clip"))
                                 }
                             }
                             else -> {
@@ -1229,27 +1217,6 @@ private sealed interface PendingBackupOff {
         override val displayName: String get() = "All"
     }
 }
-
-private suspend fun copyFileToDownloads(ctx: Context, src: java.io.File, rawName: String, rawMime: String?): Boolean =
-    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        try {
-            val (name, mime) = ReceivedNaming.resolve(rawName, rawMime)
-            val writer = DownloadsWriter(ctx)
-            val uri = writer.createPending(name, mime)
-            try {
-                writer.open(uri, append = false, offset = 0L).use { out ->
-                    src.inputStream().buffered().use { it.copyTo(out, 64 * 1024) }
-                }
-                writer.publish(uri)
-                true
-            } catch (e: Exception) {
-                writer.delete(uri)
-                false
-            }
-        } catch (_: Exception) {
-            false
-        }
-    }
 
 @Composable
 private fun rememberHomeActions(

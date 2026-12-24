@@ -107,6 +107,8 @@ fun ClipDetailSheet(
     mediaUri: String? = null,
     removeLabel: String = "Delete clip",
     inCloud: Boolean = false,
+    /** The file is in Downloads/Slipstream. */
+    savedHere: Boolean = false,
 ) {
     val col = CwTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -141,6 +143,7 @@ fun ClipDetailSheet(
             mediaUri = mediaUri,
             removeLabel = removeLabel,
             inCloud = inCloud,
+            savedHere = savedHere,
         )
     }
 }
@@ -171,6 +174,8 @@ fun ClipDetailContent(
     mediaUri: String? = null,
     removeLabel: String = "Delete clip",
     inCloud: Boolean = false,
+    /** The file is in Downloads/Slipstream. */
+    savedHere: Boolean = false,
     previewMoreMenu: Boolean = false,
 ) {
     val col = CwTheme.colors
@@ -766,7 +771,7 @@ fun ClipDetailContent(
             item.source?.takeIf { it.isNotBlank() },
             createdMs.takeIf { it > 0L }?.let(::formatClipDate),
             item.size.takeIf { it > 0L && kind != ShelfSync.KIND_FILE }?.let(::formatBytes),
-            "In Google Drive".takeIf { inCloud },
+            if (savedHere) "On this phone" else "In Google Drive".takeIf { inCloud },
         ).joinToString(" · ")
         if (metaLine.isNotEmpty() || isPending) {
             Row(
@@ -838,8 +843,42 @@ fun ClipDetailContent(
                     ) { ShareIcon(col.ink1, Modifier.size(15.dp)) }
                 }
             }
+        } else if (item.isFileClip && openAction != null && primaryLabel == null) {
+            // Files: opening one also keeps it on the phone, so Save is only offered until then.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(primaryBg)
+                    .springClickable(pressedScale = 0.98f, onClick = openAction),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ExternalLinkIcon(primaryFg, Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Open", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryFg)
+            }
+            val canSave = onCopy != null && !savedHere
+            if (canSave || onShare != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (canSave) SecondaryActionButton(
+                        label = "Save to Phone",
+                        modifier = Modifier.weight(1f),
+                        onClick = { onCopy?.invoke(fullText) },
+                    ) { ReceiveTrayIcon(col.ink1, Modifier.size(15.dp)) }
+                    if (onShare != null) SecondaryActionButton(
+                        label = "Share",
+                        modifier = Modifier.weight(1f),
+                        onClick = { onShare(fullText) },
+                    ) { ShareIcon(col.ink1, Modifier.size(15.dp)) }
+                }
+            }
         } else {
-            // Text / Code / Rich Text / Color / File / Media
+            // Text / Code / Rich Text / Color / Media
             val computedPrimaryLabel = primaryLabel ?: when {
                 item.isFileClip -> "Save to Phone"
                 isCode -> "Copy Code"

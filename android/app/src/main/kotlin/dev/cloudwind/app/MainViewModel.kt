@@ -89,6 +89,8 @@ data class UiState(
     val cloud: CloudState = CloudState(),
     /** Checksums of files that would come from the cloud. */
     val onlyInCloud: Set<String> = emptySet(),
+    /** [SavedFiles.key] of the files in Downloads/Slipstream. */
+    val savedFiles: Set<String> = emptySet(),
     /** Pending delete waiting for the 4.2 s Undo window before committing to DB / sync / disk cleanup. */
     val pendingUndo: PendingUndo? = null,
     /** True when any live device in the group has a Google account. */
@@ -459,7 +461,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val (shownCats, shownItems) = applyPendingDeletion(cats, items, pendingDeletion)
         val inCloud = prev.cloud
         val pending = if (inCloud.email != null && inCloud.everywhere) inCloud.waiting else shelfDb.unsentCount
-        val onlyInCloud = if (inCloud.email == null) emptySet() else cloud.onlyThere(shownItems.mapNotNull { item -> item.sha256.takeIf { item.has_file } })
+        val savedFiles = SavedFiles.present(app)
+        val onlyInCloud = if (inCloud.email == null) emptySet()
+        else cloud.onlyThere(shownItems.mapNotNull { item -> item.sha256.takeIf { item.has_file && it !in savedFiles } })
         val quarantined = shelfDb.listQuarantinedOps()
         val syncedAt = shelfDb.lastSyncedAtMs
         val unsupported = shelfDb.pcUnsupported
@@ -479,6 +483,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 allSwitches = allSwitches,
                 shelfPendingCount = pending,
                 onlyInCloud = onlyInCloud,
+                savedFiles = savedFiles,
                 quarantinedOps = quarantined,
                 shelfLastSyncedAtMs = syncedAt,
                 shelfUnsupported = unsupported,
@@ -1222,16 +1227,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         ShelfCache.fetchFullText(getApplication(), item.id, item.size, item.sha256)
     }
 
-    /** Downloads the full file for a clip on demand (never called in background). */
-    suspend fun downloadClipFile(item: ShelfItem): File? =
-        (downloadClipFileResult(item) as? ShelfFileResult.Ready)?.file
+    suspend fun isFileHere(item: ShelfItem): Boolean = withContext(Dispatchers.IO) { ShelfCache.isHere(getApplication(), item) }
 
-    /** Downloads the full file for a clip on demand, preserving a user-facing error reason on failure. */
-    suspend fun downloadClipFileResult(item: ShelfItem): ShelfFileResult = withContext(Dispatchers.IO) {
-        if (PendingShelfOp.isPendingId(item.id)) return@withContext ShelfFileResult.Failed("Item hasn't synced yet")
-        ShelfCache.fetchFullFileResult(getApplication(), item.id, item.name, item.size, item.sha256).also { result ->
-            val sha256 = item.sha256
-            if (result is ShelfFileResult.Ready && sha256 != null) _state.update { it.copy(onlyInCloud = it.onlyInCloud - sha256) }
+    /** Downloads a clip's file on demand (never in the background) and keeps it on the phone. */
+    suspend fun keepClipFile(item: ShelfItem): KeptFile = withContext(Dispatchers.IO) {
+        if (PendingShelfOp.isPendingId(item.id)) return@withContext KeptFile.Failed("Item hasn't synced yet")
+        ShelfCache.keepFile(getApplication(), item).also { result ->
+            if (result is KeptFile.Ready) _state.update {
+                it.copy(
+                    onlyInCloud = item.sha256?.let(it.onlyInCloud::minus) ?: it.onlyInCloud,
+                    savedFiles = if (result.saved) it.savedFiles + SavedFiles.key(item) else it.savedFiles,
+                )
+            }
         }
     }
 
