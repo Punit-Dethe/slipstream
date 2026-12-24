@@ -959,13 +959,14 @@ fn the_key_of_a_removed_device_carries_no_records_and_removes_nobody() {
             && a_peers.members.live_ids().len() == 3
     });
 
-    // X removes A, tells nobody and goes away. A goes offline as well.
+    // X and A go offline. A sync that still runs would tell B about the removals below.
     let old = b_peers.members.own_hub().unwrap();
     let key = old.open().unwrap();
     x.shutdown();
-    assert!(x_peers.members.remove(&a.device).unwrap());
     a.shutdown();
-    wait_for(|| !b.hub_online(&a.device) && !b.hub_online(&x.device));
+    let idle = |service: &Service<FakeLogin>| service.state.lock().unwrap().job.is_none();
+    wait_for(|| idle(&x) && idle(&a) && !b.hub_online(&a.device) && !b.hub_online(&x.device));
+    assert!(x_peers.members.remove(&a.device).unwrap());
     let mut holder = hub::tests::Holder::connect(&server.url, &key, &a.device);
     let members = |list: Vec<crate::peer::Member>| {
         serde_json::to_vec(&json!({"k": "members", "members": list, "backup": true})).unwrap()
