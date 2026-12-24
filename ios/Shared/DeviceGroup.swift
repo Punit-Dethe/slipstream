@@ -314,6 +314,32 @@ struct DeviceMember: Codable, Equatable, Identifiable {
         [added.t, name.t, removed?.t, profile?.t].compactMap { $0 }.max() ?? ""
     }
 
+    /// What decides membership; the name and the other profile values do not.
+    var membershipFloor: String { (admissions.map(\.t) + [removed?.t ?? ""]).max() ?? "" }
+
+    mutating func keepOwnRemoval() { if removed?.by != id { removed = nil } }
+
+    /// Whether anything in this record is stamped after `latest`.
+    func ahead(_ latest: Int64) -> Bool {
+        (admissions.map(\.t) + [name.t, removed?.t, profile?.t].compactMap { $0 })
+            .contains { !LibraryClock.counts($0, latest: latest) }
+    }
+
+    /// Drops what is stamped after `latest`. Without any admission left the record keeps an unsigned one at time
+    /// zero: that admits nobody, but a removal stays on record.
+    mutating func forgetAhead(_ latest: Int64) {
+        guard ahead(latest) else { return }
+        func counts(_ proof: Attestation) -> Bool { LibraryClock.counts(proof.t, latest: latest) }
+        grants.removeAll { !counts($0) }
+        if !counts(added) {
+            added = grants.max { ($0.t, $0.by) < ($1.t, $1.by) }
+                ?? Attestation(by: id, t: "000000000000-0000-" + id.prefix(16), sig: "")
+            grants.removeAll { $0.by == added.by }
+        }
+        if let proof = removed, !counts(proof) { removed = nil }
+        if !LibraryClock.counts(name.t, latest: latest) || profile.map({ !counts($0) }) == true { blankProfile() }
+    }
+
     var keyBytes: Data? {
         guard key.utf8.count <= 8192 else { return nil }
         return Data(base64Encoded: key)
@@ -347,7 +373,7 @@ struct DeviceMember: Codable, Equatable, Identifiable {
         var grant = incoming
         // Approvals of one admission share its stamp; every device then shows the same one first.
         if (grant.t, grant.by) > (added.t, added.by) { swap(&added, &grant) }
-        if grant.by == added.by || grant.by.isEmpty {
+        if grant.by == added.by || grant.sig.isEmpty {
             grants.removeAll { $0.by == added.by }
             return
         }
@@ -498,26 +524,41 @@ struct GroupHubKey: Codable, Equatable, CustomReflectable {
         return data
     }
 
-    static func next(after key: GroupHubKey?) throws -> GroupHubKey {
-        let generation = key.flatMap { UInt32($0.name.prefix(8), radix: 16) } ?? 0
-        guard generation < UInt32.max else { throw LANError(status: 0, code: "storage") }
+    /// The number of a key is at most the seconds since 1970 at the latest time that counts. Every device has the
+    /// same limit, and it always leaves room for the next key.
+    static func counts(_ name: String, latest: Int64) -> Bool {
+        guard matches(name, #"^[0-9a-f]{8}-[0-9a-f]{32}$"#), let number = Int64(name.prefix(8), radix: 16) else { return false }
+        return number > 0 && number <= latest / 1_000
+    }
+
+    static func next(after key: GroupHubKey?) -> GroupHubKey {
+        let number = key.flatMap { Int64($0.name.prefix(8), radix: 16) } ?? 0
         let random = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let bytes = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        return GroupHubKey(name: String(format: "%08x", generation + 1) + "-" + random,
+        return GroupHubKey(name: String(format: "%08llx", number + 1) + "-" + random,
                            key: bytes.base64EncodedString())
     }
 
     var customMirror: Mirror { Mirror(self, unlabeledChildren: [String]()) }
 }
 
+/// A removed device still knows the key with this name and the ones before it.
+struct RetiredKey: Codable, Equatable {
+    let name: String
+    let since: Int64
+}
+
 struct DeviceList: Codable, Equatable {
     static let limit = 128
+    /// How long to wait for the new key after a removal before making it here.
+    private static let keyWait: Int64 = 3_600_000
 
     var records: [String: DeviceMember] = [:]
     var clock = LibraryClock()
     var awaitingCloudAdmission: Set<String>?
     var accounts: [String: DeviceAccount]?
     var hub: GroupHubKey?
+    var retired: RetiredKey?
 
     var wire: [DeviceMember] { records.values.sorted { $0.id < $1.id } }
     var computers: [DeviceMember] { wire.filter { $0.kind == "computer" && $0.live } }
@@ -525,8 +566,9 @@ struct DeviceList: Codable, Equatable {
         let own = (try? PhoneIdentity.load())?.id
         return computers.filter { awaitingCloudAdmission?.contains($0.id) != true && !setAside($0.id, own: own) }
     }
+    /// A profile that is newer than the removal does not reach every device.
     var digest: String {
-        let lines = wire.map { "\($0.id) \($0.newest)\n" }.joined()
+        let lines = wire.map { "\($0.id) \($0.live ? $0.newest : $0.removed?.t ?? "")\n" }.joined()
         return hex(SHA256.hash(data: Data(lines.utf8)))
     }
 
@@ -567,6 +609,7 @@ struct DeviceList: Codable, Equatable {
 
     mutating func setAccount(_ value: String?, own: String, now: Int64 = LibraryClock.wallTime()) {
         guard records[own]?.live == true, accounts?[own]?.v != value else { return }
+        if let old = accounts?[own] { clock.observe(old.t, now: now) }
         let entry = DeviceAccount(v: value, t: clock.stamp(writer: own, now: now))
         accounts = (accounts ?? [:]).merging([own: entry]) { _, new in new }
     }
@@ -574,13 +617,111 @@ struct DeviceList: Codable, Equatable {
     mutating func mergeMetadata(accounts incoming: [String: DeviceAccount]?, hub key: GroupHubKey?,
                                 sender: String, own: String, now: Int64 = LibraryClock.wallTime()) {
         guard records[sender]?.live == true, records[own]?.live == true else { return }
+        let latest = clock.latest(now: now)
         for (id, account) in incoming ?? [:] where id != own && records[id]?.live == true &&
-            account.valid(for: id) && account.t > (accounts?[id]?.t ?? "") {
+            account.valid(for: id) && LibraryClock.counts(account.t, latest: latest) &&
+            account.t > (accounts?[id]?.t ?? "") {
             if accounts == nil { accounts = [:] }
             accounts?[id] = account
             clock.observe(account.t, now: now)
         }
-        if !setAside(sender, own: own), let key, key.name > (hub?.name ?? ""), key.bytes != nil { hub = key }
+        if !setAside(sender, own: own), let key { keep(key, now: now) }
+    }
+
+    /// Takes `key` if it is later than the current one and counts.
+    mutating func keep(_ key: GroupHubKey, now: Int64 = LibraryClock.wallTime()) {
+        guard key.name > (hub?.name ?? ""), key.bytes != nil,
+              GroupHubKey.counts(key.name, latest: clock.latest(now: now)) else { return }
+        hub = key
+        retired = nil
+    }
+
+    /// Whether a removed device still knows the current key.
+    var awaitsKey: Bool {
+        guard let hub, let retired else { return false }
+        return hub.name <= retired.name
+    }
+
+    /// The milliseconds until this phone makes the new key itself, unless it arrives. Nil when none is due.
+    func keyDue(now: Int64 = LibraryClock.wallTime()) -> Int64? {
+        guard awaitsKey, let retired else { return nil }
+        return max(0, Self.keyWait - abs(now - retired.since))
+    }
+
+    private mutating func retireKey(since: Int64) {
+        guard let hub else { return }
+        retired = RetiredKey(name: hub.name, since: awaitsKey ? min(retired?.since ?? since, since) : since)
+    }
+
+    /// Makes a key if there is none that removed devices do not know. Fails while its number does not count yet.
+    mutating func renewKey(now: Int64 = LibraryClock.wallTime()) throws {
+        if hub == nil || awaitsKey { keep(.next(after: hub), now: now) }
+        if awaitsKey { throw LANError(status: 0, code: "key_kept") }
+    }
+
+    /// The hub told the time. Only this turns the own clock back, by more than `tolerance`.
+    mutating func correctClock(now: Int64 = LibraryClock.wallTime(), tolerance: Int64) {
+        if clock.millis > now + tolerance { clock = LibraryClock(millis: now) }
+    }
+
+    /// Whether something is stored that does not count.
+    func ahead(now: Int64 = LibraryClock.wallTime()) -> Bool {
+        let latest = clock.latest(now: now)
+        return hub.map { !GroupHubKey.counts($0.name, latest: latest) } == true
+            || accounts?.values.contains { !LibraryClock.counts($0.t, latest: latest) } == true
+            || records.values.contains { $0.ahead(latest) }
+    }
+
+    /// Stored values that do not count are absent. What this phone said itself while its own clock was ahead, it
+    /// says again with the right time.
+    mutating func settle(identity: PhoneIdentity, now: Int64 = LibraryClock.wallTime()) throws {
+        let latest = clock.latest(now: now)
+        let own = identity.id
+        if let key = hub, !GroupHubKey.counts(key.name, latest: latest) {
+            hub = nil
+            retired = nil
+        }
+        for old in wire where old.ahead(latest) {
+            var member = old
+            member.forgetAhead(latest)
+            if !old.live, let removal = old.removed, removal.by == own, !LibraryClock.counts(removal.t, latest: latest) {
+                member.removed = try signedRemoval(of: member, identity: identity, now: now)
+            } else if old.id == own, member.added.sig.isEmpty, member.removed == nil {
+                let stamp = stamp(after: member.membershipFloor, writer: own, now: now)
+                member.keepGrant(.init(by: own, t: stamp,
+                    sig: try identity.sign(DeviceMember.additionInput(id: own, kind: member.kind, stamp: stamp))))
+            }
+            if member.added.sig.isEmpty, member.removed == nil {
+                records[old.id] = nil
+                continue
+            }
+            if old.id == own, member.profile == nil {
+                member.push = old.push
+                try describe(&member, name: old.name.v, identity: identity, now: now)
+            }
+            records[old.id] = member
+        }
+        for (id, account) in accounts ?? [:] where !LibraryClock.counts(account.t, latest: latest) {
+            accounts?[id] = nil
+            if id == own { accounts?[id] = DeviceAccount(v: account.v, t: clock.stamp(writer: own, now: now)) }
+        }
+    }
+
+    private mutating func stamp(after floor: String, writer: String, now: Int64) -> String {
+        clock.observe(floor, now: now)
+        return LibraryClock.advancing(clock.stamp(writer: writer, now: now), beyond: floor, writer: writer)
+    }
+
+    private mutating func signedRemoval(of member: DeviceMember, identity: PhoneIdentity,
+                                        now: Int64) throws -> DeviceMember.Removal {
+        let stamp = stamp(after: member.membershipFloor, writer: identity.id, now: now)
+        return .init(by: identity.id, t: stamp, sig: try identity.sign(DeviceMember.removalInput(id: member.id, stamp: stamp)))
+    }
+
+    private mutating func describe(_ member: inout DeviceMember, name: String, identity: PhoneIdentity, now: Int64) throws {
+        let stamp = stamp(after: member.newest, writer: identity.id, now: now)
+        member.name = Field(v: name, t: stamp)
+        member.profile = .init(by: identity.id, t: stamp, sig: try identity.sign(member.profileInput(stamp: stamp)))
     }
 
     func authorizes(_ offered: DeviceMember) -> Bool {
@@ -595,8 +736,13 @@ struct DeviceList: Codable, Equatable {
 
     mutating func acceptPairing(_ incoming: [DeviceMember], selfRecord: DeviceMember, serverID: String,
                                 phoneID: String, now: Int64 = LibraryClock.wallTime()) throws {
+        let latest = clock.latest(now: now)
+        var selfRecord = selfRecord
+        guard LibraryClock.counts(selfRecord.added.t, latest: latest) else { throw LANError(status: 0, code: "wrong_time") }
+        selfRecord.forgetAhead(latest)
         var approved: [String: DeviceMember] = [:]
-        for record in incoming where record.valid {
+        for var record in incoming where record.valid {
+            record.forgetAhead(latest)
             if let existing = approved[record.id], existing.added.t >= record.added.t { continue }
             approved[record.id] = record
         }
@@ -661,10 +807,15 @@ struct DeviceList: Codable, Equatable {
 
     mutating func merge(_ incoming: [DeviceMember], sender: String, now: Int64 = LibraryClock.wallTime(),
                         allowRejoin: Bool = false) {
-        guard records[sender]?.live == true || (allowRejoin && incoming.contains(where: {
+        let latest = clock.latest(now: now)
+        let batch = incoming.filter(\.valid).map { offered -> DeviceMember in
+            var member = offered
+            member.forgetAhead(latest)
+            return member
+        }
+        guard records[sender]?.live == true || (allowRejoin && batch.contains(where: {
             $0.id == sender && canRejoin($0)
         })) else { return }
-        let batch = incoming.filter(\.valid)
         // Authenticate additions and grants against accepted computers, growing trust one pass at a time.
         while true {
             var advanced = false
@@ -712,9 +863,12 @@ struct DeviceList: Codable, Equatable {
                       member.validProfile(in: records) else { return nil }
                 return profile
             }
+            let wasLive = current.live
             if let removal = validRemoval {
                 clock.observe(removal.t, now: now)
                 current.removed = removal
+                // Whoever removes another device makes the new key. A device that leaves does not.
+                if wasLive && !current.live && removal.by != member.id { retireKey(since: now) }
             }
             if let profile = validProfile {
                 clock.observe(profile.t, now: now)
@@ -731,23 +885,15 @@ struct DeviceList: Codable, Equatable {
 
     mutating func remove(_ id: String, identity: PhoneIdentity, now: Int64 = LibraryClock.wallTime()) throws {
         guard records[identity.id]?.live == true, var member = records[id], member.live else { return }
-        clock.observe(member.newest, now: now)
-        let stamp = LibraryClock.advancing(clock.stamp(writer: identity.id, now: now),
-                                           beyond: member.newest, writer: identity.id)
-        let sig = try identity.sign(DeviceMember.removalInput(id: id, stamp: stamp))
-        member.removed = DeviceMember.Attestation(by: identity.id, t: stamp, sig: sig)
+        member.removed = try signedRemoval(of: member, identity: identity, now: now)
         records[id] = member
+        if id != identity.id { retireKey(since: 0) }
     }
 
     mutating func rename(_ name: String, identity: PhoneIdentity, now: Int64 = LibraryClock.wallTime()) throws {
         guard let clean = cleanDeviceName(name), var member = records[identity.id],
               member.live, clean != member.name.v else { return }
-        clock.observe(member.newest, now: now)
-        let stamp = LibraryClock.advancing(clock.stamp(writer: identity.id, now: now),
-                                           beyond: member.newest, writer: identity.id)
-        member.name = Field(v: clean, t: stamp)
-        let sig = try identity.sign(member.profileInput(stamp: stamp))
-        member.profile = DeviceMember.Attestation(by: identity.id, t: stamp, sig: sig)
+        try describe(&member, name: clean, identity: identity, now: now)
         records[identity.id] = member
     }
 }
@@ -756,9 +902,14 @@ struct GroupStore {
     let disk: Disk
     private var url: URL { disk.root.appendingPathComponent("devices.json") }
 
-    func load() throws -> DeviceList {
+    private func read() throws -> DeviceList {
         guard FileManager.default.fileExists(atPath: url.path) else { return DeviceList() }
         return try JSONDecoder().decode(DeviceList.self, from: Data(contentsOf: url))
+    }
+
+    func load() throws -> DeviceList {
+        let list = try read()
+        return list.ahead() ? (try? change { _ in }) ?? list : list
     }
 
     @discardableResult
@@ -767,8 +918,13 @@ struct GroupStore {
         guard fd >= 0 else { throw LANError(status: 0, code: "storage") }
         defer { close(fd) }
         guard flock(fd, LOCK_EX) == 0 else { throw LANError(status: 0, code: "storage") }
-        let previous = try load()
+        let previous = try read()
         var list = previous
+        if list.ahead(), let identity = try? PhoneIdentity.load() {
+            // The time was set, or something was stored that does not count.
+            var settled = list
+            if (try? settled.settle(identity: identity)) != nil { list = settled }
+        }
         try update(&list)
         guard list != previous else { return list }
         try JSONEncoder().encode(list).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

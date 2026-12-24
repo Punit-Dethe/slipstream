@@ -171,7 +171,13 @@ extension DeviceList {
         for _ in 0...Self.limit {
             let before = records
             for intro in ordered where intro.writer.id != own {
-                let writer = intro.writer
+                let latest = clock.latest(now: now)
+                let offered = intro.records.mapValues { record -> DeviceMember in
+                    var member = record
+                    member.forgetAhead(latest)
+                    return member
+                }
+                guard let writer = offered[intro.writer.id] else { continue }
                 let id = writer.id
                 let priorComputers = Set(computers.map(\.id))
                 switch cloudCase(writer, since: intro.since) {
@@ -180,7 +186,7 @@ extension DeviceList {
                 case .join:
                     // Only a computer can vouch for a device. The phone accepts the computer's signed list.
                     guard writer.kind == "computer" else { continue }
-                    seedComputers(from: intro.records, startingAt: id, now: now)
+                    seedComputers(from: offered, startingAt: id, now: now)
                     if let known = records[id], !known.live,
                        let grant = writer.admissions.first(where: {
                            $0.by == id && $0.t == LibraryClock.at(intro.since, 0, id)
@@ -189,14 +195,14 @@ extension DeviceList {
                         records[id]?.keepGrant(grant)
                     }
                 }
-                merge(intro.records.values.sorted { $0.id < $1.id }, sender: id, now: now, allowRejoin: true)
+                merge(offered.values.sorted { $0.id < $1.id }, sender: id, now: now, allowRejoin: true)
                 let added = Set(computers.map(\.id)).subtracting(priorComputers)
                 if !added.isEmpty { awaitingCloudAdmission = (awaitingCloudAdmission ?? []).union(added) }
                 if writer.kind == "computer", records[id]?.live == true,
-                   let phone = intro.records[own], phone.live,
+                   let phone = offered[own], phone.live,
                    phone.admissions.contains(where: { grant in
                        grant.t > (records[own]?.removed?.t ?? "")
-                           && intro.records[grant.by].map { $0.live && phone.validGrant(grant, using: $0) } == true
+                           && offered[grant.by].map { $0.live && phone.validGrant(grant, using: $0) } == true
                    }) {
                     awaitingCloudAdmission?.remove(id)
                 }

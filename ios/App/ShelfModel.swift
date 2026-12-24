@@ -1212,7 +1212,12 @@ final class ShelfModel: ObservableObject {
             devices = try group.change { try $0.remove(id, identity: identity) }
             reconcileGroupLinks()
             nudgeGroup()
-            cloud.membershipChanged(rotateHub: true)
+            Task {
+                do { try await cloud.replaceHubKey() } catch {
+                    cloud.membershipChanged()
+                    message = error.localizedDescription
+                }
+            }
         } catch { message = error.localizedDescription }
     }
 

@@ -97,6 +97,7 @@ final class CloudBackup {
     private var files: Task<Void, Never>?
     private var wake: Task<Void, Never>?
     private var relayWake: Task<Void, Never>?
+    private var keyWake: Task<Void, Never>?
     private var firstEdit: Date?
     private var pending = false
     private var retryDelay: Double = 0
@@ -193,7 +194,14 @@ final class CloudBackup {
             guard let self, cloudEnabled, let engine else { return [] }
             return try await engine.liveRecords(after: revision)
         }
-        client.clockChanged = { try? library.applyClockOffset($0) }
+        client.clockChanged = { offset in
+            let changed = SharedConfig.clockOffset != offset
+            try? library.applyClockOffset(offset)
+            // The time of the phone itself may have been set as well.
+            _ = try? GroupStore(disk: library.disk).change {
+                $0.correctClock(tolerance: changed ? 2_000 : LibraryClock.maximumAhead)
+            }
+        }
         client.onlineChanged = { [weak self, weak sync] addresses in
             self?.state.online = addresses
             sync?.onlineChanged()
@@ -216,6 +224,14 @@ final class CloudBackup {
         hub.client.update(active: active && !setAside && (paired || cloudEnabled), key: key, wake: wake)
         if wasActive { hub.membershipChanged() }
         updatePolling()
+        keyWake?.cancel()
+        keyWake = nil
+        guard active, let due = list?.keyDue() else { return }
+        keyWake = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(due)) }
+            catch { return }
+            try? await self?.replaceHubKey()
+        }
     }
 
     private func updateHub(_ engine: CloudEngine) async {
@@ -227,9 +243,7 @@ final class CloudBackup {
         if let key, hub.client.key != key {
             await hub.flushPublications()
             guard self.engine === engine, cloudEnabled, !Task.isCancelled else { return }
-            try? groupStore?.change {
-                if key.groupKey.name > ($0.hub?.name ?? "") { $0.hub = key.groupKey }
-            }
+            try? groupStore?.change { $0.keep(key.groupKey) }
         }
         updateGroupHub()
     }
@@ -417,6 +431,7 @@ final class CloudBackup {
 
     func onBackground() {
         active = false
+        keyWake?.cancel()
         if let client = hub?.client { client.update(active: false, key: client.key) }
         updatePolling()
         wake?.cancel()
@@ -452,7 +467,9 @@ final class CloudBackup {
 
     private func updatePolling() {
         let fast = fastPollingUntil.map { $0 > Date() } ?? false
-        let interval: Duration = hub?.client.connected == true ? .seconds(900) : (fast ? .seconds(5) : .seconds(60))
+        // Without the new key the hub does not carry changes, so Drive is looked at as often as without it.
+        let live = hub?.client.connected == true && groupList?.awaitsKey != true
+        let interval: Duration = live ? .seconds(900) : (fast ? .seconds(5) : .seconds(60))
         poll.update(active: active, signedIn: cloudEnabled && !state.signingIn,
                     allComputersConnected: false, every: interval) { [weak self] in
             guard let self else { return }
@@ -511,24 +528,25 @@ final class CloudBackup {
 
     func forgetGroupHub() {
         hub?.client.update(active: false, key: nil)
-        try? groupStore?.change { $0.hub = nil; $0.accounts = nil }
+        try? groupStore?.change { $0.hub = nil; $0.retired = nil; $0.accounts = nil }
     }
 
-    func membershipChanged(rotateHub: Bool = false) {
+    func membershipChanged() {
         if setAside { work?.cancel(); files?.cancel() }
-        if rotateHub, let store = groupStore, hubURL != nil {
-            Task {
-                await hub?.sendMembers()
-                do {
-                    try store.change { $0.hub = try GroupHubKey.next(after: $0.hub) }
-                    updateGroupHub()
-                    run()
-                } catch { fail(error, retry: false) }
-            }
-        } else {
-            updateGroupHub()
-            run()
-        }
+        updateGroupHub()
+        run()
+    }
+
+    /// After a removal: makes a key that the removed device does not know. If this fails, `updateGroupHub` tries
+    /// again the next time something changes.
+    func replaceHubKey() async throws {
+        guard let store = groupStore, hubURL != nil || groupList?.hub != nil else { return membershipChanged() }
+        await hub?.sendMembers()
+        do {
+            guard !setAside else { throw CloudError.unavailable }
+            try store.change { try $0.renewKey() }
+        } catch { throw LANError(status: 0, code: "key_kept") }
+        membershipChanged()
     }
 
     private func run() {

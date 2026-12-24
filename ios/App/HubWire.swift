@@ -15,6 +15,10 @@ struct HubKey: Equatable, CustomReflectable {
         return UInt32(parts[0], radix: 16)
     }
 
+    static func counts(_ path: String, latest: Int64) -> Bool {
+        generation(path) != nil && GroupHubKey.counts(String(path.dropFirst(prefix.count).dropLast(5)), latest: latest)
+    }
+
     init?(path: String, body: Data) {
         guard Self.generation(path) != nil, body.count <= 4096,
               let value = try? JSONDecoder().decode(Body.self, from: body), value.v == 1,
@@ -183,7 +187,8 @@ actor HubKeys {
         return HubKey(path: saved.path, body: body)
     }
 
-    func sync(_ inventory: [String: DriveObject], local: HubKey? = nil) async throws -> (HubKey, DriveObject?) {
+    func sync(_ inventory: [String: DriveObject], local: HubKey? = nil,
+              latest: Int64 = LibraryClock().latest(now: LibraryClock.wallTime())) async throws -> (HubKey, DriveObject?) {
         var candidates = inventory
         // A just-created object can be ahead of the change feed or a complete listing.
         if let current, candidates[current.object.id] == nil {
@@ -197,7 +202,7 @@ actor HubKeys {
         }
         var chosen: (object: DriveObject, key: HubKey)?
         for object in ordered {
-            guard let path = object.key else { continue }
+            guard let path = object.key, HubKey.counts(path, latest: latest) else { continue }
             if let current, current.object == object { chosen = current; break }
             do {
                 let body = try await drive.readSmall(object, maximum: 4096, directory: directory)
@@ -212,13 +217,13 @@ actor HubKeys {
         if rotation == "pending" {
             try Data(String(generation).utf8).write(to: rotationURL, options: .atomic)
         }
-        if let local, local.path > (chosen?.key.path ?? ""), rotation == nil {
+        if let local, local.path > (chosen?.key.path ?? ""), HubKey.counts(local.path, latest: latest), rotation == nil {
             let object = try await drive.publishSmall(local.path, body: local.body(), directory: directory)
             chosen = (object, local)
             publication = object
         } else if chosen == nil || rotateAfter.map({ generation <= $0 }) == true {
             let (path, body) = try HubKey.new(after: max(generation, rotateAfter ?? 0))
-            guard let key = HubKey(path: path, body: body) else { throw CloudError.invalid }
+            guard let key = HubKey(path: path, body: body), HubKey.counts(path, latest: latest) else { throw CloudError.invalid }
             let object = try await drive.publishSmall(path, body: body, directory: directory)
             chosen = (object, key)
             publication = object
@@ -231,7 +236,8 @@ actor HubKeys {
         current = chosen
         if rotation != nil { try FileManager.default.removeItem(at: rotationURL) }
         if let publication { await drive.finish(chosen.key.path, id: publication.id, directory: directory) }
-        for object in ordered where (object.key ?? "") < chosen.key.path || (object.key == chosen.key.path && object.id != chosen.object.id) {
+        for object in ordered where object.id != chosen.object.id
+            && ((object.key ?? "") <= chosen.key.path || !HubKey.counts(object.key ?? "", latest: latest)) {
             try Task.checkCancellation()
             try? await drive.delete(object.id)
         }

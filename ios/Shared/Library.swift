@@ -45,17 +45,27 @@ struct LibraryClock: Codable, Equatable {
     var millis: Int64 = 0
     var counter: Int = 0
 
+    static let maximumAhead: Int64 = 86_400_000
+
     static func wallTime() -> Int64 { adjustedTime(Date()) }
 
     static func adjustedTime(_ date: Date) -> Int64 {
         Int64(date.timeIntervalSince1970 * 1_000) + SharedConfig.clockOffset
     }
 
+    /// The latest time that counts, in the list of devices too (docs/DEVICE_GROUP.md). The own clock is part of
+    /// it, so that a phone whose time falls back does not lose the devices it knows.
+    func latest(now: Int64) -> Int64 { max(now + Self.maximumAhead, millis) }
+
+    static func counts(_ stamp: String, latest: Int64) -> Bool {
+        Int64(stamp.prefix(12), radix: 16).map { $0 <= latest } ?? true
+    }
+
     mutating func observe(_ stamp: String, now: Int64) {
         let parts = stamp.split(separator: "-")
         guard parts.count == 3, parts[0].count == 12, parts[1].count == 4, parts[2].count == 16,
               let time = Int64(parts[0], radix: 16), let tick = Int(parts[1], radix: 16),
-              time <= now + 86_400_000 else { return }
+              time <= now + Self.maximumAhead else { return }
         if (millis, counter) < (time, tick) { (millis, counter) = (time, tick) }
     }
 
