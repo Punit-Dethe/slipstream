@@ -67,6 +67,8 @@ internal fun content(fields: Fields): LibraryContent? =
 
 /** Finds the same clip in the same collection on two devices that had not met before. */
 internal fun matchKey(category: String, content: LibraryContent): String? {
+    // Two boxes never look the same, and a fingerprint of what is in them would confirm a guess.
+    if (content.sealed) return null
     val file = content.kind == "image" || content.kind == "file"
     val value = when {
         file -> content.sha256?.let { "sha256:$it" }
@@ -162,6 +164,40 @@ internal fun SqlDb.liveCollections(fields: Fields): List<String> {
         .filter { shows(CATEGORY, it) }
 }
 
+// ==================== Locked collections (docs/LOCKED_COLLECTIONS.md) ====================
+
+/** What is left to do for an item that is hidden because of a lock. */
+internal const val SETTLED = 0
+internal const val TO_SEAL = 1
+internal const val TO_OPEN = 2
+
+internal fun SqlDb.locked(collection: String): Boolean =
+    exists("SELECT 1 FROM library_fields WHERE kind = 0 AND uid = ? AND field = 'locked' AND value = 'true'", collection)
+
+internal fun SqlDb.inLocked(fields: Fields): Boolean = liveCollections(fields).any(::locked)
+
+/** This phone is about to encrypt it, or its title, so it does not leave yet. */
+internal fun SqlDb.withheldByLock(uid: String): Boolean =
+    exists("SELECT 1 FROM library_locked WHERE uid = ? AND todo = $TO_SEAL", uid) && hasVault()
+
+/**
+ * Drive may still have this item from before the backup of the collection was turned off. If that was
+ * readable, the encrypted form has to replace it.
+ */
+internal fun SqlDb.keptInDrive(member: Field<String>?, collection: String): Boolean {
+    val fields = fields(CATEGORY, collection)
+    return member != null && fields["cloud"]?.let { member.t < it.t } == true && !removedFromDrive(fields)
+}
+
+internal fun sealed(fields: Fields) = content(fields)?.sealed == true
+
+/** What must not stay next to a box. The title keeps its time, with a value that wins over every title at that time. */
+internal fun forgetPlain(fields: MutableMap<String, Field<String>>) {
+    if (content(fields)?.let { it.sealed && it.secret == null } != true) return
+    fields["title"]?.let { fields["title"] = Field("null", it.t) }
+    fields.remove("app")
+}
+
 /** All places (user collections and built-in All) that currently hold the item. */
 internal fun SqlDb.liveMemberships(fields: Fields): List<String> {
     val collections = liveCollections(fields)
@@ -211,9 +247,16 @@ internal object HubRoutePolicy {
 }
 
 /** Null for a collection that stays on this device, or `all` before its backup switch was ever set. */
-internal fun SqlDb.readCollection(uid: String): LibraryCollection? {
+internal fun SqlDb.readCollection(uid: String, vaults: Vaults): LibraryCollection? {
     if (private(uid)) return null
     val fields = fields(CATEGORY, uid)
+    if (uid == Vaults.UID) {
+        val keys = fields.filterKeys { it.startsWith(Vaults.FIELD) }.entries.mapNotNull { (field, known) ->
+            val name = field.substring(Vaults.FIELD.length)
+            vaults.key(name.substringAfter(':'))?.let { name to Field(base64(it.secret()), known.t) }
+        }
+        return if (keys.isEmpty()) null else LibraryCollection(uid = uid, vault = keys.toMap().toSortedMap())
+    }
     if (uid == SharedLibrary.ALL_UID) {
         val cloud = fields["cloud"]?.let { Field(it.v == "true", it.t) } ?: return null
         return LibraryCollection(uid = SharedLibrary.ALL_UID, cloud = cloud, driveRemoved = fields[DRIVE_REMOVED]?.let { Field(it.v == "true", it.t) })
@@ -236,6 +279,9 @@ internal fun collectionRecord(uid: String, fields: Fields, aliases: List<String>
         deleted = fields["deleted"]?.let { Field(it.v == "true", it.t) },
         cloud = fields["cloud"]?.let { Field(it.v == "true", it.t) },
         driveRemoved = fields[DRIVE_REMOVED]?.let { Field(it.v == "true", it.t) },
+        locked = fields["locked"]?.let { Field(it.v == "true", it.t) },
+        vault = if (uid != Vaults.UID) emptyMap() else fields.filterKeys { it.startsWith(Vaults.FIELD) }.entries
+            .associateTo(sortedMapOf()) { it.key.substring(Vaults.FIELD.length) to Field(unquote(it.value.v).orEmpty(), it.value.t) },
         aliases = aliases, keys = keys, sources = sources,
     )
 
@@ -245,16 +291,20 @@ internal fun SqlDb.readItem(
     cloud: Boolean = false,
     bareRedacted: Boolean = false,
     withheld: ((String) -> Boolean)? = null,
-): LibraryItem? =
-    itemRecord(
+): LibraryItem? {
+    val fields = fields(ITEM, uid)
+    val encrypted = cloud && sealed(fields)
+    val item = itemRecord(
         uid,
-        fields(ITEM, uid),
+        fields,
         aliases(ITEM, uid),
-        withheld ?: { private(it) || cloud && cloudOff(it) },
+        withheld ?: { private(it) || cloud && cloudOff(it) && !(encrypted && keptInDrive(fields[it], it)) },
         bareRedacted,
         cloud = cloud,
         liveCollection = if (cloud) { { it == SharedLibrary.ALL_UID || !deletedCollection(fields(CATEGORY, it)) } } else { { true } },
     ) { itemKeys(uid) }
+    return item?.takeUnless { it.content != null && withheldByLock(uid) }
+}
 
 /**
  * Memberships of [withheld] collections are left out. An item with no remaining membership is withheld
@@ -298,6 +348,11 @@ internal fun fieldsOf(entry: LibraryCollection): MutableMap<String, Field<String
     entry.deleted?.let { put("deleted", Field(it.v.toString(), it.t)) }
     entry.cloud?.let { put("cloud", Field(it.v.toString(), it.t)) }
     entry.driveRemoved?.let { put(DRIVE_REMOVED, Field(it.v.toString(), it.t)) }
+    entry.locked?.let { put("locked", Field(it.v.toString(), it.t)) }
+    // Whatever is not a whole key with the right id is dropped.
+    if (entry.uid == Vaults.UID) for ((name, key) in entry.vault) {
+        if (Stamps.valid(key.t) && Vaults.read(name, key.v) != null) put(Vaults.FIELD + name, Field(quote(key.v), key.t))
+    }
 }
 
 /** [collection] gives the id under which a collection is known now. */
@@ -322,7 +377,7 @@ internal fun fieldsOf(entry: LibraryItem, collection: (String) -> String): Mutab
 // ==================== Rows of the lists ====================
 
 internal const val ITEM_COLUMNS = """SELECT id, category, kind, text, title, custom_title, url, color, name, mime, size, favorite,
-    source, created, updated, has_file, has_thumb, has_rich, rich_html, sha256, in_all"""
+    source, created, updated, has_file, has_thumb, has_rich, rich_html, sha256, in_all, secret"""
 
 internal fun shelfItem(row: SqlRow, memberships: Map<String, List<String>>): ShelfItem {
     val within = memberships[row.string(0)]?.filter { it != SharedLibrary.ALL_UID }?.takeIf { it.isNotEmpty() }
@@ -331,7 +386,7 @@ internal fun shelfItem(row: SqlRow, memberships: Map<String, List<String>>): She
         text = row.text(3), title = row.text(4), custom_title = row.text(5), url = row.text(6), color = row.text(7), name = row.text(8),
         mime = row.text(9), size = row.long(10), favorite = row.long(11) == 1L, source = row.text(12), created = row.long(13),
         updated = row.long(14), has_file = row.long(15) == 1L, has_thumb = row.long(16) == 1L, has_rich = row.long(17) == 1L,
-        rich_html = row.text(18), sha256 = row.text(19), inAll = row.long(20) == 1L,
+        rich_html = row.text(18), sha256 = row.text(19), inAll = row.long(20) == 1L, secret = row.text(21),
     )
 }
 
@@ -344,6 +399,12 @@ internal fun SqlDb.itemRow(uid: String, content: LibraryContent, collections: Li
         ?: content.sha256?.let { hash -> first("SELECT text FROM library_previews WHERE sha256 = ?", hash) { it.text(0) } }
     val created = fields["created"]?.v?.toLongOrNull() ?: Stamps.clock(fields.getValue("content").t)?.millis ?: 0
     val updated = listOfNotNull(fields["content"], fields["title"], fields["favorite"]).maxOf { it.t }
+    if (content.sealed) return ShelfItem(
+        id = uid, category = collections.firstOrNull().orEmpty(), categories = collections.takeIf { it.isNotEmpty() },
+        kind = ShelfSync.KIND_TEXT, custom_title = fields["title"]?.let { unquote(it.v) }, favorite = fields["favorite"]?.v == "true",
+        source = source(fields), created = created, updated = maxOf(created, Stamps.clock(updated)?.millis ?: 0),
+        has_file = content.text == null, sha256 = content.sha256, inAll = inAll, secret = content.secret,
+    )
     return ShelfItem(
         id = uid, category = collections.firstOrNull().orEmpty(), categories = collections.takeIf { it.isNotEmpty() },
         kind = content.kind, text = text,
@@ -353,13 +414,15 @@ internal fun SqlDb.itemRow(uid: String, content: LibraryContent, collections: Li
         color = text?.trim()?.takeIf { content.kind == ShelfSync.KIND_COLOR },
         name = content.name, mime = content.mime, size = content.size ?: text?.toByteArray()?.size?.toLong() ?: 0,
         favorite = fields["favorite"]?.v == "true",
-        source = fields["app"]?.let { unquote(it.v) } ?: fields["origin"]?.let { unquote(it.v) }?.takeIf { it != "pc" },
+        source = source(fields),
         created = created, updated = maxOf(created, Stamps.clock(updated)?.millis ?: 0),
         has_file = file || content.text == null, has_thumb = content.kind == ShelfSync.KIND_IMAGE || content.mime?.startsWith("video/") == true,
         has_rich = content.formats.isNotEmpty(), rich_html = content.formats["html"]?.let(::compactHtml), sha256 = content.sha256,
         inAll = inAll,
     )
 }
+
+private fun source(fields: Fields) = fields["app"]?.let { unquote(it.v) } ?: fields["origin"]?.let { unquote(it.v) }?.takeIf { it != "pc" }
 
 private fun host(url: String?): String? = runCatching { java.net.URI(url.orEmpty().trim()).host?.removePrefix("www.") }.getOrNull()
 

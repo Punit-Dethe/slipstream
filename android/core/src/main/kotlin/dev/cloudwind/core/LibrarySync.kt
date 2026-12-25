@@ -21,6 +21,7 @@ class LibrarySync(
     /** Reads what is new, then tells what is new here. */
     fun sync(remote: LibraryRemote, pull: Boolean = true, shouldStop: () -> Boolean = { false }): Result =
         locks.getOrPut(remote.id) { ReentrantLock() }.withLock {
+            retryRefused(remote)
             val read = pull || library.cursor(remote.id) == null
             val pulled = if (read) pull(remote, shouldStop) else 0
             val pushed = push(remote, shouldStop)
@@ -55,6 +56,22 @@ class LibrarySync(
         }
     }
 
+    private val retriedAt = ConcurrentHashMap<String, Long>()
+
+    /** A computer that was updated since can read what it refused before. */
+    private fun retryRefused(remote: LibraryRemote) {
+        val now = System.nanoTime()
+        if (retriedAt[remote.id]?.let { now - it < RETRY_NANOS } == true) return
+        val page = library.refusedBy(remote.id) ?: return
+        retriedAt[remote.id] = now
+        try {
+            remote.push(page)
+        } catch (_: LibraryPageRefused) {
+            return
+        }
+        library.understands(remote.id)
+    }
+
     /** A page is refused as a whole, so one entry the computer cannot read must not hold back the others. */
     private fun send(remote: LibraryRemote, page: LibraryPage) {
         val entries = page.collections.size + page.items.size
@@ -62,7 +79,7 @@ class LibrarySync(
         try {
             remote.push(page)
         } catch (e: LibraryPageRefused) {
-            if (entries == 1) return
+            if (entries == 1) return library.refused(remote.id, page)
             for (entry in page.collections) send(remote, page.copy(collections = listOf(entry), items = emptyList()))
             for (entry in page.items) send(remote, page.copy(collections = emptyList(), items = listOf(entry)))
         }
@@ -103,5 +120,8 @@ class LibrarySync(
 
     private fun check(shouldStop: () -> Boolean) { if (shouldStop()) throw UploadInterrupted() }
 
-    private companion object { const val TEXTS_PER_SYNC = 20 }
+    private companion object {
+        const val TEXTS_PER_SYNC = 20
+        const val RETRY_NANOS = 3_600_000_000_000
+    }
 }

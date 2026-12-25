@@ -340,6 +340,11 @@ class CloudEngine(
         }
         val dirty = db.query("SELECT bucket FROM cloud_dirty") { it.long(0).toInt() }.toSortedSet()
         if (dirty.isNotEmpty()) mergeItems(dirty, names, pass, stop)
+        // A key that could not be stored is read again at the next sync.
+        if (library.keysMissing) db.transaction {
+            db.run("UPDATE cloud_rows SET digest = '' WHERE kind = 0 AND uid = ?", Vaults.UID)
+            changed(CloudWire.COLLECTIONS)
+        }
         val keep = states("read = 1").mapTo(HashSet()) { copyOf(it.file).name }
         dir.listFiles()?.filter { it.name.startsWith("state-") && it.name !in keep }?.forEach { it.delete() }
         return true
@@ -384,19 +389,21 @@ class CloudEngine(
                 target + key.substring(col.length)
             }
         }
-        val withheld: (String) -> Boolean = { id ->
+        fun withheld(fields: Fields): (String) -> Boolean = { id ->
             val target = if (id == SharedLibrary.ALL_UID) SharedLibrary.ALL_UID else db.canonical(CATEGORY, id)
-            db.private(target) || db.cloudOff(target)
+            db.private(target) || db.cloudOff(target) && !(sealed(fields) && db.keptInDrive(fields[id], target))
         }
         val liveCollection: (String) -> Boolean = { id ->
             id == SharedLibrary.ALL_UID || !deletedCollection(db.fields(CATEGORY, db.canonical(CATEGORY, id)))
         }
         fun arrive(uid: String, merged: Merged) {
             if (withdrawn(merged.fields)) merged.fields.keys.removeAll(PAYLOAD)
+            // An older row can still have the title and the app of what is encrypted by now.
+            forgetPlain(merged.fields)
             val aliases = items.aliases(uid)
             val raw = itemRecord(uid, merged.fields, aliases) { merged.keys.toList() } ?: return
             // Coverage ignores withheld memberships and deleted collections so old rows do not trigger relays.
-            val covered = itemRecord(uid, merged.fields, aliases, withheld, bareRedacted = true, cloud = true, liveCollection = liveCollection) { emptyList() }
+            val covered = itemRecord(uid, merged.fields, aliases, withheld(merged.fields), bareRedacted = true, cloud = true, liveCollection = liveCollection) { emptyList() }
             arrivals.add(CloudRecord(item = raw), CloudRecord(item = covered ?: raw).fingerprint())
         }
         for (bucket in dirty + shards.values.flatten().map(CloudWire::bucket)) {
@@ -522,10 +529,13 @@ class CloudEngine(
 
     /** True when the object is withheld by a switch rather than deleted, protected, removed from Drive, or missing a text file. */
     private fun withheldForCloud(kind: Int, uid: String): Boolean = if (kind == CATEGORY) {
-        db.private(uid) && !db.removedFromDrive(uid)
+        // Keys that cannot be read right now stay there as they are.
+        uid == Vaults.UID || db.private(uid) && !db.removedFromDrive(uid)
     } else {
         val fields = db.fields(ITEM, uid)
-        if (deleted(fields) || withdrawn(fields) || db.readItem(uid, cloud = true) != null) {
+        if (!deleted(fields) && !withdrawn(fields) && db.withheldByLock(uid)) {
+            true
+        } else if (deleted(fields) || withdrawn(fields) || db.readItem(uid, cloud = true) != null) {
             false
         } else {
             // Section 4: when any membership (including one cleared while private or backup-off) was removed from Drive
@@ -551,7 +561,8 @@ class CloudEngine(
     /** As it goes to Drive, or with [hub] over the hub using [HubRoutePolicy]. */
     private fun record(kind: Int, uid: String, hub: Boolean = false): CloudRecord? {
         val record = if (kind == CATEGORY) {
-            val col = db.readCollection(uid)?.takeIf {
+            val col = db.readCollection(uid, library.vaults)?.takeIf {
+                if (uid == Vaults.UID) return@takeIf it.vault.size == db.fields(CATEGORY, uid).size
                 it.name != null || it.deleted != null || (it.uid == SharedLibrary.ALL_UID && it.cloud != null)
             } ?: return null
             // Only what tells the other devices to drop their rows too: a record without a name is never shown.
@@ -564,7 +575,7 @@ class CloudEngine(
             } ?: return null
             val content = item.content
             // Long text goes inline, so that the old one is gone as soon as the file is replaced.
-            if (content == null || content.v.text != null || content.v.kind == ShelfSync.KIND_IMAGE || content.v.kind == ShelfSync.KIND_FILE) CloudRecord(item = item)
+            if (content == null || content.v.text != null || content.v.inFile) CloudRecord(item = item)
             else CloudRecord(item = item.copy(content = Field(content.v.copy(text = text(content.v.sha256 ?: return null) ?: return null, sha256 = null, size = null), content.t)))
         }
         return record.takeIf(CloudRecord::valid)

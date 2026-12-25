@@ -51,7 +51,14 @@ object LibraryArchive {
         @EncodeDefault val shared: Boolean = true,
         @EncodeDefault val cloud: Boolean = true,
         @EncodeDefault @SerialName("exclude_from_all") val excludeFromAll: Boolean = false,
+        val locked: Boolean = false,
     )
+
+    /** A key of locked collections as it is kept here: only this phone can read it. */
+    @Serializable
+    data class ArchiveKey(val id: String, val public: String, val key: String) {
+        override fun toString() = "ArchiveKey"
+    }
 
     @Serializable
     data class ArchiveItem(
@@ -64,6 +71,8 @@ object LibraryArchive {
         val mime: String? = null,
         @EncodeDefault val size: Long = 0,
         val sha256: String? = null,
+        /** Kind of secret of an item that is protected by itself. */
+        val secret: String? = null,
         val formats: Map<String, String> = emptyMap(),
         val origin: String? = null,
         val app: String? = null,
@@ -80,6 +89,7 @@ object LibraryArchive {
         @EncodeDefault val all: AllSwitches = AllSwitches(),
         @EncodeDefault val collections: List<ArchiveCollection> = emptyList(),
         @EncodeDefault val items: List<ArchiveItem> = emptyList(),
+        val locks: List<ArchiveKey> = emptyList(),
     )
 
     data class Summary(val collections: Int, val items: Int, val files: Int)
@@ -129,7 +139,7 @@ object LibraryArchive {
         )
         val collections = db.query(
             """SELECT id, name, color, sort_order, exclude_from_all, $SHARED,
-               NOT EXISTS (SELECT 1 FROM library_fields f WHERE f.kind = 0 AND f.uid = categories.id AND f.field = 'cloud' AND f.value = 'false')
+               NOT EXISTS (SELECT 1 FROM library_fields f WHERE f.kind = 0 AND f.uid = categories.id AND f.field = 'cloud' AND f.value = 'false'), locked
                FROM categories ORDER BY sort_order ASC, id ASC""",
         ) {
             ArchiveCollection(
@@ -140,6 +150,7 @@ object LibraryArchive {
                 shared = it.long(5) == 1L,
                 cloud = it.long(6) == 1L,
                 excludeFromAll = it.long(4) == 1L,
+                locked = it.long(7) == 1L,
             )
         }
         val memberships = HashMap<String, MutableList<String>>()
@@ -147,9 +158,14 @@ object LibraryArchive {
             memberships.getOrPut(it.string(0)) { ArrayList(1) }.add(it.string(1))
         }
         val filesToWrite = LinkedHashMap<String, File>()
-        val items = db.query("$ITEM_COLUMNS FROM items ORDER BY created DESC, id ASC") { row ->
+        // What is in locked collections has no row in the lists.
+        val hidden = db.query("SELECT uid FROM library_locked ORDER BY uid") { it.string(0) }.mapNotNull { uid ->
+            val fields = db.fields(ITEM, uid)
+            content(fields)?.let { db.itemRow(uid, it, db.liveCollections(fields), db.inAll(fields), fields) }
+        }
+        val items = (db.query("$ITEM_COLUMNS FROM items ORDER BY created DESC, id ASC") { row ->
             shelfItem(row, memberships)
-        }.map { shown ->
+        } + hidden).map { shown ->
             val fields = if (active) db.fields(ITEM, shown.id) else emptyMap()
             val storedContent = content(fields)
             val sha = storedContent?.sha256 ?: Outbox.normalizeSha256(shown.sha256)
@@ -169,6 +185,7 @@ object LibraryArchive {
                 mime = storedContent?.mime ?: shown.mime,
                 size = storedContent?.size ?: shown.size,
                 sha256 = sha,
+                secret = storedContent?.secret,
                 formats = storedContent?.formats.orEmpty(),
                 origin = fields["origin"]?.let { unquote(it.v) } ?: shown.source,
                 app = fields["app"]?.let { unquote(it.v) },
@@ -182,6 +199,7 @@ object LibraryArchive {
             all = allSwitches,
             collections = collections,
             items = items,
+            locks = db.query("SELECT id, public, key FROM library_vaults ORDER BY id") { ArchiveKey(it.string(0), it.string(1), it.string(2)) },
         ) to filesToWrite
     }
 
@@ -196,6 +214,7 @@ object LibraryArchive {
         input: InputStream,
         tempDir: File,
         nowMs: Long = System.currentTimeMillis(),
+        keys: KeyWrap = KeyWrap.None,
     ): Summary {
         tempDir.mkdirs()
         val staging = File(tempDir, "restore-${randomId()}").apply { mkdirs() }
@@ -284,6 +303,15 @@ object LibraryArchive {
                 }!!
                 val change = LibraryChange(db, files, { nowMs }, state)
 
+                // A key from another phone cannot be read here. It comes from the other devices then.
+                for (lock in parsed.locks) {
+                    if (keys.unwrap(lock.key)?.let { VaultKey.of(lock.id, it) } == null) continue
+                    db.run("INSERT INTO library_vaults(id, public, key) VALUES (?, ?, ?)", lock.id, lock.public, lock.key)
+                    change.newObject(CATEGORY, Vaults.UID)
+                    change.put(CATEGORY, Vaults.UID, Vaults.FIELD + Vaults.name(lock.id), Vaults.HERE, change.stamp(emptyMap(), nowMs))
+                    change.mark(CATEGORY, Vaults.UID, removed = false)
+                }
+
                 // Built-in All switches.
                 if (!parsed.all.shared) db.run("INSERT OR IGNORE INTO library_private(uid) VALUES (?)", SharedLibrary.ALL_UID)
                 if (parsed.all.cloud) change.setCloud(SharedLibrary.ALL_UID, true, nowMs)
@@ -303,6 +331,7 @@ object LibraryArchive {
                     change.put(CATEGORY, uid, "order", col.order.coerceAtLeast(0).toString(), t)
                     change.put(CATEGORY, uid, "deleted", "false", t)
                     if (!col.cloud) change.put(CATEGORY, uid, "cloud", "false", t)
+                    if (col.locked) change.put(CATEGORY, uid, "locked", "true", t)
                     change.refresh(CATEGORY, uid, db.fields(CATEGORY, uid))
                     if (col.excludeFromAll) db.run("UPDATE categories SET exclude_from_all = 1 WHERE id = ?", uid)
                 }
@@ -322,7 +351,12 @@ object LibraryArchive {
                         ShelfSync.KIND_IMAGE, ShelfSync.KIND_FILE, ShelfSync.KIND_LINK, ShelfSync.KIND_COLOR -> item.kind
                         else -> ShelfSync.KIND_TEXT
                     }
-                    val content = if (isFile) {
+                    val content = if (item.kind == LibraryContent.LOCKED) {
+                        LibraryContent(
+                            LibraryContent.LOCKED, text = if (item.sha256 == null) "" else null, size = item.size.takeIf { item.sha256 != null },
+                            sha256 = item.sha256, secret = item.secret, formats = item.formats,
+                        )
+                    } else if (isFile) {
                         LibraryContent(
                             kind = wireKind,
                             name = item.name,
@@ -366,6 +400,8 @@ object LibraryArchive {
                         change.put(ITEM, uid, place, "true", t)
                         if (place != SharedLibrary.ALL_UID) matchKey(place, content)?.let { change.addKey(it, uid) }
                     }
+                    // The others may still know it from before the lock.
+                    if (SharedLibrary.ALL_UID !in places && places.any(db::locked)) change.put(ITEM, uid, SharedLibrary.ALL_UID, "false", t)
                     if (saved != null && content.sha256 != null) {
                         db.run(
                             "INSERT OR IGNORE INTO library_files(sha256, uid, path, size) VALUES (?, ?, ?, ?)",

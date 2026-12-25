@@ -9,6 +9,14 @@ interface LibraryFiles {
     /** Null when the file cannot be read any more. */
     fun inspect(path: String): StagedFile?
     fun delete(path: String)
+    /** A copy of a file that is not a local original, such as one that was downloaded. */
+    fun cached(sha256: String): java.io.File? = null
+    /** Where a file can be put together before it is kept. Whoever asks deletes it. */
+    fun temporary(): java.io.File = java.io.File.createTempFile("library", null)
+    /** A picture of at most [limit] bytes to go into the box with the file. */
+    fun thumbnail(source: java.io.File, mime: String?, limit: Int): ByteArray? = null
+    /** Item [uid] was encrypted: its pictures and, if [sha256] is given, all copies of that file must go. */
+    fun forget(uid: String, sha256: String?) {}
 }
 
 data class StagedFile(val sha256: String, val size: Long)
@@ -45,13 +53,18 @@ class SharedLibrary(
     private val db: SqlDb,
     private val files: LibraryFiles,
     private val now: () -> Long = System::currentTimeMillis,
+    keys: KeyWrap = KeyWrap.None,
     /** Called after a transaction that changed the lists, or that made something to tell the others. */
     private val onChange: (shown: Boolean, local: Boolean) -> Unit = { _, _ -> },
 ) {
+    internal val vaults = Vaults(db, keys)
+    /** Locked collections and protected items. */
+    val locked = LockedItems(this, db, files, now)
+
     /** False while the phone still follows one computer with the older protocol, or none. */
     val active: Boolean get() = db.exists("SELECT 1 FROM library_state WHERE active = 1")
 
-    private fun <T> write(
+    internal fun <T> write(
         local: Boolean = true,
         cloud: Set<String>? = null,
         cloudItems: Set<String> = emptySet(),
@@ -59,12 +72,13 @@ class SharedLibrary(
     ): T {
         var shown = false
         var changed = false
+        var replaced = emptyList<Pair<String, LibraryContent>>()
         val result = db.transaction {
             val state = db.first("SELECT rev, view_rev, millis, counter, device, replica, mirror_of FROM library_state") {
                 LibraryState(it.long(0), it.long(1), ClockState(it.long(2), it.long(3).toInt()), it.string(4), it.string(5), it.text(6))
             }!!
             val before = state.rev
-            val change = LibraryChange(db, files, now, state, cloud, cloudItems)
+            val change = LibraryChange(db, files, now, state, cloud, cloudItems, vaults)
             val result = change.block()
             change.finish()
             db.run(
@@ -73,11 +87,30 @@ class SharedLibrary(
             )
             shown = change.shown
             changed = state.rev != before
+            replaced = change.replaced
             result
         }
+        for ((uid, content) in replaced) forgetFiles(uid, content.sha256)
         if (shown || changed) onChange(shown, local && changed)
         return result
     }
+
+    /** After an item was encrypted or opened: nothing keeps its earlier file, unless another item has the same. */
+    private fun forgetFiles(uid: String, sha256: String?) {
+        val unused = sha256?.takeUnless { holder(it) != null }
+        if (unused != null) {
+            original(unused)?.let { files.delete(it.path) }
+            confirmed(unused)
+            db.run("DELETE FROM library_previews WHERE sha256 = ?", unused)
+        }
+        files.forget(uid, unused)
+    }
+
+    /** A live item with this file. */
+    private fun holder(sha256: String): String? = db.query(
+        """SELECT o.uid FROM library_fields f JOIN library_objects o ON o.kind = 1 AND o.uid = f.uid
+           WHERE f.kind = 1 AND f.field = 'content' AND o.removed_at IS NULL AND instr(f.value, ?) > 0""", sha256,
+    ) { it.string(0) }.firstOrNull { content(db.fields(ITEM, it))?.sha256 == sha256 }
 
     // ==================== Actions of the user ====================
 
@@ -100,31 +133,46 @@ class SharedLibrary(
     /** Text, link or color. Long text is kept like a file, as it also travels. */
     fun addText(collection: String, kind: String, text: String, origin: String, at: Long? = null, includeInAll: Boolean? = null): String {
         val content = textContent(kind, text)
+        locked.checkTarget(collection)
         return write {
             val path = content.sha256?.let { hash ->
                 db.savePreview(hash, text)
                 files.save(hash, text.toByteArray())
             }
             addItem(collection, content, path, origin, at, includeInAll)
-        }
+        }.also(locked::added)
     }
 
     fun addFile(
         collection: String, image: Boolean, name: String, mime: String, path: String, file: StagedFile, origin: String,
         at: Long? = null, includeInAll: Boolean? = null,
-    ): String = write { addItem(collection, fileContent(image, name, mime, file), path, origin, at, includeInAll) }
+    ): String {
+        locked.checkTarget(collection)
+        return write { addItem(collection, fileContent(image, name, mime, file), path, origin, at, includeInAll) }.also(locked::added)
+    }
 
     fun setFavorite(id: String, favorite: Boolean, at: Long? = null) = write { editItem(id, at) { mapOf("favorite" to favorite.toString()) } }
-    fun setTitle(id: String, title: String?, at: Long? = null) = write { editItem(id, at) { mapOf("title" to quote(title)) } }
-    fun setText(id: String, text: String, at: Long? = null) = write {
+    fun setTitle(id: String, title: String?, at: Long? = null) {
+        if (locked.boxed(id)) return locked.edit(id, title = title.orEmpty())
+        write { editItem(id, at) { mapOf("title" to quote(title)) } }
+    }
+    fun setText(id: String, text: String, at: Long? = null): Unit = if (locked.holds(id)) locked.edit(id, text = text) else write {
         editItem(id, at) { current ->
             content(current)?.let { mapOf("content" to encode(LibraryContent(it.kind, text = text))) }.orEmpty()
         }
     }
-    fun addToCollection(id: String, collection: String, at: Long? = null) = write { addToCollection(id, collection, at) }
+    /** What is in a locked collection is in no other one, so adding it to one takes it out of the locked one. */
+    fun addToCollection(id: String, collection: String, at: Long? = null) = place(id, collection) { addToCollection(id, collection, at) }
     fun removeFromCollection(id: String, collection: String, at: Long? = null) = write { removeFromCollection(id, collection, at) }
     fun removeFromAll(id: String, at: Long? = null) = write { removeFromCollection(id, ALL_UID, at) }
-    fun moveItem(id: String, collection: String, at: Long? = null) = write { moveItem(id, collection, at) }
+    fun moveItem(id: String, collection: String, at: Long? = null) = place(id, collection) { moveItem(id, collection, at) }
+
+    private fun place(id: String, collection: String, change: LibraryChange.() -> Unit) {
+        locked.checkTarget(collection)
+        if (!locked.isLocked(collection) && locked.hides(id)) return locked.moveOut(id, collection)
+        write(block = change)
+        locked.added(id)
+    }
     fun deleteItem(id: String, at: Long? = null) = write { deleteItem(id, at) }
     fun restoreItem(id: String, places: Collection<String>, at: Long? = null) = write { restoreItem(id, places, at) }
 
@@ -165,8 +213,12 @@ class SharedLibrary(
             } ?: item)
         }
 
+    /** A key arrived that this phone could not store, so it has to be asked for again. */
+    internal val keysMissing: Boolean get() = db.exists("SELECT 1 FROM sync_meta WHERE key = '$KEYS_MISSING'")
+
     /** Everything [peer] has was read once. Until then the earlier mirror is not told to anyone. */
     fun pulled(peer: String) {
+        if (keysMissing) db.run("UPDATE library_peers SET cursor = NULL WHERE peer = ?", peer)
         if (mirrorSource != null) write { settleMirror(peer) }
     }
 
@@ -187,7 +239,7 @@ class SharedLibrary(
         for (row in rows.take(limit)) {
             if (row.source != peer) {
                 if (row.kind == CATEGORY) {
-                    db.readCollection(row.uid)?.let { collections[row.uid] = it }
+                    db.readCollection(row.uid, vaults)?.let { collections[row.uid] = it }
                 } else db.readItem(row.uid)?.let { item ->
                     val content = item.content?.v
                     val size = 512 + (content?.text?.length ?: 0) + content?.formats.orEmpty().values.sumOf(String::length)
@@ -195,7 +247,7 @@ class SharedLibrary(
                     chars += size
                     items += item
                     // Never an item before its collection, even if that has changed again since.
-                    for (uid in item.memberships.keys) if (uid !in collections && unsent(uid, sent)) db.readCollection(uid)?.let { collections[uid] = it }
+                    for (uid in item.memberships.keys) if (uid !in collections && unsent(uid, sent)) db.readCollection(uid, vaults)?.let { collections[uid] = it }
                 }
             }
             upTo = row.rev
@@ -215,6 +267,30 @@ class SharedLibrary(
             """INSERT INTO library_peers(peer, sent_rev) VALUES (?, ?)
                ON CONFLICT(peer) DO UPDATE SET sent_rev = max(sent_rev, excluded.sent_rev)""", peer, upTo,
         )
+    }
+
+    /** [peer] cannot read these entries, probably because its version is older than locked collections. */
+    fun refused(peer: String, page: LibraryPage) = db.transaction {
+        for ((kind, uid) in page.collections.map { CATEGORY to it.uid } + page.items.map { ITEM to it.uid }) {
+            db.run("INSERT OR IGNORE INTO library_refused(peer, kind, uid) VALUES (?, ?, ?)", peer, kind, uid)
+        }
+    }
+
+    /** One of the entries [peer] refused, to find out whether it was updated since. */
+    fun refusedBy(peer: String): LibraryPage? = db.transaction {
+        for ((kind, uid) in db.query("SELECT kind, uid FROM library_refused WHERE peer = ? ORDER BY random()", peer) { it.long(0).toInt() to it.string(1) }) {
+            val page = if (kind == CATEGORY) db.readCollection(uid, vaults)?.let { LibraryPage(cursor = "phone.0", collections = listOf(it)) }
+            else db.readItem(uid)?.let { LibraryPage(cursor = "phone.0", items = listOf(it)) }
+            if (page != null) return@transaction page
+            db.run("DELETE FROM library_refused WHERE peer = ? AND kind = ? AND uid = ?", peer, kind, uid)
+        }
+        null
+    }
+
+    /** It can read them now. It may also have ignored a part of what it took, so it is told everything again. */
+    fun understands(peer: String) = db.transaction {
+        db.run("DELETE FROM library_refused WHERE peer = ?", peer)
+        db.run("UPDATE library_peers SET sent_rev = 0 WHERE peer = ?", peer)
     }
 
     /** One item again, for a computer that may still lack its file. */
@@ -238,10 +314,7 @@ class SharedLibrary(
         """SELECT f.uid, f.sha256, f.path, f.size FROM library_files f LEFT JOIN library_objects o ON o.kind = 1 AND o.uid = f.uid
            WHERE o.uid IS NULL OR o.removed_at IS NOT NULL""",
     ) { LocalOriginal(it.string(0), it.string(1), it.string(2), it.long(3)) }.filter { original ->
-        val heir = db.query(
-            """SELECT o.uid FROM library_fields f JOIN library_objects o ON o.kind = 1 AND o.uid = f.uid
-               WHERE f.kind = 1 AND f.field = 'content' AND o.removed_at IS NULL AND instr(f.value, ?) > 0""", original.sha256,
-        ) { it.string(0) }.firstOrNull { content(db.fields(ITEM, it))?.sha256 == original.sha256 }
+        val heir = holder(original.sha256)
         if (heir != null) db.run("UPDATE library_files SET uid = ? WHERE sha256 = ?", heir, original.sha256)
         heir == null
     }
@@ -261,7 +334,7 @@ class SharedLibrary(
 
     /** Long texts whose beginning is not on this phone yet, newest first. */
     fun missingPreviews(limit: Int): List<ShelfItem> = db.query(
-        """$ITEM_COLUMNS FROM items WHERE has_file = 1 AND kind IN ('text', 'link', 'color') AND sha256 IS NOT NULL
+        """$ITEM_COLUMNS FROM items WHERE has_file = 1 AND secret IS NULL AND kind IN ('text', 'link', 'color') AND sha256 IS NOT NULL
            AND size <= $MAX_TEXT_BYTES AND NOT EXISTS (SELECT 1 FROM library_previews p WHERE p.sha256 = items.sha256)
            ORDER BY created DESC LIMIT ?""", limit,
     ) { shelfItem(it, emptyMap()) }
@@ -273,12 +346,16 @@ class SharedLibrary(
         }
     }
 
-    fun forgetPeer(peer: String) { db.run("DELETE FROM library_peers WHERE peer = ?", peer) }
+    fun forgetPeer(peer: String) {
+        db.run("DELETE FROM library_peers WHERE peer = ?", peer)
+        db.run("DELETE FROM library_refused WHERE peer = ?", peer)
+    }
 
     /** Keeps everything on this phone. Devices joined later receive it with the original times. */
     fun leaveDevices() = write(local = false) {
         releaseMirror()
         db.run("DELETE FROM library_peers")
+        db.run("DELETE FROM library_refused")
         db.run("UPDATE library_objects SET src = NULL")
     }
 
@@ -326,10 +403,10 @@ class SharedLibrary(
             rev, full,
             db.query(
                 """SELECT id, name, color, sort_order, updated, exclude_from_all, $SHARED, NOT EXISTS (SELECT 1 FROM library_fields f
-                   WHERE f.kind = 0 AND f.uid = categories.id AND f.field = 'cloud' AND f.value = 'false') FROM categories WHERE view_rev > ?""",
+                   WHERE f.kind = 0 AND f.uid = categories.id AND f.field = 'cloud' AND f.value = 'false'), locked FROM categories WHERE view_rev > ?""",
                 from,
             ) {
-                ShelfCategory(it.string(0), it.string(1), it.text(2), it.long(3).toInt(), it.long(4), it.long(5) == 1L, it.long(6) == 1L, it.long(7) == 1L)
+                ShelfCategory(it.string(0), it.string(1), it.text(2), it.long(3).toInt(), it.long(4), it.long(5) == 1L, it.long(6) == 1L, it.long(7) == 1L, it.long(8) == 1L)
             },
             db.query("$ITEM_COLUMNS FROM items WHERE view_rev > ?", from) { shelfItem(it, memberships) },
             removed.filter { it.first == CATEGORY }.associate { it.second to it.third },
@@ -348,7 +425,7 @@ class SharedLibrary(
     /** The complete state as others would receive it, sorted by id. */
     fun snapshot(cloud: Boolean = false): LibraryPage = db.transaction {
         LibraryPage(
-            collections = db.query("SELECT uid FROM library_objects WHERE kind = 0 ORDER BY uid") { it.string(0) }.mapNotNull(db::readCollection),
+            collections = db.query("SELECT uid FROM library_objects WHERE kind = 0 ORDER BY uid") { it.string(0) }.mapNotNull { db.readCollection(it, vaults) },
             items = db.query("SELECT uid FROM library_objects WHERE kind = 1 ORDER BY uid") { it.string(0) }.mapNotNull { db.readItem(it, cloud = cloud) },
         )
     }
