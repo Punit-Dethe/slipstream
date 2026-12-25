@@ -919,7 +919,7 @@ export component ShelfWindow inherits Window {
     private property <bool> menu-can-show-context: root.search-query != "" || root.search-tokens.length > 0 || root.active-type-filter != "";
     private property <bool> menu-delete-everywhere-visible: root.menu-card.multiple-places;
     private property <length> main-menu-height: root.menu-card.secret-concealed
-        ? MenuMetrics.page-height(8 + (root.menu-delete-everywhere-visible ? 1 : 0)
+        ? MenuMetrics.page-height(7 + (root.menu-delete-everywhere-visible ? 1 : 0)
             + (root.menu-can-open ? 1 : 0)
             + (root.menu-can-show-context ? 1 : 0)
             + (root.menu-card.secret-unlocked ? 1 : 0))

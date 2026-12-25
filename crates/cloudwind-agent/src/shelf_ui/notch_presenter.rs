@@ -14,6 +14,10 @@ use std::{
 };
 
 use anyhow::Result;
+#[cfg(target_os = "linux")]
+use cloudwind_platform::linux::reduce_motion;
+#[cfg(target_os = "macos")]
+use cloudwind_platform::macos::reduce_motion;
 use cloudwind_shelf_core::CategoryId;
 use cloudwind_shelf_ui::{
     configure_stack_panel, configure_status_notch, configure_status_notch_theme,
@@ -70,6 +74,8 @@ fn with_presenter(f: impl FnOnce(&Presenter)) {
 
 /// Install on the UI thread (once, with the desktop shelf).
 pub(super) fn install(runtime: Arc<Runtime>, hooks: Hooks) {
+    // Linux answers in the background: ask before the first notch or Shelf opens.
+    reduce_motion();
     PRESENTER.with_borrow_mut(|slot| {
         *slot = Some(Rc::new(Presenter {
             runtime,
@@ -156,7 +162,7 @@ pub(super) fn stack_panel(view: Option<StackPanelView>) {
         if presenter.stack_pinned.get() {
             if let Some(window) = presenter.window.borrow().as_ref() {
                 if window.ui.get_stack_mode() && window.ui.get_shown() {
-                    configure_stack_panel(&window.ui, &view, false);
+                    configure_stack_panel(&window.ui, &view, reduce_motion());
                     return;
                 }
             }
@@ -165,7 +171,7 @@ pub(super) fn stack_panel(view: Option<StackPanelView>) {
         presenter.generation.set(presenter.generation.get() + 1);
         presenter.scheduler.borrow_mut().dismiss_all();
         presenter.destroy();
-        match presenter.create(|ui| configure_stack_panel(ui, &view, false)) {
+        match presenter.create(|ui| configure_stack_panel(ui, &view, reduce_motion())) {
             Ok(window) => {
                 *presenter.window.borrow_mut() = Some(window);
                 presenter.stack_pinned.set(true);
@@ -215,7 +221,7 @@ impl Presenter {
         let action = self
             .scheduler
             .borrow_mut()
-            .push(event, Instant::now(), false);
+            .push(event, Instant::now(), reduce_motion());
         self.apply(action);
     }
 
@@ -232,7 +238,12 @@ impl Presenter {
             NotchAction::Open { presentation, hold } => {
                 self.destroy();
                 match self.create(|ui| {
-                    configure_status_notch(ui, presentation.notice, &presentation.device, false)
+                    configure_status_notch(
+                        ui,
+                        presentation.notice,
+                        &presentation.device,
+                        reduce_motion(),
+                    )
                 }) {
                     Ok(window) => {
                         *self.window.borrow_mut() = Some(window);
@@ -254,7 +265,7 @@ impl Presenter {
                         &window.ui,
                         presentation.notice,
                         &presentation.device,
-                        false,
+                        reduce_motion(),
                     );
                 }
                 if let Some(delay) = reschedule_hold {
@@ -267,9 +278,9 @@ impl Presenter {
                         &window.ui,
                         presentation.notice,
                         &presentation.device,
-                        false,
+                        reduce_motion(),
                     );
-                    window.motion.morph_in_place(false);
+                    window.motion.morph_in_place(reduce_motion());
                 }
                 self.hold(hold);
             }
@@ -305,7 +316,7 @@ impl Presenter {
         ui.on_clicked(|| Timer::single_shot(Duration::ZERO, clicked));
         // The stack panel's x: empty the stack and end collect mode.
         ui.on_stack_clear(|| Timer::single_shot(Duration::ZERO, super::paste_stack_host::clear));
-        motion.open(false);
+        motion.open(reduce_motion());
         ui.show()?;
         (self.hooks.after_show)(&ui);
         Ok(NotchWindow {
@@ -360,7 +371,7 @@ fn close_finished() {
         let action = presenter
             .scheduler
             .borrow_mut()
-            .on_close_finished(Instant::now(), false);
+            .on_close_finished(Instant::now(), reduce_motion());
         presenter.apply(action);
     });
 }

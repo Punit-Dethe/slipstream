@@ -39,6 +39,11 @@ pub(crate) use drag::{register_drop_target, start_drag, DropGuardInner};
 pub(crate) use hotkey::register_global_hotkey;
 pub(crate) use hotkey::HotkeyGuardInner;
 
+/// "Reduce motion" in System Settings > Accessibility > Display.
+pub fn reduce_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
 pub struct Screen {
     pub frame: Rect,
     pub work: Rect,

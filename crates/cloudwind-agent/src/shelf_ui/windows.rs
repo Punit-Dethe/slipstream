@@ -2089,7 +2089,9 @@ impl DesktopWindow {
                 preview_active: preview.active,
                 selected_count: ui.get_selected_count(),
             }) {
-                UnfocusedEscapeAction::CancelPreviewEdit => ui.invoke_request_preview_edit_cancel(),
+                UnfocusedEscapeAction::CancelPreviewEdit => {
+                    ui.invoke_escape_preview_edit();
+                }
                 UnfocusedEscapeAction::CloseAbout => ui.set_show_about(false),
                 UnfocusedEscapeAction::ClosePillMenu => ui.set_pill_menu_open(false),
                 UnfocusedEscapeAction::CloseCategoryMenu => ui.set_category_menu_open(false),

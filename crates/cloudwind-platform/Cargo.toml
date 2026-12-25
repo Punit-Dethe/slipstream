@@ -25,7 +25,7 @@ image = { version = "0.25", default-features = false, features = ["png", "tiff"]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std", "block2", "libc", "objc2-core-foundation", "NSAppearance", "NSApplication", "NSWindow", "NSView", "NSScreen", "NSEvent",
-    "NSResponder", "NSWorkspace", "NSRunningApplication", "NSPasteboard",
+    "NSAccessibility", "NSResponder", "NSWorkspace", "NSRunningApplication", "NSPasteboard",
     "NSPasteboardItem", "NSDragging", "NSDraggingItem", "NSDraggingSession",
     "NSImage", "NSBitmapImageRep", "NSImageRep", "NSGraphics",
 ] }

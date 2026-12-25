@@ -745,6 +745,7 @@ impl Host {
         ui.set_native_host(true);
         ui.set_os_pick_modifier_tracked(!linux::is_wayland());
         let controller = Rc::new(ShelfController::attach(ui, self.api.clone()));
+        controller.set_reduced_motion(linux::reduce_motion());
         // The session's one Paste Stack: it outlives this controller (dropped on every hide).
         controller.set_paste_stack(super::paste_stack_host::shared_stack());
         controller.on_closed_download(|event| {
