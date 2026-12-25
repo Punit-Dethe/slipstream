@@ -1555,8 +1555,9 @@ final class ShelfModel: ObservableObject {
     private func seedLocks() {
         hasLockKey = true
         shelf.categories["private"] = Category(id: "private", name: "Private", color: "#B9A06A", order: 3, updated: 1, locked: true)
-        for (index, sample) in [("api_key", "Payment test key", false), ("password", nil, false),
-                                (SecretKind.file, "Rental agreement", true)].enumerated() {
+        let protected: [(String, String?, Bool)] = [("api_key", "Payment test key", false), ("password", nil, false),
+                                                    (SecretKind.file, "Rental agreement", true)]
+        for (index, sample) in protected.enumerated() {
             let id = "protected-\(index)"
             shelf.items[id] = Clip(id: id, kind: LibraryContent.lockedKind, category: "ideas",
                                    title: SecretKind.label(sample.0, isFile: sample.2), custom_title: sample.1,
@@ -1565,9 +1566,12 @@ final class ShelfModel: ObservableObject {
         }
         guard demo == "--screenshot-locked-open" else { return }
         var items = OpenedItems()
-        for (index, sample) in [("text", "Alarm code for the studio: ask Sam before changing it.", nil, nil),
-                                ("link", "https://example.org/bank", nil, nil),
-                                ("file", nil, "Insurance 2026.pdf", "application/pdf")].enumerated() {
+        let inside: [(String, String?, String?, String?)] = [
+            ("text", "Alarm code for the studio: ask Sam before changing it.", nil, nil),
+            ("link", "https://example.org/bank", nil, nil),
+            ("file", nil, "Insurance 2026.pdf", "application/pdf")
+        ]
+        for (index, sample) in inside.enumerated() {
             let id = "locked-\(index)"
             items.items[id] = Clip(id: id, kind: sample.0, category: "private", text: sample.1, name: sample.2, mime: sample.3,
                                    source: "Studio PC", size: 184_320, created: Int64(index), updated: 1, favorite: false,
