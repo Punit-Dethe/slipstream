@@ -2,4 +2,6 @@
 <paths>
     <cache-path name="shelf_files" path="shelf_files/" />
     <cache-path name="shelf_thumbs" path="shelf_thumbs/" />
+    <!-- Decrypted for one other app, and wiped again. -->
+    <cache-path name="opened" path="opened_files/" />
 </paths>

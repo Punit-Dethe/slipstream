@@ -52,6 +52,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +67,7 @@ import dev.cloudwind.app.ui.CwTheme
 import dev.cloudwind.app.ui.FolderFilledIcon
 import dev.cloudwind.app.ui.Hairline
 import dev.cloudwind.app.ui.InsetCard
+import dev.cloudwind.app.ui.LockIcon
 import dev.cloudwind.app.ui.PillPrimaryButton
 import dev.cloudwind.app.ui.PillSecondaryButton
 import dev.cloudwind.app.ui.PlusIcon
@@ -348,7 +351,9 @@ private fun AddToCategorySheetHost(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    if (cnt > 0) {
+                                    if (cat.locked) {
+                                        LockIcon(col.ink3, Modifier.size(14.dp).semantics { contentDescription = "Locked" })
+                                    } else if (cnt > 0) {
                                         Text(cnt.toString(), fontSize = 14.5.sp, color = col.ink2)
                                     }
                                     ChevronIcon(col.ink3, Modifier.size(12.dp))

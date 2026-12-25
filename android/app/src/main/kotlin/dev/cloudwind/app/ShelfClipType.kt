@@ -20,8 +20,27 @@ internal fun fileClipType(mime: String?, name: String?): String {
     }
 }
 
+/** An item that is protected by itself, until it is unlocked. */
+internal const val CLIP_PROTECTED = "protected"
+
+/** What is in a protected item, in words. One that this version does not know is a note or a file. */
+internal fun secretLabel(item: ShelfItem): String = when (item.secret) {
+    "api_key" -> "API key"
+    "password" -> "Password"
+    "auth_token" -> "Auth token"
+    "private_key" -> "Private key"
+    "credit_card" -> "Credit card"
+    "connection_string" -> "Connection string"
+    "sign_in_link" -> "Sign-in link"
+    "license_key" -> "License key"
+    "protected_note" -> "Protected note"
+    "protected_link" -> "Protected link"
+    "protected_file" -> "Protected file"
+    else -> if (item.has_file) "Protected file" else "Protected note"
+}
+
 internal val ShelfItem.clipType: String
-    get() = when (kind) {
+    get() = if (secret != null) CLIP_PROTECTED else when (kind) {
         ShelfSync.KIND_FILE -> fileClipType(mime, name)
         ShelfSync.KIND_IMAGE -> if (fileClipType(mime, name) == CLIP_VIDEO) CLIP_VIDEO else kind
         ShelfSync.KIND_TEXT -> {

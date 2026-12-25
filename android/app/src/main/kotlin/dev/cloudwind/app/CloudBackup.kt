@@ -753,7 +753,7 @@ internal class CloudBackup(
         /** The instance if there is something signed in, without making one for nothing. */
         fun signedIn(context: Context): CloudBackup? = (instance ?: if (SecureStore(context).hasCloud()) of(context) else null)?.takeIf { it.signedIn }
 
-        private fun unmetered(ctx: Context): Boolean = !ctx.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+        internal fun unmetered(ctx: Context): Boolean = !ctx.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
 
         private fun request(network: NetworkType) = OneTimeWorkRequestBuilder<CloudWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(network).build())

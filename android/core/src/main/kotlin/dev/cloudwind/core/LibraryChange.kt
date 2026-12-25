@@ -2,6 +2,8 @@ package dev.cloudwind.core
 
 /** In `sync_meta`: a key arrived that this phone could not store. */
 internal const val KEYS_MISSING = "locked_keys_missing"
+/** Set in `sync_meta` until the storage behind the tables no longer has what was encrypted. */
+internal const val TIDY = "locked_tidy"
 
 internal fun noKey() = Explained("The key of your locked collections isn't on this phone yet. It comes with the next sync.")
 
@@ -290,7 +292,7 @@ internal class LibraryChange(
         for ((name, field) in fieldsOf(entry)) {
             val key = Vaults.read(name.substring(Vaults.FIELD.length), unquote(field.v).orEmpty()) ?: continue
             // Without its field the key counts as unknown, so the next sync brings it again.
-            if (vaults.has(key.vault.id) || vaults.keep(key)) incoming[name] = Field(Vaults.HERE, field.t) else failed = true
+            if (vaults.key(key.vault.id) != null || vaults.keep(key)) incoming[name] = Field(Vaults.HERE, field.t) else failed = true
         }
         if (failed) db.run("INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('$KEYS_MISSING', '1')")
         else db.run("DELETE FROM sync_meta WHERE key = '$KEYS_MISSING'")

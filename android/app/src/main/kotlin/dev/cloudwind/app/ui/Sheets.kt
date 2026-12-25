@@ -258,7 +258,7 @@ internal fun SendTargetList(computers: List<SendTarget>, onPick: (SendTarget) ->
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BottomSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun BottomSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val col = CwTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 

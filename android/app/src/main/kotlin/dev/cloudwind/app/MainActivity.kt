@@ -1,5 +1,6 @@
 package dev.cloudwind.app
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.provider.Settings as AndroidSettings
@@ -8,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -56,6 +58,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -99,6 +102,11 @@ import dev.cloudwind.app.ui.ClipDetailSheet
 import dev.cloudwind.app.ui.ClipsFilter
 import dev.cloudwind.app.ui.ClipsGridScreen
 import dev.cloudwind.app.ui.CloudwindDesignTheme
+import dev.cloudwind.app.ui.CollectionLock
+import dev.cloudwind.app.ui.CollectionLockRows
+import dev.cloudwind.app.ui.KEY_ON_ITS_WAY
+import dev.cloudwind.app.ui.LockCollectionSheet
+import dev.cloudwind.app.ui.NoScreenLockSheet
 import dev.cloudwind.app.ui.DeviceSheet
 import dev.cloudwind.app.ui.HomePcSheet
 import dev.cloudwind.app.ui.CloudActions
@@ -151,7 +159,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         vm.commitPendingDelete()
+        // Turning the phone does not count as leaving.
+        if (!isChangingConfigurations) vm.closeLocked()
         super.onStop()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        OpenedFiles.returned(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -652,6 +667,15 @@ private fun shareTextIntent(text: String): Intent = Intent.createChooser(
     "Share clip",
 )
 
+private fun shareFileIntent(file: KeptFile.Ready): Intent = Intent.createChooser(
+    Intent(Intent.ACTION_SEND).apply {
+        type = file.mime
+        putExtra(Intent.EXTRA_STREAM, file.uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    },
+    "Share clip",
+)
+
 @Composable
 fun ClipboardFirstHost(
     vm: MainViewModel,
@@ -681,6 +705,16 @@ fun ClipboardFirstHost(
     var openDevice by remember { mutableStateOf<DeviceRow?>(null) }
     var sendingTo by remember { mutableStateOf<Pair<List<SendTarget>, List<Uri>>?>(null) }
     var oversizedCategoryPick by remember { mutableStateOf<Triple<String, Long, List<Uri>>?>(null) }
+    var lockingCategory by remember { mutableStateOf<ShelfCategory?>(null) }
+    var noScreenLock by remember { mutableStateOf(false) }
+
+    // The picture in the list of recent apps and screenshots show nothing of what is unlocked.
+    val secret = ui.lockedOpen || ui.revealed != null
+    DisposableEffect(secret) {
+        val window = (ctx as? Activity)?.window
+        if (secret) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { if (secret) window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
 
     /** Only something that is [done] gets the check mark. */
     fun showToast(msg: String, done: Boolean = false, onUndo: (() -> Unit)? = null) {
@@ -702,6 +736,22 @@ fun ClipboardFirstHost(
         }
     }
 
+    suspend fun unlocked(reason: String): Boolean = when (val result = Unlock.ask(ctx, reason)) {
+        UnlockResult.Unlocked -> true
+        UnlockResult.Cancelled -> false
+        UnlockResult.NoScreenLock -> { noScreenLock = true; false }
+        is UnlockResult.Failed -> { showToast(result.message); false }
+    }
+
+    /** One unlock opens all of them. */
+    fun openLocked() {
+        if (!ui.hasLockKey) return showToast(KEY_ON_ITS_WAY)
+        if (!ui.lockedOpen) scope.launch { if (unlocked("Unlock your locked collections")) vm.openLocked() }
+    }
+
+    /** Protected items ask every time, until they are shown. */
+    suspend fun mayRead(item: ShelfItem): Boolean = item.secret == null || unlocked("Unlock this secret first")
+
     val alone = ui.devices.isNotEmpty() && ui.devices.none { it.computer }
 
     fun syncNow() {
@@ -719,6 +769,12 @@ fun ClipboardFirstHost(
             is KeptFile.Failed -> null.also { showToast(file.message) }
             is KeptFile.Ready -> file
         }
+    }
+
+    /** A decrypted copy for one other app. It is wiped again. */
+    suspend fun openedFile(item: ShelfItem): KeptFile.Ready? = when (val file = vm.lockedFile(item)) {
+        is KeptFile.Failed -> null.also { showToast(file.message) }
+        is KeptFile.Ready -> file.also { OpenedFiles.handedOver() }
     }
 
     fun quickSend(uris: List<Uri>) {
@@ -775,7 +831,10 @@ fun ClipboardFirstHost(
         when (val r = route) {
             MainRoute.Home -> ShelfHomeScreen(
                 ui = ui,
-                onOpenClips = { filter -> route = MainRoute.Clips(filter) },
+                onOpenClips = { filter ->
+                    route = MainRoute.Clips(filter)
+                    if (filter is ClipsFilter.Collection && ui.isLocked(filter.categoryId) && ui.hasLockKey) openLocked()
+                },
                 onNewCollection = { showNewCategory = true },
                 onEditCollection = { cat -> editingCategory = cat },
                 onEditAll = { editingAll = true },
@@ -801,6 +860,9 @@ fun ClipboardFirstHost(
                 onRequestThumb = vm::requestThumb,
                 onSearchIds = vm::searchShelfIds,
                 onAddFilesToCategory = { catId -> launchFilePicker(categoryId = catId) },
+                onUnlock = ::openLocked,
+                onLockNow = vm::closeLocked,
+                onLoadPicture = { vm.lockedPicture(it, large = false) },
                 onEditAll = if (r.filter == ClipsFilter.All && ui.sharedCollections) { { editingAll = true } } else null,
             )
 
@@ -838,8 +900,33 @@ fun ClipboardFirstHost(
         }
 
         // ---- Clip Detail Bottom Sheet ----
-        val selectedClip = selectedClipId?.let { id -> ui.shelfItems.firstOrNull { it.id == id } }
+        val selectedClip = selectedClipId?.let(ui::clip)
+        LaunchedEffect(selectedClipId) { if (ui.revealed != null && ui.revealed.id != selectedClipId) vm.hideRevealed() }
         if (selectedClip != null) {
+            /** In a locked collection, and not only protected by itself. */
+            val inLocked = selectedClip.locked && ui.revealed?.id != selectedClip.id
+            var picture by remember(selectedClip.id, selectedClip.locked) { mutableStateOf<ByteArray?>(null) }
+            if (selectedClip.locked && selectedClip.has_thumb) LaunchedEffect(selectedClip.id, selectedClip.updated) {
+                picture = vm.lockedPicture(selectedClip, large = false)
+                vm.lockedPicture(selectedClip, large = true)?.let { picture = it }
+            }
+            /** Puts it into a collection that shows nothing of it. This never asks for the unlock. */
+            fun intoLocked(id: String): Boolean {
+                if (!ui.isLocked(id)) return false
+                if (!ui.hasLockKey) showToast(KEY_ON_ITS_WAY) else {
+                    vm.addItemToCategory(selectedClip, id)
+                    showToast("Moved to ${ui.shelfCategories.first { it.id == id }.name}", done = true)
+                    if (!inLocked) selectedClipId = null
+                }
+                return true
+            }
+            fun outOfLocked(id: String) {
+                val name = if (id == SharedLibrary.ALL_UID) "All" else ui.shelfCategories.firstOrNull { it.id == id }?.name ?: "collection"
+                vm.moveOutOfLocked(selectedClip, id) {
+                    selectedClipId = null
+                    showToast("Moved to $name", done = true)
+                }
+            }
             val activePlace = when (val cur = route) {
                 is MainRoute.Clips -> when (val f = cur.filter) {
                     ClipsFilter.All -> if (ui.sharedCollections) SharedLibrary.ALL_UID else null
@@ -854,13 +941,30 @@ fun ClipboardFirstHost(
                 thumbPath = ui.shelfThumbPaths[selectedClip.id],
                 inCloud = selectedClip.sha256 in ui.onlyInCloud,
                 savedHere = SavedFiles.key(selectedClip) in ui.savedFiles,
+                picture = picture,
+                onShow = { scope.launch { if (mayRead(selectedClip)) vm.reveal(selectedClip) } },
+                protected = !inLocked && (selectedClip.secret != null || selectedClip.locked),
+                onProtect = if (!ui.sharedCollections || inLocked) null else {
+                    {
+                        when {
+                            selectedClip.secret != null || selectedClip.locked -> scope.launch {
+                                if (mayRead(selectedClip)) vm.unprotect(selectedClip) { showToast("Unprotected", done = true) }
+                            }
+                            !Unlock.hasScreenLock(ctx) -> noScreenLock = true
+                            else -> vm.protect(selectedClip) { showToast("Protected", done = true) }
+                        }
+                    }
+                },
                 onDismiss = { selectedClipId = null },
                 onMoveCategory = { newCatId ->
+                    if (intoLocked(newCatId)) return@ClipDetailSheet
                     vm.moveItemCategory(selectedClip, newCatId)
                     val targetName = ui.shelfCategories.firstOrNull { it.id == newCatId }?.name ?: "collection"
                     showToast("Moved to $targetName", done = true)
                 },
                 onAddCategory = { addCatId ->
+                    if (intoLocked(addCatId)) return@ClipDetailSheet
+                    if (inLocked) return@ClipDetailSheet outOfLocked(addCatId)
                     vm.addItemToCategory(selectedClip, addCatId)
                     val targetName = if (addCatId == SharedLibrary.ALL_UID) "All"
                     else ui.shelfCategories.firstOrNull { it.id == addCatId }?.name ?: "collection"
@@ -902,6 +1006,20 @@ fun ClipboardFirstHost(
                 },
                 onCopy = { resolvedText ->
                     scope.launch {
+                        if (selectedClip.secret != null || selectedClip.locked) {
+                            if (!mayRead(selectedClip)) return@launch
+                            if (selectedClip.secret == null && selectedClip.isFileClip) {
+                                when (val file = vm.saveLockedFile(selectedClip)) {
+                                    is KeptFile.Failed -> showToast(file.message)
+                                    is KeptFile.Ready -> showToast("Saved in Downloads › Slipstream", done = true)
+                                }
+                            } else {
+                                val text = resolvedText ?: vm.readLocked(selectedClip)?.text ?: return@launch
+                                FromPcIntents.copySecret(ctx, text)
+                                showToast("Copied to clipboard", done = true)
+                            }
+                            return@launch
+                        }
                         when (selectedClip.kind) {
                             ShelfSync.KIND_FILE, ShelfSync.KIND_IMAGE -> {
                                 keptFile(selectedClip)?.let {
@@ -924,8 +1042,27 @@ fun ClipboardFirstHost(
                 },
                 onOpen = {
                     scope.launch {
-                        if (selectedClip.kind == ShelfSync.KIND_LINK) {
-                            val url = (selectedClip.url ?: selectedClip.text).orEmpty()
+                        var link = (selectedClip.url ?: selectedClip.text).takeIf { selectedClip.kind == ShelfSync.KIND_LINK }
+                        if (selectedClip.secret != null || selectedClip.locked) {
+                            if (!mayRead(selectedClip)) return@launch
+                            if (link == null) {
+                                val content = if (selectedClip.isFileClip) null else vm.readLocked(selectedClip) ?: return@launch
+                                link = content?.text
+                                if (link == null) {
+                                    openedFile(selectedClip)?.let { file ->
+                                        val view = Intent(Intent.ACTION_VIEW).setDataAndType(file.uri, file.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        try {
+                                            ctx.startActivity(view)
+                                        } catch (_: Exception) {
+                                            showToast("No app on this phone can open that")
+                                        }
+                                    }
+                                    return@launch
+                                }
+                            }
+                        }
+                        if (link != null) {
+                            val url: String = link
                             if (url.isNotBlank()) {
                                 try {
                                     require(OutboxActions.opensInBrowser(url))
@@ -950,15 +1087,18 @@ fun ClipboardFirstHost(
                 },
                 onShare = { resolvedText ->
                     scope.launch {
+                        if (selectedClip.secret != null || selectedClip.locked) {
+                            if (!mayRead(selectedClip)) return@launch
+                            val text = if (selectedClip.isFileClip) null else resolvedText ?: (vm.readLocked(selectedClip) ?: return@launch).text
+                            if (text != null) ctx.startActivity(shareTextIntent(text)) else openedFile(selectedClip)?.let { file ->
+                                ctx.startActivity(shareFileIntent(file))
+                            }
+                            return@launch
+                        }
                         when (selectedClip.kind) {
                             ShelfSync.KIND_FILE, ShelfSync.KIND_IMAGE -> {
                                 keptFile(selectedClip)?.let { file ->
-                                    val intent = Intent(Intent.ACTION_SEND).apply {
-                                        type = file.mime
-                                        putExtra(Intent.EXTRA_STREAM, file.uri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    ctx.startActivity(Intent.createChooser(intent, "Share clip"))
+                                    ctx.startActivity(shareFileIntent(file))
                                 }
                             }
                             else -> {
@@ -1001,10 +1141,67 @@ fun ClipboardFirstHost(
                 },
                 onDelete = currentEdit?.let { cat ->
                     {
-                        vm.scheduleDeleteCategory(cat)
                         editingCategory = null
+                        scope.launch {
+                            val allowed = !cat.locked || vm.state.value.lockedOpen || unlocked("Confirm it's you to delete this locked collection")
+                            if (allowed) vm.scheduleDeleteCategory(cat)
+                        }
                     }
                 },
+                lock = {
+                    if (currentEdit != null && ui.sharedCollections) CollectionLockRows(
+                        lock = if (!currentEdit.locked) CollectionLock.NONE else if (ui.lockedOpen) CollectionLock.OPEN else CollectionLock.CLOSED,
+                        onLock = {
+                            editingCategory = null
+                            if (currentEdit.shared) lockingCategory = currentEdit
+                            else showToast("Turn on \"Sync with your devices\" for this collection before you lock it")
+                        },
+                        onUnlock = {
+                            editingCategory = null
+                            route = MainRoute.Clips(ClipsFilter.Collection(currentEdit.id))
+                            openLocked()
+                        },
+                        onLockNow = {
+                            editingCategory = null
+                            vm.closeLocked()
+                        },
+                        onRemoveLock = {
+                            editingCategory = null
+                            if (!ui.hasLockKey) showToast(KEY_ON_ITS_WAY) else scope.launch {
+                                if (vm.state.value.lockedOpen || unlocked("Confirm it's you to remove this lock")) {
+                                    vm.removeCategoryLock(currentEdit.id) { showToast("${currentEdit.name} is no longer locked", done = true) }
+                                }
+                            }
+                        },
+                    )
+                },
+            )
+        }
+
+        // ---- Lock a Collection ----
+        val locking = lockingCategory
+        if (locking != null) {
+            LockCollectionSheet(
+                name = locking.name,
+                onLock = {
+                    lockingCategory = null
+                    if (!Unlock.hasScreenLock(ctx)) noScreenLock = true else scope.launch {
+                        // Asked once at the start, so that nobody locks what this phone can't unlock.
+                        if (vm.state.value.hasLockKey || unlocked("Confirm it's you to lock a collection")) {
+                            vm.lockCategory(locking.id) { showToast("${locking.name} is locked", done = true) }
+                        }
+                    }
+                },
+                onDismiss = { lockingCategory = null },
+            )
+        }
+        if (noScreenLock) {
+            NoScreenLockSheet(
+                onOpenSettings = {
+                    noScreenLock = false
+                    Unlock.openSettings(ctx)
+                },
+                onDismiss = { noScreenLock = false },
             )
         }
 

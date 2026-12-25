@@ -15,6 +15,8 @@ import dev.cloudwind.core.LanRevoked
 import dev.cloudwind.core.Pairing
 import dev.cloudwind.core.ReconnectBackoff
 import dev.cloudwind.core.ShelfCategory
+import dev.cloudwind.core.OpenedBoxes
+import dev.cloudwind.core.OpenedItem
 import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
 import java.io.File
@@ -97,7 +99,29 @@ data class UiState(
     val pendingUndo: PendingUndo? = null,
     /** True when any live device in the group has a Google account. */
     val groupHasAccount: Boolean = false,
+    // ---- Locked collections and protected items ----
+    /** This phone has the key, so locked collections can be opened and added to. */
+    val hasLockKey: Boolean = false,
+    /** From the unlock until the app leaves the screen or the user locks them again. */
+    val lockedOpen: Boolean = false,
+    /** What is in all locked collections while they are open. */
+    val lockedItems: List<ShelfItem> = emptyList(),
+    /** Items in them that this phone cannot read. */
+    val lockedUnreadable: Int = 0,
+    /** A protected item with its content, for a minute after the unlock. */
+    val revealed: ShelfItem? = null,
 ) {
+    /** The item as it can be shown now. */
+    fun clip(id: String): ShelfItem? {
+        val item = lockedItems.firstOrNull { it.id == id } ?: shelfItems.firstOrNull { it.id == id } ?: return null
+        val open = revealed?.takeIf { item.secret != null && it.id == item.id } ?: return item
+        return open.copy(
+            custom_title = item.custom_title, favorite = item.favorite, category = item.category, categories = item.categories, inAll = item.inAll,
+        )
+    }
+
+    fun isLocked(categoryId: String): Boolean = shelfCategories.any { it.id == categoryId && it.locked }
+
     /** True when this phone or any other device in the group is signed in to Google. */
     val anyDeviceSignedIn: Boolean get() = cloud.email != null || groupHasAccount
     /** High-level PC connection state: connecting, connected, offline, or needs pairing. */
@@ -214,6 +238,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val shelfRefresh = Any()
     private var rawCategories: List<ShelfCategory> = emptyList()
     private var rawItems: List<ShelfItem> = emptyList()
+    @Volatile private var rawLocked: List<ShelfItem> = emptyList()
+    /** What was read from locked collections since the unlock. Null while they are locked. */
+    @Volatile private var opened: OpenedBoxes? = null
+    private var hideAgain: Job? = null
+    /** Only touched on the main thread. Content that arrives after it was locked again is dropped. */
+    private var showing = 0
     private val pendingDeleteLock = Any()
     @Volatile private var pendingDeletion: PendingDeletion? = null
     private var pendingDeleteJob: Job? = null
@@ -448,7 +478,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             items = ShelfLists.updated(oldItems, view.items, view.removedItems.keys, ShelfLists.itemOrder, ShelfItem::id)
             news = view.items
             allSwitches = CollectionSwitches(shared = view.allShared, cloud = view.allCloud)
-            val gone = view.removedItems.keys
+            val gone = view.removedItems.keys + view.items.mapNotNull { item -> item.id.takeIf { item.secret != null } }
             if (gone.isNotEmpty()) knownThumbs = knownThumbs - gone
         } else {
             shownRevision = 0
@@ -498,8 +528,132 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 pcOnNetwork = curPcOnNetwork,
                 revokedByPc = settings.revokedByPc,
                 revokedPcName = settings.revokedPcName.orEmpty(),
+                hasLockKey = shelfDb.library.locked.hasKey,
             )
         }
+        refreshLocked()
+    }
+
+    // ---- Locked collections and protected items (docs/LOCKED_COLLECTIONS.md) ----
+    // Whatever shows something here is called after the unlock of the phone.
+
+    /** One unlock opens all locked collections. */
+    fun openLocked() {
+        val boxes = OpenedBoxes()
+        opened = boxes
+        viewModelScope.launch(Dispatchers.IO) { synchronized(shelfRefresh) { refreshLocked() } }
+    }
+
+    /** "Lock now", and whenever the app leaves the screen. */
+    fun closeLocked() {
+        opened = null
+        rawLocked = emptyList()
+        hideRevealed()
+        _state.update { it.copy(lockedOpen = false, lockedItems = emptyList(), lockedUnreadable = 0) }
+        OpenedFiles.left(getApplication())
+    }
+
+    /** Guarded by [shelfRefresh]. */
+    private fun refreshLocked() {
+        val boxes = opened
+        if (boxes == null) {
+            rawLocked = emptyList()
+            return
+        }
+        val list = try {
+            shelfDb.library.locked.open(boxes)
+        } catch (e: IOException) {
+            viewModelScope.launch { closeLocked() }
+            return message(explain(e, "Couldn't open your locked collections. Try again."))
+        }
+        rawLocked = if (opened === boxes) list.items else emptyList()
+        val (_, items) = applyPendingDeletion(emptyList(), list.items, pendingDeletion)
+        // They may have been locked again while this was reading.
+        _state.update { if (opened !== boxes) it else it.copy(lockedOpen = true, lockedItems = items, lockedUnreadable = list.unreadable) }
+    }
+
+    /** Shows a protected item for a minute. */
+    suspend fun reveal(item: ShelfItem) {
+        val turn = ++showing
+        val shown = withContext(Dispatchers.IO) {
+            try {
+                LockedContent.read(getApplication(), item.id)?.let { LockedContent.shown(item, it) }
+            } catch (e: IOException) {
+                message(explain(e, "Couldn't open this item. Try again."))
+                null
+            }
+        } ?: return
+        if (turn != showing) return
+        _state.update { it.copy(revealed = shown) }
+        hideAgain?.cancel()
+        hideAgain = viewModelScope.launch {
+            delay(REVEAL_MS)
+            hideRevealed()
+        }
+    }
+
+    fun hideRevealed() {
+        showing++
+        hideAgain?.cancel()
+        _state.update { it.copy(revealed = null) }
+    }
+
+    /** The text of an encrypted item, or null after saying why it cannot be read. */
+    suspend fun readLocked(item: ShelfItem): OpenedItem? = withContext(Dispatchers.IO) {
+        try {
+            LockedContent.read(getApplication(), item.id)
+        } catch (e: IOException) {
+            message(explain(e, "Couldn't open this item. Try again."))
+            null
+        }
+    }
+
+    suspend fun lockedFile(item: ShelfItem): KeptFile = withContext(Dispatchers.IO) { LockedContent.file(getApplication(), item) }
+
+    suspend fun saveLockedFile(item: ShelfItem): KeptFile = withContext(Dispatchers.IO) {
+        LockedContent.save(getApplication(), item).also { if (it is KeptFile.Ready) refreshShelf(force = true) }
+    }
+
+    suspend fun lockedPicture(item: ShelfItem, large: Boolean): ByteArray? =
+        withContext(Dispatchers.IO) { LockedContent.picture(getApplication(), item, opened, large) }
+
+    /** [done] is only called when it worked. Otherwise the reason was shown. */
+    fun lockCategory(id: String, done: () -> Unit) = act(done, "Couldn't lock this collection. Try again.") { shelfDb.lockCategory(id) }
+
+    fun removeCategoryLock(id: String, done: () -> Unit) = act(done, "Couldn't remove the lock. Try again.") { shelfDb.removeCategoryLock(id) }
+
+    private fun act(done: () -> Unit, otherwise: String, change: () -> Unit) {
+        viewModelScope.launch { if (changed(otherwise, change)) done() }
+    }
+
+    /** Takes an item out of its locked collections, to another one or to All. */
+    fun moveOutOfLocked(item: ShelfItem, place: String, done: () -> Unit) = act(done, "Couldn't move this item. Try again.") {
+        LockedContent.bringPlain(getApplication(), item)
+        shelfDb.library.locked.moveOut(item.id, place)
+    }
+
+    fun protect(item: ShelfItem, done: () -> Unit) = act(done, "Couldn't protect this item. Try again.") {
+        LockedContent.bringPlain(getApplication(), item)
+        shelfDb.library.locked.protect(item.id)
+    }
+
+    fun unprotect(item: ShelfItem, done: () -> Unit) = act(done, "Couldn't open this item. Try again.") {
+        LockedContent.bringPlain(getApplication(), item)
+        shelfDb.library.locked.unprotect(item.id)
+    }
+
+    /** False after saying why it did not work. */
+    private suspend fun changed(otherwise: String, change: () -> Unit): Boolean = withContext(Dispatchers.IO) {
+        val done = try {
+            change()
+            true
+        } catch (e: IOException) {
+            message(explain(e, otherwise))
+            false
+        }
+        refreshShelf()
+        replayNudge.trySend(Unit)
+        done
     }
 
     private enum class ConnectedExit {
@@ -928,30 +1082,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
 
     fun toggleFavorite(item: ShelfItem) {
-        viewModelScope.launch(Dispatchers.IO) {
-            shelfDb.enqueueUpdateItem(item.id, favorite = !item.favorite)
-            refreshShelf()
-            replayNudge.trySend(Unit)
-        }
+        viewModelScope.launch { changed(NOT_SAVED) { shelfDb.enqueueUpdateItem(item.id, favorite = !item.favorite) } }
     }
 
     fun moveItemCategory(item: ShelfItem, newCategoryId: String) {
         if (item.category == newCategoryId) return
-        viewModelScope.launch(Dispatchers.IO) {
-            shelfDb.enqueueUpdateItem(item.id, categoryId = newCategoryId)
-            refreshShelf()
-            replayNudge.trySend(Unit)
-        }
+        viewModelScope.launch { changed(NOT_SAVED) { shelfDb.enqueueUpdateItem(item.id, categoryId = newCategoryId) } }
     }
 
     fun addItemToCategory(item: ShelfItem, categoryId: String) {
         val already = if (categoryId == dev.cloudwind.core.SharedLibrary.ALL_UID) item.inAll else item.isInCategory(categoryId)
         if (already) return
-        viewModelScope.launch(Dispatchers.IO) {
-            shelfDb.enqueueUpdateItem(item.id, addCategoryId = categoryId)
-            refreshShelf()
-            replayNudge.trySend(Unit)
-        }
+        viewModelScope.launch { changed(NOT_SAVED) { shelfDb.enqueueUpdateItem(item.id, addCategoryId = categoryId) } }
     }
 
     fun removeItemFromCategory(item: ShelfItem, categoryId: String) {
@@ -1013,10 +1155,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val (cats, items) = synchronized(shelfRefresh) { applyPendingDeletion(rawCategories, rawItems, next) }
+        val locked = synchronized(shelfRefresh) { applyPendingDeletion(emptyList(), rawLocked, next).second }
         _state.update {
             it.copy(
                 shelfCategories = cats,
                 shelfItems = items,
+                lockedItems = if (it.lockedOpen) locked else emptyList(),
                 pendingUndo = PendingUndo(seq, next.message),
             )
         }
@@ -1030,10 +1174,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             pendingDeletion = null
         }
         val (cats, items) = synchronized(shelfRefresh) { rawCategories to rawItems }
+        val locked = synchronized(shelfRefresh) { rawLocked }
         _state.update {
             it.copy(
                 shelfCategories = cats,
                 shelfItems = items,
+                lockedItems = if (it.lockedOpen) locked else emptyList(),
                 pendingUndo = null,
             )
         }
@@ -1227,6 +1373,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Downloads full text for a truncated (>64 KiB) clip on demand when opened or copied. */
     suspend fun loadFullText(item: ShelfItem): String? = withContext(Dispatchers.IO) {
         if (!item.has_file || PendingShelfOp.isPendingId(item.id)) return@withContext item.text
+        if (item.locked && item.sha256 == null) return@withContext readLocked(item)?.text
         ShelfCache.fetchFullText(getApplication(), item.id, item.size, item.sha256)
     }
 
@@ -1395,6 +1542,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val CONNECTING_MS = 6_000L
         const val UNDO_DELETE_MS = 4_200L
+        const val REVEAL_MS = 60_000L
+        const val NOT_SAVED = "Couldn't save this change. Try again."
         val STATUS_KEYS = setOf("pc_on_network", "pc_name", "pc_multi_category", "last_lan_host", "revoked_by_pc", "revoked_pc_name", "instant_receive_enabled")
     }
 }

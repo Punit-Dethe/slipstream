@@ -372,6 +372,7 @@ object ShelfMirrorEngine {
         return tokens.all { tok ->
             item.text?.lowercase()?.contains(tok) == true ||
                 item.title?.lowercase()?.contains(tok) == true ||
+                item.custom_title?.lowercase()?.contains(tok) == true ||
                 item.url?.lowercase()?.contains(tok) == true ||
                 item.name?.lowercase()?.contains(tok) == true ||
                 item.source?.lowercase()?.contains(tok) == true ||

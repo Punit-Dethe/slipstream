@@ -188,7 +188,7 @@ object ShelfCache {
         .filter { it.name.length > 65 && it.name[64] == '-' && it.length() > 0 }.associateBy { it.name.take(64) }
 
     /** Shared files are kept by content, so it does not matter which computer or item they came with. */
-    private fun cachedContent(ctx: Context, sha256: String): File? =
+    internal fun cachedContent(ctx: Context, sha256: String): File? =
         fileDir(ctx).listFiles { f -> f.name.startsWith("$sha256-") }?.firstOrNull { it.length() > 0 }
 
     /** A computer has confirmed this original, so from now on it is an ordinary cached file. */
@@ -503,6 +503,8 @@ object ShelfCache {
 
     /** Writes a backup ZIP of All, every collection (including private ones), and local files to Downloads. */
     fun exportBackupCopyToDownloads(ctx: Context): Pair<String, LibraryArchive.Summary> {
+        // What is in a locked collection does not go into the copy readable.
+        ShelfDb(ctx).library.locked.settle(0)
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
         val rawName = "slipstream-backup-$stamp.zip"
         val writer = DownloadsWriter(ctx)
@@ -525,7 +527,7 @@ object ShelfCache {
         val deviceId = dev.cloudwind.core.GroupIdentity.id(dev.cloudwind.core.GroupIdentity.decode(YourDevices.publicKey()))
         // Validate and commit the restored database BEFORE removing old cached files/originals,
         // so selecting a non-backup or corrupt file never destroys existing local data.
-        val summary = LibraryArchive.restore(db, ShelfFiles(ctx), deviceId, input, File(ctx.cacheDir, "restore_tmp"))
+        val summary = LibraryArchive.restore(db, ShelfFiles(ctx), deviceId, input, File(ctx.cacheDir, "restore_tmp"), keys = PhoneKeys(ctx))
         thumbDir(ctx).deleteRecursively()
         fileDir(ctx).deleteRecursively()
         File(ctx.filesDir, "cloud").deleteRecursively()
@@ -593,4 +595,15 @@ internal class ShelfFiles(private val ctx: Context) : LibraryFiles {
     }
 
     override fun delete(path: String) { File(path).delete() }
+
+    override fun cached(sha256: String): File? = ShelfCache.cachedContent(ctx, sha256)
+
+    override fun temporary(): File = File.createTempFile("work", null, File(ctx.cacheDir, "locked_work").apply { mkdirs() })
+
+    override fun thumbnail(source: File, mime: String?, limit: Int): ByteArray? =
+        if (mime?.startsWith("image/") == true || mime?.startsWith("video/") == true) ShelfCache.small(source, mime, limit) else null
+
+    override fun forget(uid: String, sha256: String?) {
+        for (key in listOfNotNull(uid, sha256)) ShelfCache.deleteItemFiles(ctx, key)
+    }
 }

@@ -88,6 +88,7 @@ class SharedLibrary(
             shown = change.shown
             changed = state.rev != before
             replaced = change.replaced
+            if (replaced.isNotEmpty()) db.run("INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('$TIDY', '1')")
             result
         }
         for ((uid, content) in replaced) forgetFiles(uid, content.sha256)

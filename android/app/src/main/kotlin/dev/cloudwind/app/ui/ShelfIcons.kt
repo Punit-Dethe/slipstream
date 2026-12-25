@@ -1,6 +1,8 @@
 package dev.cloudwind.app.ui
 
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import java.nio.ByteBuffer
 import android.net.Uri
 import android.util.Size as AndroidSize
 import android.util.LruCache
@@ -12,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import dev.cloudwind.app.CLIP_PROTECTED
 import dev.cloudwind.app.CLIP_VIDEO
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -124,8 +127,16 @@ fun ShelfThumbImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     mediaUri: String? = null,
+    /** A picture from an encrypted item, which only exists in memory. */
+    data: ByteArray? = null,
     placeholder: @Composable () -> Unit = {},
 ) {
+    if (data != null) {
+        var picture by remember { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(data) { withContext(Dispatchers.Default) { decodePicture(data) }?.let { picture = it } }
+        picture?.let { Image(bitmap = it, contentDescription = null, contentScale = contentScale, modifier = modifier) } ?: placeholder()
+        return
+    }
     val context = LocalContext.current
     val key = path ?: mediaUri
     var bmp by remember(key) { mutableStateOf(key?.let { ShelfDecodedThumbCache.get(it) }) }
@@ -162,6 +173,19 @@ fun ShelfThumbImage(
     } else {
         placeholder()
     }
+}
+
+/** Large enough for the sheet of an item. */
+private const val PICTURE_PIXELS = 1280
+
+private fun decodePicture(data: ByteArray): ImageBitmap? = try {
+    ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(data))) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        val scale = PICTURE_PIXELS.toFloat() / maxOf(info.size.width, info.size.height)
+        if (scale < 1) decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
+    }.asImageBitmap()
+} catch (_: java.io.IOException) {
+    null
 }
 
 // ==================== Crisp Stroke & Glyph Icons for Clipboard-First Screens ====================
@@ -425,6 +449,7 @@ fun KindIcon(kind: String, tint: Color, modifier: Modifier = Modifier.size(18.dp
         "image" -> PhotoTileIcon(tint, modifier)
         CLIP_VIDEO -> VideoTypeIcon(tint, modifier)
         "color" -> ColorSwatchTypeIcon(tint, modifier)
+        CLIP_PROTECTED -> LockIcon(tint, modifier)
         else -> FileDocTileIcon(tint, modifier)
     }
 }
@@ -437,5 +462,6 @@ fun kindLabel(kind: String): String = when (kind) {
     "file" -> "File"
     "color" -> "Color"
     "code" -> "Code"
+    CLIP_PROTECTED -> "Protected"
     else -> "Clip"
 }

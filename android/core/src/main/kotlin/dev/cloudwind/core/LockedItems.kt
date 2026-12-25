@@ -67,10 +67,11 @@ class LockedItems internal constructor(
     fun removeLock(collection: String) = library.write { setLocked(collection, false, null) }
 
     /** What this phone changed itself is encrypted or opened right away. */
-    fun settleCollection(collection: String) {
-        val uid = db.shown(CATEGORY, collection)
-        settle(0, db.query("SELECT uid FROM library_fields WHERE kind = 1 AND length(field) = 32 AND field = ? AND value = 'true'", uid) { it.string(0) }.toSet())
-    }
+    fun settleCollection(collection: String) { settle(0, members(collection)) }
+
+    fun members(collection: String): Set<String> = db.query(
+        "SELECT uid FROM library_fields WHERE kind = 1 AND length(field) = 32 AND field = ? AND value = 'true'", db.shown(CATEGORY, collection),
+    ) { it.string(0) }.toSet()
 
     /** Fails before anything is put into a collection that this phone cannot encrypt for. */
     internal fun checkTarget(collection: String) {
@@ -221,6 +222,21 @@ class LockedItems internal constructor(
 
     // ==================== Encrypting and opening ====================
 
+    /** A key that the system can no longer open is asked for again at the next sync. The old one stays until then. */
+    fun checkKeys() {
+        val lost = db.query("SELECT id FROM library_vaults") { it.string(0) }.any { vaults.key(it) == null }
+        if (lost) db.run("INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('$KEYS_MISSING', '1')")
+    }
+
+    /** Takes what was encrypted out of the free space of the search index and out of the log of the database. */
+    fun tidy() {
+        if (!db.exists("SELECT 1 FROM sync_meta WHERE key = '$TIDY'")) return
+        db.run("INSERT INTO items_fts(items_fts) VALUES('optimize')")
+        db.run("DELETE FROM sync_meta WHERE key = '$TIDY'")
+        val busy = db.query("PRAGMA wal_checkpoint(TRUNCATE)") { it.long(0) }.firstOrNull() == 1L
+        if (busy) db.run("INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('$TIDY', '1')")
+    }
+
     /**
      * Does for other devices what they have not done for [waitMs] after this one saw it: encrypts what is still readable
      * in a locked collection, and opens what is encrypted without being in one. Returns after how many milliseconds
@@ -237,6 +253,20 @@ class LockedItems internal constructor(
             if (due > 0) next = minOf(next ?: due, due) else attempt(uid)
         }
         return next
+    }
+
+    /**
+     * Files that [settle] needs and that are not on this phone, for items that wait for longer than [waitMs]. Usually another
+     * device has them and does it.
+     */
+    fun waitingFor(waitMs: Long, only: Set<String>? = null): Map<String, SealedFile> {
+        if (!hasKey) return emptyMap()
+        return db.query("SELECT uid FROM library_locked WHERE todo != $SETTLED AND since <= ?", now() - waitMs) { it.string(0) }
+            .filter { only == null || it in only }
+            .mapNotNull { uid ->
+                val content = content(db.fields(ITEM, uid))?.takeIf { it.text == null } ?: return@mapNotNull null
+                content.sha256?.takeIf { here(it) == null }?.let { uid to SealedFile(it, content.size ?: 0) }
+            }.toMap()
     }
 
     /** A problem with one item, such as a full or damaged storage, must not hold back the others. It is tried again. */

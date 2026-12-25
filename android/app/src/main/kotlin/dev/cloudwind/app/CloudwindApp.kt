@@ -11,6 +11,7 @@ class CloudwindApp : Application() {
         Device.initNetworkMonitor(this)
         Notifications.ensureChannel(this)
         SlipstreamPush.init(this)
+        LockedKeeper.start(this)
         // Ends an interrupted move into the shared collections.
         if (SecureStore(this).hasGroup()) thread(name = "slipstream-join") { YourDevices.finishJoining(this) }
     }

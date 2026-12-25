@@ -603,6 +603,44 @@ class LockedItemsTest {
         assertEquals(listOf("in the copy", "plan.pdf"), other.inside())
     }
 
+    @Test fun nothingReadableStaysInTheDatabaseFile() {
+        val file = File(root, "shelf.db")
+        TestDb("jdbc:sqlite:${file.path}").use { db ->
+            db.query("PRAGMA journal_mode = WAL") { it.string(0) }
+            db.query("PRAGMA secure_delete = ON") { it.long(0) }
+            db.transaction { ShelfSchema.create(db) }
+            val library = SharedLibrary(db, TestFiles(), { 1_900_000_000_000 }, TestWrap(1))
+            library.identify("1".repeat(16), "a".repeat(32))
+            val work = library.createCollection("Work")
+            library.addText(work, "text", "zebrafish quokka " + "words ".repeat(4000), "Phone")
+            library.locked.tidy()
+            fun traces() = root.listFiles()!!.filter { it.name.startsWith("shelf.db") }
+                .count { String(it.readBytes(), Charsets.ISO_8859_1).contains("zebrafish") }
+            assertTrue(traces() > 0)
+            library.locked.lock(work)
+            library.locked.settleCollection(work)
+            library.locked.tidy()
+            assertEquals(0, traces())
+        }
+    }
+
+    @Test fun aKeyThatTheSystemLostComesAgain() {
+        val (a, b) = device(1) to device(2)
+        val work = a.library.createCollection("Work")
+        a.note("inside", work)
+        a.lock(work)
+        both(a, b)
+        b.locked.checkKeys()
+        assertFalse(b.library.keysMissing)
+        b.db.run("UPDATE library_vaults SET key = 'of another keystore'")
+        assertFailsWith<Explained> { b.locked.open(OpenedBoxes()) }
+        b.locked.checkKeys()
+        assertTrue(b.library.keysMissing)
+        b.library.apply(a.id, a.library.snapshot())
+        assertEquals(listOf("inside"), b.inside())
+        assertFalse(b.library.keysMissing)
+    }
+
     @Test fun anUpgradedPhoneReadsEverythingOnceMore() {
         val db = TestDb()
         val now = TestDevice(1)

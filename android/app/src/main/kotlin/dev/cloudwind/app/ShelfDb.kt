@@ -42,13 +42,18 @@ class ShelfDb private constructor(private val appCtx: Context) :
         this,
         files,
         HubClock::now,
+        PhoneKeys(appCtx),
         onChange = { shown, local ->
             if (shown) DataChangeBus.notifyShelfChanged()
             if (local) DataChangeBus.notifyLocalEdit()
         },
     )
 
-    override fun onConfigure(db: SQLiteDatabase) = db.setMaxSqlCacheSize(SQLiteDatabase.MAX_SQL_CACHE_SIZE)
+    override fun onConfigure(db: SQLiteDatabase) {
+        db.setMaxSqlCacheSize(SQLiteDatabase.MAX_SQL_CACHE_SIZE)
+        // What was encrypted or deleted does not stay readable in the free space of the file.
+        db.rawQuery("PRAGMA secure_delete = ON", null).use { it.moveToFirst() }
+    }
     override fun onCreate(db: SQLiteDatabase) = ShelfSchema.create(AndroidSqlDb { db })
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
         ShelfSchema.upgrade(AndroidSqlDb { db }, oldVersion)
@@ -145,7 +150,7 @@ class ShelfDb private constructor(private val appCtx: Context) :
         val cats = LinkedHashMap<String, ShelfCategory>()
         db.rawQuery(
             """SELECT id, name, color, sort_order, updated, exclude_from_all, id NOT IN (SELECT uid FROM library_private),
-               NOT EXISTS (SELECT 1 FROM library_fields f WHERE f.kind = 0 AND f.uid = categories.id AND f.field = 'cloud' AND f.value = 'false')
+               NOT EXISTS (SELECT 1 FROM library_fields f WHERE f.kind = 0 AND f.uid = categories.id AND f.field = 'cloud' AND f.value = 'false'), locked
                FROM categories ORDER BY sort_order ASC, name COLLATE NOCASE ASC""",
             null,
         ).use { c ->
@@ -159,6 +164,7 @@ class ShelfDb private constructor(private val appCtx: Context) :
                     exclude_from_all = c.getInt(5) == 1,
                     shared = c.getInt(6) == 1,
                     cloud = c.getInt(7) == 1,
+                    locked = c.getInt(8) == 1,
                 )
                 cats[cat.id] = cat
             }
@@ -191,7 +197,7 @@ class ShelfDb private constructor(private val appCtx: Context) :
         val items = LinkedHashMap<String, ShelfItem>()
         db.rawQuery(
             """SELECT id, category, kind, text, title, custom_title, url, color, name, mime, size, favorite,
-                      source, created, updated, has_file, has_thumb, has_rich, rich_html, sha256, in_all
+                      source, created, updated, has_file, has_thumb, has_rich, rich_html, sha256, in_all, secret
                FROM items
                ORDER BY created DESC, updated DESC""",
             null,
@@ -318,6 +324,7 @@ class ShelfDb private constructor(private val appCtx: Context) :
             rich_html = if (c.isNull(18)) null else c.getString(18),
             sha256 = if (c.isNull(19)) null else c.getString(19),
             inAll = c.getInt(20) == 1,
+            secret = if (c.isNull(21)) null else c.getString(21),
         )
     }
 
@@ -354,6 +361,11 @@ class ShelfDb private constructor(private val appCtx: Context) :
         },
     ).also { recordRecentCategory(categoryId) }
 
+    /** Everything in a locked collection is encrypted right away, also what was too large to do at once. */
+    private fun settled(categoryId: String) {
+        if (library.active && library.locked.isLocked(categoryId)) LockedKeeper.settleNow(appCtx, categoryId)
+    }
+
     fun enqueueAddFileItem(
         categoryId: String,
         kind: String,
@@ -380,7 +392,10 @@ class ShelfDb private constructor(private val appCtx: Context) :
             val staged = files.inspect(stagedPath) ?: throw Explained("Couldn't read this file. Try picking it again.")
             addFile(categoryId, kind == ShelfSync.KIND_IMAGE, name, mime, stagedPath, staged, origin)
         },
-    ).also { recordRecentCategory(categoryId) }
+    ).also {
+        recordRecentCategory(categoryId)
+        settled(categoryId)
+    }
 
     fun enqueueUpdateItem(
         itemId: String,
@@ -406,8 +421,22 @@ class ShelfDb private constructor(private val appCtx: Context) :
                 removeCategoryId?.let { removeFromCollection(itemId, it) }
             },
         )
-        if (categoryId != null) recordRecentCategory(categoryId)
-        if (addCategoryId != null) recordRecentCategory(addCategoryId)
+        for (target in listOfNotNull(categoryId, addCategoryId)) {
+            recordRecentCategory(target)
+            settled(target)
+        }
+    }
+
+    /** Hides what is in the collection at once, on every device, and encrypts it. */
+    fun lockCategory(categoryId: String) {
+        library.locked.lock(categoryId)
+        LockedKeeper.settleNow(appCtx, categoryId)
+    }
+
+    /** After the unlock. */
+    fun removeCategoryLock(categoryId: String) {
+        library.locked.removeLock(categoryId)
+        LockedKeeper.settleNow(appCtx, categoryId)
     }
 
     fun enqueueDeleteItem(itemId: String) = edit(
