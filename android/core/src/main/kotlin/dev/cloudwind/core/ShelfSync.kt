@@ -57,6 +57,7 @@ data class ShelfItem(
     val updated: Long = 0,
     val has_file: Boolean = false,
     val has_thumb: Boolean = false,
+    val image_kind: String? = null,
     val has_rich: Boolean = false,
     val rich_html: String? = null,
     val sha256: String? = null,

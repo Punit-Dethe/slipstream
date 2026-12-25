@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import Network
 import SwiftUI
+import UIKit
 
 @MainActor
 final class ShelfModel: ObservableObject {
@@ -684,6 +685,7 @@ final class ShelfModel: ObservableObject {
     }
 
     func cloudFileIsRemote(_ clip: Clip) -> Bool {
+        if demo != nil, clip.blobHash == "demo-remote" { return true }
         guard let library, let hash = clip.blobHash, cloudState.blobs.contains(hash) else { return false }
         let files = FileManager.default
         return !files.fileExists(atPath: library.blob(hash).path) && !files.fileExists(atPath: library.awaiting(hash).path)
@@ -1521,6 +1523,23 @@ final class ShelfModel: ObservableObject {
         } catch { message = error.localizedDescription }
     }
 
+    private func demoThumb(_ c1: UInt32, _ c2: UInt32, _ c3: UInt32, _ accent: UInt32) -> Data {
+        func ui(_ h: UInt32, _ a: CGFloat = 1) -> CGColor {
+            UIColor(red: CGFloat((h >> 16) & 255) / 255, green: CGFloat((h >> 8) & 255) / 255,
+                    blue: CGFloat(h & 255) / 255, alpha: a).cgColor
+        }
+        let size = CGSize(width: 320, height: 200)
+        return UIGraphicsImageRenderer(size: size).pngData { ctx in
+            let cg = ctx.cgContext
+            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                  colors: [ui(c1), ui(c2), ui(c3)] as CFArray, locations: [0, 0.52, 1]) {
+                cg.drawLinearGradient(g, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
+            }
+            cg.setFillColor(ui(accent, 0.8)); cg.fillEllipse(in: CGRect(x: 180, y: 28, width: 92, height: 92))
+            cg.setFillColor(ui(0xFFFFFF, 0.28)); cg.fillEllipse(in: CGRect(x: 38, y: 84, width: 112, height: 112))
+        }
+    }
+
     private func seedDemo() {
         pairing = Pairing(fingerprint: String(repeating: "a", count: 64), port: 47615,
                           pcName: "Studio PC", addresses: [])
@@ -1533,17 +1552,57 @@ final class ShelfModel: ObservableObject {
             Category(id: "projects", name: "Projects", color: "#3E1D24", order: 2, updated: 1)
         ]
         shelf.categories = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
-        for (index, sample) in [
-            ("text", "Use the quieter layout with a single header and more space around the content."),
-            ("link", "https://example.org/design"),
-            ("color", "#0A84FF"),
-            ("text", "Sketch the shelf layout before Friday.")
-        ].enumerated() {
-            let id = "sample-\(index)"
-            shelf.items[id] = Clip(id: id, kind: sample.0, category: "ideas", text: sample.1,
-                                   color: sample.0 == "color" ? sample.1 : nil, source: "Studio PC",
-                                   size: Int64(sample.1.utf8.count), created: Int64(index), updated: 1,
-                                   favorite: index == 0, has_file: false, has_thumb: false)
+        if demo == "--screenshot-cards" || demo == "--screenshot-cards-light" {
+            let items: [Clip] = [
+                Clip(id: "k-01", kind: "image", category: "ideas", name: "carina-nebula.jpg", mime: "image/jpeg",
+                     source: "Finder", size: 430_000, created: 120, updated: 1, favorite: true, has_file: true,
+                     has_thumb: false, inAll: true, picture: demoThumb(0x1B3A7A, 0x4278C6, 0xD98B5F, 0xFFF2D6)),
+                Clip(id: "k-02", kind: "file", category: "ideas", name: "studio-walkthrough.mp4", mime: "video/mp4",
+                     source: "Finder", size: 8_200_000, created: 110, updated: 1, favorite: false, has_file: true,
+                     has_thumb: false, blobHash: "demo-remote", inAll: true, picture: demoThumb(0x1D3B32, 0x3E7866, 0x8AB5A4, 0xE8F5EE)),
+                Clip(id: "k-03", kind: "link", category: "ideas", text: "https://open.spotify.com/artist/coldplay",
+                     title: "Coldplay", url: "https://open.spotify.com/artist/coldplay", source: "Safari", size: 40,
+                     created: 100, updated: 1, favorite: false, has_file: false, has_thumb: false, inAll: true,
+                     picture: demoThumb(0x1C2648, 0x2855A8, 0x66B2FF, 0xFFE082), image_kind: "preview"),
+                Clip(id: "k-04", kind: "link", category: "ideas", text: "https://linear.app/method",
+                     title: "The Linear Method: practices for building software", url: "https://linear.app/method",
+                     source: "Safari", size: 25, created: 90, updated: 1, favorite: false, has_file: false, has_thumb: false, inAll: true),
+                Clip(id: "k-05", kind: "color", category: "ideas", text: "#E06D53", color: "#E06D53",
+                     source: "Figma", size: 7, created: 80, updated: 1, favorite: true, has_file: false, has_thumb: false, inAll: true),
+                Clip(id: "k-06", kind: "color", category: "ideas", text: "#1B3A6B", color: "#1B3A6B",
+                     source: "Figma", size: 7, created: 70, updated: 1, favorite: false, has_file: false, has_thumb: false, inAll: true),
+                Clip(id: "k-07", kind: "file", category: "ideas", name: "settings-schema.json", mime: "application/json",
+                     source: "Finder", size: 14_336, created: 60, updated: 1, favorite: false, has_file: true, has_thumb: false,
+                     blobHash: "demo-remote", inAll: true),
+                Clip(id: "k-08", kind: LibraryContent.lockedKind, category: "ideas", title: "API key", custom_title: "Google API key",
+                     source: "Chrome", size: 0, created: 50, updated: 1, favorite: false, has_file: false, has_thumb: false,
+                     inAll: true, secret: "api_key"),
+                Clip(id: "k-09", kind: "text", category: "ideas", text: "Pick up oat milk.",
+                     source: "iPhone", size: 17, created: 40, updated: 1, favorite: false, has_file: false, has_thumb: false, inAll: true),
+                Clip(id: "k-10", kind: "text", category: "ideas",
+                     text: "Rewrite this paragraph so it reads clearly for a non-technical reader and keeps all key release dates and rollout notes in order.",
+                     source: "Notes", size: 132, created: 30, updated: 1, favorite: true, has_file: false, has_thumb: false, inAll: true),
+                Clip(id: "k-11", kind: "code", category: "ideas",
+                     text: "func lanAuthToken(key: Data) -> String {\n  let mac = HMAC<SHA256>.authenticationCode(for: msg, using: key)\n  return hex(mac)\n}",
+                     source: "Xcode", size: 120, created: 20, updated: 1, favorite: false, has_file: false, has_thumb: false, inAll: true),
+                Clip(id: "k-12", kind: "text", category: "ideas", text: "Release 0.2.1 notes with changelog and polished cards.",
+                     source: "Docs", rich_html: "<b>Release 0.2.1</b> notes with <a href=\"https://slipstream.dev\">changelog</a> and <i>polished cards</i>.",
+                     size: 98, created: 10, updated: 1, favorite: false, has_file: false, has_thumb: false, has_rich: true, inAll: true)
+            ]
+            for item in items { shelf.items[item.id] = item }
+        } else {
+            for (index, sample) in [
+                ("text", "Use the quieter layout with a single header and more space around the content."),
+                ("link", "https://example.org/design"),
+                ("color", "#0A84FF"),
+                ("text", "Sketch the shelf layout before Friday.")
+            ].enumerated() {
+                let id = "sample-\(index)"
+                shelf.items[id] = Clip(id: id, kind: sample.0, category: "ideas", text: sample.1,
+                                       color: sample.0 == "color" ? sample.1 : nil, source: "Studio PC",
+                                       size: Int64(sample.1.utf8.count), created: Int64(index), updated: 1,
+                                       favorite: index == 0, has_file: false, has_thumb: false)
+            }
         }
         if demoLocks { seedLocks() }
         let sample = OutboxItem(id: String(repeating: "a", count: 32), kind: "text",

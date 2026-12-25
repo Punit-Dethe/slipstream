@@ -10,7 +10,7 @@
     </style>
 
     <style name="Theme.Cloudwind.Splash" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">@color/splash_top</item>
+        <item name="windowSplashScreenBackground">@color/splash_background</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/splash_empty</item>
         <item name="postSplashScreenTheme">@style/Theme.Cloudwind</item>
         <item name="android:statusBarColor">@android:color/transparent</item>

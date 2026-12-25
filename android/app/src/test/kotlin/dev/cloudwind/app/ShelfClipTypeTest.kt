@@ -67,4 +67,24 @@ class ShelfClipTypeTest {
         assertTrue(byLowerName.isExcludedFromAll)
         assertFalse(regular.isExcludedFromAll)
     }
+
+    @Test
+    fun cardColorContrastMatchesDesktopRule() {
+        val darkBg = androidx.compose.ui.graphics.Color(0xFF161618)
+        val lightBg = androidx.compose.ui.graphics.Color.White
+        assertTrue(dev.cloudwind.app.ui.useDarkTextOnCardColor(androidx.compose.ui.graphics.Color(0xFFE06D53), darkBg))
+        assertTrue(dev.cloudwind.app.ui.useDarkTextOnCardColor(androidx.compose.ui.graphics.Color(0xFF9DDB46), darkBg))
+        assertFalse(dev.cloudwind.app.ui.useDarkTextOnCardColor(androidx.compose.ui.graphics.Color(0xFF1B3A6B), darkBg))
+        assertFalse(dev.cloudwind.app.ui.useDarkTextOnCardColor(androidx.compose.ui.graphics.Color(0x80E06D53), darkBg))
+        assertTrue(dev.cloudwind.app.ui.useDarkTextOnCardColor(androidx.compose.ui.graphics.Color(0x80E06D53), lightBg))
+        assertEquals("rgb(224, 109, 83)", dev.cloudwind.app.ui.formatRgbLabel(androidx.compose.ui.graphics.Color(0xFFE06D53)))
+    }
+
+    @Test
+    fun detectsLinkFaviconWithoutAffectingPreviews() {
+        assertTrue(dev.cloudwind.app.ui.isLinkFavicon("favicon", 256, 256))
+        assertFalse(dev.cloudwind.app.ui.isLinkFavicon("preview", 64, 64))
+        assertTrue(dev.cloudwind.app.ui.isLinkFavicon(null, 32, 32))
+        assertFalse(dev.cloudwind.app.ui.isLinkFavicon(null, 320, 180))
+    }
 }

@@ -173,6 +173,71 @@ export function plate(logo, width, height, radius) {
   };
 }
 
+/**
+ * Bottom-edge "Rising glow" strip for the phone cold-start splash: pure black at its top edge,
+ * rising through night, deep blue, royal blue, sky blue, blush and warm orange to the bottom edge
+ * with a gentle central swell, linear-light attenuation and ±1 triangular dithering against banding.
+ */
+export function risingGlow(logo, width, height) {
+  const toLinear = v => {
+    const c = Math.max(0, Math.min(1, v / 255));
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  const toSrgb = l => {
+    const c = Math.max(0, Math.min(1, l));
+    return (c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055) * 255;
+  };
+  const smoother = t => {
+    const x = Math.max(0, Math.min(1, t));
+    return x * x * x * (x * (6 * x - 15) + 10);
+  };
+  const clampByte = v => Math.max(0, Math.min(255, Math.round(v)));
+
+  const px = Buffer.alloc(width * height * 4);
+  let seed = 0x51195723;
+  const dither = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const a = seed / 4294967296;
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return a + seed / 4294967296 - 1;
+  };
+
+  for (let y = 0; y < height; y++) {
+    const depth = (y + 0.5) / height;
+    const smoothDepth = smoother(depth);
+    const v = -0.95 + Math.pow(depth, 0.92) * 1.95;
+    for (let x = 0; x < width; x++) {
+      const nx = ((x + 0.5) / width) * 2 - 1;
+      const swell = 0.88 + 0.12 * Math.exp(-0.5 * (nx / 0.82) * (nx / 0.82));
+      const e = Math.max(0, Math.min(1, Math.pow(smoothDepth, 1.45) * swell)) * 0.92;
+      const o = (y * width + x) * 4;
+      if (e <= 1e-5) {
+        px[o] = 0; px[o + 1] = 0; px[o + 2] = 0; px[o + 3] = 255;
+        continue;
+      }
+      const [r, g, b] = logo.color(nx * 0.55, v);
+      let lr = toLinear(r), lg = toLinear(g), lb = toLinear(b);
+      if (e < 0.75) {
+        const gamma = 1 + 0.14 * (1 - e / 0.75) * 1.4;
+        lr = Math.pow(lr, gamma);
+        lg = Math.pow(lg, gamma);
+        lb = Math.pow(lb, gamma);
+      }
+      const sr = toSrgb(lr * e), sg = toSrgb(lg * e), sb = toSrgb(lb * e);
+      if (sr <= 0.04 && sg <= 0.04 && sb <= 0.04) {
+        px[o] = 0; px[o + 1] = 0; px[o + 2] = 0; px[o + 3] = 255;
+      } else {
+        const d = dither();
+        px[o] = clampByte(sr + d);
+        px[o + 1] = clampByte(sg + d);
+        px[o + 2] = clampByte(sb + d);
+        px[o + 3] = 255;
+      }
+    }
+  }
+  return { width, height, px };
+}
+
 /** The outlines of an SVG file with one path of M, L, Q and Z. */
 export function loadOutline(file) {
   const svg = fs.readFileSync(file, 'utf8'), [, , width, height] = svg.match(/viewBox="([^"]+)"/)[1].split(' ').map(Number);

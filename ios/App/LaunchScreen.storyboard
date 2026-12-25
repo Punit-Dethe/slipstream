@@ -16,17 +16,28 @@
                         <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
                         <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
                         <subviews>
-                            <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFill" horizontalHuggingPriority="251" verticalHuggingPriority="251" image="SplashGradient" translatesAutoresizingMaskIntoConstraints="NO" id="SPl-Gr-Img">
-                                <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                            <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleToFill" horizontalHuggingPriority="251" verticalHuggingPriority="251" image="SplashGlow" translatesAutoresizingMaskIntoConstraints="NO" id="SPl-Gl-Img">
+                                <rect key="frame" x="0.0" y="451.5" width="393" height="400.5"/>
+                            </imageView>
+                            <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" horizontalHuggingPriority="251" verticalHuggingPriority="251" image="SplashWordmark" translatesAutoresizingMaskIntoConstraints="NO" id="SPl-Wm-Img">
+                                <rect key="frame" x="86.5" y="335.5" width="220" height="43.5"/>
+                                <constraints>
+                                    <constraint firstAttribute="width" relation="lessThanOrEqual" constant="240" id="c06-wm-max"/>
+                                    <constraint firstAttribute="width" secondItem="SPl-Wm-Img" secondAttribute="height" multiplier="4777:938" id="c07-wm-asp"/>
+                                </constraints>
                             </imageView>
                         </subviews>
                         <viewLayoutGuide key="safeArea" id="6Tk-OE-BBY"/>
-                        <color key="backgroundColor" red="0.003921568627" green="0.007843137255" blue="0.03921568627" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <color key="backgroundColor" red="0.0" green="0.0" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
                         <constraints>
-                            <constraint firstItem="SPl-Gr-Img" firstAttribute="top" secondItem="Ze5-6b-2t3" secondAttribute="top" id="c01-tp-001"/>
-                            <constraint firstItem="SPl-Gr-Img" firstAttribute="bottom" secondItem="Ze5-6b-2t3" secondAttribute="bottom" id="c02-bt-002"/>
-                            <constraint firstItem="SPl-Gr-Img" firstAttribute="leading" secondItem="Ze5-6b-2t3" secondAttribute="leading" id="c03-ld-003"/>
-                            <constraint firstItem="SPl-Gr-Img" firstAttribute="trailing" secondItem="Ze5-6b-2t3" secondAttribute="trailing" id="c04-tr-004"/>
+                            <constraint firstItem="SPl-Gl-Img" firstAttribute="leading" secondItem="Ze5-6b-2t3" secondAttribute="leading" id="c01-gl-ld"/>
+                            <constraint firstItem="SPl-Gl-Img" firstAttribute="trailing" secondItem="Ze5-6b-2t3" secondAttribute="trailing" id="c02-gl-tr"/>
+                            <constraint firstItem="SPl-Gl-Img" firstAttribute="bottom" secondItem="Ze5-6b-2t3" secondAttribute="bottom" id="c03-gl-bt"/>
+                            <constraint firstItem="SPl-Gl-Img" firstAttribute="height" secondItem="Ze5-6b-2t3" secondAttribute="height" multiplier="0.47" id="c04-gl-ht"/>
+                            <constraint firstItem="SPl-Wm-Img" firstAttribute="centerX" secondItem="Ze5-6b-2t3" secondAttribute="centerX" id="c05-wm-cx"/>
+                            <constraint firstItem="SPl-Wm-Img" firstAttribute="centerY" secondItem="Ze5-6b-2t3" secondAttribute="centerY" multiplier="0.838" id="c08-wm-cy"/>
+                            <constraint firstItem="SPl-Wm-Img" firstAttribute="width" secondItem="Ze5-6b-2t3" secondAttribute="width" multiplier="0.56" priority="750" id="c09-wm-wd"/>
+                            <constraint firstItem="SPl-Wm-Img" firstAttribute="width" relation="lessThanOrEqual" secondItem="Ze5-6b-2t3" secondAttribute="height" multiplier="0.56" priority="900" id="c10-wm-mh"/>
                         </constraints>
                     </view>
                 </viewController>
@@ -36,6 +47,7 @@
         </scene>
     </scenes>
     <resources>
-        <image name="SplashGradient" width="340" height="736"/>
+        <image name="SplashGlow" width="360" height="360"/>
+        <image name="SplashWordmark" width="720" height="142"/>
     </resources>
 </document>

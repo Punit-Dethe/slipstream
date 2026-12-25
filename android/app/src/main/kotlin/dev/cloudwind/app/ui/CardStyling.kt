@@ -22,6 +22,200 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+// ==================== Desktop-Matched Color Contrast & Link Artwork Rules ====================
+
+/**
+ * Matches desktop `use_dark_text_on_card` (`crates/cloudwind-shelf-ui/src/format.rs`):
+ * at relative luminance 0.19, `#111113` and white have nearly equal WCAG contrast.
+ */
+internal fun useDarkTextOnCardColor(swatch: Color, bg: Color): Boolean {
+    val a = swatch.alpha.toDouble()
+    fun linearize(fg: Float, bgC: Float): Double {
+        val c = fg.toDouble() * a + bgC.toDouble() * (1.0 - a)
+        return if (c <= 0.03928) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+    }
+    val lum = 0.2126 * linearize(swatch.red, bg.red) +
+        0.7152 * linearize(swatch.green, bg.green) +
+        0.0722 * linearize(swatch.blue, bg.blue)
+    return lum > 0.19
+}
+
+internal fun formatRgbLabel(swatch: Color): String {
+    val r = (swatch.red * 255f).roundToInt().coerceIn(0, 255)
+    val g = (swatch.green * 255f).roundToInt().coerceIn(0, 255)
+    val b = (swatch.blue * 255f).roundToInt().coerceIn(0, 255)
+    val a = (swatch.alpha * 255f).roundToInt().coerceIn(0, 255)
+    return if (a >= 255) {
+        "rgb($r, $g, $b)"
+    } else {
+        val alphaStr = "%.2f".format(java.util.Locale.US, a / 255.0).trimEnd('0').trimEnd('.')
+        "rgba($r, $g, $b, $alphaStr)"
+    }
+}
+
+/** True when a link's already-cached thumbnail is a site icon (favicon) rather than a wide preview. */
+internal fun isLinkFavicon(imageKind: String?, width: Int, height: Int): Boolean {
+    if (imageKind.equals("favicon", ignoreCase = true)) return true
+    if (imageKind.equals("preview", ignoreCase = true)) return false
+    if (width <= 0 || height <= 0) return false
+    val maxDim = maxOf(width, height)
+    val minDim = minOf(width, height)
+    return maxDim <= 128 && minDim * 4 >= maxDim * 3
+}
+
+/**
+ * Centered 36x36 monochrome-metallic Website / Globe glyph matching desktop `WebsiteGlobeIcon`
+ * (`crates/cloudwind-shelf-ui/ui/icons.slint`).
+ */
+@Composable
+internal fun WebsiteGlobeIcon(
+    modifier: Modifier = Modifier.size(40.dp),
+    strokeScale: Float = 1f,
+) {
+    val isLight = !CwTheme.colors.isDark
+    val strokeBrush = if (isLight) {
+        Brush.linearGradient(
+            listOf(Color(0xFF6B7688), Color(0xFF444E5E), Color(0xFF667183), Color(0xFF37404F)),
+        )
+    } else {
+        Brush.linearGradient(
+            listOf(Color(0xFFDCE1E8), Color(0xFFBBC2CC), Color(0xFF9AA3B0), Color(0xFFC5CCD5), Color(0xFF939BA8)),
+        )
+    }
+
+    Canvas(modifier) {
+        val s = size.minDimension / 36f
+        val sw = 1.65f * s * strokeScale
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+        drawCircle(strokeBrush, radius = 14.25f * s, center = Offset(18f * s, 18f * s), style = stroke)
+        drawLine(strokeBrush, Offset(18f * s, 3.75f * s), Offset(18f * s, 32.25f * s), sw, StrokeCap.Round)
+        drawLine(strokeBrush, Offset(3.75f * s, 18f * s), Offset(32.25f * s, 18f * s), sw, StrokeCap.Round)
+
+        val leftMeridian = Path().apply {
+            moveTo(18f * s, 3.75f * s)
+            cubicTo(9.9f * s, 8.7f * s, 9.9f * s, 27.3f * s, 18f * s, 32.25f * s)
+        }
+        val rightMeridian = Path().apply {
+            moveTo(18f * s, 3.75f * s)
+            cubicTo(26.1f * s, 8.7f * s, 26.1f * s, 27.3f * s, 18f * s, 32.25f * s)
+        }
+        val northLat = Path().apply {
+            moveTo(6.3f * s, 10.2f * s)
+            quadraticTo(18f * s, 15f * s, 29.7f * s, 10.2f * s)
+        }
+        val southLat = Path().apply {
+            moveTo(6.3f * s, 25.8f * s)
+            quadraticTo(18f * s, 21f * s, 29.7f * s, 25.8f * s)
+        }
+        drawPath(leftMeridian, strokeBrush, style = stroke)
+        drawPath(rightMeridian, strokeBrush, style = stroke)
+        drawPath(northLat, strokeBrush, style = stroke)
+        drawPath(southLat, strokeBrush, style = stroke)
+    }
+}
+
+/**
+ * Centered 36x36 warm copper/bronze metallic padlock glyph matching desktop `SecretLockIcon`
+ * (`crates/cloudwind-shelf-ui/ui/icons.slint`).
+ */
+@Composable
+internal fun SecretLockIcon(
+    modifier: Modifier = Modifier.size(40.dp),
+    strokeScale: Float = 1f,
+) {
+    val isLight = !CwTheme.colors.isDark
+    val bronzeStroke = if (isLight) {
+        Brush.linearGradient(
+            listOf(Color(0xFF8E6948), Color(0xFF63452A), Color(0xFF825E3E), Color(0xFF4F351E)),
+        )
+    } else {
+        Brush.verticalGradient(
+            listOf(Color(0xFFE9D1B8), Color(0xFFC19A75), Color(0xFFDDBF9E), Color(0xFFA57F5D)),
+        )
+    }
+    val bronzeFill = if (isLight) {
+        Brush.linearGradient(
+            listOf(Color(0x1C7A5838), Color(0x0A63452A), Color(0x164F351E)),
+        )
+    } else {
+        Brush.linearGradient(
+            listOf(Color(0x22DAB08B), Color(0x0CB28862), Color(0x14B28862), Color(0x1C825D3E)),
+        )
+    }
+
+    Canvas(modifier) {
+        val s = size.minDimension / 36f
+        val sw = 2.05f * s * strokeScale
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val bodyPos = Offset(6f * s, 16f * s)
+        val bodySize = Size(24f * s, 16.5f * s)
+        val cr = CornerRadius(3f * s, 3f * s)
+
+        drawRoundRect(bronzeFill, bodyPos, bodySize, cr)
+        drawRoundRect(bronzeStroke, bodyPos, bodySize, cr, style = stroke)
+
+        val shackle = Path().apply {
+            moveTo(11.5f * s, 16f * s)
+            lineTo(11.5f * s, 10f * s)
+            arcTo(
+                rect = androidx.compose.ui.geometry.Rect(11.5f * s, 3.5f * s, 24.5f * s, 16.5f * s),
+                startAngleDegrees = 180f,
+                sweepAngleDegrees = 180f,
+                forceMoveTo = false,
+            )
+            lineTo(24.5f * s, 16f * s)
+        }
+        drawPath(shackle, bronzeStroke, style = stroke)
+    }
+}
+
+/**
+ * Centered 36x36 emerald open padlock wireframe matching desktop `SecretUnlockedIcon`
+ * (`crates/cloudwind-shelf-ui/ui/icons.slint`).
+ */
+@Composable
+internal fun SecretUnlockedIcon(
+    modifier: Modifier = Modifier.size(40.dp),
+    strokeScale: Float = 1f,
+) {
+    val isLight = !CwTheme.colors.isDark
+    val emeraldStroke = if (isLight) {
+        Brush.linearGradient(
+            listOf(Color(0xFF247D57), Color(0xFF115236), Color(0xFF1D6D4B), Color(0xFF0B3824)),
+        )
+    } else {
+        Brush.linearGradient(
+            listOf(Color(0xFF74DAA9), Color(0xFF2B8F63), Color(0xFF4ABF8A), Color(0xFF1B6344)),
+        )
+    }
+
+    Canvas(modifier) {
+        val s = size.minDimension / 36f
+        val sw = 2.05f * s * strokeScale
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val bodyPos = Offset(6f * s, 16f * s)
+        val bodySize = Size(24f * s, 16.5f * s)
+        val cr = CornerRadius(3f * s, 3f * s)
+
+        drawRoundRect(emeraldStroke, bodyPos, bodySize, cr, style = stroke)
+
+        val shackle = Path().apply {
+            moveTo(11.5f * s, 16f * s)
+            lineTo(11.5f * s, 9.5f * s)
+            arcTo(
+                rect = androidx.compose.ui.geometry.Rect(11.5f * s, 3.0f * s, 24.5f * s, 16.0f * s),
+                startAngleDegrees = 180f,
+                sweepAngleDegrees = 168f,
+                forceMoveTo = false,
+            )
+        }
+        drawPath(shackle, emeraldStroke, style = stroke)
+    }
+}
 
 // ==================== Desktop-Matched File Family Classification & Metallic Glyphs ====================
 

@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { draw, encodePng, icon, loadLogo, loadOutline, overlay, plate } from './logo.mjs';
+import { draw, encodePng, icon, loadLogo, loadOutline, overlay, plate, risingGlow } from './logo.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url)), root = path.join(here, '../..');
 const logo = loadLogo(path.join(here, 'slipstream-logo-source.png'));
@@ -117,33 +117,37 @@ const fade = low => [[0, low], [0.3, low + 0.06], [0.52, 0.62], [0.72, 0.9], [1,
 save(`${res}drawable/ic_launcher_monochrome.xml`, vector(108, 108, shape(outline(54, 23), 31, 77, fade(0.22))));
 save(`${res}drawable/ic_stat.xml`, vector(24, 24, shape(outline(12, 10), 2, 22, fade(0.28))));
 
-// Full-screen portrait splash gradient (340x736, matching 1170x2532) with light ±1 triangular
-// dither so scaled gradients show no banding.
+// Phone splash "Rising glow" strip (360x360, only the bottom glow height, pure black at top,
+// ±1 triangular dithering against banding) + crisp white wordmark for Android and iPhone.
 {
-  const full = (l, w, h) => (x, y) => {
-    const u = x / w * 2 - 1, v = -1 + 2 * y / h;
-    return [...l.color(u * Math.sqrt(1 - 0.36 * v * v) * 0.97, v * Math.sqrt(1 - 0.36 * u * u) * 0.97), 1];
-  };
-  const W = 340, H = 736, shade = full(logo, W, H), px = Buffer.alloc(W * H * 4);
-  let seed = 0x51195723;
-  const rand = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const s = shade(x + 0.5, y + 0.5), d = rand() + rand() - 1, o = (y * W + x) * 4;
-    px[o] = Math.max(0, Math.min(255, Math.round(s[0] + d)));
-    px[o + 1] = Math.max(0, Math.min(255, Math.round(s[1] + d)));
-    px[o + 2] = Math.max(0, Math.min(255, Math.round(s[2] + d)));
-    px[o + 3] = 255;
-  }
-  const gradientPng = encodePng({ width: W, height: H, px });
+  const glowPng = encodePng(risingGlow(logo, 360, 360));
+  save(`${res}drawable-nodpi/splash_glow.png`, glowPng);
 
-  save(`${res}drawable-nodpi/splash_gradient.png`, gradientPng);
+  const wordXml = `${xml}<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="240dp"
+    android:height="${n(240 * word.height / word.width)}dp"
+    android:viewportWidth="${word.width}"
+    android:viewportHeight="${word.height}">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="${word.d}" />
+</vector>
+`;
+  save(`${res}drawable/splash_wordmark.xml`, wordXml);
+
+  const wmW = 720, wmH = Math.ceil(wmW * word.height / word.width);
+  const wmImg = { width: wmW, height: wmH, px: Buffer.alloc(wmW * wmH * 4) };
+  overlay(wmImg, word, wmW / word.width, 0, 0, 8);
+  const wmPng = encodePng(wmImg);
 
   const imageset = filename => JSON.stringify({
     images: [{ filename, idiom: 'universal' }],
     info: { author: 'xcode', version: 1 },
   }, null, 2) + '\n';
-  save('ios/Assets.xcassets/SplashGradient.imageset/SplashGradient.png', gradientPng);
-  save('ios/Assets.xcassets/SplashGradient.imageset/Contents.json', imageset('SplashGradient.png'));
+  save('ios/Assets.xcassets/SplashGlow.imageset/SplashGlow.png', glowPng);
+  save('ios/Assets.xcassets/SplashGlow.imageset/Contents.json', imageset('SplashGlow.png'));
+  save('ios/Assets.xcassets/SplashWordmark.imageset/SplashWordmark.png', wmPng);
+  save('ios/Assets.xcassets/SplashWordmark.imageset/Contents.json', imageset('SplashWordmark.png'));
 }
 
 // ---- One look at everything
