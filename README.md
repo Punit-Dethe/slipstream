@@ -109,9 +109,9 @@ Slipstream stays effortless on the surface without giving up any power-user work
 </p>
 
 - **Paste Stack:** Copy multiple items in a row and paste them back in order using normal `Ctrl+V` / `Cmd+V` — with a live Shelf queue and zero idle hooks.
-- **Instant keyboard flow & auto-paste:** Start typing on open to search, hit `Ctrl+1..9` for one-key paste, `Shift+Enter` to paste while keeping the Shelf open, `Tab` / `Shift+Tab` across collections, and auto-paste straight into your previous app.
-- **Fast global capture shortcuts:** Capture any selection (`Alt+Shift+C`), grab an OS screenshot straight to the Shelf (`Alt+Shift+S`), paste your last capture (`Alt+Shift+V`), or bind per-collection hotkeys — with optional automatic clipboard restore.
-- **Rich formats, plain-text paste & quick transforms:** Keeps HTML & RTF formatting lazily on disk, strips formatting with `Alt+Enter`, and transforms text (case, trim, join lines), strips URL tracking parameters, or converts colours right from the card menu.
+- **Instant keyboard flow & auto-paste:** Start typing on open to search, hit `Ctrl+1..9` for one-key paste, `Alt+Enter` to paste while keeping the Shelf open, `Tab` / `Shift+Tab` across collections, and auto-paste straight into your previous app.
+- **Fast global capture shortcuts:** Capture any selection (`Alt+Shift+C`), grab an OS screenshot straight to the Shelf (`Alt+Shift+S`), or bind per-collection hotkeys.
+- **Rich formats, plain-text paste & quick transforms:** Keeps HTML & RTF formatting lazily on disk, strips formatting with `Shift+Enter`, and transforms text (case, trim, join lines), strips URL tracking parameters, or converts colours right from the card menu.
 - **Multi-select & batch drag-and-drop:** `Ctrl+click` or `Shift+click` multiple cards to copy or drag them out together in on-screen order as real files or text.
 - **Inline editing, custom titles & manual clips:** Edit text clips right inside the Preview panel, rename any card for easy searching, or jot a new clip with `+` / `Ctrl+N`.
 - **Excluded apps & one-key pause:** Skips password managers automatically, lets you exclude any app you choose, and pauses capture anytime with `Ctrl+Shift+Alt+P`.

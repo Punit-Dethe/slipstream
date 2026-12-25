@@ -21,7 +21,7 @@ Measured on **Windows x64** with every feature enabled on a **2,000-item library
 | **Desktop window (Library / Send / Settings) when closed** | **0 MB** *(exits completely; tray agent stays ready)* |
 
 - **On-demand helpers:** Windows Shell file thumbnails and inline video playback run in short-lived helper processes that exit when done, keeping the resident tray agent flat.
-- **Smart idle trimming:** Memory is released automatically after the Shelf settles, after `Alt+Shift+V` pastes, and after push-wake requests.
+- **Smart idle trimming:** Memory is released automatically after the Shelf settles and after push-wake requests.
 - **Zero idle hooks for Paste Stack:** Keyboard/foreground hooks for Paste Stack exist only while a stack is actively armed and tear down immediately when finished.
 
 ---
@@ -48,11 +48,11 @@ All global shortcuts can be recorded or cleared under **Desktop Settings → Sho
 | **Open / close Shelf** | `Ctrl+Shift+V` | `Ctrl+Shift+V` | Customizable; or hover screen edge |
 | **Capture selection to All** | `Alt+Shift+C` | `Ctrl+Option+C` | Saves selected text/files/image even if passive clipboard capture is off |
 | **Screenshot to All** | `Alt+Shift+S` | `Ctrl+Option+S` | Uses the native OS screenshot tool (`ms-screenclip` / `screencapture` / portal) |
-| **Paste last shortcut capture** | `Alt+Shift+V` | `Ctrl+Option+V` | Pastes the latest shortcut capture/screenshot even if you copied something else since |
+| **Start / stop Paste Stack** | `Alt+Shift+P` | `Cmd+Shift+C` | Copy several things in a row, then paste them in order |
+| **Paste as plain text, paste the newest item from this or another computer** | Off | Off | Record a shortcut to turn them on |
 | **Pause / resume clipboard capture** | `Ctrl+Shift+Alt+P` | `Ctrl+Shift+Alt+P` | Stops the clipboard watcher completely while paused |
 | **Per-collection shortcuts** | Custom | Custom | Assign **Open**, **Capture**, or **Screenshot** hotkeys to any collection |
 
-- **Restore previous clipboard (optional, on by default):** After a capture or paste-last shortcut, Slipstream restores whatever was previously on your clipboard so your working clipboard stays untouched.
 - **Top-centre status notch:** Compact, non-focus-stealing confirmation (*Saved to All*, *Sent*, *Received*, batch progress ring) — click a saved notch to jump straight to that collection.
 
 ### Inside the Shelf
@@ -63,8 +63,8 @@ All global shortcuts can be recorded or cleared under **Desktop Settings → Sho
 | `Tab` / `Shift+Tab` | Cycle across collections |
 | `Arrow keys` | Move card selection |
 | `Enter` / Double-click | Copy & auto-paste into your previous app (copy-only in terminals/elevated apps) |
-| `Shift+Enter` | Paste and **keep the Shelf open** |
-| `Alt+Enter` | Paste as **plain text** (strips HTML/RTF formatting) |
+| `Alt+Enter` | Paste and **keep the Shelf open** |
+| `Shift+Enter` | Paste as **plain text** (strips HTML/RTF formatting) |
 | `Ctrl+1` … `Ctrl+9` | Instant paste for the first 9 visible cards |
 | `Space` (or hover eye icon) | Toggle the **Preview panel** (and play/pause inline video when previewing video) |
 | `Alt+S` | Add/remove selected card in **Paste Stack** |
@@ -86,7 +86,7 @@ Paste Stack lets you queue multiple clips and paste them back one by one using y
 ## Rich Formats, Quick Transforms & Inline Editing
 
 - **Lazy HTML & RTF preservation:** Copied rich text keeps its **HTML** and **RTF** formatting (up to 2 MiB per clip) in a separate table that is never read during card browsing or scrolling — only when you paste.
-- **Paste as plain text:** Press `Alt+Enter` or choose **Copy as plain text** from the card menu to strip formatting.
+- **Paste as plain text:** Press `Shift+Enter` or choose **Copy as plain text** from the card menu to strip formatting.
 - **Quick transforms (right-click → Transform & copy):**
   - **Text:** `UPPERCASE`, `lowercase`, `Title Case`, `Trim whitespace`, `Join lines`
   - **Links:** `Strip tracking parameters` (removes `utm_*`, `fbclid`, `gclid`, X/Twitter tracking params, etc., while preserving functional query params like YouTube `v=`/`t=` and search `q=`)
@@ -129,7 +129,7 @@ Slipstream is designed to keep sensitive data safe without getting in your way:
 
 Join a computer or phone **once** and it syncs with all your other devices. There is no main computer, and you don't need an account: on the same Wi-Fi, everything travels directly between your devices.
 
-- **Joining:** A computer joins with a 6-digit code from any of your computers, a phone by scanning a computer's QR code. A new device first receives all shared collections and adds its own. Joining never deletes anything.
+- **Joining:** A computer joins with a short code from any of your computers, a phone by scanning a computer's QR code. A new device first receives all shared collections and adds its own. Joining never deletes anything.
 - **Collections everywhere:** Shared collections and their items stay the same on every computer and phone: adding, editing, renaming, moving, starring and deleting. Turn off **Sync with your devices** to keep a collection on one device.
 - **Offline changes:** Changes made while devices are apart are merged when they next meet. The most recent action wins, whatever order the devices reconnect in. Delete an item on one device and edit it later on another, and the edit is kept.
 - **Google Drive (optional):** Sign in with Google to back up your collections to your own Drive and sync them between different networks. Devices with the same Google account connect by themselves. Slipstream can only see the files it made there. Each collection has its own **Back up to Google Drive** switch; **All** is not backed up unless you turn it on.
