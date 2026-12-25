@@ -99,7 +99,7 @@
     pick = hex; root.style.setProperty('--pick', hex); const at = Date.now(); if (own) root.classList.add('mine-own');
     if (own) $$('.mine').forEach(e => e.textContent = 'This one is yours, out of the sunrise.');
     $$('.pick').forEach(c => { if (!c.closest('#heroShelf,#live')) tint(c, hex, at); });
-    $('.f-colour').classList.toggle('dk', lum(hex) > .19); const c = proto.cloneNode(true); tint(c, hex, at); add(c);
+    const c = proto.cloneNode(true); tint(c, hex, at); add(c);
   }
 
   /* ---------- Landing: from where it was copied, up to the edge ---------- */
@@ -207,7 +207,7 @@
   /* ---------- Scenes ---------- */
   const display = $('#display'), blind = $('.blind'), head = $('.head'), cursor = $('.screen>.cursor'), says = $$('.say'), macro = $('.macro'), send = $('.hand'), flyer = $('#flyer'), phone = $('.hand .phone'), qs = $('.qs', send);
   const sync = $('.sync'), light = $('.eve'), pinOf = s => s.firstElementChild, sky = $('.sky'), bez = $('.bez'), mid = $('.mid'), win = $('.win'), iph = $('.iphone'), deskBox = $('.desk'), sendCopy = $('.copy', send), syncCopy = $('.copy', sync), lightCopy = $('.copy', light), plume = $('.plume'), bookBox = $('.book'), dusk = $('.dusk'), sides = [[$('.linux'), -34, 6], [$('.mac'), 34, 6], [iph, 30, 4], [$('.android'), 26, 4]];
-  const ink = $('.ink'), hail = $('.hail'), folds = $$('.fold'), find = $('.find'), heap = $('.heap'), field = $('.field .q'), topShelf = $('.last .shelf.still').cloneNode(true); topShelf.classList.remove('still'); ink.append(topShelf); const topCards = $$('.card', topShelf);
+  const ink = $('.ink'), find = $('.find'), heap = $('.heap'), field = $('.field .q'), topShelf = $('.last .shelf.still').cloneNode(true); topShelf.classList.remove('still'); ink.append(topShelf); const topCards = $$('.card', topShelf);
   { const card = (kind, k, inner, src, type) => `<div class="card ${kind}" data-k="${k.toLowerCase()}">${inner}<span class="f"><span class="src"><svg aria-hidden="true"><use href="#b-${src}"/></svg></span><b>${type}</b><span class="w"></span></span></div>`, g = (id, y) => `<span class="g" style="--gy:${y}"><svg aria-hidden="true"><use href="#${id}"/></svg></span>`;
     const T = (t, src = 'mail') => card('text', t, `<span class="t">${t}</span>`, src, 'Text'), I = (n, k = '') => card('photo', n + ' image ' + k, `<img src="img/${n}.webp" alt="" loading="lazy">`, 'web', 'Image'), U = (t, h) => card('link', t + ' ' + h, g('i-globe', 17) + `<span class="t">${t}</span>`, 'web', h), F = (t, y) => card('file', t, g('i-doc', 25) + `<span class="t">${t}</span>`, 'dir', y), K = (hex, n) => card('colour' + (lum(hex) > .19 ? ' dk' : ''), hex + ' ' + n, `<span class="rgb">${n}</span><span class="hex">${hex.toUpperCase()}</span>`, 'web', 'Color').replace('data-k', `style="--c:${hex}" data-k`);
     let today = 0; const day = 1, wall = [   // [picture, copied today]
@@ -223,7 +223,7 @@
     M.vh = open.firstElementChild.offsetHeight; M.vw = root.clientWidth; M.head = head.offsetTop + head.offsetHeight; M.cover = cover();
     [hero, live, note, desk, deskNote, book].forEach(p => p.measure()); M.wide = !calm && wide.matches;
     deskBox.style.height = ''; for (const e of [win, iph, deskBox, phone, bookBox, ...sides.map(s => s[0])]) e.style.transform = '';
-    const two = macro.dataset.idea === '2'; macro.style.height = calm ? '' : M.vh * (1 + (two ? LEN2 : LEN)) + 'px'; M.slide = two ? 5.2 / LEN2 : (HEAD + BEAT * 3 + .34) / LEN; topCards.forEach(c => c.style.transform = '');
+    macro.style.height = calm ? '' : M.vh * (1 + LEN) + 'px'; M.slide = 5.2 / LEN; topCards.forEach(c => c.style.transform = '');
     { const p = pinOf(macro).getBoundingClientRect(), c = topCards[0].getBoundingClientRect(), t = $('.sh-body', topShelf).getBoundingClientRect(); M.top = { w: t.width, h: t.height }; M.heap = heap.getBoundingClientRect().top - p.top; found.style.height = (found._h = M.vw / 1.728) + 'px'; M.slot = { x: c.left - p.left, y: c.top - p.top, w: c.width, h: c.height }; }
     const pin = send.firstElementChild.getBoundingClientRect(), r = e => { const b = e.getBoundingClientRect(); return { x: b.left - pin.left, y: b.top - pin.top, w: b.width, h: b.height }; };
     M.qs = r(qs); M.card = r($('.photo', desk.el));
@@ -231,7 +231,7 @@
     Object.assign(M, { win: at(win, sync), scr: at($('.scr', win), sync), iph: at($('.phone', iph), sync), box: at($('.screen', deskBox), send), desk: at(deskBox, send), phone: at(phone, send), glass: at($('.glass', bookBox), light), book: at(bookBox, light) });
     const lh = lastEl.offsetHeight; Object.assign($('img', dusk).style, { top: -.08 * lh + 'px', height: 1.08 * lh + 'px' });
     for (const s of [open, macro, edgesEl, sync, send, light]) { s._top = s.getBoundingClientRect().top + scrollY; s._len = s.offsetHeight - M.vh; }
-    M.heroEnd = calm ? 0 : open._top + open._len * .97;
+    M.heroEnd = calm ? 0 : macro._top;
   }
   function ensure(x, y) { if (pick || taking || !px) return; if (x === undefined) take(first, false); else snap(x, y, false); }
   function drawOpen(p, was) {
@@ -264,25 +264,13 @@
     ink.style.clipPath = d > 0 && d < 1 ? `inset(0 ${x}px ${mix(M.vh - M.top.h, 0, 1 - d)}px ${x}px round 0 0 ${r}px ${r}px)` : '';
   }
   function drawMacro(p, was) {
-    if (macro.dataset.idea === '2') drawHeap(p); else drawFolds(p);
+    drawHeap(p);
     const top = live.edge === 'top' && !liveEl.classList.contains('floating');
     if (p >= .995 && top && live.r < 1) { live.r = live.t = 1; live.v = 0; live.rest(); } else if (p < .995 && was >= .995 && top && !hover && !held) { live.r = live.t = live.v = 0; live.rest(); }
-    vis(macro, p < .995);
+    vis(macro, p > 0 && p < .995);   // it waits, pinned and hidden, until the hero has gone black
   }
-  /* idea 1: each thing fills the window, then lands as the newest card; the older ones make room */
-  const LEN = 5, HEAD = 1.35, BEAT = .9;
-  function drawFolds(p) {
-    const x = p * LEN, h = span(x, .5, .78), S = M.slot, step = 184 * live.u; hail.style.opacity = 1 - h; hail.style.transform = `translate3d(0,${-h * 40}px,0)`; topShelf.style.opacity = span(x, .7, 1); lift(io(span(x, .6, 1.3)));
-    const room = [1, 1, 1, 1]; let shown = true;
-    folds.forEach((f, i) => {
-      const c = folds.length - 1 - i, q = span(x, HEAD + BEAT * i + .34, HEAD + BEAT * i + .9), t = io(q), card = topCards[c]; room[c] = smooth(span(t, .3, .92));
-      f.style.visibility = shown && t < 1 ? 'inherit' : 'hidden'; f.style.zIndex = t > 0 ? 8 : 6 - i; f.style.opacity = 1 - span(t, .955, 1); $('.cap', f).style.opacity = 1 - span(q, 0, .3);
-      hold(f, S.x * t, S.y * t, mix(M.vw, S.w, t), mix(M.vh, S.h, t), 15 * live.u * Math.min(1, t * 2), .5, f.classList.contains('f-photo') ? .5 : 0); card.style.opacity = span(t, .93, .955); shown = t > 0;
-    });
-    topCards.forEach((c, i) => { let n = 0; for (let k = 0; k < Math.min(i, 4); k++) n += 1 - room[k]; c.style.transform = n ? `translate3d(${-n * step}px,0,0)` : ''; });
-  }
-  /* idea 2: a wall of what you copied. One word at first, then filters on top of each other, like the app's own search */
-  const LEN2 = 6.05, KIND = { Colors: 'colour', Images: 'photo' }, X = '<svg><use href="#i-close"/></svg>';
+  /* a wall of what you copied. One word at first, then filters on top of each other, like the app's own search */
+  const LEN = 6.05, KIND = { Colors: 'colour', Images: 'photo' }, X = '<svg><use href="#i-close"/></svg>';
   const typed = (w, x, a, b) => w.slice(0, Math.round(w.length * span(x, a, b)));
   function asked(x) {                  // what the search field holds at this point: filters, the word, and whether that word already counts
     if (x < 1.05) return [[], ''];
@@ -294,14 +282,14 @@
   }
   let search = '';
   function drawHeap(p) {
-    const x = p * LEN2, [on, q, counts] = asked(x), word = counts && q.length > 2 ? q : '', key = on + '|' + word, grow = io(span(x, 4.38, 4.9)), fly = io(span(x, 5.25, 5.9)), out = span(x, 5.2, 5.4);
+    const x = p * LEN, [on, q, counts] = asked(x), word = counts && q.length > 2 ? q : '', key = on + '|' + word, grow = io(span(x, 4.38, 4.9)), fly = io(span(x, 5.25, 5.9)), out = span(x, 5.2, 5.4);
     if (field.textContent !== q) field.textContent = q;
     if (chips.children.length !== on.length || on.some((c, i) => chips.children[i].textContent !== c)) { while (chips.children.length && (chips.children.length > on.length || [...chips.children].some((b, i) => b.textContent !== on[i]))) chips.lastElementChild.remove(); for (let i = chips.children.length; i < on.length; i++) chips.insertAdjacentHTML('beforeend', `<b>${on[i]}${X}</b>`); }
     if (key !== search) { search = key; const any = on.length || word; for (const c of $$('.card', heap)) { const hit = on.every(f => f === 'Today' ? 'day' in c.dataset : c.classList.contains(KIND[f])) && c.dataset.k.includes(word); c.classList.toggle('no', !!any && !hit); c.classList.toggle('yes', !!any && hit); } }
-    const second = span(x, 2.5, 2.72), third = span(x, 4.38, 4.62); [[1, second], [second, third], [third, 0]].forEach(([i, o], n) => { const e = tells[n]; e.style.opacity = i * (1 - o); e.style.transform = `translate3d(0,${(1 - i) * 22 - o * 22}px,0)`; });
+    const second = span(x, 2.5, 2.72), third = span(x, 4.38, 4.62); const first = smooth(span(x, .04, .5)), rise = 1 - io(span(x, .12, .82)); $('.field', find).style.transform = `translate3d(0,${rise * M.vh * .75}px,0)`; [[first, second], [second, third], [third, 0]].forEach(([i, o], n) => { const e = tells[n]; e.style.opacity = i * (1 - o); e.style.transform = `translate3d(0,${(n ? (1 - i) * 22 : 0) - o * 22}px,0)`; });
     [...heap.children].forEach((r, i) => {   // on a phone the row slides until its match is in view
-      const t = io(span(x, .1 + i * .12, .85 + i * .12)), hit = !M.wide && (r.contains(theOne) && theOne.classList.contains('yes') ? theOne : $('.yes', r)); r.classList.toggle('near', !M.wide && t === 1);
-      const at = hit ? M.vw / 2 - hit.offsetLeft - hit.offsetWidth / 2 : (i % 2 ? -1 : 1) * (Math.min(x, 4.38) - 2.5) * M.vw * .03 - (r.offsetWidth - M.vw) / 2; r.style.transform = `translate3d(${at}px,${(1 - t) * M.vh * .7}px,0)`;
+      const t = io(span(x, .16 + i * .08, .9 + i * .08)), hit = !M.wide && (r.contains(theOne) && theOne.classList.contains('yes') ? theOne : $('.yes', r)); r.classList.toggle('near', !M.wide && t === 1);
+      const at = hit ? M.vw / 2 - hit.offsetLeft - hit.offsetWidth / 2 : (i % 2 ? -1 : 1) * (Math.min(x, 4.38) - 2.5) * M.vw * .03 - (r.offsetWidth - M.vw) / 2; r.style.transform = `translate3d(${at}px,${(1 - t) * M.vh * .8}px,0)`;
     });
     found.style.visibility = grow > 0 && fly < 1 ? 'inherit' : 'hidden'; theOne.style.visibility = grow > 0 ? 'hidden' : ''; heap.style.opacity = 1 - span(grow, 0, .5); topCards.forEach(c => c.style.transform = c.style.opacity = '');
     if (grow > 0) {                    // the match comes forward, then goes to its place on the Shelf
@@ -359,13 +347,8 @@
     if (loupe.classList.contains('up') || now < ptr.held && ptr.held - now < 1000) busy = true;
     if (busy) kick(); else last = 0;
   }
-  if (!calm) {                         // only while we choose: two ideas for the cards
-    const box = document.createElement('div'); box.className = 'ideas'; box.innerHTML = '<span>Idea</span><button type="button">1</button><button type="button">2</button>'; pinOf(macro).append(box); const bs = $$('button', box);
-    const set = n => { macro.dataset.idea = n; bs.forEach((b, i) => b.setAttribute('aria-pressed', i + 1 === n)); }; let n = 2; try { n = +sessionStorage.cards || 2; } catch { } set(n);
-    bs.forEach((b, i) => b.addEventListener('click', () => { set(i + 1); try { sessionStorage.cards = i + 1; } catch { } [...folds, found].forEach(f => f.style.visibility = 'hidden'); reset(); scrollTo({ top: macro._top + M.vh * .02, behavior: 'instant' }); reset(); }));
-  }
   function kick() { raf ||= requestAnimationFrame(frame); }
-  function reset() { measure(); for (const k in cur) if (k !== 'o') delete cur[k]; kick(); }
+  function reset() { measure(); if (calm) drawHeap(4.3 / LEN); for (const k in cur) if (k !== 'o') delete cur[k]; kick(); }
   addEventListener('scroll', kick, { passive: true }); let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(reset, 60); }); wide.addEventListener('change', reset);
   Object.assign(slip, { root, calm, wide, clamp, span, mix, io, hero, live, desk, note, cover, cur, kick, reset, cursor, display, get pick() { return pick || first || '#e2b88f'; } });
   if (calm) { hero.r = hero.t = 1; desk.r = desk.t = 1; book.r = book.t = 1; phone.classList.add('told'); }

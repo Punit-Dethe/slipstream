@@ -14,7 +14,7 @@ Open an `index.html` in a browser. There is no build step and nothing is loaded 
 
 The display in the hero grows until its edge is the edge of the browser window. From then on the window behaves like the desktop: a colour is copied out of the sunrise, goes up to the edge, and the Shelf comes out with it. Visitors can pick that colour themselves, and the same card turns up in every part of the page.
 
-After the hero, things fill the whole window one at a time (a link, a note, a photo, the colour) and each folds up into the Shelf as its newest card. A second idea for this part, a wall of cards and a search that narrows it down to one picture (first a type, then a word, then type, date and word on top of each other, as the app's own search does), sits behind the small 1 / 2 switch; the switch and the idea that loses go once one is chosen.
+After the hero, the black of the Shelf fills the window and shows a wall of cards with a search: first a type, then a word, then type, date and word on top of each other, as the app's own search does, until one picture is left. It lands on the Shelf as the black shrinks back into it.
 
 On wide screens nothing is cut between sections. The window steps back and turns out to be the Windows monitor among five devices, the camera walks up to that monitor and the phone, the monitor becomes a laptop with a feather coming down behind it, and the laptop's screen grows into the last section. Each section waits, already in place, behind the one before it. `port` and `hold` in `script.js` keep a window-sized layer inside a smaller frame.
 
