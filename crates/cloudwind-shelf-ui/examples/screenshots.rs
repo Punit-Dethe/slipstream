@@ -4331,7 +4331,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     };
 
     let link_img = if let Some(src) = std::env::var_os("README_LINK_IMG") {
-        let dst = tmp.join("earthrise.jpg");
+        let dst = tmp.join("coldplay.jpg");
         fs::copy(src, &dst)?;
         Some(dst)
     } else {
@@ -4351,7 +4351,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         let dir = icon_dir.as_ref()?;
         fs::read(dir.join(file)).ok().map(Arc::from)
     };
-    let icon_edge = load_icon("edge.png");
+    let icon_chrome = load_icon("chrome.png");
     let icon_explorer = load_icon("explorer.png");
     let icon_vscode = load_icon("vscode.png");
 
@@ -4371,7 +4371,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         let s1 = stack_store.insert(NewItem::from_text(
             Lane::Clipboard,
             "Cosmic Cliffs in the Carina Nebula: Webb's Deepest View of Star Birth",
-            app_with("Edge", &icon_edge),
+            app_with("Chrome", &icon_chrome),
             FIXED_NOW - 120,
         ))?;
         let s2 = stack_store.insert(NewItem::from_file(
@@ -4386,7 +4386,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         let s3 = stack_store.insert(NewItem::from_text(
             Lane::Clipboard,
             "https://science.nasa.gov/asset/webb/cosmic-cliffs-carina-nebula",
-            app_with("Edge", &icon_edge),
+            app_with("Chrome", &icon_chrome),
             FIXED_NOW - 60,
         ))?;
         stack_store.set_link_meta(
@@ -4401,7 +4401,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         let s4 = stack_store.insert(NewItem::from_text(
             Lane::Clipboard,
             "Captured by the James Webb Space Telescope, this glittering edge of NGC 3324 reveals towering peaks of gas and dust sculpted by ultraviolet radiation.",
-            app_with("Edge", &icon_edge),
+            app_with("Chrome", &icon_chrome),
             FIXED_NOW - 15,
         ))?;
         let stack_ids = vec![s1.id, s2.id, s3.id, s4.id];
@@ -4500,14 +4500,14 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     // Card 5: link with a preview picture
     let preview_link = store.insert(NewItem::from_text(
         Lane::Clipboard,
-        "https://www.nasa.gov/image-article/apollo-8-earthrise/",
-        app_with("Edge", &icon_edge),
+        "https://open.spotify.com/artist/4gzpq5DPGxSnKTe4SA8HAU",
+        app_with("Chrome", &icon_chrome),
         FIXED_NOW - 480,
     ))?;
     store.set_link_meta(
         &preview_link.id,
         Some(LinkMeta {
-            title: Some("Apollo 8: Earthrise".into()),
+            title: Some("Coldplay".into()),
             image: link_img,
             image_kind: cloudwind_shelf_core::LinkImageKind::Preview,
             fetched_at: FIXED_NOW,
@@ -4519,7 +4519,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     let mut hero_secret = NewItem::from_text(
         Lane::Clipboard,
         "sk-test-XXXX-1111-FAKE-DEMO-KEY",
-        app_with("Edge", &icon_edge),
+        app_with("Chrome", &icon_chrome),
         FIXED_NOW - 300,
     );
     hero_secret.secret_kind = Some(SecretKind::ApiKey);
@@ -4530,7 +4530,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     let hero_link = store.insert(NewItem::from_text(
         Lane::Clipboard,
         "https://linear.app/method",
-        app_with("Edge", &icon_edge),
+        app_with("Chrome", &icon_chrome),
         FIXED_NOW - 180,
     ))?;
     store.set_link_meta(
@@ -4876,7 +4876,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     let s1 = stack_store.insert(NewItem::from_text(
         Lane::Clipboard,
         "Cosmic Cliffs in the Carina Nebula: Webb's Deepest View of Star Birth",
-        app_with("Edge", &icon_edge),
+        app_with("Chrome", &icon_chrome),
         FIXED_NOW - 120,
     ))?;
     let s2 = stack_store.insert(NewItem::from_file(
@@ -4891,7 +4891,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     let s3 = stack_store.insert(NewItem::from_text(
         Lane::Clipboard,
         "https://science.nasa.gov/asset/webb/cosmic-cliffs-carina-nebula",
-        app_with("Edge", &icon_edge),
+        app_with("Chrome", &icon_chrome),
         FIXED_NOW - 60,
     ))?;
     stack_store.set_link_meta(
@@ -4906,7 +4906,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     let s4 = stack_store.insert(NewItem::from_text(
         Lane::Clipboard,
         "Captured by the James Webb Space Telescope, this glittering edge of NGC 3324 reveals towering peaks of gas and dust sculpted by ultraviolet radiation.",
-        app_with("Edge", &icon_edge),
+        app_with("Chrome", &icon_chrome),
         FIXED_NOW - 15,
     ))?;
     let stack_ids = vec![s1.id, s2.id, s3.id, s4.id];
@@ -4979,7 +4979,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         240,
         Some(3360),
         None,
-        app_with("Edge", &icon_edge),
+        app_with("Chrome", &icon_chrome),
     ))?;
     sec_store.insert(make_sec(
         "sk-test-XXXX-1111-FAKE-DEFAULT-KEY",
@@ -4987,7 +4987,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         120,
         Some(3480),
         None,
-        app_with("Edge", &icon_edge),
+        app_with("Chrome", &icon_chrome),
     ))?;
     sec_store.insert(make_sec(
         "sk-test-XXXX-0000-FAKE-GOOGLE-API-KEY-9999",
@@ -4995,7 +4995,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         30,
         None,
         Some("Google API key"),
-        app_with("Edge", &icon_edge),
+        app_with("Chrome", &icon_chrome),
     ))?;
     let sec_ctrl = showcase(sec_store, CardSize::Default)?;
     sec_ctrl.set_shelf_size(ShelfSize::Medium);
