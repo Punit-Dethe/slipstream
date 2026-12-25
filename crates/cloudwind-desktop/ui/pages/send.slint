@@ -10,6 +10,8 @@ import {
 } from "computers.slint";
 import { SettingsState } from "settings.slint";
 import {
+    FocusSpot,
+    PageScroll,
     PageTitle,
     SectionHeader,
     SurfaceCard,
@@ -95,7 +97,7 @@ export component SendPage inherits Rectangle {
     clip: true;
     background: DesktopTheme.canvas-bg;
 
-    Flickable {
+    PageScroll {
         width: 100%;
         height: 100%;
         content-width: self.width;
@@ -122,13 +124,15 @@ export component SendPage inherits Rectangle {
                     spacing: 4px;
                     if ComputersState.add-mode != "enter": PillButton {
                         label: "Enter a code";
+                        focus-id: "enter-code";
                         variant: "ghost";
                         clicked => { ComputersState.open-code(); }
                     }
                     if ComputersState.add-mode == "": PillButton {
                         label: "Add a device";
                         variant: "primary";
-                        clicked => { ComputersState.toggle-add(); }
+                        focus-id: "add-device";
+                        clicked => { FocusSpot.wanted = "pair-done"; ComputersState.toggle-add(); }
                     }
                 }
             }
@@ -144,7 +148,7 @@ export component SendPage inherits Rectangle {
             }
 
             if ComputersState.add-mode == "show": PairingQrCard {
-                done => { ComputersState.close-add(); }
+                done => { FocusSpot.wanted = "add-device"; ComputersState.close-add(); }
             }
 
             if ComputersState.add-mode == "enter": EnterDeviceCodeCard {
@@ -186,6 +190,7 @@ export component SendPage inherits Rectangle {
                             title: "Delete unsaved files after";
                             subtitle: "Anything you save or add to a collection stays";
                             MenuSelect {
+                                label: "Delete unsaved files after";
                                 options: ["1 hour", "6 hours", "12 hours", "1 day", "3 days", "7 days"];
                                 current: SettingsState.quick-send-ttl-secs == 3600 ? 0
                                     : SettingsState.quick-send-ttl-secs == 21600 ? 1
@@ -242,6 +247,11 @@ export component SendPage inherits Rectangle {
                                             height: 3px;
                                             border-radius: 1.5px;
                                             background: DesktopTheme.recessed-bg;
+                                            accessible-role: progress-indicator;
+                                            accessible-label: "Sending " + item.title;
+                                            accessible-value: round(100 * clamp(item.progress, 0, 1));
+                                            accessible-value-minimum: 0;
+                                            accessible-value-maximum: 100;
                                             Rectangle {
                                                 x: 0px;
                                                 width: parent.width * max(0.03, min(1.0, item.progress));
@@ -257,6 +267,7 @@ export component SendPage inherits Rectangle {
                                     alignment: center;
                                     PillButton {
                                         label: "Cancel";
+                                        accessible-label: "Cancel sending " + item.title;
                                         btn-height: 28px;
                                         clicked => { SendState.cancel-outgoing(item.id); }
                                     }

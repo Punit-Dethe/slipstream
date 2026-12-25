@@ -1,7 +1,7 @@
 import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "desktop_theme.slint";
 import { CloseIcon } from "../../cloudwind-shelf-ui/ui/icons.slint";
-import { ButtonFocus } from "settings/controls.slint";
+import { ButtonFocus, FocusSpot } from "settings/controls.slint";
 
 export global NotificationState {
     in-out property <bool> open;
@@ -42,7 +42,7 @@ export component NotificationToast inherits Rectangle {
     drop-shadow-offset-y: 4px;
     drop-shadow-color: DesktopTheme.dark ? #00000050 : #0000001a;
     animate opacity, y, height, border-color { duration: Theme.anim-fast; easing: ease-out; }
-    private property <bool> hovered: NotificationState.open && (hover.has-hover || close.has-hover);
+    private property <bool> hovered: NotificationState.open && (hover.has-hover || close.has-hover || focus.ring);
     changed hovered => { NotificationState.hover-changed(self.hovered); }
 
     hover := TouchArea { }
@@ -51,6 +51,8 @@ export component NotificationToast inherits Rectangle {
         x: 13px;
         y: (parent.height - self.height) / 2;
         width: parent.width - 48px;
+        accessible-label: NotificationState.open && !NotificationState.second ? NotificationState.first-text : "";
+        accessible-live-region: NotificationState.error ? assertive : polite;
         text: NotificationState.first-text;
         opacity: NotificationState.second ? 0 : 1;
         animate opacity { duration: Theme.anim-fast; }
@@ -64,6 +66,8 @@ export component NotificationToast inherits Rectangle {
         x: first.x;
         y: (parent.height - self.height) / 2;
         width: first.width;
+        accessible-label: NotificationState.open && NotificationState.second ? NotificationState.second-text : "";
+        accessible-live-region: NotificationState.error ? assertive : polite;
         text: NotificationState.second-text;
         opacity: NotificationState.second ? 1 : 0;
         animate opacity { duration: Theme.anim-fast; }
@@ -83,8 +87,14 @@ export component NotificationToast inherits Rectangle {
         background: close.has-hover || focus.ring ? DesktopTheme.nav-hover-bg : transparent;
         accessible-role: button;
         accessible-label: "Dismiss notification";
+        accessible-enabled: NotificationState.open;
+        border-width: focus.ring ? 2px : 0px;
+        border-color: DesktopTheme.focus;
         accessible-action-default => { NotificationState.dismiss(); }
-        focus := ButtonFocus { activate => { NotificationState.dismiss(); } }
+        focus := ButtonFocus {
+            enabled: NotificationState.open;
+            activate => { FocusSpot.wanted = "nav"; NotificationState.dismiss(); }
+        }
         close := TouchArea {
             mouse-cursor: pointer;
             clicked => { NotificationState.dismiss(); }

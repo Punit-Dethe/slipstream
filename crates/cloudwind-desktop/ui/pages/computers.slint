@@ -5,6 +5,7 @@ import { DesktopTheme } from "../desktop_theme.slint";
 import { ComputerFigure, PhoneFigure } from "../figures.slint";
 import {
     ButtonFocus,
+    FocusSpot,
     SectionHeader,
     SurfaceCard,
     Hairline,
@@ -82,6 +83,26 @@ export global ComputersState {
     in-out property <bool> sync-files: true;
     in-out property <int> max-file-mb: 512;
 
+    // Closes the open question or card and gives the focus back to what opened it. False when
+    // there is none.
+    public function close-question() -> bool {
+        if self.confirm-remove-id != "" {
+            FocusSpot.wanted = "device-remove";
+            self.confirm-remove-id = "";
+            return true;
+        }
+        if self.confirm-leave {
+            FocusSpot.wanted = "device-leave";
+            self.confirm-leave = false;
+            return true;
+        }
+        if self.add-mode != "" {
+            FocusSpot.wanted = self.add-mode == "enter" ? "enter-code" : "add-device";
+            self.close-add();
+            return true;
+        }
+        return false;
+    }
     callback toggle-add();
     callback open-add();
     callback close-add();
@@ -100,6 +121,7 @@ export global ComputersState {
 }
 
 component ErrorText inherits Text {
+    accessible-live-region: assertive;
     color: DesktopTheme.danger-fg;
     font-family: Theme.font-sans;
     font-size: 12px;
@@ -119,6 +141,7 @@ component CodeInput inherits Rectangle {
         x: 16px;
         width: parent.width - 32px;
         height: 100%;
+        accessible-role: none;
         text: "XXXX-XXXX";
         color: DesktopTheme.ink-3;
         font-family: Theme.font-mono;
@@ -143,6 +166,11 @@ component CodeInput inherits Rectangle {
         single-line: true;
         edited => { ComputersState.code-edited(self.text); }
         init => { self.focus(); }
+        changed has-focus => {
+            if self.has-focus {
+                FocusSpot.show(root.absolute-position.x, root.absolute-position.y, root.height);
+            }
+        }
     }
 }
 
@@ -150,12 +178,22 @@ export component EnterDeviceCodeCard inherits SurfaceCard {
     callback sign-in();
     in property <bool> offer-google: true;
 
+    // The code field is gone once there is a question to answer or the device is added.
+    property <bool> typed: ComputersState.pair-confirm || ComputersState.step == "done";
+    changed typed => {
+        if self.typed {
+            FocusSpot.by-keyboard(true);
+            leave.focus();
+        }
+    }
+
     VerticalLayout {
         padding: 22px;
         spacing: 12px;
         alignment: start;
 
         Text {
+            accessible-live-region: polite;
             text: ComputersState.step == "done" ? "Device added"
                 : ComputersState.pair-confirm ? "Join devices with " + ComputersState.pair-name + "?"
                 : ComputersState.step == "address" ? "Enter its address"
@@ -185,6 +223,8 @@ export component EnterDeviceCodeCard inherits SurfaceCard {
             spacing: 8px;
             DarkInput {
                 width: 228px;
+                label: "Computer address";
+                auto-focus: true;
                 text <=> ComputersState.address;
                 placeholder: "Computer address";
                 enabled: !ComputersState.pair-busy;
@@ -199,6 +239,7 @@ export component EnterDeviceCodeCard inherits SurfaceCard {
         }
         if ComputersState.pair-error != "": ErrorText { text: ComputersState.pair-error; }
         if ComputersState.pair-busy: RowDetail {
+            accessible-live-region: polite;
             text: ComputersState.pair-confirm ? "Joining…" : "Checking…";
         }
         HorizontalLayout {
@@ -217,10 +258,13 @@ export component EnterDeviceCodeCard inherits SurfaceCard {
                 enabled: !ComputersState.pair-busy;
                 clicked => { root.sign-in(); }
             }
-            PillButton {
+            leave := PillButton {
                 label: ComputersState.step == "done" ? "Done" : "Cancel";
                 variant: (ComputersState.pair-action == "" && !show-google) ? "default" : "ghost";
-                clicked => { ComputersState.close-add(); }
+                clicked => {
+                    FocusSpot.wanted = "enter-code";
+                    ComputersState.close-add();
+                }
             }
         }
     }
@@ -245,15 +289,19 @@ component DeviceTile inherits Rectangle {
     drop-shadow-color: DesktopTheme.raised-shadow;
     border-width: focus.ring ? 2px : 0px;
     border-color: DesktopTheme.focus;
-    animate background { duration: 120ms; }
+    animate background { duration: Theme.reduced-motion ? 0ms : 120ms; }
     accessible-role: button;
     accessible-label: root.name + ", " + root.status;
+    accessible-enabled: root.selectable;
+    accessible-item-selectable: root.selectable;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { if root.selectable { root.clicked(); } }
 
     focus := ButtonFocus { enabled: root.selectable; activate => { root.clicked(); } }
     ta := TouchArea {
         enabled: root.selectable;
         mouse-cursor: root.selectable ? pointer : default;
-        clicked => { focus.focus(); root.clicked(); }
+        clicked => { focus.click-focus(); root.clicked(); }
     }
 
     if root.phone: PhoneFigure {
@@ -271,6 +319,7 @@ component DeviceTile inherits Rectangle {
         x: 6px;
         y: 105px;
         width: parent.width - 12px;
+        accessible-role: none;
         text: root.name;
         color: DesktopTheme.ink;
         font-family: Theme.font-sans;
@@ -287,6 +336,7 @@ component DeviceTile inherits Rectangle {
         text: root.status;
         tone: root.tone;
         centered: true;
+        silent: true;
     }
 }
 
@@ -300,6 +350,7 @@ component ConfirmRow inherits HorizontalLayout {
     spacing: 16px;
     Text {
         horizontal-stretch: 1;
+        accessible-live-region: assertive;
         text: root.text;
         color: DesktopTheme.ink;
         font-family: Theme.font-sans;
@@ -311,7 +362,7 @@ component ConfirmRow inherits HorizontalLayout {
         alignment: center;
         HorizontalLayout {
             spacing: 6px;
-            PillButton { label: "Cancel"; variant: "ghost"; clicked => { root.cancelled(); } }
+            PillButton { focus-id: "confirm-cancel"; label: "Cancel"; variant: "ghost"; clicked => { root.cancelled(); } }
             PillButton { label: root.action; variant: "danger"; clicked => { root.confirmed(); } }
         }
     }
@@ -392,6 +443,7 @@ component SyncSettings inherits VerticalLayout {
                 title: "Collections";
                 subtitle: "The same collections on all your devices";
                 ToggleSwitch {
+                    label: "Collections";
                     checked <=> ComputersState.sync-collections;
                     toggled(on) => { ComputersState.set-option("collections", on); }
                 }
@@ -401,6 +453,7 @@ component SyncSettings inherits VerticalLayout {
                 title: "Clipboard between computers";
                 subtitle: "New copies go to your other computers' history and clipboard";
                 ToggleSwitch {
+                    label: "Clipboard between computers";
                     checked <=> ComputersState.sync-on;
                     toggled(on) => { ComputersState.set-option("enabled", on); }
                 }
@@ -410,6 +463,7 @@ component SyncSettings inherits VerticalLayout {
                 title: "Put new items on my clipboard";
                 subtitle: "When off, they only go to your history";
                 ToggleSwitch {
+                    label: "Put new items on my clipboard";
                     checked <=> ComputersState.write-clipboard;
                     toggled(on) => { ComputersState.set-option("write_clipboard", on); }
                 }
@@ -429,6 +483,7 @@ component SyncSettings inherits VerticalLayout {
             if root.clipboard || ComputersState.sync-collections: SettingRow {
                 title: "Largest file";
                 MenuSelect {
+                    label: "Largest file";
                     options: ["64 MB", "256 MB", "512 MB", "1 GB", "4 GB"];
                     current: ComputersState.max-file-mb == 64 ? 0
                         : ComputersState.max-file-mb == 256 ? 1
@@ -460,7 +515,9 @@ export component YourDevicesSection inherits VerticalLayout {
                     PillButton {
                         label: "Leave your devices";
                         btn-height: 28px;
+                        focus-id: "device-leave";
                         clicked => {
+                            FocusSpot.wanted = "confirm-cancel";
                             ComputersState.confirm-remove-id = "";
                             ComputersState.confirm-leave = true;
                         }
@@ -469,8 +526,8 @@ export component YourDevicesSection inherits VerticalLayout {
                 if ComputersState.confirm-leave: ConfirmRow {
                     text: "Leave your devices? This computer stops syncing and keeps its copy.";
                     action: "Leave";
-                    confirmed => { ComputersState.confirm-leave-group(); }
-                    cancelled => { ComputersState.confirm-leave = false; }
+                    confirmed => { FocusSpot.wanted = "nav"; ComputersState.confirm-leave-group(); }
+                    cancelled => { ComputersState.close-question(); }
                 }
             }
 
@@ -489,7 +546,9 @@ export component YourDevicesSection inherits VerticalLayout {
                             if device.can-remove: PillButton {
                                 label: "Remove";
                                 btn-height: 28px;
+                                focus-id: "device-remove";
                                 clicked => {
+                                    FocusSpot.wanted = "confirm-cancel";
                                     ComputersState.confirm-leave = false;
                                     ComputersState.confirm-remove-id = device.id;
                                 }
@@ -506,8 +565,8 @@ export component YourDevicesSection inherits VerticalLayout {
                     if ComputersState.confirm-remove-id == device.id: ConfirmRow {
                         text: "Remove \"" + device.name + "\" from your devices? It stops syncing everywhere and keeps its own copy.";
                         action: "Remove";
-                        confirmed => { ComputersState.confirm-remove(device.id, device.from-devices-api); }
-                        cancelled => { ComputersState.confirm-remove-id = ""; }
+                        confirmed => { FocusSpot.wanted = "nav"; ComputersState.confirm-remove(device.id, device.from-devices-api); }
+                        cancelled => { ComputersState.close-question(); }
                     }
                     if device.kind == "computer" && !device.needs-pairing: VerticalLayout {
                         Hairline { }
@@ -515,6 +574,7 @@ export component YourDevicesSection inherits VerticalLayout {
                             title: "Sync collections";
                             subtitle: device.collections-note;
                             ToggleSwitch {
+                                label: "Sync collections";
                                 checked <=> device.sync-collections;
                                 enabled: ComputersState.sync-on && ComputersState.sync-collections;
                                 toggled(on) => { ComputersState.set-allow(device.id, "sync_collections", on); }
@@ -525,6 +585,7 @@ export component YourDevicesSection inherits VerticalLayout {
                             title: "Send my clipboard to it";
                             subtitle: device.send-note;
                             ToggleSwitch {
+                                label: "Send my clipboard to it";
                                 checked <=> device.allow-send;
                                 enabled: ComputersState.sync-on;
                                 toggled(on) => { ComputersState.set-allow(device.id, "allow_send", on); }
@@ -535,6 +596,7 @@ export component YourDevicesSection inherits VerticalLayout {
                             title: "Receive its clipboard";
                             subtitle: device.receive-note;
                             ToggleSwitch {
+                                label: "Receive its clipboard";
                                 checked <=> device.allow-receive;
                                 enabled: ComputersState.sync-on;
                                 toggled(on) => { ComputersState.set-allow(device.id, "allow_receive", on); }
