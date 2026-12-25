@@ -346,9 +346,6 @@ fun ShelfHomeScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (ui.sharedCollections) {
-                            CollectionMarks(ui.allSwitches.shared, ui.allSwitches.cloud)
-                        }
                     }
                     if (allCount > 0) {
                         Text(
@@ -448,7 +445,7 @@ fun ShelfHomeScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
-                                    CollectionMarks(cat, ui.lockedOpen)
+                                    CollectionLock(cat, ui.lockedOpen)
                                 }
                                 if (count > 0) {
                                     Text(
@@ -961,23 +958,10 @@ private fun ConnectionPopoverDisconnectedPreview() {
     }
 }
 
-/** A lock for a collection kept only on this device, a crossed-out cloud for one kept out of Google Drive. */
 @Composable
-internal fun CollectionMarks(cat: ShelfCategory, open: Boolean = false) {
-    if (cat.locked) {
-        val tint = CwTheme.colors.ink3
-        if (open) LockOpenIcon(tint, Modifier.size(14.dp).semantics { contentDescription = "Unlocked" })
-        else LockIcon(tint, Modifier.size(14.dp).semantics { contentDescription = "Locked" })
-    }
-    CollectionMarks(cat.shared, cat.cloud)
-}
-
-@Composable
-internal fun CollectionMarks(shared: Boolean, cloud: Boolean) {
+internal fun CollectionLock(cat: ShelfCategory, open: Boolean = false) {
+    if (!cat.locked) return
     val tint = CwTheme.colors.ink3
-    if (!shared) {
-        PhoneTileIcon(tint, Modifier.size(15.dp).semantics { contentDescription = "Only on this device" })
-    } else if (!cloud) {
-        CloudOffIcon(tint, Modifier.size(16.dp).semantics { contentDescription = "Not backed up to Google Drive" })
-    }
+    if (open) LockOpenIcon(tint, Modifier.size(14.dp).semantics { contentDescription = "Unlocked" })
+    else LockIcon(tint, Modifier.size(14.dp).semantics { contentDescription = "Locked" })
 }

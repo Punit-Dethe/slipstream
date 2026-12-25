@@ -250,18 +250,6 @@ fun LockIcon(tint: Color, modifier: Modifier = Modifier.size(14.dp)) {
     }
 }
 
-/** A collection whose items stay out of Google Drive. */
-@Composable
-fun CloudOffIcon(tint: Color, modifier: Modifier = Modifier.size(15.dp)) {
-    Box(modifier) {
-        CloudIcon(tint, Modifier.matchParentSize())
-        Canvas(Modifier.matchParentSize()) {
-            val s = size.minDimension / 24f
-            drawLine(tint, Offset(3.5f * s, 3.5f * s), Offset(20.5f * s, 20.5f * s), 2.0f * s, StrokeCap.Round)
-        }
-    }
-}
-
 @Composable
 fun PhoneTileIcon(tint: Color, modifier: Modifier = Modifier.size(17.dp)) {
     Canvas(modifier) {

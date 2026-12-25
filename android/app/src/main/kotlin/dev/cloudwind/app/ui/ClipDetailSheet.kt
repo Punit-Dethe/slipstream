@@ -1390,9 +1390,6 @@ internal fun CategoryEditorBody(
     }
 }
 
-internal const val ONLY_HERE = "Only on this device. Your other devices keep what they already have."
-internal const val ONLY_WIFI = "Syncs only over your Wi-Fi."
-internal const val LOCKED_SYNCS = "A locked collection always syncs, encrypted."
 
 /** Bottom sheet for the built-in All collection's two switches (docs/ACCOUNT_AND_ALL.md §1). */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1521,17 +1518,10 @@ internal fun BackupOffChoiceBody(
 internal fun CollectionSwitchRows(
     shared: Boolean, cloud: Boolean, onShared: (Boolean) -> Unit, onCloud: (Boolean) -> Unit, locked: Boolean = false,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        InsetCard(containerColor = CwTheme.colors.pillBg) {
-            SwitchRow("Sync with your devices", shared, enabled = !locked, onShared)
-            Hairline()
-            SwitchRow("Back up to Google Drive", cloud, enabled = shared, onCloud)
-        }
-        when {
-            !shared -> SectionFootnote(ONLY_HERE)
-            locked -> SectionFootnote(if (cloud) LOCKED_SYNCS else "$LOCKED_SYNCS $ONLY_WIFI")
-            !cloud -> SectionFootnote(ONLY_WIFI)
-        }
+    InsetCard(containerColor = CwTheme.colors.pillBg) {
+        SwitchRow("Sync with your devices", shared, enabled = !locked, onShared)
+        Hairline()
+        SwitchRow("Back up to Google Drive", cloud, enabled = shared, onCloud)
     }
 }
 

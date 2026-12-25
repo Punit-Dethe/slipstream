@@ -94,7 +94,7 @@ Each collection has two switches on computers and phones:
   membership changes stop going out by any route, apart from deletes and protections (rule 1 below), and incoming changes to it are ignored. Other devices keep their copies.
   A collection created private never appears elsewhere. On computers, the Grain dictation collection identified by
   `meta.grain_category` is created private. Upgrading makes the existing Grain collection private once, so a later user
-  decision to share it survives restarts. Show a lock and the footnote “Only on this device. Your other devices keep what they already have.”
+  decision to share it survives restarts.
 - **Back up to Google Drive** defaults on and applies to all your devices. A missing `cloud` field means on for a collection
   without a recorded value. A page without the field leaves an existing explicit value alone. Like `name` and `color`, the newest
   stamp wins. Only a user changing the switch stamps it. Older apps can ignore the field. A cloud change alone does not revive
@@ -105,7 +105,7 @@ Each collection has two switches on computers and phones:
   thumbnail through either cloud route; it sends a record only for the membership changes and deletes in the rules below.
   Turning backup off deletes nothing locally, remotely or in Drive. A missing row or membership on a cloud route never counts as a
   deletion. Turning backup on again makes the current items eligible for cloud sync.
-  Show a crossed-out cloud and the footnote “Syncs only over your Wi-Fi. What's already in Google Drive stays there.”
+  The switches have a title only, and a collection shows no icon for a switch that is off. Only a lock is shown.
 
 ### What each device sends
 

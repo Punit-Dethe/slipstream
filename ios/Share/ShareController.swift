@@ -96,18 +96,6 @@ private struct ShareScreen: View {
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                             .accessibilityLabel("Locked")
-                                    } else if !category.isShared {
-                                        Spacer()
-                                        Image(systemName: "iphone")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .accessibilityLabel("Only on this device")
-                                    } else if !category.isCloudBackedUp {
-                                        Spacer()
-                                        Image(systemName: "icloud.slash")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .accessibilityLabel("Not backed up to Google Drive")
                                     }
                                 }
                             }

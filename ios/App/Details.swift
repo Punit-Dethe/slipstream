@@ -638,14 +638,6 @@ struct CategorySyncSheet: View {
                             set: { model.setCategoryShared(categoryID, $0) }
                         ))
                         .disabled(category?.isLocked == true)
-                    } footer: {
-                        if category?.isLocked == true {
-                            Text("A locked collection always syncs with your devices.")
-                        } else if !shared {
-                            Text("Only on this device. Your other devices keep what they already have.")
-                        }
-                    }
-                    Section {
                         Toggle("Back up to Google Drive", isOn: Binding(
                             get: { backedUp },
                             set: { on in
@@ -654,10 +646,6 @@ struct CategorySyncSheet: View {
                             }
                         ))
                         .disabled(!shared)
-                    } footer: {
-                        if shared && !backedUp {
-                            Text("Syncs only over your Wi-Fi.")
-                        }
                     }
                 }
                 .navigationTitle(title)

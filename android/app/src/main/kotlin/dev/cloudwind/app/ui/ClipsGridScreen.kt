@@ -294,9 +294,6 @@ fun ClipsGridScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            if (filter == ClipsFilter.All && ui.sharedCollections) {
-                CollectionMarks(ui.allSwitches.shared, ui.allSwitches.cloud)
-            }
         }
 
         AnimatedContent(

@@ -129,7 +129,6 @@ struct ShelfHome: View {
                                 }
                                 Spacer()
                                 if model.hasLocalLibrary {
-                                    SyncBadge(shared: model.shelf.isAllShared, backedUp: model.shelf.isAllCloudBackedUp)
                                 }
                                 if counts.all > 0 {
                                     Text("\(counts.all)")
@@ -195,7 +194,6 @@ struct ShelfHome: View {
                                             .foregroundStyle(collectionDisplayColor(category.color) ?? BrandColor.blue)
                                     }
                                     Spacer()
-                                    SyncBadge(shared: category.isShared, backedUp: category.isCloudBackedUp)
                                     if category.isLocked {
                                         LockBadge(open: model.opened != nil)
                                     } else if count > 0 {
@@ -494,26 +492,6 @@ struct LockBadge: View {
             .foregroundStyle(.secondary)
             .contentTransition(.symbolEffect(.replace))
             .accessibilityLabel(open ? "Unlocked" : "Locked")
-    }
-}
-
-/// A phone when a place stays on this device, a crossed-out cloud when it is not backed up to Google Drive.
-struct SyncBadge: View {
-    var shared: Bool
-    var backedUp: Bool
-
-    var body: some View {
-        if !shared {
-            Image(systemName: "iphone")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("Only on this device")
-        } else if !backedUp {
-            Image(systemName: "icloud.slash")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("Not backed up to Google Drive")
-        }
     }
 }
 

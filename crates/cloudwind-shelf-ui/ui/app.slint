@@ -34,7 +34,6 @@ import {
     ChevronRightIcon,
     ChevronLeftIcon,
     LockIcon,
-    CloudOffIcon,
     SlashIcon,
     PaletteIcon,
     TransformIcon,
@@ -499,24 +498,6 @@ component TextTabChip inherits Rectangle {
                 : tab.has-color ? tab.pill-count-fg : Theme.tab-count;
         }
 
-        if tab.is-category && tab.private-cat : LaptopIcon {
-            y: (Theme.tab-height - 11px) / 2;
-            width: 11px;
-            height: 11px;
-            icon-color: tab.active
-                ? Theme.tab-active-count
-                : tab.has-color ? tab.pill-count-fg : Theme.tab-count;
-        }
-
-        if tab.is-category && tab.cloud-off : CloudOffIcon {
-            y: (Theme.tab-height - 11px) / 2;
-            width: 11px;
-            height: 11px;
-            icon-color: tab.active
-                ? Theme.tab-active-count
-                : tab.has-color ? tab.pill-count-fg : Theme.tab-count;
-        }
-
         Text {
             accessible-role: none;
             text: tab.label;
@@ -776,21 +757,6 @@ component MenuRow inherits Rectangle {
 
 component CollectionSwitchRow inherits MenuRow {
     switch-row: true;
-}
-
-component CollectionMenuFootnote inherits VerticalLayout {
-    in property <string> text;
-    padding-left: 14px;
-    padding-right: 8px;
-    padding-bottom: 3px;
-
-    Text {
-        text: root.text;
-        color: Theme.ink-2;
-        font-family: Theme.font-sans;
-        font-size: 10.5px;
-        wrap: word-wrap;
-    }
 }
 
 component MenuSeparator inherits Rectangle {
@@ -4401,9 +4367,6 @@ export component ShelfWindow inherits Window {
                                     root.close-pill-menu();
                                 }
                             }
-                            if root.pill-menu-private : CollectionMenuFootnote {
-                                text: "Only on this device. Your other devices keep what they already have.";
-                            }
 
                             CollectionSwitchRow {
                                 row-id: 2;
@@ -4419,9 +4382,6 @@ export component ShelfWindow inherits Window {
                                         root.open-pill-menu-page("backup-off");
                                     }
                                 }
-                            }
-                            if root.pill-menu-cloud-off : CollectionMenuFootnote {
-                                text: "Syncs only over your Wi-Fi.";
                             }
 
                             if root.pill-menu-cat-id != "all" : MenuRow {
