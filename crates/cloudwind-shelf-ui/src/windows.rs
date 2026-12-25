@@ -69,7 +69,7 @@ use windows_sys::Win32::{
         },
         Input::KeyboardAndMouse::{
             GetCapture, GetKeyState, MapVirtualKeyW, ReleaseCapture, SetCapture, TrackMouseEvent,
-            MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL,
+            MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, TME_LEAVE, TRACKMOUSEEVENT, VK_APPS, VK_BACK, VK_CONTROL,
             VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12, VK_F13, VK_F14,
             VK_F15, VK_F16, VK_F17, VK_F18, VK_F19, VK_F2, VK_F20, VK_F21, VK_F22, VK_F23, VK_F24,
             VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_INSERT, VK_LCONTROL,
@@ -1760,13 +1760,14 @@ unsafe extern "system" fn shelf_wnd_proc(
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             cloudwind_platform::input_trace::mark("key-down", hwnd as usize);
             win.handle_key(wparam, lparam, true);
-            if msg == WM_KEYDOWN {
+            // F10 would open the window menu the Shelf doesn't have and swallow the next keys.
+            if msg == WM_KEYDOWN || wparam as u16 == VK_F10 {
                 return 0;
             }
         }
         WM_KEYUP | WM_SYSKEYUP => {
             win.handle_key(wparam, lparam, false);
-            if msg == WM_KEYUP {
+            if msg == WM_KEYUP || wparam as u16 == VK_F10 {
                 return 0;
             }
         }
@@ -1879,6 +1880,7 @@ fn map_special_vk(vk: u16) -> Option<Key> {
         VK_PRIOR => Key::PageUp,
         VK_NEXT => Key::PageDown,
         VK_INSERT => Key::Insert,
+        VK_APPS => Key::Menu,
         VK_F1 => Key::F1,
         VK_F2 => Key::F2,
         VK_F3 => Key::F3,

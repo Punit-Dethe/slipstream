@@ -1708,6 +1708,12 @@ impl ControllerState {
     fn sync_devices(&mut self, window: &ShelfWindow) {
         let devices = self.api.devices();
         let sendable_count = devices.iter().filter(|d| d.can_send()).count();
+        let sendable_mask = devices
+            .iter()
+            .take(30)
+            .enumerate()
+            .filter(|(_, d)| d.can_send())
+            .fold(0, |mask, (index, _)| mask | 1 << index);
         let has_sendable = sendable_count > 0;
         let (chips, resolved, alias) = build_device_chips(&devices, self.selected_device.as_ref());
         let awaits_checkin = devices
@@ -1718,6 +1724,7 @@ impl ControllerState {
         window.set_devices(ModelRc::new(VecModel::from(chips)));
         window.set_has_sendable_device(has_sendable);
         window.set_sendable_device_count(sendable_count.min(i32::MAX as usize) as i32);
+        window.set_sendable_device_mask(sendable_mask);
         window.set_selected_device_awaits_checkin(awaits_checkin);
         window.set_selected_device_alias(alias.into());
     }
@@ -3827,6 +3834,25 @@ fn refresh_search_jump(window: &ShelfWindow, query: &str) {
     window.set_search_jump_label(label.into());
 }
 
+/// The next number after `from` (going down when `step` is negative) whose bit is set in
+/// `mask`, wrapping around at `count`. Numbers past the mask always count. -1 if none is left.
+fn cursor_step(mask: i32, count: i32, from: i32, step: i32) -> i32 {
+    let allowed = |n: i32| n >= 31 || mask & (1 << n) != 0;
+    let mut at = from;
+    for _ in 0..count {
+        at = if step < 0 { at - 1 } else { at + 1 };
+        if at >= count {
+            at = 0;
+        } else if at < 0 {
+            at = count - 1;
+        }
+        if allowed(at) {
+            return at;
+        }
+    }
+    -1
+}
+
 fn reorder_target(pills: &[Option<(f32, f32)>], count: usize, source: usize, center: f32) -> usize {
     // Model index zero is All. The other built-in pills sit outside this model.
     if source == 0 || source >= count {
@@ -4040,6 +4066,15 @@ impl ShelfController {
                 };
                 let count = w.get_tabs().row_count();
                 reorder_target(&pills.borrow(), count, source as usize, center) as i32
+            });
+        }
+        window.on_cursor_step(cursor_step);
+        {
+            let weak = window.as_weak();
+            window.on_tab_index(move |id| {
+                weak.upgrade()
+                    .and_then(|w| w.get_tabs().iter().position(|tab| tab.id == id))
+                    .map_or(-1, |index| index as i32)
             });
         }
         {
@@ -8573,6 +8608,20 @@ mod tests {
         );
         assert_eq!(search_jump_target("al", pills), None);
         assert_eq!(search_jump_target("", pills), None);
+    }
+
+    #[test]
+    fn cursor_step_skips_rows_that_are_missing_and_wraps() {
+        let mask = 0b1011_0010; // rows 1, 4, 5 and 7
+        assert_eq!(cursor_step(mask, 8, -1, 1), 1);
+        assert_eq!(cursor_step(mask, 8, 1, 1), 4);
+        assert_eq!(cursor_step(mask, 8, 7, 1), 1);
+        assert_eq!(cursor_step(mask, 8, 1, -1), 7);
+        assert_eq!(cursor_step(mask, 8, 8, -1), 7);
+        assert_eq!(cursor_step(0, 8, 0, 1), -1);
+        assert_eq!(cursor_step(i32::MAX, 40, 30, 1), 31);
+        assert_eq!(cursor_step(i32::MAX, 40, 39, 1), 0);
+        assert_eq!(cursor_step(i32::MAX, 0, -1, 1), -1);
     }
 
     #[test]

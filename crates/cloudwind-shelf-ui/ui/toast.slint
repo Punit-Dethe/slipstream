@@ -12,6 +12,7 @@ export component ShelfToast inherits Rectangle {
     in property <string> action;
     in property <bool> interactive: true;
     in property <length> limit-width: 360px;
+    in property <bool> key-focus: false;
     callback action-clicked();
 
     private property <bool> action-only: root.has-action && root.limit-width < 106px;
@@ -27,6 +28,7 @@ export component ShelfToast inherits Rectangle {
     border-color: root.kind == "error" ? Theme.toast-error.with-alpha(0.35) : Theme.toast-border;
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
+    accessible-live-region: root.kind == "error" ? assertive : polite;
 
     row := HorizontalLayout {
         padding-left: root.action-only ? 3px : root.compact-action ? 9px : root.has-icon ? 8px : 11px;
@@ -54,6 +56,7 @@ export component ShelfToast inherits Rectangle {
         }
 
         if !root.action-only : Text {
+            accessible-role: none;
             horizontal-stretch: 1;
             min-width: 0px;
             text: root.text;
@@ -88,7 +91,16 @@ export component ShelfToast inherits Rectangle {
                 clicked => { root.action-clicked(); }
             }
 
+            if root.key-focus : Rectangle {
+                width: 100%;
+                height: 100%;
+                border-radius: self.height / 2;
+                border-width: 2px;
+                border-color: Theme.card-focus-border;
+            }
+
             action-label := Text {
+                accessible-role: none;
                 width: 100%;
                 height: 100%;
                 text: root.action;

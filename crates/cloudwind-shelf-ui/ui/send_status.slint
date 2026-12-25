@@ -85,6 +85,7 @@ export component SendStatusGlyph inherits Rectangle {
         icon-color: Theme.green;
     }
     if status.is-error : Text {
+        accessible-role: none;
         width: 100%;
         height: 100%;
         text: "!";
@@ -101,6 +102,7 @@ export component SendStatusGlyph inherits Rectangle {
 export component StatusCloseButton inherits Rectangle {
     in property <length> size: 18px;
     in property <bool> interactive: true;
+    in property <bool> key-focus: false;
     callback clicked();
 
     width: size;
@@ -113,6 +115,14 @@ export component StatusCloseButton inherits Rectangle {
         enabled: root.interactive;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+
+    if root.key-focus : Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: self.height / 2;
+        border-width: 1.5px;
+        border-color: Theme.card-focus-border;
     }
 
     CloseIcon {
@@ -160,6 +170,7 @@ export component SendStatusPill inherits Rectangle {
     in property <length> limit-width: 210px;
     in property <bool> interactive: true;
     in property <length> tooltip-limit-width: 300px;
+    in property <bool> key-focus: false;
     callback dismiss();
     callback geometry-changed(x: length, y: length, width: length, height: length);
 
@@ -202,6 +213,9 @@ export component SendStatusPill inherits Rectangle {
         width: max(0px, parent.width - root.chrome-width);
         height: parent.height;
         text: root.status.state-label;
+        accessible-role: text;
+        accessible-label: root.status.is-error && root.status.full-text != "" ? root.status.full-text : root.status.state-label;
+        accessible-live-region: root.status.is-error ? assertive : polite;
         color: root.status.is-error ? Theme.toast-error : Theme.toast-ink;
         font-family: Theme.font-sans;
         font-size: 11px;
@@ -215,6 +229,7 @@ export component SendStatusPill inherits Rectangle {
         y: (parent.height - self.height) / 2;
         size: 16px;
         interactive: root.interactive;
+        key-focus: root.key-focus;
         accessible-role: button;
         accessible-label: root.status.is-error ? "Dismiss send error" : "Cancel send";
         accessible-action-default => { if root.interactive { root.dismiss(); } }
@@ -222,7 +237,7 @@ export component SendStatusPill inherits Rectangle {
     }
 
     // Full error text on hover, dropping down over the cards (the pill sits in the top row).
-    if root.interactive && root.status.is-error && hover-ta.has-hover : StatusTooltip {
+    if root.interactive && root.status.is-error && (hover-ta.has-hover || root.key-focus) : StatusTooltip {
         x: parent.width - self.width;
         y: parent.height + 6px;
         limit-width: root.tooltip-limit-width;
