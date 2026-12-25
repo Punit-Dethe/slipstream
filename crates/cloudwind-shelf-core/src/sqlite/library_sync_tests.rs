@@ -1736,6 +1736,55 @@ fn old_all_records_are_kept_only_by_devices_whose_retention_allows_them() {
     assert_eq!(snap(&a), before);
 }
 
+/// Clearing old history never takes a starred item, so its age never keeps it off a computer, and
+/// an edit from another device never removes it.
+#[test]
+fn starred_items_outlive_the_history_limit_on_every_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let policy = crate::RetentionPolicy {
+        clipboard_max_age_secs: 7 * 86400,
+        ..Default::default()
+    };
+    b.set_all_retention_age(policy.clipboard_max_age_secs)
+        .unwrap();
+    let old = |text: &str| {
+        a.insert_with_status(
+            NewItem::from_text(
+                Lane::Clipboard,
+                text,
+                Origin::pc(None),
+                crate::now_secs() - 8 * 86400,
+            ),
+            false,
+        )
+        .unwrap()
+        .0
+    };
+    let starred = old("starred");
+    old("plain");
+    a.set_favorite(&starred.id, true).unwrap();
+    transfer(&a, &b, "a", 500);
+    let here = b.list(&crate::Query::All, 100, 0);
+    assert_eq!(here.len(), 1);
+    assert!(here[0].favorite && !here[0].hidden_from_history);
+
+    b.try_sweep(crate::now_secs(), &policy).unwrap();
+    a.update_item(&starred.id, None, Some(Some("Renamed".into())))
+        .unwrap();
+    transfer(&a, &b, "a", 500);
+    assert_eq!(
+        b.get(&here[0].id).unwrap().custom_title.as_deref(),
+        Some("Renamed")
+    );
+
+    // Without its star it is old history again.
+    a.set_favorite(&starred.id, false).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert!(b.get(&here[0].id).is_none());
+    assert!(a.get(&starred.id).is_some());
+}
+
 #[test]
 fn first_cloud_name_join_stamps_stricter_backup_after_both_versions() {
     let dir = tempfile::tempdir().unwrap();

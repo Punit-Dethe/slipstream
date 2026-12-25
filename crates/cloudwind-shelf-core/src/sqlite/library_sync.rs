@@ -1505,7 +1505,9 @@ fn project_item(
             .is_some_and(|kept| all_membership.is_some_and(|all| all.t <= kept.v));
         in_all |= (cats.is_empty() && collection_gone) || (!has_shared_cat && kept_here);
     }
-    if !all_private && all_membership.is_some() {
+    // Clearing old history never takes a starred item, whatever its age.
+    let starred = get::<bool>(fields, "favorite")?.is_some_and(|star| star.v);
+    if !all_private && all_membership.is_some() && !starred {
         let local_cutoff = super::schema::get_meta(conn, "library_all_max_age")
             .db()?
             .and_then(|age| age.parse::<u64>().ok())
