@@ -22,7 +22,7 @@ func safeName(_ raw: String?) -> String {
         .replacingOccurrences(of: #"[\p{Cc}<>:"|?*]"#, with: "_", options: .regularExpression)
         .trimmingCharacters(in: .whitespacesAndNewlines)
         .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
-    guard !cleaned.isEmpty else { return "From PC" }
+    guard !cleaned.isEmpty else { return "Received file" }
     guard cleaned.count > 120 else { return cleaned }
     let ext = (cleaned as NSString).pathExtension
     if (1...10).contains(ext.count) {

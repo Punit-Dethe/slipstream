@@ -94,12 +94,12 @@ struct ShelfHome: View {
                                 }
                             }
                             if model.queued > 0 {
-                                Label("Transfers queued", systemImage: "clock").foregroundStyle(.secondary)
+                                Label("Waiting to send", systemImage: "clock").foregroundStyle(.secondary)
                             }
                         }
                         Section(model.usesGroup ? "From Your Devices" : "From Computer") {
                             if model.inbox.pending.isEmpty && model.inbox.received.isEmpty {
-                                Text("Received items appear here.").foregroundStyle(.secondary)
+                                Text("Things you send from your computer appear here.").foregroundStyle(.secondary)
                             }
                             ForEach(model.inbox.pending.prefix(2)) { pending in
                                 pendingRow(pending)
@@ -171,7 +171,7 @@ struct ShelfHome: View {
                             }
                         }
                         Button { newCategory = true } label: {
-                            Label("New Category", systemImage: "plus")
+                            Label("New Collection", systemImage: "plus")
                                 .foregroundStyle(Color.blue)
                         }
                     }
@@ -290,7 +290,7 @@ struct ShelfHome: View {
                 }
             }
         }
-        .alert("New Category", isPresented: $newCategory) {
+        .alert("New Collection", isPresented: $newCategory) {
             TextField("Name", text: $categoryName)
             Button("Create") { model.createCategory(categoryName); categoryName = "" }
             Button("Cancel", role: .cancel) { categoryName = "" }
@@ -303,7 +303,7 @@ struct ShelfHome: View {
                 sendInput?.release()
                 sendInput = nil
             }
-        } message: { Text("Category uploads are limited to 50 MB per file.") }
+        } message: { Text("Collections take files up to 50 MB. Quick Send takes larger files straight to your computer.") }
         .confirmationDialog("Quick Send", isPresented: $choosingComputer, titleVisibility: .visible) {
             ForEach(model.computersForSending) { computer in
                 Button(computer.name.v) {
@@ -347,7 +347,7 @@ struct ShelfHome: View {
             Button { destination = category; composing = true } label: { Label("Note or Link", systemImage: "text.alignleft") }
         } label: {
             Image(systemName: category == nil ? "paperplane" : "plus")
-                .accessibilityLabel(category == nil ? "Quick Send" : "Add to Category")
+                .accessibilityLabel(category == nil ? "Quick Send" : "Add to Collection")
         }
     }
 
@@ -463,7 +463,7 @@ struct AccountSwitchSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("Everything on this iPhone will be removed: All, every category, including the ones kept only on this device, and their files. Then it gets what \(request.email) has.")
+                    Text("Everything on this iPhone will be removed: All, every collection, including the ones kept only on this device, and their files. Then it gets what \(request.email) has.")
                     if request.groupConflict { Text("Your other devices use a different Google account.") }
                     if !request.devices.isEmpty {
                         Text("This iPhone leaves your devices: \(ListFormatter.localizedString(byJoining: request.devices)).")
@@ -478,7 +478,7 @@ struct AccountSwitchSheet: View {
                     Toggle("Save a copy first", isOn: $saveCopy)
                         .disabled(answered)
                 } footer: {
-                    Text("Saves All, every category and their files as one file in the Files app. Settings can restore it.")
+                    Text("Saves All, every collection and their files as one file in the Files app. Settings can restore it.")
                 }
                 Section {
                     Button(role: .destructive) {
@@ -695,7 +695,7 @@ struct SettingsView: View {
                     }
                 }
         } message: {
-            Text("All and every category on this iPhone are replaced with the copy.")
+            Text("All and every collection on this iPhone are replaced with the copy.")
         }
         .alert("Device Name", isPresented: $editing) {
             TextField("Name", text: $name)
