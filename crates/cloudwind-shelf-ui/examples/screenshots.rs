@@ -935,8 +935,16 @@ fn main() -> anyhow::Result<()> {
     render_window_to_png(&out_dir.join("17j_sending_queue.png"), false)?;
     ctrl.set_send_progress(long_name, Some(&progress(SendState::Done)));
     render_window_to_png(&out_dir.join("17g_pill_sent_long_name.png"), false)?;
-    ctrl.set_send_progress(long_name, Some(&progress(long_error)));
+    ctrl.set_send_progress(long_name, Some(&progress(long_error.clone())));
     render_window_to_png(&out_dir.join("17h_pill_error_long.png"), false)?;
+    let mut retryable = ctrl.window().get_send_status();
+    retryable.can_retry = true;
+    ctrl.window().set_send_status(retryable.clone());
+    render_window_to_png(&out_dir.join("17h2_pill_error_retry_long.png"), false)?;
+    retryable.state_label = "Couldn't send to Pixel 8".into();
+    ctrl.window().set_send_status(retryable);
+    render_window_to_png(&out_dir.join("17h3_pill_error_retry.png"), false)?;
+    ctrl.set_send_progress(long_name, Some(&progress(long_error)));
     {
         use slint::{platform::WindowEvent, LogicalPosition};
         let ui = ctrl.window();

@@ -196,4 +196,6 @@ export struct SendStatusData {
     is-done: bool,
     finished: bool,
     queued: bool,
+    // A failed send whose items can be sent once more.
+    can-retry: bool,
 }

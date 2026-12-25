@@ -258,7 +258,58 @@ type SendBatchHook = Rc<dyn Fn(NotchEvent)>;
 struct TrackedSend {
     handle: SendHandle,
     alias: String,
+    items: Option<SentItems>,
+}
+
+/// What a send was made of, to do it once more. Files dropped straight from another program
+/// have none.
+#[derive(Clone)]
+struct SentItems {
+    device: DeviceId,
+    alias: String,
+    ids: Vec<ItemId>,
+    unlocked: bool,
+}
+
+#[derive(Clone)]
+struct SendFailure {
+    status: SendStatusData,
     item: Option<ItemId>,
+    /// Every failed send so far; empty as soon as one of them can't be repeated in full.
+    retry: Vec<SentItems>,
+}
+
+impl SendFailure {
+    /// `partly_sent`: some of its items arrived, so sending all of them again would leave
+    /// copies on the other device.
+    fn new(
+        before: Option<SendFailure>,
+        mut status: SendStatusData,
+        items: Option<SentItems>,
+        partly_sent: bool,
+    ) -> Self {
+        let item = items.as_ref().and_then(|sent| sent.ids.first().cloned());
+        let retry = match (before.map(|failure| failure.retry), items) {
+            (_, None) => Vec::new(),
+            _ if partly_sent => Vec::new(),
+            (None, Some(sent)) => vec![sent],
+            (Some(mut retry), Some(sent)) => {
+                let known = retry
+                    .iter()
+                    .any(|old| old.device == sent.device && old.ids == sent.ids);
+                if !retry.is_empty() && !known {
+                    retry.push(sent);
+                }
+                retry
+            }
+        };
+        status.can_retry = !retry.is_empty();
+        Self {
+            status,
+            item,
+            retry,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -271,7 +322,7 @@ struct SendQueue {
     batch_id: Option<String>,
     batch_total_items: u32,
     target: Option<String>,
-    failure: Option<(SendStatusData, Option<ItemId>)>,
+    failure: Option<SendFailure>,
     waiting: bool,
     wait_polls: u32,
 }
@@ -3294,9 +3345,15 @@ impl ControllerState {
                 return;
             }
             let res = st.api.send_unlocked_to_device(&dev.id, &valid_ids);
-            (dev.alias, res, valid_ids.into_iter().next())
+            let sent = SentItems {
+                device: dev.id,
+                alias: dev.alias.clone(),
+                ids: valid_ids,
+                unlocked: true,
+            };
+            (dev.alias, res, sent)
         };
-        Self::track_send(state_rc, window, immediate.0, immediate.1, immediate.2);
+        Self::track_send(state_rc, window, immediate.0, immediate.1, Some(immediate.2));
     }
 
     /// Build the native OS drag payload for a card drag.
@@ -3477,7 +3534,7 @@ impl ControllerState {
         item_ids: Vec<ItemId>,
         allow_unlocked_secrets: bool,
     ) {
-        let (target_alias, result) = {
+        let (target_alias, result, sent) = {
             let mut st = state_rc.borrow_mut();
             st.sync_devices(window);
             let Some(dev_id) = st.selected_device.clone() else {
@@ -3490,20 +3547,34 @@ impl ControllerState {
                 .iter()
                 .filter_map(|id| st.item_by_id(id))
                 .any(|item| item.lane == Lane::Locked);
-            let res = if allow_unlocked_secrets || from_locked {
-                st.api.send_unlocked_to_device(&dev_id, &item_ids)
-            } else {
-                st.api.send_to_device(&dev_id, &item_ids)
+            let sent = SentItems {
+                device: dev_id,
+                alias: alias.clone(),
+                ids: item_ids,
+                unlocked: allow_unlocked_secrets || from_locked,
             };
-            (alias, res)
+            (alias, st.send_again(&sent), sent)
         };
-        Self::track_send(
-            state_rc,
-            window,
-            target_alias,
-            result,
-            item_ids.into_iter().next(),
-        );
+        Self::track_send(state_rc, window, target_alias, result, Some(sent));
+    }
+
+    fn send_again(&self, sent: &SentItems) -> Result<SendHandle> {
+        if sent.unlocked {
+            self.api.send_unlocked_to_device(&sent.device, &sent.ids)
+        } else {
+            self.api.send_to_device(&sent.device, &sent.ids)
+        }
+    }
+
+    /// "Retry" on a failed send: every send that failed, in its order.
+    fn retry_send(state: &Rc<RefCell<Self>>, window: &ShelfWindow) {
+        let Some(failure) = state.borrow_mut().send_queue.failure.take() else {
+            return;
+        };
+        for sent in failure.retry {
+            let result = state.borrow().send_again(&sent);
+            Self::track_send(state, window, sent.alias.clone(), result, Some(sent));
+        }
     }
 
     fn track_send(
@@ -3511,13 +3582,16 @@ impl ControllerState {
         window: &ShelfWindow,
         alias: String,
         handle: Result<SendHandle>,
-        item: Option<ItemId>,
+        items: Option<SentItems>,
     ) {
         let mut st = state.borrow_mut();
         st.send_clear_timer.stop();
         let idle = st.send_queue.pending.is_empty();
         if idle {
+            // A failure still on screen stays part of what "Retry" repeats.
+            let failure = st.send_queue.failure.take();
             st.send_queue = SendQueue::default();
+            st.send_queue.failure = failure.filter(|_| handle.is_err());
             st.send_queue.batch_id = Some(format!(
                 "send:{}",
                 NEXT_SEND_BATCH_ID.fetch_add(1, Ordering::Relaxed)
@@ -3536,8 +3610,10 @@ impl ControllerState {
                         items_total: 0,
                     },
                 );
-                window.set_send_status(status.clone());
-                st.send_queue.failure = Some((status, item));
+                let before = st.send_queue.failure.take();
+                let failure = SendFailure::new(before, status, items, false);
+                window.set_send_status(failure.status.clone());
+                st.send_queue.failure = Some(failure);
                 if let Some(hook) = &st.on_send_batch {
                     hook(NotchEvent::Single {
                         notice: StatusNotice::Failed,
@@ -3554,7 +3630,7 @@ impl ControllerState {
         queue.pending.push_back(TrackedSend {
             handle,
             alias,
-            item,
+            items,
         });
         if idle {
             drop(st);
@@ -3654,8 +3730,8 @@ impl ControllerState {
                     450
                 };
                 update_queue_label(&mut status, queue.completed, count);
-                if let Some((failed, _)) = &queue.failure {
-                    status = failed.clone();
+                if let Some(failure) = &queue.failure {
+                    status = failure.status.clone();
                 }
                 window.set_send_status(status);
                 let weak = window.as_weak();
@@ -3695,7 +3771,13 @@ impl ControllerState {
                 }
             }
             if status.is_error {
-                queue.failure = Some((status.clone(), head.item));
+                let before = queue.failure.take();
+                queue.failure = Some(SendFailure::new(
+                    before,
+                    status.clone(),
+                    head.items,
+                    head_done > 0,
+                ));
                 if batch_hook.is_none() {
                     if let Some(h) = &hook {
                         h(StatusNotice::Failed, &head.alias);
@@ -3740,8 +3822,8 @@ impl ControllerState {
                 }
             }
 
-            if let Some((failed_status, _)) = &queue.failure {
-                window.set_send_status(failed_status.clone());
+            if let Some(failure) = &queue.failure {
+                window.set_send_status(failure.status.clone());
                 return;
             }
             if queue.delivered > 0 {
@@ -4642,7 +4724,7 @@ impl ShelfController {
 
     pub fn show_send_failure(&self) {
         let failure = self.state.borrow().send_queue.failure.clone();
-        if let Some((status, item)) = failure {
+        if let Some(SendFailure { status, item, .. }) = failure {
             if let Some(id) = item {
                 let item = self.state.borrow().api.store().get(&id);
                 if let Some(item) = item {
@@ -6182,13 +6264,13 @@ impl ShelfController {
                             }
                             s.api.send_unlocked_to_device(&device_id, &item_ids)
                         };
-                        ControllerState::track_send(
-                            &st,
-                            &w,
-                            device_alias,
-                            send_res,
-                            item_ids.into_iter().next(),
-                        );
+                        let sent = SentItems {
+                            device: device_id,
+                            alias: device_alias.clone(),
+                            ids: item_ids,
+                            unlocked: true,
+                        };
+                        ControllerState::track_send(&st, &w, device_alias, send_res, Some(sent));
                     }
                     None => {}
                 }
@@ -6850,6 +6932,15 @@ impl ShelfController {
                     if !ids.is_empty() {
                         ControllerState::start_send(&st, &w, ids);
                     }
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_retry_send(move || {
+                if let Some(w) = weak.upgrade() {
+                    ControllerState::retry_send(&st, &w);
                 }
             });
         }

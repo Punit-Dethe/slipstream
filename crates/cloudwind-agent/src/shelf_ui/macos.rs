@@ -1241,7 +1241,7 @@ impl Host {
                                     }
                                     Err(error) => controller.show_toast_kind(
                                         cloudwind_shelf_ui::ToastKind::Error,
-                                        cloudwind_shelf_core::plain_message(&error),
+                                        error.user_message(),
                                     ),
                                 }
                             }

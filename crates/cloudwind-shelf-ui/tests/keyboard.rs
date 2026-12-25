@@ -590,6 +590,29 @@ fn f6_walks_through_the_parts_and_shift_arrows_select() {
 }
 
 #[test]
+fn a_failed_send_can_be_retried_from_the_keyboard() {
+    let ctrl = shelf(ShelfEdge::Top);
+    let ui = ctrl.window();
+    let mut status = ui.get_send_status();
+    status.active = true;
+    status.finished = true;
+    status.is_error = true;
+    status.can_retry = true;
+    status.state_label = "Couldn't send to a".into();
+    ui.set_send_status(status);
+    fit(ui);
+    let retried = Rc::new(RefCell::new(0));
+    let count = Rc::clone(&retried);
+    ui.on_retry_send(move || *count.borrow_mut() += 1);
+    key(ui, Key::F6);
+    assert_eq!(label_at(ui, pointed_at(ui)), "Retry");
+    key(ui, Key::Return);
+    assert_eq!(*retried.borrow(), 1);
+    key(ui, Key::RightArrow);
+    assert_eq!(label_at(ui, pointed_at(ui)), "Dismiss send error");
+}
+
+#[test]
 fn a_side_shelf_reaches_its_pills_from_the_first_card() {
     let ctrl = shelf(ShelfEdge::Left);
     let ui = ctrl.window();

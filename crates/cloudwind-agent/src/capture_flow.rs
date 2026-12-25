@@ -649,6 +649,7 @@ mod windows_snip {
         let arm = {
             let runtime = runtime.clone();
             let ui = ui.clone();
+            let target = target.clone();
             arm_clipboard(Box::new(move || {
                 let runtime = runtime.clone();
                 let ui = ui.clone();
@@ -669,6 +670,13 @@ mod windows_snip {
             Err(error) => {
                 set_screenshot_armed(false);
                 runtime.record_error(format!("Screenshot shortcut unavailable: {error}"));
+                ui.capture_feedback(CaptureFeedback {
+                    target,
+                    target_name: String::new(),
+                    result: CaptureResult::Failed(
+                        "This screenshot won't be added. Try again".into(),
+                    ),
+                });
                 return;
             }
         };
@@ -678,13 +686,14 @@ mod windows_snip {
                 let Some(armed) = armed.as_mut() else {
                     return false;
                 };
-                if armed.started.elapsed() > ARM_TIMEOUT {
-                    return true;
-                }
+                // Taking long to choose the area is not giving up.
                 if screen_clip_in_foreground() {
                     armed.overlay_seen = true;
                     armed.overlay_gone_at = None;
                     return false;
+                }
+                if armed.started.elapsed() > ARM_TIMEOUT && !armed.overlay_seen {
+                    return true;
                 }
                 if !armed.overlay_seen {
                     return false;

@@ -8,7 +8,7 @@
 use std::{cell::{Cell, RefCell}, rc::Rc, sync::Arc, time::Duration};
 
 use cloudwind_platform::ShelfWindowHandle;
-use cloudwind_shelf_core::{fake::FakeShelfApi, ItemId, Query, ShelfApi, ShelfError};
+use cloudwind_shelf_core::{fake::{FakeCall, FakeShelfApi}, ItemId, Query, ShelfApi, ShelfError};
 use cloudwind_shelf_ui::{
     slint::{self, ComponentHandle, LogicalSize, Timer, TimerMode},
     windows::{select_notch_backend, NotchSurface},
@@ -130,4 +130,55 @@ fn success_clears_itself_and_errors_stay_until_dismissed() {
     assert!(!ctrl.window().get_send_status().active, "dismiss clears the error");
     assert_eq!(cleared.get(), 2, "the host hook runs on dismiss too");
     assert_eq!(succeeded.borrow().len(), 1, "a failed send never reports success");
+    assert!(!status.can_retry, "files dropped from another program can't be repeated");
+
+    // 3. Items of the Shelf that couldn't go out: "Retry" sends all of them once more.
+    let store = api.store();
+    ctrl.select_tab("history");
+    let picked: Vec<(usize, ItemId)> = store
+        .list(&Query::All, 20, 0)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, item)| !item.secret_concealed && !item.payload.is_pending())
+        .take(2)
+        .map(|(index, item)| (index, item.id))
+        .collect();
+    let send = |at: usize| {
+        let (index, id) = &picked[at];
+        ctrl.window()
+            .invoke_card_clicked(id.0.as_str().into(), *index as i32, false, false);
+        ctrl.window().invoke_send_selected_clicked();
+    };
+    let online = api.devices();
+    let mut away = online.clone();
+    // Still a target to choose, but the fake refuses to send to it.
+    away.iter_mut().for_each(|d| {
+        d.queues_offline = d.online;
+        d.online = false;
+    });
+    api.set_devices(away);
+    send(0);
+    send(1);
+    ctrl.window().invoke_send_selected_clicked();
+    let status = ctrl.window().get_send_status();
+    assert!(status.is_error && status.can_retry, "{status:?}");
+    ctrl.window().invoke_retry_send();
+    assert!(ctrl.window().get_send_status().can_retry, "still away: it can be tried again");
+    let sent = || {
+        api.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                FakeCall::Send(_, items) => Some(items),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = sent().len();
+    api.set_devices(online);
+    ctrl.window().invoke_retry_send();
+    let again = sent()[before..].to_vec();
+    assert_eq!(again.len(), 2, "each failed send goes out once: {again:?}");
+    assert_eq!(again[0], [picked[0].1.clone()]);
+    assert_ne!(again[0], again[1]);
+    assert!(!ctrl.window().get_send_status().is_error);
 }

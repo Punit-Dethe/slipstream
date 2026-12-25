@@ -178,7 +178,7 @@ component ShelfAction inherits Rectangle {
         accessible-label: !root.stack ? "Copy " + root.selected + " items" :
             root.selected > 0 ? root.label + " (Alt+S)" :
             "Return to paste stack, " + root.queued + " items (Alt+S)";
-        accessible-item-index: 502;
+        accessible-item-index: 503;
         accessible-action-default => { root.activate(); }
         main := TouchArea {
             mouse-cursor: pointer;
@@ -230,7 +230,7 @@ component ShelfAction inherits Rectangle {
         animate background { duration: Theme.anim-fast; }
         accessible-role: button;
         accessible-label: root.stack ? "Clear paste stack" : "Clear selection";
-        accessible-item-index: 503;
+        accessible-item-index: 504;
         accessible-action-default => { root.clear(); }
         clear-ta := TouchArea {
             mouse-cursor: pointer;
@@ -1243,11 +1243,12 @@ export component ShelfWindow inherits Window {
         if root.nav-region == 1 && root.nav-pos >= root.pill-count { root.nav-pos = root.pill-count - 1; }
     }
     private property <int> bar-mask: (root.toast-shown && root.toast-action != "" ? 1 : 0)
-        + (root.send-status.active && (root.send-status.is-error || !root.send-status.finished) ? 2 : 0)
-        + (root.header-action ? 12 : 0)
-        + (root.mode == UiShelfMode.normal ? 16 : 0)
-        + (root.download-message != "" && root.download-can-copy ? 32 : 0)
-        + (root.download-message != "" && root.download-can-retry ? 64 : 0);
+        + (root.send-status.active && (root.send-status.is-error || !root.send-status.finished) ? 4 : 0)
+        + (root.send-status.active && root.send-status.can-retry && root.send-limit >= 130px ? 2 : 0)
+        + (root.header-action ? 24 : 0)
+        + (root.mode == UiShelfMode.normal ? 32 : 0)
+        + (root.download-message != "" && root.download-can-copy ? 64 : 0)
+        + (root.download-message != "" && root.download-can-retry ? 128 : 0);
     // The focused pill inside the scrolling row, for its menu.
     private property <length> pill-focus-x;
     // The next number from `from` in the direction of `step` that is set in `mask` (numbers
@@ -1317,7 +1318,7 @@ export component ShelfWindow inherits Window {
     private property <length> feedback-budget: max(112px, root.shelf-width - 24px - 26px
         - (root.compact-header ? 16px + 60px : 32px + 108px)
         - (root.header-action ? (root.compact-header ? 82px : 172px) : 0px));
-    private property <length> send-limit: min(210px, root.toast-live
+    private property <length> send-limit: min(root.send-status.can-retry ? 246px : 210px, root.toast-live
         ? max(54px, root.feedback-budget * 0.49) : root.feedback-budget);
     callback toast-action-clicked();
 
@@ -1484,6 +1485,7 @@ export component ShelfWindow inherits Window {
     callback select-device(device-id: string);
     callback drop-on-quick-send();
     callback dismiss-send-status();
+    callback retry-send();
     callback store-refresh();
     // Clip editor (in preview) & Paste Stack callbacks
     callback open-new-clip();
@@ -1564,7 +1566,7 @@ export component ShelfWindow inherits Window {
 
     function enter-bar() {
         root.dismiss-search-suggestions();
-        root.nav-pos = max(0, root.cursor-step(root.bar-mask, 7, -1, 1));
+        root.nav-pos = max(0, root.cursor-step(root.bar-mask, 8, -1, 1));
         root.nav-region = 2;
         key-scope.focus();
     }
@@ -1624,12 +1626,13 @@ export component ShelfWindow inherits Window {
 
     function press-bar() {
         if root.nav-pos == 0 { root.toast-action-clicked(); }
-        else if root.nav-pos == 1 { root.dismiss-send-status(); }
-        else if root.nav-pos == 2 { root.header-activate(); }
-        else if root.nav-pos == 3 { root.header-clear(); }
-        else if root.nav-pos == 4 { root.open-new-clip(); }
-        else if root.nav-pos == 5 { root.download-copy-ready(); }
-        else if root.nav-pos == 6 { root.download-retry(); }
+        else if root.nav-pos == 1 { root.retry-send(); }
+        else if root.nav-pos == 2 { root.dismiss-send-status(); }
+        else if root.nav-pos == 3 { root.header-activate(); }
+        else if root.nav-pos == 4 { root.header-clear(); }
+        else if root.nav-pos == 5 { root.open-new-clip(); }
+        else if root.nav-pos == 6 { root.download-copy-ready(); }
+        else if root.nav-pos == 7 { root.download-retry(); }
     }
 
     function header-activate() {
@@ -1665,7 +1668,7 @@ export component ShelfWindow inherits Window {
         if ev.text == Key.LeftArrow || ev.text == Key.RightArrow {
             let step = ev.text == Key.LeftArrow ? -1 : 1;
             if root.nav-region == 1 { root.move-pill(step); }
-            else { root.nav-pos = max(0, root.cursor-step(root.bar-mask, 7, root.nav-pos, step)); }
+            else { root.nav-pos = max(0, root.cursor-step(root.bar-mask, 8, root.nav-pos, step)); }
             return true;
         }
         if ev.text == Key.DownArrow {
@@ -1682,7 +1685,7 @@ export component ShelfWindow inherits Window {
                 root.move-pill(ev.text == Key.Home ? 1 : -1);
             } else {
                 root.nav-pos = max(0, ev.text == Key.Home
-                    ? root.cursor-step(root.bar-mask, 7, -1, 1) : root.cursor-step(root.bar-mask, 7, 7, -1));
+                    ? root.cursor-step(root.bar-mask, 8, -1, 1) : root.cursor-step(root.bar-mask, 8, 8, -1));
             }
             return true;
         }
@@ -3154,7 +3157,9 @@ export component ShelfWindow inherits Window {
                         limit-width: root.send-limit;
                         status: root.send-status.active ? root.send-status : root.last-send;
                         interactive: root.send-status.active;
-                        key-focus: root.bar-focus == 1;
+                        retry-focus: root.bar-focus == 1;
+                        key-focus: root.bar-focus == 2;
+                        retry => { root.retry-send(); }
                         dismiss => { root.dismiss-send-status(); }
                         geometry-changed(px, py, pw, ph) => {
                             root.send-pill-x = px;
@@ -3171,7 +3176,7 @@ export component ShelfWindow inherits Window {
                         stack: root.stack-action;
                         selected: root.selected-count;
                         queued: root.stack-count;
-                        key-focus: root.bar-focus == 2 ? 0 : root.bar-focus == 3 ? 1 : -1;
+                        key-focus: root.bar-focus == 3 ? 0 : root.bar-focus == 4 ? 1 : -1;
                         activate => { root.header-activate(); }
                         clear => { root.header-clear(); }
                     }
@@ -3185,9 +3190,9 @@ export component ShelfWindow inherits Window {
                         background: new-clip-ta.has-hover ? Theme.chip-hover : transparent;
                         accessible-role: button;
                         accessible-label: "New clip";
-                        accessible-item-index: 504;
+                        accessible-item-index: 505;
                         accessible-action-default => { root.open-new-clip(); }
-                        if root.bar-focus == 4 : KeyRing {}
+                        if root.bar-focus == 5 : KeyRing {}
 
                         new-clip-ta := TouchArea {
                             mouse-cursor: pointer;
@@ -3231,11 +3236,13 @@ export component ShelfWindow inherits Window {
                     SendStatusPill {
                         y: 5px + (1 - root.send-opacity) * 3px;
                         opacity: root.send-opacity;
-                        limit-width: min(210px, max(120px, root.side-width - 24px));
+                        limit-width: min(root.send-status.can-retry ? 246px : 210px, max(120px, root.side-width - 24px));
                         tooltip-limit-width: max(120px, root.side-width - 24px);
                         status: root.send-status.active ? root.send-status : root.last-send;
                         interactive: root.send-status.active;
-                        key-focus: root.bar-focus == 1;
+                        retry-focus: root.bar-focus == 1;
+                        key-focus: root.bar-focus == 2;
+                        retry => { root.retry-send(); }
                         dismiss => { root.dismiss-send-status(); }
                         geometry-changed(px, py, pw, ph) => {
                             root.send-pill-x = px;
@@ -4965,9 +4972,9 @@ export component ShelfWindow inherits Window {
                     background: dl-copy-ta.pressed ? Theme.toast-action-pressed : dl-copy-ta.has-hover ? Theme.toast-action-hover : transparent;
                     accessible-role: button;
                     accessible-label: "Copy";
-                    accessible-item-index: 505;
+                    accessible-item-index: 506;
                     accessible-action-default => { root.download-copy-ready(); }
-                    if root.bar-focus == 5 : KeyRing {}
+                    if root.bar-focus == 6 : KeyRing {}
                     dl-copy-ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.download-copy-ready(); }
@@ -4993,9 +5000,9 @@ export component ShelfWindow inherits Window {
                     background: dl-retry-ta.pressed ? Theme.toast-action-pressed : dl-retry-ta.has-hover ? Theme.toast-action-hover : transparent;
                     accessible-role: button;
                     accessible-label: "Retry";
-                    accessible-item-index: 506;
+                    accessible-item-index: 507;
                     accessible-action-default => { root.download-retry(); }
-                    if root.bar-focus == 6 : KeyRing {}
+                    if root.bar-focus == 7 : KeyRing {}
                     dl-retry-ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.download-retry(); }

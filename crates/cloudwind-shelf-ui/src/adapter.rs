@@ -658,6 +658,7 @@ pub fn build_send_status(target_alias: &str, progress: &SendProgress) -> SendSta
         is_done,
         finished: progress.state.is_finished(),
         queued: progress.state == SendState::Queued,
+        can_retry: false,
     }
 }
 
@@ -674,6 +675,7 @@ pub fn empty_send_status() -> SendStatusData {
         is_done: false,
         finished: false,
         queued: false,
+        can_retry: false,
     }
 }
 

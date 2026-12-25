@@ -171,14 +171,19 @@ export component SendStatusPill inherits Rectangle {
     in property <bool> interactive: true;
     in property <length> tooltip-limit-width: 300px;
     in property <bool> key-focus: false;
+    in property <bool> retry-focus: false;
     callback dismiss();
+    callback retry();
     callback geometry-changed(x: length, y: length, width: length, height: length);
 
     // Errors and in-progress sends get a close control (dismiss / cancel); successes don't.
     private property <bool> closable: status.is-error || !status.finished;
     // Left pad (5) + glyph (14) + gap (5) + right side (closable: gap 5 + close 16 + pad 3; else pad 8).
     private property <length> chrome-width: root.closable ? 48px : 32px;
-    private property <length> natural-width: root.chrome-width + ceil(label.preferred-width / 1px) * 1px + 1px;
+    // "Retry" gives way when the row is too narrow to also say what went wrong.
+    private property <bool> retryable: status.can-retry && root.limit-width >= 130px;
+    private property <length> retry-width: root.retryable ? retry-size.preferred-width + 14px : 0px;
+    private property <length> natural-width: root.chrome-width + root.retry-width + ceil(label.preferred-width / 1px) * 1px + 1px;
 
     width: min(root.natural-width, root.limit-width);
     height: 22px;
@@ -200,6 +205,15 @@ export component SendStatusPill inherits Rectangle {
 
     hover-ta := TouchArea {}
 
+    retry-size := Text {
+        accessible-role: none;
+        visible: false;
+        text: "Retry";
+        font-family: Theme.font-sans;
+        font-size: 11px;
+        font-weight: 600;
+    }
+
     SendStatusGlyph {
         x: 5px;
         y: (parent.height - self.height) / 2;
@@ -210,7 +224,7 @@ export component SendStatusPill inherits Rectangle {
     label := Text {
         x: 24px;
         y: 0px;
-        width: max(0px, parent.width - root.chrome-width);
+        width: max(0px, parent.width - root.chrome-width - root.retry-width);
         height: parent.height;
         text: root.status.state-label;
         accessible-role: AccessibleRole.text;
@@ -224,6 +238,48 @@ export component SendStatusPill inherits Rectangle {
         overflow: elide;
     }
 
+    if root.retryable : Rectangle {
+        x: parent.width - self.width - 21px;
+        y: 2px;
+        width: root.retry-width;
+        height: 18px;
+        border-radius: 9px;
+        background: retry-ta.pressed ? Theme.toast-action-pressed : retry-ta.has-hover ? Theme.toast-action-hover : transparent;
+        accessible-role: button;
+        accessible-label: "Retry";
+        accessible-description: root.status.full-text;
+        accessible-enabled: root.interactive;
+        accessible-item-index: 501;
+        accessible-action-default => { if root.interactive { root.retry(); } }
+
+        retry-ta := TouchArea {
+            enabled: root.interactive;
+            mouse-cursor: pointer;
+            clicked => { root.retry(); }
+        }
+
+        if root.retry-focus : Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: self.height / 2;
+            border-width: 2px;
+            border-color: Theme.card-focus-border;
+        }
+
+        Text {
+            accessible-role: none;
+            width: 100%;
+            height: 100%;
+            text: retry-size.text;
+            color: Theme.toast-action;
+            font-family: Theme.font-sans;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
     if root.closable : StatusCloseButton {
         x: parent.width - self.width - 3px;
         y: (parent.height - self.height) / 2;
@@ -232,13 +288,13 @@ export component SendStatusPill inherits Rectangle {
         key-focus: root.key-focus;
         accessible-role: button;
         accessible-label: root.status.is-error ? "Dismiss send error" : "Cancel send";
-        accessible-item-index: 501;
+        accessible-item-index: 502;
         accessible-action-default => { if root.interactive { root.dismiss(); } }
         clicked => { root.dismiss(); }
     }
 
     // Full error text on hover, dropping down over the cards (the pill sits in the top row).
-    if root.interactive && root.status.is-error && (hover-ta.has-hover || root.key-focus) : StatusTooltip {
+    if root.interactive && root.status.is-error && (hover-ta.has-hover || root.key-focus || root.retry-focus) : StatusTooltip {
         x: parent.width - self.width;
         y: parent.height + 6px;
         limit-width: root.tooltip-limit-width;
