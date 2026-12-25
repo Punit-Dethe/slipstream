@@ -99,7 +99,7 @@
     pick = hex; root.style.setProperty('--pick', hex); const at = Date.now(); if (own) root.classList.add('mine-own');
     if (own) $$('.mine').forEach(e => e.textContent = 'This one is yours, out of the sunrise.');
     $$('.pick').forEach(c => { if (!c.closest('#heroShelf,#live')) tint(c, hex, at); });
-    const c = proto.cloneNode(true); tint(c, hex, at); add(c);
+    $('.f-colour').classList.toggle('dk', lum(hex) > .19); const c = proto.cloneNode(true); tint(c, hex, at); add(c);
   }
 
   /* ---------- Landing: from where it was copied, up to the edge ---------- */
@@ -161,13 +161,13 @@
   root.addEventListener('mouseleave', () => { if (hover) away ||= setTimeout(() => { away = 0; hover = false; kick(); }, 700); });
   function wants() {
     const vh = innerHeight, e = edgesEl.getBoundingClientRect(), l = lastEl.getBoundingClientRect();
-    where = (M.wide ? cur.m >= .995 && cur.e < .63 : e.top < vh * .22 && e.bottom > vh * .72) ? 'edges' : l.top < vh * .1 ? 'last' : ''; if (where === 'last' && [$('h2', lastEl), $('.end', lastEl)].some(k => { const r = k.getBoundingClientRect(), s = live.body.getBoundingClientRect(); return r.left < s.right && r.right > s.left && r.top < s.bottom + 6 && r.bottom > s.top; })) where = ''; if (mute && mute !== where) mute = '';
+    where = (cur.m >= .995 && (M.wide ? cur.e < .63 : e.bottom > vh * .72) || calm && e.top < vh * .22 && e.bottom > vh * .72) ? 'edges' : l.top < vh * .1 ? 'last' : ''; if (where === 'last' && [$('h2', lastEl), $('.end', lastEl)].some(k => { const r = k.getBoundingClientRect(), s = live.body.getBoundingClientRect(); return r.left < s.right && r.right > s.left && r.top < s.bottom + 6 && r.bottom > s.top; })) where = ''; if (mute && mute !== where) mute = '';
     const at = inHero(); if ((at ? hero : live).t && note.t) note.t = 0; live.want = !at && hover || held || (where && !mute);
     if (live.next) live.t = 0; else live.t = live.want ? 1 : 0; if (live.t === 0 && !peek.hidden) shut();
   }
   function place() {                  // new edge or style: close there, open here
     const set = () => { live.next = false; liveEl.dataset.edge = val('edge'); liveEl.classList.toggle('floating', val('style') === 'floating'); live.measure(); for (const s of [$('.pin', edgesEl), lastEl]) s.dataset.win = val('edge'); };
-    liveEl.classList.toggle('light', val('theme') === 'light'); note.el.classList.toggle('light', val('theme') === 'light');
+    liveEl.classList.toggle('light', val('theme') === 'light'); topShelf.classList.toggle('light', val('theme') === 'light'); note.el.classList.toggle('light', val('theme') === 'light');
     if (live.edge === val('edge') && liveEl.classList.contains('floating') === (val('style') === 'floating')) { live.next = false; return kick(); }
     if (live.r < .02 || calm) { live.r = live.v = 0; live.rest(); set(); } else { live.next = true; live.settled = () => { if (live.next && !live.r) { set(); kick(); } }; }
     kick();
@@ -205,15 +205,25 @@
   });
 
   /* ---------- Scenes ---------- */
-  const display = $('#display'), blind = $('.blind'), head = $('.head'), cursor = $('.screen>.cursor'), says = $$('.say'), macro = $('.macro'), track = $('.track'), send = $('.hand'), flyer = $('#flyer'), phone = $('.hand .phone'), qs = $('.qs', send);
+  const display = $('#display'), blind = $('.blind'), head = $('.head'), cursor = $('.screen>.cursor'), says = $$('.say'), macro = $('.macro'), send = $('.hand'), flyer = $('#flyer'), phone = $('.hand .phone'), qs = $('.qs', send);
   const sync = $('.sync'), light = $('.eve'), pinOf = s => s.firstElementChild, sky = $('.sky'), bez = $('.bez'), mid = $('.mid'), win = $('.win'), iph = $('.iphone'), deskBox = $('.desk'), sendCopy = $('.copy', send), syncCopy = $('.copy', sync), lightCopy = $('.copy', light), plume = $('.plume'), bookBox = $('.book'), dusk = $('.dusk'), sides = [[$('.linux'), -34, 6], [$('.mac'), 34, 6], [iph, 30, 4], [$('.android'), 26, 4]];
+  const ink = $('.ink'), hail = $('.hail'), folds = $$('.fold'), find = $('.find'), heap = $('.heap'), field = $('.field .q'), topShelf = $('.last .shelf.still').cloneNode(true); topShelf.classList.remove('still'); ink.append(topShelf); const topCards = $$('.card', topShelf);
+  { const card = (kind, k, inner, src, type) => `<div class="card ${kind}" data-k="${k.toLowerCase()}">${inner}<span class="f"><span class="src"><svg aria-hidden="true"><use href="#b-${src}"/></svg></span><b>${type}</b><span class="w"></span></span></div>`, g = (id, y) => `<span class="g" style="--gy:${y}"><svg aria-hidden="true"><use href="#${id}"/></svg></span>`;
+    const T = (t, src = 'mail') => card('text', t, `<span class="t">${t}</span>`, src, 'Text'), I = (n, k = '') => card('photo', n + ' image ' + k, `<img src="img/${n}.webp" alt="" loading="lazy">`, 'web', 'Image'), U = (t, h) => card('link', t + ' ' + h, g('i-globe', 17) + `<span class="t">${t}</span>`, 'web', h), F = (t, y) => card('file', t, g('i-doc', 25) + `<span class="t">${t}</span>`, 'dir', y), K = (hex, n) => card('colour' + (lum(hex) > .19 ? ' dk' : ''), hex + ' ' + n, `<span class="rgb">${n}</span><span class="hex">${hex.toUpperCase()}</span>`, 'web', 'Color').replace('data-k', `style="--c:${hex}" data-k`);
+    heap.innerHTML = [
+      [F('Lease 2026.pdf', 'PDF'), I('ridge'), T('Gate code is on the fridge.'), T('Dinner is at Mara’s, bring the blue bowl.'), I('still'), K('#2f6fd6', 'Blue'), U('How glaciers carve a valley', 'nps.gov'), I('dusk-1200'), F('Boarding pass.pdf', 'PDF'), T('Thank you for the tomatoes!')],
+      [T('Seats 14A and 14B, on the window side.'), I('court'), F('Invoice 118.pdf', 'PDF'), T('Meeting moved to Thursday, 3 pm, same room.'), U('Cosmic Cliffs in the Carina Nebula', 'science.nasa.gov'), I('carina', 'nasa carina nebula.jpg'), K('#e2b890', 'Sand'), U('Sourdough, the slow way', 'kingarthurbaking.com'), I('ridge'), T('Paint for the hall: eggshell, two tins.')],
+      [K('#d95f43', 'Rust'), T('Call the plumber before noon.'), I('dawn-1400'), F('Floor plan.dwg', 'DWG'), U('Blue hour, explained', 'photopills.com'), I('still'), T('Thursday market opens at 7.'), K('#6fae8c', 'Sage'), I('court'), T('Table for six, Friday at eight, by the window.')]
+    ].map(r => `<div>${r.join('')}</div>`).join('');
+    $$('.w', heap).forEach((w, i) => w.textContent = ' · ' + [4, 9, 16, 22, 31, 44, 52][i % 7] + 'm'); }
   const M = { heroEnd: 0 }, cur = {}; let intro = false;
   function measure() {
     root.classList.toggle('wide', !calm && wide.matches);
     M.vh = open.firstElementChild.offsetHeight; M.vw = root.clientWidth; M.head = head.offsetTop + head.offsetHeight; M.cover = cover();
     [hero, live, note, desk, deskNote, book].forEach(p => p.measure()); M.wide = !calm && wide.matches;
     deskBox.style.height = ''; for (const e of [win, iph, deskBox, phone, bookBox, ...sides.map(s => s[0])]) e.style.transform = '';
-    M.run = 0; if (!calm && wide.matches) { M.run = Math.max(0, track.scrollWidth - M.vw); macro.style.height = M.vh * 1.8 + M.run * 1.15 + 'px'; M.slide = M.run * 1.15 / (M.run * 1.15 + M.vh * .8); } else { macro.style.height = ''; track.style.removeProperty('--tx'); }
+    macro.style.height = calm ? '' : M.vh * (1 + LEN) + 'px'; M.slide = macro.dataset.idea === '2' ? 4.1 / LEN : (HEAD + BEAT * 3 + .34) / LEN; topCards.forEach(c => c.style.transform = '');
+    { const p = pinOf(macro).getBoundingClientRect(), c = topCards[0].getBoundingClientRect(), t = $('.sh-body', topShelf).getBoundingClientRect(); M.top = { w: t.width, h: t.height }; M.slot = { x: c.left - p.left, y: c.top - p.top, w: c.width, h: c.height }; }
     const pin = send.firstElementChild.getBoundingClientRect(), r = e => { const b = e.getBoundingClientRect(); return { x: b.left - pin.left, y: b.top - pin.top, w: b.width, h: b.height }; };
     M.qs = r(qs); M.card = r($('.photo', desk.el));
     const at = (e, s) => { const p = pinOf(s).getBoundingClientRect(), b = e.getBoundingClientRect(); return { x: b.left - p.left, y: b.top - p.top, w: b.width, h: b.height }; };
@@ -243,19 +253,46 @@
   const vis = (s, on) => pinOf(s).style.visibility = on ? 'visible' : 'hidden';
   /* a layer the size of the window, held inside a smaller frame: t 0 fills the window, t 1 sits in r */
   function port(el, r, t, round) { return hold(el, mix(0, r.x, t), mix(0, r.y, t), mix(M.vw, r.w, t), mix(M.vh, r.h, t), round * t, 0); }
-  function hold(el, x, y, w, h, round, ay) {   // ay: which height of the layer stays in view when the frame is flatter than the window
-    const W = M.vw, H = M.vh, k = Math.max(w / W, h / H), tx = x + w / 2 - W * k / 2, ty = y + (h - H * k) * ay, l = (x - tx) / k, u = (y - ty) / k;
+  function hold(el, x, y, w, h, round, ay, ax = .5) {   // ay: which height of the layer stays in view when the frame is flatter than the window
+    const W = M.vw, H = M.vh, k = Math.max(w / W, h / H), tx = x + (w - W * k) * ax, ty = y + (h - H * k) * ay, l = (x - tx) / k, u = (y - ty) / k;
     el.style.transform = `translate3d(${tx}px,${ty}px,0) scale(${k})`; el.style.clipPath = w < W || h < H ? `inset(${u}px ${W - l - w / k}px ${H - u - h / k}px ${l}px round ${round / k}px)` : 'none'; return { x, y, w, h };
   }
-  function drawMacro(p) {              // the cards pass, then the black goes back into the Shelf it came out of
-    if (!M.run) return; track.style.setProperty('--tx', -span(p, 0, M.slide) * M.run + 'px'); if (!M.wide) return;
-    const d = io(span(p, M.slide, .995)), u = live.u, sx = (M.vw - live.W) / 2, pin = pinOf(macro), top = live.edge === 'top' && !liveEl.classList.contains('floating');
-    pin.style.clipPath = d ? top ? `inset(0 ${mix(0, sx, clamp(d * 1.5 - .5))}px ${mix(0, M.vh - live.H, d)}px ${mix(0, sx, clamp(d * 1.5 - .5))}px round 0 0 ${24 * u * span(d, 0, .2)}px ${24 * u * span(d, 0, .2)}px)` : `inset(0 0 ${d * 100}% 0)` : '';
-    const f = 1 - span(p, M.slide, M.slide + (1 - M.slide) * .42); for (const e of pin.children) e.style.opacity = f;
-    if (p >= .995 && top && pin.style.visibility !== 'hidden' && live.r < 1) { live.r = live.t = 1; live.v = 0; live.rest(); } vis(macro, p < .995);
+  /* The black goes up into the Shelf it came out of. d 0 fills the window, d 1 is the Shelf itself */
+  function lift(d) {
+    const u = live.u, sx = (M.vw - M.top.w) / 2, x = mix(0, sx, clamp(d * 1.5 - .5)), r = 24 * u * span(d, 0, .2); ink.classList.toggle('up', d >= 1);
+    ink.style.clipPath = d > 0 && d < 1 ? `inset(0 ${x}px ${mix(M.vh - M.top.h, 0, 1 - d)}px ${x}px round 0 0 ${r}px ${r}px)` : '';
+  }
+  function drawMacro(p, was) {
+    if (macro.dataset.idea === '2') drawHeap(p); else drawFolds(p);
+    const top = live.edge === 'top' && !liveEl.classList.contains('floating');
+    if (p >= .995 && top && live.r < 1) { live.r = live.t = 1; live.v = 0; live.rest(); } else if (p < .995 && was >= .995 && top && !hover && !held) { live.r = live.t = live.v = 0; live.rest(); }
+    vis(macro, p < .995);
+  }
+  /* idea 1: each thing fills the window, then lands as the newest card; the older ones make room */
+  const LEN = 5, HEAD = 1.35, BEAT = .9;
+  function drawFolds(p) {
+    const x = p * LEN, h = span(x, .5, .78), S = M.slot, step = 184 * live.u; hail.style.opacity = 1 - h; hail.style.transform = `translate3d(0,${-h * 40}px,0)`; topShelf.style.opacity = span(x, .7, 1); lift(io(span(x, .6, 1.3)));
+    const room = [1, 1, 1, 1]; let shown = true;
+    folds.forEach((f, i) => {
+      const c = folds.length - 1 - i, q = span(x, HEAD + BEAT * i + .34, HEAD + BEAT * i + .9), t = io(q), card = topCards[c]; room[c] = smooth(span(t, .3, .92));
+      f.style.visibility = shown && t < 1 ? 'inherit' : 'hidden'; f.style.zIndex = t > 0 ? 8 : 6 - i; f.style.opacity = 1 - span(t, .955, 1); $('.cap', f).style.opacity = 1 - span(q, 0, .3);
+      hold(f, S.x * t, S.y * t, mix(M.vw, S.w, t), mix(M.vh, S.h, t), 15 * live.u * Math.min(1, t * 2), .5, f.classList.contains('f-photo') ? .5 : 0); card.style.opacity = span(t, .93, .955); shown = t > 0;
+    });
+    topCards.forEach((c, i) => { let n = 0; for (let k = 0; k < Math.min(i, 4); k++) n += 1 - room[k]; c.style.transform = n ? `translate3d(${-n * step}px,0,0)` : ''; });
+  }
+  /* idea 2: a wall of what you copied, and one word */
+  const asks = [['thursday', 1.2, 2.1], ['nasa', 2.1, 3], ['blue', 3, 3.9]];
+  function drawHeap(p) {
+    const x = p * LEN, out = span(x, 4, 4.3), now = asks.find(([, a, b]) => x >= a && x < b), q = now ? now[0].slice(0, Math.round(now[0].length * Math.min(span(x, now[1], now[1] + .32), 1 - span(x, now[2] - .12, now[2])))) : '';
+    if (field.textContent !== q) { field.textContent = q; for (const c of $$('.card', heap)) { const hit = c.dataset.k.includes(q); c.classList.toggle('no', q.length > 1 && !hit); c.classList.toggle('yes', q.length > 1 && hit); } }
+    [...heap.children].forEach((r, i) => {   // on a phone the row slides until its match is in view
+      const t = io(span(x, .1 + i * .12, .85 + i * .12)), hit = !M.wide && $('.yes', r); r.classList.toggle('near', !M.wide && t === 1);
+      const at = hit ? M.vw / 2 - hit.offsetLeft - hit.offsetWidth / 2 : (i % 2 ? -1 : 1) * (x - 2.5) * M.vw * .035 - (r.offsetWidth - M.vw) / 2; r.style.transform = `translate3d(${at}px,${(1 - t) * M.vh * .7}px,0)`;
+    });
+    find.style.opacity = 1 - out; topShelf.style.opacity = span(x, 4.15, 4.4); lift(io(span(x, 4.1, 4.95))); topCards.forEach(c => c.style.transform = c.style.opacity = '');
   }
   function drawEdges(p) {              // this window steps back and turns out to be one of five screens
-    if (!M.wide) return; const t = io(span(p, .625, .985)), b = 9.920 * M.vw / 1600, r = port(sky, M.scr, t, 7), g = b * t; $('.wall', sky).style.cssText = t ? `height:${mix(172, 100, t)}%;object-position:50% ${mix(0, 78, t)}%` : ''; mid.style.opacity = 1 - span(t, 0, .16); mid.style.visibility = t > .16 ? 'hidden' : '';
+    if (!M.wide) return; const t = io(span(p, .625, .985)), b = M.scr.x - M.win.x, r = port(sky, M.scr, t, 7), g = b * t; $('.wall', sky).style.cssText = t ? `height:${mix(172, 100, t)}%;object-position:50% ${mix(0, 78, t)}%` : ''; mid.style.opacity = 1 - span(t, 0, .16); mid.style.visibility = t > .16 ? 'hidden' : '';
     bez.style.cssText = t ? `visibility:inherit;left:${r.x - g}px;top:${r.y - g}px;width:${r.w + 2 * g}px;height:${r.h + 2 * g}px;border-radius:${16 * t}px` : ''; pinOf(edgesEl).style.opacity = 1 - span(p, .94, 1); pinOf(edgesEl).style.background = 'none'; vis(edgesEl, cur.m > M.slide && p < 1);
   }
   function drawSync(p) {               // the others come in; later the camera walks up to the PC and the phone
@@ -302,6 +339,11 @@
     wants(); for (const p of [hero, live, note, desk, deskNote, book]) if (p.step(dt)) busy = true; if (M.airy) busy = true;
     if (loupe.classList.contains('up') || now < ptr.held && ptr.held - now < 1000) busy = true;
     if (busy) kick(); else last = 0;
+  }
+  if (!calm) {                         // only while we choose: two ideas for the cards
+    const box = document.createElement('div'); box.className = 'ideas'; box.innerHTML = '<span>Idea</span><button type="button">1</button><button type="button">2</button>'; pinOf(macro).append(box); const bs = $$('button', box);
+    const set = n => { macro.dataset.idea = n; bs.forEach((b, i) => b.setAttribute('aria-pressed', i + 1 === n)); }; let n = 1; try { n = +sessionStorage.idea || 1; } catch { } set(n);
+    bs.forEach((b, i) => b.addEventListener('click', () => { set(i + 1); try { sessionStorage.idea = i + 1; } catch { } folds.forEach(f => f.style.visibility = 'hidden'); reset(); scrollTo({ top: macro._top + M.vh * .02, behavior: 'instant' }); reset(); }));
   }
   function kick() { raf ||= requestAnimationFrame(frame); }
   function reset() { measure(); for (const k in cur) if (k !== 'o') delete cur[k]; kick(); }
