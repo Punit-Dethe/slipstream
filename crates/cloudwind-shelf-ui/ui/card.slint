@@ -257,6 +257,7 @@ export component ShelfCard inherits Rectangle {
         root.is-color ? data.swatch-color :
         root.is-media ? #000000 :
         root.is-svg-light ? Theme.svg-card-light-bg :
+        root.is-svg-dark && Theme.is-light ? Theme.svg-card-dark-bg :
         root.is-svg-dark ? @linear-gradient(180deg, Theme.card-bg-top 0%, Theme.card-bg 45%, Theme.card-bg-bottom 100%) :
         root.is-code ? (root.show-actions ? Theme.card-code-hover-bg : Theme.card-code-bg) :
         root.show-actions
@@ -309,6 +310,8 @@ export component ShelfCard inherits Rectangle {
         height: 100%;
         border-radius: root.border-radius;
         background:
+            root.is-color && Theme.is-light
+                ? #0000001f :
             root.is-color
                 ? @linear-gradient(180deg, #0000001f 0%, #0000001f 58%, #0000003b 80%, #00000063 100%) :
             root.is-svg-light && !Theme.is-light
@@ -529,37 +532,26 @@ export component ShelfCard inherits Rectangle {
         );
     }
 
-    if root.is-svg-light : Rectangle {
+    if root.is-svg-light && !Theme.is-light : Rectangle {
         x: 0px;
-        y: parent.height - (Theme.is-light ? root.height * 0.278 : root.height * 0.368);
+        y: parent.height - root.height * 0.368;
         width: 100%;
-        height: Theme.is-light ? root.height * 0.278 : root.height * 0.368;
-        background: Theme.is-light
-            ? @linear-gradient(
-                180deg,
-                #00000000 0%,
-                #00000000 10%,
-                #00000004 24%,
-                #0000000e 40%,
-                #00000018 57%,
-                #0000001d 75%,
-                #0000001f 100%
-            )
-            : @linear-gradient(
-                180deg,
-                #00000000 0%,
-                #00000001 13%,
-                #00000004 27%,
-                #0000000c 40%,
-                #00000017 54%,
-                #00000021 68%,
-                #00000028 82%,
-                #0000002c 100%
-            );
+        height: root.height * 0.368;
+        background: @linear-gradient(
+            180deg,
+            #00000000 0%,
+            #00000001 13%,
+            #00000004 27%,
+            #0000000c 40%,
+            #00000017 54%,
+            #00000021 68%,
+            #00000028 82%,
+            #0000002c 100%
+        );
     }
 
     // Exact Figma `256:10928` SVG dark canvas (`SVG bottom · smooth black fade` + `Metadata · Defined fade`)
-    if root.is-svg-dark : Rectangle {
+    if root.is-svg-dark && !Theme.is-light : Rectangle {
         width: 100%;
         height: 100%;
         background: @linear-gradient(
@@ -575,7 +567,7 @@ export component ShelfCard inherits Rectangle {
         );
     }
 
-    if root.is-svg-dark : Rectangle {
+    if root.is-svg-dark && !Theme.is-light : Rectangle {
         x: 0px;
         y: parent.height - root.height * 0.368;
         width: 100%;
@@ -617,65 +609,43 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // Exact Figma `Metadata · Defined fade` (dark: 48/144 = 33.3%, peak 45.0%)
-    // and `Metadata · Quiet fade` (light: 40/144 = 27.8%, peak 12.0%).
-    if !root.is-media && !root.is-svg && !root.is-color : Rectangle {
+    // Exact Figma `Metadata · Defined fade` (48/144 = 33.3%, peak 45.0%). Dark theme only: light
+    // cards have no fade at the bottom, except pictures, whose white caption needs it.
+    if !root.is-media && !root.is-svg && !root.is-color && !Theme.is-light : Rectangle {
         x: 0px;
-        y: parent.height - (Theme.is-light ? root.height * 0.278 : root.height * 0.333);
+        y: parent.height - root.height * 0.333;
         width: 100%;
-        height: Theme.is-light ? root.height * 0.278 : root.height * 0.333;
-        background: Theme.is-light
-            ? @linear-gradient(
-                180deg,
-                #00000000 0%,
-                #00000000 10%,
-                #00000004 24%,
-                #0000000e 40%,
-                #00000018 57%,
-                #0000001d 75%,
-                #0000001f 100%
-            )
-            : @linear-gradient(
-                180deg,
-                #00000000 0%,
-                #00000003 13%,
-                #0000000b 27%,
-                #00000020 40%,
-                #0000003d 54%,
-                #00000057 68%,
-                #0000006a 82%,
-                #00000073 100%
-            );
+        height: root.height * 0.333;
+        background: @linear-gradient(
+            180deg,
+            #00000000 0%,
+            #00000003 13%,
+            #0000000b 27%,
+            #00000020 40%,
+            #0000003d 54%,
+            #00000057 68%,
+            #0000006a 82%,
+            #00000073 100%
+        );
     }
 
-    // Exact Figma `161:2554` / `161:3344` Color card fade (dark: 50/144 = 34.7%, peak 22.5%; light: 40/144 = 27.8%, peak 18.0%).
-    if root.is-color : Rectangle {
+    // Exact Figma `161:2554` / `161:3344` Color card fade (50/144 = 34.7%, peak 22.5%), dark theme only.
+    if root.is-color && !Theme.is-light : Rectangle {
         x: 0px;
-        y: parent.height - (Theme.is-light ? root.height * 0.278 : root.height * 0.347);
+        y: parent.height - root.height * 0.347;
         width: 100%;
-        height: Theme.is-light ? root.height * 0.278 : root.height * 0.347;
-        background: Theme.is-light
-            ? @linear-gradient(
-                180deg,
-                #00000000 0%,
-                #00000000 10%,
-                #00000006 24%,
-                #00000015 40%,
-                #00000024 57%,
-                #0000002b 75%,
-                #0000002e 100%
-            )
-            : @linear-gradient(
-                180deg,
-                #00000000 0%,
-                #00000001 13%,
-                #00000006 27%,
-                #00000010 40%,
-                #0000001e 54%,
-                #0000002c 68%,
-                #00000035 82%,
-                #00000039 100%
-            );
+        height: root.height * 0.347;
+        background: @linear-gradient(
+            180deg,
+            #00000000 0%,
+            #00000001 13%,
+            #00000006 27%,
+            #00000010 40%,
+            #0000001e 54%,
+            #0000002c 68%,
+            #00000035 82%,
+            #00000039 100%
+        );
     }
 
     // ── Video: translucent frosted Play indicator centered above the footer ──────────────

@@ -1497,6 +1497,9 @@ fn main() -> anyhow::Result<()> {
             }
             let ctrl = showcase(store, CardSize::Default)?;
             render_window_to_png(&out_dir.join("31_color_cards.png"), false)?;
+            ctrl.set_theme(ThemeMode::Light);
+            render_window_to_png(&out_dir.join("31c_color_cards_light.png"), true)?;
+            ctrl.set_theme(ThemeMode::Dark);
             ctrl.set_search("light grey");
             render_window_to_png(&out_dir.join("31b_light_grey_search.png"), false)?;
         }
