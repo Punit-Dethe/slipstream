@@ -30,14 +30,14 @@ export global DesktopTheme {
     // Typography (all three levels clear WCAG AA >= 4.5:1 on canvas & groups)
     out property <color> ink: dark ? #f4f4f5 : #0c0c0d;
     out property <color> ink-2: dark ? #a3a3a8 : #5b5b61;
-    out property <color> ink-3: dark ? #8b8b91 : #6b6b72;
+    out property <color> ink-3: dark ? #8f8f95 : #6b6b72;
 
     // Ink is the accent; blue only marks keyboard focus.
     out property <color> accent: dark ? #f4f4f5 : #0c0c0d;
     out property <color> accent-hover: dark ? #ffffff : #2a2a2d;
     out property <color> accent-pressed: dark ? #d4d4d8 : #3d3d41;
     out property <color> on-accent: dark ? #0c0c0d : #ffffff;
-    out property <color> focus: dark ? #6ea0ff : #2f6bff;
+    out property <color> focus: dark ? #6ea0ff : #2b67fa;
 
     // Sidebar navigation states
     out property <color> nav-active-bg: dark ? #ffffff17 : #e6e6e9;
@@ -58,7 +58,8 @@ export global DesktopTheme {
     out property <color> keycap-ink: ink;
 
     // Toggle & slider
-    out property <color> toggle-off: dark ? #3f3f44 : #d1d1d6;
+    // Track and knob both stand out 3:1 from what they lie on.
+    out property <color> toggle-off: dark ? #727278 : #8c8c92;
     out property <color> slider-track: dark ? #ffffff24 : #d9d9dd;
     out property <color> slider-tick: dark ? #ffffff38 : #bcbcc2;
     out property <color> slider-tick-center: dark ? #ffffff75 : #7d7d84;
@@ -69,7 +70,7 @@ export global DesktopTheme {
     out property <color> danger-border: dark ? #ff453a3c : #f6cfcc;
     out property <color> danger-fg: dark ? #ff7a72 : #c4281c;
     out property <color> danger-fill: dark ? #d6382d : #cf2e22;
-    out property <color> danger-fill-hover: dark ? #e2463b : #b9271c;
+    out property <color> danger-fill-hover: dark ? #c93429 : #b9271c;
     out property <color> danger-fill-pressed: dark ? #b92e24 : #a32118;
 
     // Window caption buttons

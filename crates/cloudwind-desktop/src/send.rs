@@ -899,7 +899,7 @@ fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<Ca
             progress,
         });
     }
-    s.set_outgoing(ModelRc::new(VecModel::from(outgoing)));
+    s.set_outgoing(crate::computers::rows_in_place(s.get_outgoing(), outgoing));
 
     // Cache & render received drops
     {

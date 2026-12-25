@@ -12,9 +12,12 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, Model, SharedString, Weak};
 
-use crate::{api::Api, send::fmt_ago, ActivityView, MainWindow, SettingsState, ShortcutRowView};
+use crate::{
+    api::Api, computers::rows_in_place, send::fmt_ago, ActivityView, MainWindow, SettingsState,
+    ShortcutRowView,
+};
 
 /// Rows shown in the Recent activity list.
 const ACTIVITY_ROWS: usize = 8;
@@ -1252,7 +1255,7 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
                 .into_iter()
                 .map(SharedString::from)
                 .collect();
-            s.set_excluded_apps(ModelRc::new(VecModel::from(user_excluded)));
+            s.set_excluded_apps(rows_in_place(s.get_excluded_apps(), user_excluded));
             s.set_default_excluded_apps_text(snap.default_excluded_apps.join(", ").into());
         }
         None => {
@@ -1281,7 +1284,7 @@ fn apply_status(w: &MainWindow, st: StatusPayload) {
             ago: fmt_ago(Some(ev.at), st.now).into(),
         })
         .collect();
-    s.set_activity(ModelRc::new(VecModel::from(activity)));
+    s.set_activity(rows_in_place(s.get_activity(), activity));
     s.set_cert_fingerprint(st.cert_fingerprint.into());
 }
 
@@ -1533,10 +1536,13 @@ fn apply_shortcuts(
         cache.keys = shelf.collection_shortcuts.clone();
         cache.collections = collections;
         cache.slots = shelf.portal_capture_slots.clone();
-        s.set_collection_shortcuts(ModelRc::new(VecModel::from(shortcut_rows(cache, &focus))));
+        s.set_collection_shortcuts(rows_in_place(
+            s.get_collection_shortcuts(),
+            shortcut_rows(cache, &focus),
+        ));
     });
-    s.set_collection_names(ModelRc::new(VecModel::from(names)));
-    s.set_slot_choices(ModelRc::new(VecModel::from(slot_choices)));
+    s.set_collection_names(rows_in_place(s.get_collection_names(), names));
+    s.set_slot_choices(rows_in_place(s.get_slot_choices(), slot_choices));
 }
 
 fn save_shortcut(weak: Weak<MainWindow>, api: Api, target: String, spec: String) {

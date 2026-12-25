@@ -2109,7 +2109,7 @@ export component SettingsPage inherits Rectangle {
                                                     alignment: end;
                                                     ToggleSwitch {
                                                         label: "Keep " + row.name + " out of All";
-                                                        checked: row.keep-out-of-all;
+                                                        checked <=> row.keep-out-of-all;
                                                         toggled(v) => { SettingsState.set-collection-keep-out-of-all(row.id, v); }
                                                     }
                                                 }

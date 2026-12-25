@@ -1,6 +1,6 @@
 //! Reads the accessibility tree the way a screen reader's bridge does.
 
-use cloudwind_shelf_ui::slint::{
+use super::slint::{
     self,
     platform::{Key, WindowEvent},
     ComponentHandle, SharedString,
@@ -25,6 +25,7 @@ impl Node {
             .map(|s| s.to_string())
             .unwrap_or_default()
     }
+    #[allow(dead_code)]
     pub fn index(&self) -> i32 {
         self.get(AccessibleStringProperty::ItemIndex)
             .parse()
@@ -134,6 +135,7 @@ pub fn problems(window: &slint::Window) -> Vec<String> {
 }
 
 /// All words a screen reader could get at.
+#[allow(dead_code)]
 pub fn everything_spoken(window: &slint::Window) -> String {
     use AccessibleStringProperty as P;
     tree(window)

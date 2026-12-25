@@ -6,6 +6,7 @@
 //!
 //! Usage:
 //!   cargo run -p cloudwind-desktop --example desktop_screenshots
+//!   ... -- long-text   the smallest windows with long and non-Latin names
 
 use std::{
     cell::RefCell,
@@ -696,6 +697,126 @@ fn populate_settings_fake(w: &MainWindow) {
     ])));
 }
 
+/// Long German words, Japanese, Arabic and emoji in the smallest windows: the usual 720x500 and
+/// what is left of a 1280x720 screen at 200 %. Tall pictures show the whole page at that width.
+fn long_text_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
+    const GERMAN: &str = "Donaudampfschifffahrtsgesellschaftskapitänsmütze";
+    const JAPANESE: &str = "東京オフィスの共有ノートパソコンと会議室の大画面";
+    const ARABIC: &str = "حاسوب المكتب الرئيسي في الطابق الثالث للمراجعة";
+    const EMOJI: &str = "👩‍👩‍👧‍👦 Familie 🏳️‍🌈 Fotos 📷🎉";
+    window.set_least_width(400.0);
+    window.set_least_height(300.0);
+    let c = window.global::<ComputersState>();
+    let d = window.global::<DevicesState>();
+    let s = window.global::<SettingsState>();
+    let send = window.global::<SendState>();
+    c.set_this_name(GERMAN.into());
+    d.set_pc_name(GERMAN.into());
+    c.set_devices(ModelRc::new(VecModel::from(vec![
+        computer_device(GERMAN, "Offline", "neutral", "Windows · last seen 5 min ago", "Clipboard off"),
+        phone_device(JAPANESE, "Connected", "green", "iOS", false),
+        phone_device(ARABIC, "Pair again", "red", "Android", false),
+        phone_device(EMOJI, "Connected", "green", "Android", true),
+    ])));
+    send.set_outgoing(ModelRc::new(VecModel::from(vec![OutgoingItemView {
+        id: "out".into(),
+        title: format!("{GERMAN} {ARABIC}.pdf").into(),
+        target_name: JAPANESE.into(),
+        size_text: "14.2 MB".into(),
+        status_text: "Sending · 64%".into(),
+        sending: true,
+        progress: 0.64,
+        ..Default::default()
+    }])));
+    s.set_excluded_apps(ModelRc::new(VecModel::from(vec![
+        format!("{GERMAN}.exe").into(),
+        "KeePass.exe".into(),
+        format!("{JAPANESE}.exe").into(),
+        format!("{ARABIC}.exe").into(),
+    ])));
+    s.set_collection_shortcuts(ModelRc::new(VecModel::from(
+        [GERMAN, JAPANESE, ARABIC, EMOJI]
+            .map(|name| ShortcutRowView {
+                id: name.into(),
+                name: name.into(),
+                open: "Ctrl+Alt+Shift+Win+F12".into(),
+                capture: "Ctrl+Alt+I".into(),
+                ..Default::default()
+            })
+            .to_vec(),
+    )));
+    s.set_open_all_label("Ctrl+Alt+Shift+A".into());
+    s.set_advanced_open(true);
+    s.set_cloud_account("signed_in".into());
+    s.set_cloud_email(format!("{}@example.com", GERMAN.to_lowercase()).into());
+    s.set_cloud_enabled(true);
+    s.set_cloud_toggle(true);
+    s.set_cloud_activity("Up to date · checked 2 minutes ago".into());
+    s.set_cloud_backed_up("120 items · 9.8 GB · 4 waiting · 3 over the limit".into());
+    s.set_cloud_free("0.4 GB".into());
+
+    for dark in [false, true] {
+        window.global::<DesktopTheme>().set_dark(dark);
+        for (page, tall) in [
+            ("Home", 620.0),
+            ("Send", 1240.0),
+            ("Shelf", 1240.0),
+            ("Clipboard", 900.0),
+            ("Shortcuts", 900.0),
+            ("General", 1060.0),
+            ("About", 700.0),
+        ] {
+            window.set_page(if page == "Send" { "send" } else { "settings" }.into());
+            if page != "Send" {
+                s.set_category(page.into());
+            }
+            for (width, height, name) in
+                [(640.0, 312.0, "low"), (640.0, tall, "w640"), (720.0, tall, "w720")]
+            {
+                // One theme is enough for the low window.
+                if dark && name != "w720" {
+                    continue;
+                }
+                let theme = if dark { "dark" } else { "light" };
+                let file = format!("{}_{name}_{theme}.png", page.to_lowercase());
+                render_window_to_png(window, width, height, &out.join(file))?;
+            }
+        }
+    }
+
+    // The questions and cards that open on a page.
+    window.global::<DesktopTheme>().set_dark(false);
+    window.set_page("send".into());
+    let shot = |name: &str, height: f32| {
+        render_window_to_png(window, 640.0, height, &out.join(format!("{name}_w640_light.png")))
+    };
+    c.set_selected_device_id(GERMAN.into());
+    c.set_confirm_remove_id(GERMAN.into());
+    shot("remove", 1240.0)?;
+    c.set_confirm_remove_id("".into());
+    shot("device", 1240.0)?;
+    c.set_selected_device_id("".into());
+    c.set_add_mode("show".into());
+    shot("add", 700.0)?;
+    c.set_add_mode("enter".into());
+    c.set_step("code".into());
+    c.set_pair_name(GERMAN.into());
+    c.set_pair_also_joining(format!("Also joining: {JAPANESE}, {ARABIC}").into());
+    c.set_pair_confirm(true);
+    c.set_pair_action("Join".into());
+    shot("join", 700.0)?;
+    c.set_add_mode("".into());
+    window.set_page("settings".into());
+    s.set_category("General".into());
+    s.set_cloud_confirming(true);
+    shot("cloud_question", 1060.0)?;
+    s.set_cloud_confirming(false);
+    s.set_cloud_editing(true);
+    shot("cloud_limits", 1060.0)?;
+    s.set_cloud_editing(false);
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     slint::platform::set_platform(Box::new(HeadlessPlatform))
         .expect("install headless software platform");
@@ -714,6 +835,10 @@ fn main() -> anyhow::Result<()> {
             .global::<DesktopTheme>()
             .set_dark(scene == "computers");
         return computers_shots(&window, &out);
+    }
+
+    if std::env::args().nth(1).as_deref() == Some("long-text") {
+        return long_text_shots(&window, &out);
     }
 
     if std::env::args().nth(1).as_deref() == Some("cloud-backup") {
