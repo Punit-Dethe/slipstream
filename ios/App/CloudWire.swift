@@ -94,6 +94,7 @@ enum CloudRecord: Codable {
             if row.aliases?.isEmpty == true { row.aliases = nil }
             if row.keys?.isEmpty == true { row.keys = nil }
             if row.sources?.isEmpty == true { row.sources = nil }
+            if row.vault?.isEmpty == true { row.vault = nil }
             return .collection(row)
         case .item(var row):
             if row.aliases?.isEmpty == true { row.aliases = nil }
@@ -110,7 +111,8 @@ enum CloudRecord: Codable {
         case .collection(var row):
             row.keys = nil
             row.sources = nil
-            object = .collection(row)
+            // Which keys there are counts. The keys themselves are never compared or written down for it.
+            object = .collection(row.withoutKeys)
         case .item(var row):
             row.keys = nil
             object = .item(row)
@@ -130,7 +132,7 @@ enum CloudRecord: Codable {
         else { throw CloudError.invalid }
         switch self {
         case .collection(let row):
-            guard place(row.uid), aliases.allSatisfy(collectionID),
+            guard place(row.uid) || row.uid == LibraryState.vaultUID, aliases.allSatisfy(collectionID),
                   (row.sources ?? [:]).allSatisfy({ collectionID($0.key) && place($0.value) }),
                   (row.keys ?? []).allSatisfy({ $0.utf8.count <= 4096 }),
                   row.name.map({ !$0.v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.v.utf8.count <= 4096 }) ?? true,
@@ -148,15 +150,19 @@ enum CloudRecord: Codable {
                   (row.membership ?? [:]).keys.allSatisfy(place), (row.created ?? 0) >= 0
             else { throw CloudError.invalid }
             if let content = row.content?.v {
-                guard ["text", "link", "color", "file", "image"].contains(content.kind), (content.size ?? 0) >= 0,
+                guard ["text", "link", "color", "file", "image", LibraryContent.lockedKind].contains(content.kind), (content.size ?? 0) >= 0,
                       (content.name?.utf8.count ?? 0) <= 4096, (content.mime?.utf8.count ?? 0) <= 255,
                       content.text == nil || !["file", "image"].contains(content.kind),
-                      content.sha256 == nil || content.hash != nil else { throw CloudError.invalid }
+                      content.sha256 == nil || content.hash != nil,
+                      content.secret == nil || content.isLocked && content.secret!.utf8.count <= 64,
+                      !content.isLocked || content.format("sealed") != nil && content.text?.isEmpty != false
+                          && (content.text != nil || content.hash != nil && content.size != nil)
+                else { throw CloudError.invalid }
                 if let formats = content.formats {
                     guard case .object(let values) = formats else { throw CloudError.invalid }
                     var total = 0
                     for (format, value) in values {
-                        guard format == "html" || format == "rtf", case .string(let encoded) = value else { throw CloudError.invalid }
+                        guard content.isLocked ? format == "sealed" : format == "html" || format == "rtf", case .string(let encoded) = value else { throw CloudError.invalid }
                         total += encoded.utf8.count
                         guard total <= 1_398_112, Data(base64Encoded: encoded) != nil else { throw CloudError.invalid }
                     }
@@ -195,10 +201,10 @@ enum CloudWire {
         }
         let order: [String]
         switch field {
-        case "collection": order = ["uid", "name", "color", "order", "deleted", "cloud", "drive_removed", "aliases", "keys", "sources"]
+        case "collection": order = ["uid", "name", "color", "order", "deleted", "cloud", "drive_removed", "locked", "vault", "aliases", "keys", "sources"]
         case "item": order = ["uid", "content", "title", "favorite", "in", "deleted", "withdrawn",
                               "origin", "app", "created", "meta_t", "aliases", "keys"]
-        case "contentValue": order = ["kind", "text", "name", "mime", "size", "sha256", "formats"]
+        case "contentValue": order = ["kind", "text", "name", "mime", "size", "sha256", "secret", "formats"]
         default:
             if fields["t"] != nil, fields["v"] != nil { order = ["v", "t"] }
             else { order = fields.keys.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) } }

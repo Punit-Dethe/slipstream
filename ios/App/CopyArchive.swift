@@ -12,6 +12,7 @@ import zlib
 ///      "files":[{"sha256":"…","path":"files/<sha256>","size":N},…]}
 ///
 /// `private` lists the collections kept on this device only, with `all` when All does not sync with your devices.
+/// "keys" brings back the keys of locked collections, only on the phone that made the copy.
 /// A copy holds only what is on the device: an item whose file was never downloaded has no entry in `files`.
 enum CopyArchive {
     static let format = "slipstream-copy"
@@ -32,9 +33,11 @@ enum CopyArchive {
         var items: [LibraryItem]
         var privateCollections: [String]
         var files: [File]
+        /// The keys of locked collections, sealed for the phone that made the copy.
+        var keys: Data? = nil
 
         private enum CodingKeys: String, CodingKey {
-            case format, v, created, device, collections, items, files
+            case format, v, created, device, collections, items, files, keys
             case privateCollections = "private"
         }
     }
@@ -75,7 +78,7 @@ enum CopyArchive {
         }
         let manifest = Manifest(created: Int64(now.timeIntervalSince1970 * 1_000), device: device,
                                 collections: contents.collections, items: contents.items,
-                                privateCollections: contents.privateCollections, files: files)
+                                privateCollections: contents.privateCollections, files: files, keys: contents.keys)
         let folder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let target = folder.appendingPathComponent(fileName(now))
@@ -116,7 +119,7 @@ enum CopyArchive {
         var paths: [String: String] = [:]
         for file in manifest.files where matches(file.sha256, #"^[0-9a-f]{64}$"#) { paths[file.sha256] = file.path }
         let contents = LibraryStore.CopyContents(collections: manifest.collections, items: manifest.items,
-                                                 privateCollections: manifest.privateCollections)
+                                                 privateCollections: manifest.privateCollections, keys: manifest.keys)
         try store.restore(contents) { hash, target in
             guard let path = paths[hash] else { return false }
             do {

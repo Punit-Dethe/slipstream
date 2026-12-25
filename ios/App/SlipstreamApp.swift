@@ -25,6 +25,7 @@ struct SlipstreamApp: App {
                 .preferredColorScheme(.dark)
                 .tint(.primary)
                 .onChange(of: scenePhase, initial: true) { _, phase in
+                    model.coverScreen(phase)
                     model.setActive(phase != .background)
                     if phase == .active { model.onForegroundActive() }
                 }
@@ -155,12 +156,19 @@ struct ShelfHome: View {
                                     }
                                     Spacer()
                                     SyncBadge(shared: category.isShared, backedUp: category.isCloudBackedUp)
-                                    Text("\(counts.byCategory[category.id] ?? 0)")
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
+                                    if category.isLocked {
+                                        LockBadge(open: model.opened != nil)
+                                    } else {
+                                        Text("\(counts.byCategory[category.id] ?? 0)")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                             .contextMenu {
+                                if category.isLocked && model.opened != nil {
+                                    Button { model.lockNow() } label: { Label("Lock now", systemImage: "lock") }
+                                }
                                 if model.hasLocalLibrary {
                                     Button {
                                         editingSync = SyncSheetTarget(id: category.id)
@@ -224,6 +232,8 @@ struct ShelfHome: View {
             switch model.demo {
             case "--screenshot-category": path = [.category("ideas")]
             case "--screenshot-settings": path = [.settings]
+            case "--screenshot-protected", "--screenshot-protected-item": path = [.category("ideas")]
+            case "--screenshot-locked-closed", "--screenshot-locked-open": path = [.category("private")]
             default: break
             }
         }
@@ -432,14 +442,26 @@ struct SyncSheetTarget: Identifiable {
     let id: String
 }
 
-/// A lock when a place stays on this device, a crossed-out cloud when it is not backed up to Google Drive.
+struct LockBadge: View {
+    var open: Bool
+
+    var body: some View {
+        Image(systemName: open ? "lock.open.fill" : "lock.fill")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .contentTransition(.symbolEffect(.replace))
+            .accessibilityLabel(open ? "Unlocked" : "Locked")
+    }
+}
+
+/// A phone when a place stays on this device, a crossed-out cloud when it is not backed up to Google Drive.
 struct SyncBadge: View {
     var shared: Bool
     var backedUp: Bool
 
     var body: some View {
         if !shared {
-            Image(systemName: "lock.fill")
+            Image(systemName: "iphone")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("Only on this device")

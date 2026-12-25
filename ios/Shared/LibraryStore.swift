@@ -17,6 +17,8 @@ final class LibraryDatabase {
         handle = db
         sqlite3_busy_timeout(handle, 5_000)
         try exec("PRAGMA journal_mode=WAL")
+        // What is replaced or removed, such as an item that was just locked, does not stay in unused parts of the file.
+        try exec("PRAGMA secure_delete=ON")
         try exec("""
             CREATE TABLE IF NOT EXISTS records (
                 kind INTEGER NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, body BLOB NOT NULL,
@@ -24,6 +26,10 @@ final class LibraryDatabase {
             );
             CREATE INDEX IF NOT EXISTS records_revision ON records(kind, revision);
             """)
+        // The log may still hold the readable form of what was encrypted just before the app was closed.
+        sqlite3_busy_timeout(handle, 0)
+        try? exec("PRAGMA wal_checkpoint(TRUNCATE)")
+        sqlite3_busy_timeout(handle, 5_000)
     }
 
     deinit { sqlite3_close(handle) }
@@ -41,6 +47,15 @@ final class LibraryDatabase {
         defer { sqlite3_finalize(statement) }
         guard sqlite3_step(statement) == SQLITE_ROW else { throw LANError(status: 0, code: "storage") }
         return sqlite3_column_int64(statement, 0)
+    }
+
+    /// Leaves nothing readable of earlier rows in unused pages and in the log. Another process may hold the file, so
+    /// this is worth another try later.
+    @discardableResult
+    func purge() -> Bool {
+        let done = (try? exec("VACUUM")) != nil
+        try? exec("PRAGMA wal_checkpoint(TRUNCATE)")
+        return done
     }
 
     func transaction<T>(writing: Bool = true, _ block: () throws -> T) throws -> T {
@@ -149,7 +164,7 @@ struct LibraryStore {
         var wants: Set<String> = []
     }
 
-    fileprivate struct Metadata: Codable, Equatable {
+    struct Metadata: Codable, Equatable {
         var clock = LibraryClock()
         var revision: Int64 = 0
         var migrated = false
@@ -159,9 +174,22 @@ struct LibraryStore {
         var hiddenHistory: Set<String>? = nil
         var privateCollections: Set<String>? = nil
         var cloudRemerge: Int64? = nil
+        /// Keys of locked collections that this phone holds: the vault id and the public half.
+        var vaults: [String: Data]? = nil
+        /// Who is asked again for a key that could not be kept: computers by id, and Google Drive.
+        var keysMissing: Set<String>? = nil
+        /// Readable files that stay until their encrypted form is here, by item.
+        var readable: [String: String]? = nil
+        /// Set once this version of the app has read everything from the start: earlier ones passed over locks.
+        var knowsLocks: Bool? = nil
+
+        /// New content is sealed for the key with the smallest id.
+        var sealingKey: Data? { vaults?.min { $0.key < $1.key }?.value }
     }
 
-    private final class Engine {
+    static let driveSource = "drive"
+
+    final class Engine {
         let lock = NSLock()
         let url: URL
         let replica: String
@@ -171,6 +199,8 @@ struct LibraryStore {
         var state: LibraryState?
         var meta: Metadata?
         var shelf: Shelf?
+        /// Something readable was replaced by its encrypted form.
+        var purgeDue = false
 
         init(url: URL, replica: String, writer: String) {
             self.url = url
@@ -204,6 +234,7 @@ struct LibraryStore {
                 collections: Dictionary(uniqueKeysWithValues: collections.map { ($0.uid, $0) }),
                 items: Dictionary(uniqueKeysWithValues: items.map { ($0.uid, $0) }))
             loadedState.index()
+            loadedState.hasKey = loadedMeta.vaults?.isEmpty == false
             loadedState.privateCollections = Set((loadedMeta.privateCollections ?? []).map(loadedState.collectionIndex.resolve))
             meta = loadedMeta
             state = loadedState
@@ -215,14 +246,16 @@ struct LibraryStore {
     let disk: Disk
     let writer: String
     let replica: String
-    private let engine: Engine
+    let keys: VaultKeys
+    let engine: Engine
     private static let collection: Int32 = 1
     private static let item: Int32 = 2
     private static let metadata: Int32 = 3
     private static let progress: Int32 = 4
 
-    init(disk: Disk, writer: String) {
+    init(disk: Disk, writer: String, keys: VaultKeys = KeychainVaultKeys.shared) {
         self.disk = disk
+        self.keys = keys
         self.writer = writer
         let raw = String(disk.root.lastPathComponent.lowercased().filter { $0 != "-" })
         let replicaID = matches(raw, #"^[0-9a-f]{32}$"#)
@@ -236,7 +269,7 @@ struct LibraryStore {
         try db.row(Self.metadata, id: "local").map { try JSONDecoder().decode(Metadata.self, from: $0) } ?? Metadata()
     }
 
-    private func update<T>(_ change: (inout LibraryState, inout Metadata, LibraryDatabase) throws -> (T, LibraryDelta)) throws -> T {
+    func update<T>(_ change: (inout LibraryState, inout Metadata, LibraryDatabase) throws -> (T, LibraryDelta)) throws -> T {
         engine.lock.lock()
         defer { engine.lock.unlock() }
         let db = try engine.database()
@@ -252,6 +285,7 @@ struct LibraryStore {
                 engine.shelf = nil
 
                 let (result, delta) = try change(&nextState, &nextMeta, db)
+                nextState.hasKey = nextMeta.vaults?.isEmpty == false
                 if !delta.isEmpty { nextMeta.revision += 1 }
                 for id in delta.collectionsRemoved { try db.remove(kind: Self.collection, id: id) }
                 for id in delta.itemsRemoved { try db.remove(kind: Self.item, id: id) }
@@ -291,6 +325,16 @@ struct LibraryStore {
         }
     }
 
+    func read<T>(_ body: (LibraryState, Metadata) throws -> T) throws -> T {
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
+        return try db.transaction(writing: false) {
+            try engine.ensureLoaded(db: db)
+            return try body(engine.state!, engine.meta!)
+        }
+    }
+
     func shelf() throws -> Shelf {
         engine.lock.lock()
         defer { engine.lock.unlock() }
@@ -301,7 +345,7 @@ struct LibraryStore {
         }
     }
 
-    private static func localIDs(_ legacy: [String: String], index: LibraryIndex) -> [String: String] {
+    static func localIDs(_ legacy: [String: String], index: LibraryIndex) -> [String: String] {
         guard !legacy.isEmpty else { return [:] }
         return legacy.sorted(by: { $0.key < $1.key }).reduce(into: [:]) { result, entry in
             let uid = index.resolve(entry.value)
@@ -310,7 +354,7 @@ struct LibraryStore {
     }
 
     /// Items hidden from All here before being in All was a stamped membership.
-    private static func hidden(_ state: LibraryState, meta: Metadata) -> Set<String> {
+    static func hidden(_ state: LibraryState, meta: Metadata) -> Set<String> {
         Set((meta.hiddenHistory ?? []).map(state.itemIndex.resolve))
     }
 
@@ -375,13 +419,15 @@ struct LibraryStore {
         return try metadata(db).cloudRemerge ?? 0
     }
 
-    func cloudMembershipFilter() throws -> (String) -> String? {
+    /// Which memberships of a record in Drive count, by canonical uid. An encrypted item also counts in a collection
+    /// whose backup was turned off after it was put there (docs/LOCKED_COLLECTIONS.md).
+    func cloudMembershipFilter() throws -> (_ uid: String, _ member: Field<Bool>, _ encrypted: Bool) -> String? {
         engine.lock.lock()
         defer { engine.lock.unlock() }
         let db = try engine.database()
         return try db.transaction(writing: false) {
             try engine.ensureLoaded(db: db)
-            guard let state = engine.state else { return { $0 } }
+            guard let state = engine.state else { return { uid, _, _ in uid } }
             let aliases = state.collectionIndex.aliases
             let privateSet = state.privateCollections
             var allowed = Set(state.collections.values
@@ -390,9 +436,13 @@ struct LibraryStore {
             if state.backedUp(LibraryState.allUID) && !privateSet.contains(LibraryState.allUID) {
                 allowed.insert(LibraryState.allUID)
             }
-            return { uid in
+            let kept = state.collections.values.reduce(into: [String: String]()) { result, row in
+                if let cloud = row.cloud, !row.removedFromDrive, !privateSet.contains(row.uid) { result[row.uid] = cloud.t }
+            }
+            return { uid, member, encrypted in
                 let canonical = aliases[uid] ?? uid
-                return allowed.contains(canonical) ? canonical : nil
+                if allowed.contains(canonical) { return canonical }
+                return encrypted && kept[canonical].map { member.t < $0 } == true ? canonical : nil
             }
         }
     }
@@ -421,11 +471,15 @@ struct LibraryStore {
         return try update { state, meta, db in
             var progress = try self.progress(computer, db: db)
             guard progress.pull == since else { return (false, LibraryDelta()) }
+            let keys = meta.vaults
+            let page = takeKeys(from: page, source: computer, meta: &meta)
+            let before = Self.readableFiles(page, state: state)
             let delta = state.applyTracking(page, hidden: Self.hidden(state, meta: meta))
+            keepReadable(before, state: state, meta: &meta)
             if page.full { progress.pushed = 0 }
             progress.pull = page.cursor
             try save(progress, computer: computer, db: db)
-            return (!delta.isEmpty, delta)
+            return (!delta.isEmpty || keys != meta.vaults, delta)
         }
     }
 
@@ -433,8 +487,12 @@ struct LibraryStore {
                     cloudItems: Set<String> = []) throws {
         let page = LibraryPage(cursor: "", full: false, more: false, collections: collections, items: items)
         let _: Void = try update { state, meta, _ in
-            ((), state.applyTracking(page, cloudCollections: identities, cloudItems: cloudItems,
-                                     hidden: Self.hidden(state, meta: meta)))
+            let page = takeKeys(from: page, source: Self.driveSource, meta: &meta)
+            let before = Self.readableFiles(page, state: state)
+            let delta = state.applyTracking(page, cloudCollections: identities, cloudItems: cloudItems,
+                                            hidden: Self.hidden(state, meta: meta))
+            keepReadable(before, state: state, meta: &meta)
+            return ((), delta)
         }
     }
 
@@ -489,7 +547,8 @@ struct LibraryStore {
             if collections {
                 let selected = try ids ?? revision.map { try db.ids(Self.collection, after: $0) } ?? state.collections.keys.sorted()
                 for uid in selected {
-                    if let row = state.collections[uid], !state.isPrivate(uid) {
+                    if let stored = state.collections[uid], !state.isPrivate(uid) {
+                        let row = try withKeys(stored)
                         if !row.stamps.isEmpty { try collection(row.forCloud) }
                     }
                 }
@@ -596,6 +655,8 @@ struct LibraryStore {
     struct Outgoing {
         let revision: Int64
         fileprivate var collections, items: ArraySlice<String>
+        /// The share extension has no keys to send. The app tells this computer everything again.
+        fileprivate(set) var withoutKeys = false
         var isEmpty: Bool { collections.isEmpty && items.isEmpty }
     }
 
@@ -622,14 +683,18 @@ struct LibraryStore {
             while collections.count < limit, let id = rest.collections.first {
                 rest.collections.removeFirst()
                 if !state.isPrivate(id), let row = state.collections[id] {
-                    collections.append(row)
+                    if id == LibraryState.vaultUID, !keys.holdsPrivateKeys {
+                        rest.withoutKeys = true
+                        continue
+                    }
+                    collections.append(try withKeys(row))
                 }
             }
             var bytes = 0
             while collections.count + items.count < limit, let id = rest.items.first {
                 if let body = try db.row(Self.item, id: id) {
                     if !items.isEmpty, bytes + body.count > maxBytes { break }
-                    if let stored = state.items[id], var row = state.outgoing(stored, cloud: false) {
+                    if let stored = state.items[id], var row = state.outgoing(stored, route: .lan) {
                         bytes += body.count
                         // Cloud stores long text inline. LAN peers expect it through the blob endpoint.
                         if var content = row.content, let text = content.v.text, text.utf8.count > 64 * 1024 {
@@ -668,6 +733,8 @@ struct LibraryStore {
         var collections: [LibraryCollection]
         var items: [LibraryItem]
         var privateCollections: [String]
+        /// The keys of locked collections, sealed so that only this phone can read them.
+        var keys: Data? = nil
     }
 
     func copyContents() throws -> CopyContents {
@@ -679,7 +746,8 @@ struct LibraryStore {
             guard let state = engine.state else { return CopyContents(collections: [], items: [], privateCollections: []) }
             return CopyContents(collections: state.collections.values.sorted { $0.uid < $1.uid },
                                 items: state.items.values.sorted { $0.uid < $1.uid },
-                                privateCollections: state.privateCollections.sorted())
+                                privateCollections: state.privateCollections.sorted(),
+                                keys: try sealedKeys(engine.meta?.vaults ?? [:]))
         }
     }
 
@@ -703,7 +771,18 @@ struct LibraryStore {
         try update { state, meta, db in
             let now = LibraryClock.wallTime()
             var next = LibraryState(replica: replica, writer: writer, clock: state.clock)
-            for row in contents.collections {
+            meta.vaults = nil
+            meta.keysMissing = nil
+            meta.readable = nil
+            for key in openKeys(contents.keys) where (try? keys.save(key)) != nil {
+                meta.vaults = (meta.vaults ?? [:]).merging([key.id: key.publicKey]) { $1 }
+            }
+            for var row in contents.collections {
+                if row.uid == LibraryState.vaultUID {
+                    // A key that this phone could not bring back comes with the next sync.
+                    row.vault = row.withoutKeys.vault?.filter { meta.vaults?[String($0.key.dropFirst(VaultKey.field.count))] != nil }
+                    if row.vault?.isEmpty != false { continue }
+                }
                 for stamp in row.stamps { next.clock.observe(stamp, now: now) }
                 next.collections[row.uid] = row
             }
@@ -748,13 +827,13 @@ struct LibraryStore {
             try engine.ensureLoaded(db: db)
             guard let state = engine.state else { return [] }
             return state.items.values
-                .compactMap { state.outgoing($0, cloud: false) }
+                .compactMap { state.outgoing($0, route: .lan) }
                 .filter { $0.content?.v.hash.map(hashes.contains) == true }
                 .sorted { $0.uid < $1.uid }
         }
     }
 
-    private func keep(_ hash: String, file: URL, pending: Bool) throws {
+    func keep(_ hash: String, file: URL, pending: Bool) throws {
         let target = pending ? awaiting(hash) : blob(hash)
         let files = FileManager.default
         try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -792,6 +871,7 @@ struct LibraryStore {
     }
 
     func migrate() throws {
+        try readLocksFromTheStart()
         let jobs = try disk.queued().filter { $0.category != nil || $0.mutation != nil }
         let alreadyDone: Bool = try {
             engine.lock.lock()
@@ -871,17 +951,26 @@ struct LibraryStore {
     }
 
     func edit(_ mutation: Mutation, now: Date = Date()) throws -> Shelf {
-        try update { state, meta, db in
+        let waiting: [String] = try update { state, meta, db in
             let stamp = state.clock.stamp(writer: writer, now: LibraryClock.adjustedTime(now))
             let (_, delta) = try apply(mutation, state: &state, meta: &meta, db: db, stamp: stamp, historical: false)
-            return ((), delta)
+            // What was just put into a locked collection is encrypted now. A big file is hidden already and follows.
+            let waiting = delta.itemsChanged.count > 32 ? [] : delta.itemsChanged.filter { uid in
+                guard let item = state.items[uid], state.awaitsSealing(item) else { return false }
+                return (item.content?.v.size ?? 0) <= 16 * 1024 * 1024
+            }
+            return (waiting.sorted(), delta)
         }
+        for uid in waiting { _ = try? settle(uid) }
         return try shelf()
     }
 
     func add(_ input: [Incoming], category: String?, newName: String? = nil, now: Date = Date()) throws -> Shelf {
         let mutation: Mutation? = try newName.map {
             Mutation(path: "shelf/categories", body: try JSONSerialization.data(withJSONObject: ["name": $0]))
+        }
+        if mutation == nil, let category, try read({ state, meta in state.isLocked(meta.legacyCollections[category] ?? category) }) {
+            return try addLocked(input, category: category, now: now)
         }
         let job = try disk.enqueue(input, category: category ?? "", mutation: mutation, created: now)
         try update { state, meta, db in
@@ -935,10 +1024,11 @@ struct LibraryStore {
         return delta
     }
 
-    private func resetPullCursors(_ db: LibraryDatabase) throws {
+    func resetPullCursors(_ db: LibraryDatabase, only: Set<String>? = nil) throws {
         let decoder = JSONDecoder()
         for data in try db.rows(Self.progress) {
             var entry = try decoder.decode(ComputerProgress.self, from: data)
+            if let only, !only.contains(entry.id) { continue }
             if entry.progress.pull != nil {
                 entry.progress.pull = nil
                 try db.put(entry, kind: Self.progress, id: entry.id, revision: 0)
@@ -982,6 +1072,12 @@ struct LibraryStore {
                 return (nil, LibraryDelta())
             }
             var reshared = false
+            if (body["shared"] as? Bool) == false, state.isLocked(id) { throw LockedError.alwaysSyncs }
+            let lock = isAll ? nil : body["locked"] as? Bool
+            if let lock {
+                guard state.hasKey else { throw LockedError.noKey }
+                if lock, state.isPrivate(id) { throw LockedError.onlyHere }
+            }
             if let shared = body["shared"] as? Bool {
                 let wasPrivate = state.isPrivate(id)
                 if !shared && !wasPrivate {
@@ -1013,7 +1109,19 @@ struct LibraryStore {
             }
             let stamp = historical ? actionStamp : LibraryClock.advancing(actionStamp, beyond: current?.stamps.max(), writer: writer)
             var row = LibraryCollection(uid: id)
-            if deleting { row.deleted = Field(v: true, t: stamp) }
+            if deleting {
+                row.deleted = Field(v: true, t: stamp)
+                if state.isLocked(id) {
+                    // Everything in a locked collection goes with it, on every device. It never comes back into All.
+                    row.locked = Field(v: false, t: stamp)
+                    for item in state.items.values.sorted(by: { $0.uid < $1.uid }) {
+                        guard item.membership?[id]?.v == true, !item.suppressed else { continue }
+                        page.items.append(LibraryItem(uid: item.uid, deleted: Field(v: true,
+                            t: LibraryClock.advancing(actionStamp, beyond: item.stamps.max(), writer: writer))))
+                    }
+                }
+            }
+            if let lock, (current?.locked?.v ?? false) != lock { row.locked = Field(v: lock, t: stamp) }
             if let name = body["name"] as? String, historical || current?.name?.v != name {
                 row.name = Field(v: name, t: stamp)
             } else if reshared, let current, current.visible, let name = current.name {
@@ -1057,6 +1165,12 @@ struct LibraryStore {
             let hidden = meta.hiddenHistory?.contains { state.itemIndex.resolve($0) == id } ?? false
             let wasInAll = current.map { state.inAll($0, hidden: hidden) } ?? false
             func destination(_ raw: String) -> String { state.collectionIndex.resolve(meta.legacyCollections[raw] ?? raw) }
+            for key in ["category", "add_category"] {
+                // Never put anything into a locked collection that this phone cannot encrypt for.
+                if !historical, let raw = body[key] as? String, state.isLocked(destination(raw)), !state.hasKey {
+                    throw LockedError.noKey
+                }
+            }
             var memberships: [String: Field<Bool>] = [:]
             func setMembership(_ target: String, present: Bool) {
                 let now = target == all ? wasInAll : current?.membership?[target]?.v ?? false
@@ -1090,7 +1204,13 @@ struct LibraryStore {
             }
             if let add = body["add_category"] as? String { setMembership(destination(add), present: true) }
             if let remove = body["remove_category"] as? String { setMembership(destination(remove), present: false) }
-            if !historical, let current, !memberships.isEmpty {
+            if !historical, row.deleted == nil, let current, !memberships.isEmpty, state.isHidden(current) {
+                // Leaving the last collection in there is a delete. Only taking it out puts it anywhere else.
+                var after = current
+                after.membership = (current.membership ?? [:]).merging(memberships) { $1 }
+                if state.categories(of: after).isEmpty { row.deleted = Field(v: true, t: stamp) }
+            }
+            if !historical, let current, !memberships.isEmpty, !state.isHidden(current) {
                 var after = current
                 after.membership = (current.membership ?? [:]).merging(memberships) { $1 }
                 // Being in All stays as it was unless that is what changed, also for items from before it was stamped.
@@ -1127,7 +1247,7 @@ struct LibraryStore {
     }
 }
 
-private extension LibraryDelta {
+extension LibraryDelta {
     mutating func merge(_ other: LibraryDelta) {
         collectionsChanged.formUnion(other.collectionsChanged)
         collectionsRemoved.formUnion(other.collectionsRemoved)
@@ -1138,5 +1258,5 @@ private extension LibraryDelta {
     }
 }
 
-private func newID() -> String { UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "") }
+func newID() -> String { UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "") }
 private func milliseconds(_ date: Date) -> Int64 { Int64(date.timeIntervalSince1970 * 1_000) }

@@ -1,6 +1,6 @@
 # Slipstream for iOS
 
-Slipstream runs on iOS 17 and later. Tap **Join Your Devices** and scan a code from one of your computers to sync over pinned HTTPS. Allow Local Network access when prompted. Or tap **Sign in with Google** to restore and sync collections from Google Drive without a computer nearby. The share extension queues items for Slipstream to send when the app opens.
+Slipstream runs on iOS 17 and later. Tap **Join Your Devices** and scan a code from one of your computers to sync over pinned HTTPS. Allow Local Network access when prompted. Or tap **Sign in with Google** to restore and sync collections from Google Drive without a computer nearby. The share extension queues items for Slipstream to send when the app opens. Locked collections and protected items open with Face ID, Touch ID or the passcode of the iPhone ([rules](../docs/LOCKED_COLLECTIONS.md)).
 
 ## Build and test
 
