@@ -1561,7 +1561,8 @@ final class ShelfModel: ObservableObject {
             let id = "protected-\(index)"
             shelf.items[id] = Clip(id: id, kind: LibraryContent.lockedKind, category: "ideas",
                                    title: SecretKind.label(sample.0, isFile: sample.2), custom_title: sample.1,
-                                   source: "Studio PC", size: 0, created: Int64(10 + index), updated: 1,
+                                   source: "Studio PC", size: 0,
+                                   created: Int64(Date().timeIntervalSince1970) - Int64(3_600 * (3 - index)), updated: 1,
                                    favorite: false, has_file: false, has_thumb: false, secret: sample.0)
         }
         guard demo == "--screenshot-locked-open" else { return }

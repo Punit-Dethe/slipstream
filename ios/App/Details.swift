@@ -1135,6 +1135,7 @@ struct ItemDetail: View {
                                 let isIn = current.isInCategory(category.id)
                                 Button {
                                     if inLocked && !category.isLocked { run { try await model.takeOut(current, to: category.id) } }
+                                    else if category.isLocked && !model.hasLockKey { error = LockedError.noKey.message }
                                     else { model.toggleCategory(category.id, for: current) }
                                 } label: {
                                     Label(
