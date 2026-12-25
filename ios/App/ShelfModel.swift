@@ -1523,18 +1523,20 @@ final class ShelfModel: ObservableObject {
         } catch { message = error.localizedDescription }
     }
 
-    private func demoThumbData(top: UIColor, mid: UIColor, bottom: UIColor, accent: UIColor) -> Data {
+    private func demoThumb(_ c1: UInt32, _ c2: UInt32, _ c3: UInt32, _ accent: UInt32) -> Data {
+        func ui(_ h: UInt32, _ a: CGFloat = 1) -> CGColor {
+            UIColor(red: CGFloat((h >> 16) & 255) / 255, green: CGFloat((h >> 8) & 255) / 255,
+                    blue: CGFloat(h & 255) / 255, alpha: a).cgColor
+        }
         let size = CGSize(width: 320, height: 200)
         return UIGraphicsImageRenderer(size: size).pngData { ctx in
             let cg = ctx.cgContext
-            let colors = [top.cgColor, mid.cgColor, bottom.cgColor] as CFArray
-            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.52, 1]) {
-                cg.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
+            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                  colors: [ui(c1), ui(c2), ui(c3)] as CFArray, locations: [0, 0.52, 1]) {
+                cg.drawLinearGradient(g, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
             }
-            cg.setFillColor(accent.cgColor)
-            cg.fillEllipse(in: CGRect(x: size.width * 0.56, y: size.height * 0.14, width: 92, height: 92))
-            cg.setFillColor(UIColor.white.withAlphaComponent(0.28).cgColor)
-            cg.fillEllipse(in: CGRect(x: size.width * 0.12, y: size.height * 0.42, width: 112, height: 112))
+            cg.setFillColor(ui(accent, 0.8)); cg.fillEllipse(in: CGRect(x: 180, y: 28, width: 92, height: 92))
+            cg.setFillColor(ui(0xFFFFFF, 0.28)); cg.fillEllipse(in: CGRect(x: 38, y: 84, width: 112, height: 112))
         }
     }
 
@@ -1551,35 +1553,17 @@ final class ShelfModel: ObservableObject {
         ]
         shelf.categories = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
         if demo == "--screenshot-cards" || demo == "--screenshot-cards-light" {
-            let picData = demoThumbData(
-                top: UIColor(red: 0x1B / 255, green: 0x3A / 255, blue: 0x7A / 255, alpha: 1),
-                mid: UIColor(red: 0x42 / 255, green: 0x78 / 255, blue: 0xC6 / 255, alpha: 1),
-                bottom: UIColor(red: 0xD9 / 255, green: 0x8B / 255, blue: 0x5F / 255, alpha: 1),
-                accent: UIColor(red: 1, green: 0xF2 / 255, blue: 0xD6 / 255, alpha: 0.8)
-            )
-            let vidData = demoThumbData(
-                top: UIColor(red: 0x1D / 255, green: 0x3B / 255, blue: 0x32 / 255, alpha: 1),
-                mid: UIColor(red: 0x3E / 255, green: 0x78 / 255, blue: 0x66 / 255, alpha: 1),
-                bottom: UIColor(red: 0x8A / 255, green: 0xB5 / 255, blue: 0xA4 / 255, alpha: 1),
-                accent: UIColor(red: 0xE8 / 255, green: 0xF5 / 255, blue: 0xEE / 255, alpha: 0.55)
-            )
-            let linkData = demoThumbData(
-                top: UIColor(red: 0x1C / 255, green: 0x26 / 255, blue: 0x48 / 255, alpha: 1),
-                mid: UIColor(red: 0x28 / 255, green: 0x55 / 255, blue: 0xA8 / 255, alpha: 1),
-                bottom: UIColor(red: 0x66 / 255, green: 0xB2 / 255, blue: 0xFF / 255, alpha: 1),
-                accent: UIColor(red: 1, green: 0xE0 / 255, blue: 0x82 / 255, alpha: 0.8)
-            )
             let items: [Clip] = [
                 Clip(id: "k-01", kind: "image", category: "ideas", name: "carina-nebula.jpg", mime: "image/jpeg",
-                     source: "Finder", size: 430_000, created: 120, updated: 1, favorite: true, has_file: true, has_thumb: false,
-                     inAll: true, picture: picData),
+                     source: "Finder", size: 430_000, created: 120, updated: 1, favorite: true, has_file: true,
+                     has_thumb: false, inAll: true, picture: demoThumb(0x1B3A7A, 0x4278C6, 0xD98B5F, 0xFFF2D6)),
                 Clip(id: "k-02", kind: "file", category: "ideas", name: "studio-walkthrough.mp4", mime: "video/mp4",
-                     source: "Finder", size: 8_200_000, created: 110, updated: 1, favorite: false, has_file: true, has_thumb: false,
-                     blobHash: "demo-remote", inAll: true, picture: vidData),
+                     source: "Finder", size: 8_200_000, created: 110, updated: 1, favorite: false, has_file: true,
+                     has_thumb: false, blobHash: "demo-remote", inAll: true, picture: demoThumb(0x1D3B32, 0x3E7866, 0x8AB5A4, 0xE8F5EE)),
                 Clip(id: "k-03", kind: "link", category: "ideas", text: "https://open.spotify.com/artist/coldplay",
-                     title: "Coldplay", url: "https://open.spotify.com/artist/coldplay",
-                     source: "Safari", size: 40, created: 100, updated: 1, favorite: false, has_file: false, has_thumb: false,
-                     inAll: true, picture: linkData, image_kind: "preview"),
+                     title: "Coldplay", url: "https://open.spotify.com/artist/coldplay", source: "Safari", size: 40,
+                     created: 100, updated: 1, favorite: false, has_file: false, has_thumb: false, inAll: true,
+                     picture: demoThumb(0x1C2648, 0x2855A8, 0x66B2FF, 0xFFE082), image_kind: "preview"),
                 Clip(id: "k-04", kind: "link", category: "ideas", text: "https://linear.app/method",
                      title: "The Linear Method: practices for building software", url: "https://linear.app/method",
                      source: "Safari", size: 25, created: 90, updated: 1, favorite: false, has_file: false, has_thumb: false, inAll: true),
@@ -1590,9 +1574,9 @@ final class ShelfModel: ObservableObject {
                 Clip(id: "k-07", kind: "file", category: "ideas", name: "settings-schema.json", mime: "application/json",
                      source: "Finder", size: 14_336, created: 60, updated: 1, favorite: false, has_file: true, has_thumb: false,
                      blobHash: "demo-remote", inAll: true),
-                Clip(id: "k-08", kind: LibraryContent.lockedKind, category: "ideas", title: "API key",
-                     custom_title: "Google API key", source: "Chrome", size: 0, created: 50, updated: 1,
-                     favorite: false, has_file: false, has_thumb: false, inAll: true, secret: "api_key"),
+                Clip(id: "k-08", kind: LibraryContent.lockedKind, category: "ideas", title: "API key", custom_title: "Google API key",
+                     source: "Chrome", size: 0, created: 50, updated: 1, favorite: false, has_file: false, has_thumb: false,
+                     inAll: true, secret: "api_key"),
                 Clip(id: "k-09", kind: "text", category: "ideas", text: "Pick up oat milk.",
                      source: "iPhone", size: 17, created: 40, updated: 1, favorite: false, has_file: false, has_thumb: false, inAll: true),
                 Clip(id: "k-10", kind: "text", category: "ideas",
@@ -1601,33 +1585,24 @@ final class ShelfModel: ObservableObject {
                 Clip(id: "k-11", kind: "code", category: "ideas",
                      text: "func lanAuthToken(key: Data) -> String {\n  let mac = HMAC<SHA256>.authenticationCode(for: msg, using: key)\n  return hex(mac)\n}",
                      source: "Xcode", size: 120, created: 20, updated: 1, favorite: false, has_file: false, has_thumb: false, inAll: true),
-                Clip(id: "k-12", kind: "text", category: "ideas",
-                     text: "Release 0.2.1 notes with changelog and polished cards.",
+                Clip(id: "k-12", kind: "text", category: "ideas", text: "Release 0.2.1 notes with changelog and polished cards.",
                      source: "Docs", rich_html: "<b>Release 0.2.1</b> notes with <a href=\"https://slipstream.dev\">changelog</a> and <i>polished cards</i>.",
                      size: 98, created: 10, updated: 1, favorite: false, has_file: false, has_thumb: false, has_rich: true, inAll: true)
             ]
             for item in items { shelf.items[item.id] = item }
         } else {
-            let defaults: [Clip] = [
-                Clip(id: "sample-0", kind: "text", category: "ideas", text: "Pick up oat milk.",
-                     source: "Studio PC", size: 17, created: 50, updated: 1, favorite: false, has_file: false, has_thumb: false),
-                Clip(id: "sample-1", kind: "text", category: "ideas",
-                     text: "Use the quieter layout with a single header and more space around the content so every clip reads cleanly at a glance.",
-                     source: "Studio PC", size: 118, created: 40, updated: 1, favorite: true, has_file: false, has_thumb: false),
-                Clip(id: "sample-2", kind: "code", category: "ideas",
-                     text: "func lanAuthToken(key: Data) -> String {\n  let mac = HMAC<SHA256>.authenticationCode(for: msg, using: key)\n  return hex(mac)\n}",
-                     source: "Xcode", size: 120, created: 30, updated: 1, favorite: false, has_file: false, has_thumb: false),
-                Clip(id: "sample-3", kind: "text", category: "ideas",
-                     text: "Release 0.2.1 notes with changelog and polished cards.",
-                     source: "Docs", rich_html: "<b>Release 0.2.1</b> notes with <a href=\"https://slipstream.dev\">changelog</a> and <i>polished cards</i>.",
-                     size: 98, created: 20, updated: 1, favorite: false, has_file: false, has_thumb: false, has_rich: true),
-                Clip(id: "sample-4", kind: "link", category: "ideas", text: "https://example.org/design",
-                     title: "Design notes", url: "https://example.org/design",
-                     source: "Studio PC", size: 26, created: 10, updated: 1, favorite: false, has_file: false, has_thumb: false),
-                Clip(id: "sample-5", kind: "color", category: "ideas", text: "#0A84FF", color: "#0A84FF",
-                     source: "Studio PC", size: 7, created: 5, updated: 1, favorite: false, has_file: false, has_thumb: false)
-            ]
-            for item in defaults { shelf.items[item.id] = item }
+            for (index, sample) in [
+                ("text", "Use the quieter layout with a single header and more space around the content."),
+                ("link", "https://example.org/design"),
+                ("color", "#0A84FF"),
+                ("text", "Sketch the shelf layout before Friday.")
+            ].enumerated() {
+                let id = "sample-\(index)"
+                shelf.items[id] = Clip(id: id, kind: sample.0, category: "ideas", text: sample.1,
+                                       color: sample.0 == "color" ? sample.1 : nil, source: "Studio PC",
+                                       size: Int64(sample.1.utf8.count), created: Int64(index), updated: 1,
+                                       favorite: index == 0, has_file: false, has_thumb: false)
+            }
         }
         if demoLocks { seedLocks() }
         let sample = OutboxItem(id: String(repeating: "a", count: 32), kind: "text",

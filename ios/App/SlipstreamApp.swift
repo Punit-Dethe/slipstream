@@ -18,19 +18,7 @@ struct SlipstreamApp: App {
         let demo: String? = nil
         #endif
         _model = StateObject(wrappedValue: ShelfModel(demo: demo))
-        _showSplash = State(initialValue: demo == nil
-            || demo == "--screenshot-splash"
-            || demo == "--screenshot-splash-mid"
-            || demo == "--screenshot-splash-late")
-    }
-
-    private var frozenSplashProgress: CGFloat? {
-        switch model.demo {
-        case "--screenshot-splash": return 0
-        case "--screenshot-splash-mid": return 0.35
-        case "--screenshot-splash-late": return 0.70
-        default: return nil
-        }
+        _showSplash = State(initialValue: demo == nil || demo == "--screenshot-splash")
     }
 
     private var preferredScheme: ColorScheme {
@@ -45,7 +33,7 @@ struct SlipstreamApp: App {
             ZStack {
                 ShelfHome(model: model)
                 if showSplash {
-                    BrandSplashOverlay(frozenProgress: frozenSplashProgress) {
+                    BrandSplashOverlay(frozen: model.demo == "--screenshot-splash") {
                         showSplash = false
                     }
                 }
