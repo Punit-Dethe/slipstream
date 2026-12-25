@@ -12,20 +12,67 @@ private func menuSwatchImage(_ hex: String) -> UIImage {
     }.withRenderingMode(.alwaysOriginal)
 }
 
+private func swatchRGBA(_ value: String?) -> (r: Double, g: Double, b: Double, a: Double)? {
+    guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines), raw.hasPrefix("#") else { return nil }
+    let hex = String(raw.dropFirst())
+    guard hex.allSatisfy({ $0.isHexDigit }) else { return nil }
+    switch hex.count {
+    case 3:
+        guard let v = UInt32(hex, radix: 16) else { return nil }
+        let r = Double(((v >> 8) & 0xF) * 17) / 255
+        let g = Double(((v >> 4) & 0xF) * 17) / 255
+        let b = Double((v & 0xF) * 17) / 255
+        return (r, g, b, 1)
+    case 6:
+        guard let v = UInt32(hex, radix: 16) else { return nil }
+        return (Double((v >> 16) & 255) / 255, Double((v >> 8) & 255) / 255, Double(v & 255) / 255, 1)
+    case 8:
+        guard let v = UInt32(hex, radix: 16) else { return nil }
+        return (Double((v >> 24) & 255) / 255, Double((v >> 16) & 255) / 255,
+                Double((v >> 8) & 255) / 255, Double(v & 255) / 255)
+    default:
+        return nil
+    }
+}
+
 func swatch(_ value: String?) -> Color? {
-    guard let value, matches(value, #"^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"#),
-          let rgb = UInt32(value.dropFirst().prefix(6), radix: 16) else { return nil }
-    return Color(red: Double((rgb >> 16) & 255) / 255, green: Double((rgb >> 8) & 255) / 255,
-                 blue: Double(rgb & 255) / 255)
+    guard let c = swatchRGBA(value) else { return nil }
+    return Color(red: c.r, green: c.g, blue: c.b, opacity: c.a)
+}
+
+/// Matches desktop `use_dark_text_on_card` (`crates/cloudwind-shelf-ui/src/format.rs`):
+/// at relative luminance 0.19, `#111113` and white have nearly equal WCAG contrast.
+private func useDarkTextOnCardColor(_ value: String?, isDarkBackground: Bool) -> Bool {
+    guard let c = swatchRGBA(value) else { return false }
+    let bg: (Double, Double, Double) = isDarkBackground ? (0x1C / 255, 0x1C / 255, 0x1E / 255) : (1, 1, 1)
+    func linearize(_ fg: Double, _ bgC: Double) -> Double {
+        let v = fg * c.a + bgC * (1 - c.a)
+        return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+    }
+    let lum = 0.2126 * linearize(c.r, bg.0) + 0.7152 * linearize(c.g, bg.1) + 0.0722 * linearize(c.b, bg.2)
+    return lum > 0.19
 }
 
 private func hexRGBReadout(_ value: String?) -> String? {
-    guard let value, matches(value, #"^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"#),
-          let rgb = UInt32(value.dropFirst().prefix(6), radix: 16) else { return nil }
-    let r = (rgb >> 16) & 255
-    let g = (rgb >> 8) & 255
-    let b = rgb & 255
-    return "rgb(\(r), \(g), \(b))"
+    guard let c = swatchRGBA(value) else { return nil }
+    let r = Int((c.r * 255).rounded())
+    let g = Int((c.g * 255).rounded())
+    let b = Int((c.b * 255).rounded())
+    if c.a >= 0.999 {
+        return "rgb(\(r), \(g), \(b))"
+    }
+    return String(format: "rgba(%d, %d, %d, %.2f)", r, g, b, c.a)
+}
+
+private func isLinkFavicon(imageKind: String?, image: UIImage) -> Bool {
+    if imageKind?.lowercased() == "favicon" { return true }
+    if imageKind?.lowercased() == "preview" { return false }
+    let w = image.size.width * image.scale
+    let h = image.size.height * image.scale
+    guard w > 0, h > 0 else { return false }
+    let maxDim = max(w, h)
+    let minDim = min(w, h)
+    return maxDim <= 128 && minDim * 4 >= maxDim * 3
 }
 
 func clipIcon(_ kind: String, _ mime: String?) -> String {
@@ -53,7 +100,7 @@ private func isRichTextClip(_ clip: Clip) -> Bool {
     return clip.has_rich == true || !(clip.rich_html ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 }
 
-// MARK: - Desktop-Matched Card Styling (Figma Dark Tokens)
+// MARK: - Desktop-Matched Card Styling (Figma Dark & Light Tokens)
 
 private enum CardPalette {
     static let fileTop = Color(red: 0x19 / 255, green: 0x1A / 255, blue: 0x1D / 255)
@@ -63,14 +110,76 @@ private enum CardPalette {
     static let codeTop = Color(red: 0x14 / 255, green: 0x16 / 255, blue: 0x1A / 255)
     static let codeBottom = Color(red: 0x11 / 255, green: 0x13 / 255, blue: 0x17 / 255)
 
-    static let border = Color.white.opacity(0.07)
-    static let subtleFill = Color.white.opacity(0.05)
+    static let codeSurfaceDark = Color(red: 0x18 / 255, green: 0x19 / 255, blue: 0x1D / 255)
+    static let codeSurfaceLight = Color(red: 0xF8 / 255, green: 0xF9 / 255, blue: 0xFB / 255)
 
-    static let metallicStops: [Color] = [
+    static let border = Color.white.opacity(0.07)
+    static let borderLight = Color.black.opacity(0.08)
+
+    static let metallicStopsDark: [Color] = [
         Color(red: 0xD8 / 255, green: 0xDD / 255, blue: 0xE4 / 255),
         Color(red: 0xA0 / 255, green: 0xA8 / 255, blue: 0xB4 / 255),
         Color(red: 0xC7 / 255, green: 0xCE / 255, blue: 0xD8 / 255),
         Color(red: 0x90 / 255, green: 0x99 / 255, blue: 0xA7 / 255)
+    ]
+    static let metallicStopsLight: [Color] = [
+        Color(red: 0x6B / 255, green: 0x76 / 255, blue: 0x88 / 255),
+        Color(red: 0x44 / 255, green: 0x4E / 255, blue: 0x5E / 255),
+        Color(red: 0x66 / 255, green: 0x71 / 255, blue: 0x83 / 255),
+        Color(red: 0x37 / 255, green: 0x40 / 255, blue: 0x4F / 255)
+    ]
+    static let glassFillDark: [Color] = [
+        Color(red: 0xD5 / 255, green: 0xD5 / 255, blue: 0xD5 / 255, opacity: 0.13),
+        Color(red: 0xAA / 255, green: 0xAA / 255, blue: 0xAA / 255, opacity: 0.05),
+        Color(red: 0x77 / 255, green: 0x77 / 255, blue: 0x77 / 255, opacity: 0.11)
+    ]
+    static let glassFillLight: [Color] = [
+        Color(red: 0x47 / 255, green: 0x55 / 255, blue: 0x69 / 255, opacity: 0.10),
+        Color(red: 0x64 / 255, green: 0x74 / 255, blue: 0x8B / 255, opacity: 0.04),
+        Color(red: 0x33 / 255, green: 0x41 / 255, blue: 0x55 / 255, opacity: 0.09)
+    ]
+
+    static let globeStopsDark: [Color] = [
+        Color(red: 0xDC / 255, green: 0xE1 / 255, blue: 0xE8 / 255),
+        Color(red: 0xBB / 255, green: 0xC2 / 255, blue: 0xCC / 255),
+        Color(red: 0x9A / 255, green: 0xA3 / 255, blue: 0xB0 / 255),
+        Color(red: 0xC5 / 255, green: 0xCC / 255, blue: 0xD5 / 255),
+        Color(red: 0x93 / 255, green: 0x9B / 255, blue: 0xA8 / 255)
+    ]
+
+    static let bronzeStrokeDark: [Color] = [
+        Color(red: 0xE9 / 255, green: 0xD1 / 255, blue: 0xB8 / 255),
+        Color(red: 0xC1 / 255, green: 0x9A / 255, blue: 0x75 / 255),
+        Color(red: 0xDD / 255, green: 0xBF / 255, blue: 0x9E / 255),
+        Color(red: 0xA5 / 255, green: 0x7F / 255, blue: 0x5D / 255)
+    ]
+    static let bronzeStrokeLight: [Color] = [
+        Color(red: 0x8E / 255, green: 0x69 / 255, blue: 0x48 / 255),
+        Color(red: 0x63 / 255, green: 0x45 / 255, blue: 0x2A / 255),
+        Color(red: 0x82 / 255, green: 0x5E / 255, blue: 0x3E / 255),
+        Color(red: 0x4F / 255, green: 0x35 / 255, blue: 0x1E / 255)
+    ]
+    static let bronzeFillDark: [Color] = [
+        Color(red: 0xDA / 255, green: 0xB0 / 255, blue: 0x8B / 255, opacity: 0.13),
+        Color(red: 0xB2 / 255, green: 0x88 / 255, blue: 0x62 / 255, opacity: 0.05),
+        Color(red: 0x82 / 255, green: 0x5D / 255, blue: 0x3E / 255, opacity: 0.11)
+    ]
+    static let bronzeFillLight: [Color] = [
+        Color(red: 0x7A / 255, green: 0x58 / 255, blue: 0x38 / 255, opacity: 0.11),
+        Color(red: 0x63 / 255, green: 0x45 / 255, blue: 0x2A / 255, opacity: 0.04),
+        Color(red: 0x4F / 255, green: 0x35 / 255, blue: 0x1E / 255, opacity: 0.09)
+    ]
+    static let emeraldStrokeDark: [Color] = [
+        Color(red: 0x74 / 255, green: 0xDA / 255, blue: 0xA9 / 255),
+        Color(red: 0x2B / 255, green: 0x8F / 255, blue: 0x63 / 255),
+        Color(red: 0x4A / 255, green: 0xBF / 255, blue: 0x8A / 255),
+        Color(red: 0x1B / 255, green: 0x63 / 255, blue: 0x44 / 255)
+    ]
+    static let emeraldStrokeLight: [Color] = [
+        Color(red: 0x24 / 255, green: 0x7D / 255, blue: 0x57 / 255),
+        Color(red: 0x11 / 255, green: 0x52 / 255, blue: 0x36 / 255),
+        Color(red: 0x1D / 255, green: 0x6D / 255, blue: 0x4B / 255),
+        Color(red: 0x0B / 255, green: 0x38 / 255, blue: 0x24 / 255)
     ]
 
     static let codeDefault = Color(red: 0xD0 / 255, green: 0xD5 / 255, blue: 0xDE / 255)
@@ -80,6 +189,14 @@ private enum CardPalette {
     static let codeLiteral = Color(red: 0xE3 / 255, green: 0xA7 / 255, blue: 0x8B / 255)
     static let codeComment = Color(red: 0x7D / 255, green: 0x85 / 255, blue: 0x94 / 255)
     static let richLink = Color(red: 0x6C / 255, green: 0xB4 / 255, blue: 0xFF / 255)
+
+    static let codeDefaultLight = Color(red: 0x24 / 255, green: 0x29 / 255, blue: 0x2F / 255)
+    static let codeKeywordLight = Color(red: 0x82 / 255, green: 0x50 / 255, blue: 0xDF / 255)
+    static let codeFunctionLight = Color(red: 0x05 / 255, green: 0x50 / 255, blue: 0xAE / 255)
+    static let codeTypeLight = Color(red: 0x95 / 255, green: 0x38 / 255, blue: 0x00 / 255)
+    static let codeLiteralLight = Color(red: 0xB3 / 255, green: 0x59 / 255, blue: 0x20 / 255)
+    static let codeCommentLight = Color(red: 0x69 / 255, green: 0x72 / 255, blue: 0x7C / 255)
+    static let richLinkLight = Color(red: 0x09 / 255, green: 0x69 / 255, blue: 0xDA / 255)
 }
 
 private enum FileFamily {
@@ -132,36 +249,212 @@ private enum FileFamily {
 }
 
 private struct MetallicFileGlyph: View {
-    var name: String?
-    var mime: String?
+    var name: String? = nil
+    var mime: String? = nil
     var symbol: String? = nil
-    var size: CGFloat = 34
+    var size: CGFloat = 38
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isDark: Bool { colorScheme == .dark }
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.34, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.08), Color.white.opacity(0.02)],
-                        startPoint: .top,
-                        endPoint: .bottom
+        Canvas { ctx, canvasSize in
+            let s = min(canvasSize.width, canvasSize.height) / 36
+            let metal = GraphicsContext.Shading.linearGradient(
+                Gradient(colors: isDark ? CardPalette.metallicStopsDark : CardPalette.metallicStopsLight),
+                startPoint: CGPoint(x: 0, y: 0),
+                endPoint: CGPoint(x: isDark ? 0 : canvasSize.width, y: canvasSize.height)
+            )
+            let glass = GraphicsContext.Shading.linearGradient(
+                Gradient(colors: isDark ? CardPalette.glassFillDark : CardPalette.glassFillLight),
+                startPoint: .zero,
+                endPoint: CGPoint(x: canvasSize.width, y: canvasSize.height)
+            )
+            let style = StrokeStyle(lineWidth: 2.05 * s, lineCap: .round, lineJoin: .round)
+
+            if symbol == "lock" || symbol == "lock.open" {
+                let unlocked = symbol == "lock.open"
+                let lockStroke = GraphicsContext.Shading.linearGradient(
+                    Gradient(colors: unlocked
+                             ? (isDark ? CardPalette.emeraldStrokeDark : CardPalette.emeraldStrokeLight)
+                             : (isDark ? CardPalette.bronzeStrokeDark : CardPalette.bronzeStrokeLight)),
+                    startPoint: .zero,
+                    endPoint: CGPoint(x: unlocked || !isDark ? canvasSize.width : 0, y: canvasSize.height)
+                )
+                let bodyRect = CGRect(x: 6 * s, y: 16 * s, width: 24 * s, height: 16.5 * s)
+                let bodyPath = Path(roundedRect: bodyRect, cornerRadius: 3 * s)
+                if !unlocked {
+                    let bronzeFill = GraphicsContext.Shading.linearGradient(
+                        Gradient(colors: isDark ? CardPalette.bronzeFillDark : CardPalette.bronzeFillLight),
+                        startPoint: .zero,
+                        endPoint: CGPoint(x: canvasSize.width, y: canvasSize.height)
                     )
+                    ctx.fill(bodyPath, with: bronzeFill)
+                }
+                ctx.stroke(bodyPath, with: lockStroke, style: style)
+
+                var shackle = Path()
+                shackle.move(to: CGPoint(x: 11.5 * s, y: 16 * s))
+                if unlocked {
+                    shackle.addLine(to: CGPoint(x: 11.5 * s, y: 9.5 * s))
+                    shackle.addArc(center: CGPoint(x: 18 * s, y: 9.5 * s), radius: 6.5 * s,
+                                   startAngle: .degrees(180), endAngle: .degrees(348), clockwise: false)
+                } else {
+                    shackle.addLine(to: CGPoint(x: 11.5 * s, y: 10 * s))
+                    shackle.addArc(center: CGPoint(x: 18 * s, y: 10 * s), radius: 6.5 * s,
+                                   startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
+                    shackle.addLine(to: CGPoint(x: 24.5 * s, y: 16 * s))
+                }
+                ctx.stroke(shackle, with: lockStroke, style: style)
+                return
+            }
+
+            if symbol == "globe" {
+                let globeStroke = GraphicsContext.Shading.linearGradient(
+                    Gradient(colors: isDark ? CardPalette.globeStopsDark : CardPalette.metallicStopsLight),
+                    startPoint: .zero,
+                    endPoint: CGPoint(x: canvasSize.width, y: canvasSize.height)
                 )
-                .overlay(
-                    RoundedRectangle(cornerRadius: size * 0.34, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8)
-                )
-            Image(systemName: symbol ?? FileFamily.classify(name: name, mime: mime).symbol)
-                .font(.system(size: size * 0.56, weight: .light))
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: CardPalette.metallicStops,
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+                let globeStyle = StrokeStyle(lineWidth: 1.65 * s, lineCap: .round, lineJoin: .round)
+                var p = Path()
+                p.addEllipse(in: CGRect(x: 3.75 * s, y: 3.75 * s, width: 28.5 * s, height: 28.5 * s))
+                p.move(to: CGPoint(x: 18 * s, y: 3.75 * s))
+                p.addLine(to: CGPoint(x: 18 * s, y: 32.25 * s))
+                p.move(to: CGPoint(x: 3.75 * s, y: 18 * s))
+                p.addLine(to: CGPoint(x: 32.25 * s, y: 18 * s))
+                p.move(to: CGPoint(x: 18 * s, y: 3.75 * s))
+                p.addCurve(to: CGPoint(x: 18 * s, y: 32.25 * s),
+                           control1: CGPoint(x: 9.9 * s, y: 8.7 * s),
+                           control2: CGPoint(x: 9.9 * s, y: 27.3 * s))
+                p.move(to: CGPoint(x: 18 * s, y: 3.75 * s))
+                p.addCurve(to: CGPoint(x: 18 * s, y: 32.25 * s),
+                           control1: CGPoint(x: 26.1 * s, y: 8.7 * s),
+                           control2: CGPoint(x: 26.1 * s, y: 27.3 * s))
+                p.move(to: CGPoint(x: 6.3 * s, y: 10.2 * s))
+                p.addQuadCurve(to: CGPoint(x: 29.7 * s, y: 10.2 * s), control: CGPoint(x: 18 * s, y: 15 * s))
+                p.move(to: CGPoint(x: 6.3 * s, y: 25.8 * s))
+                p.addQuadCurve(to: CGPoint(x: 29.7 * s, y: 25.8 * s), control: CGPoint(x: 18 * s, y: 21 * s))
+                ctx.stroke(p, with: globeStroke, style: globeStyle)
+                return
+            }
+
+            let family = FileFamily.classify(name: name, mime: mime)
+            switch family {
+            case .document, .generic:
+                var page = Path()
+                page.move(to: CGPoint(x: 21 * s, y: 3 * s))
+                page.addLine(to: CGPoint(x: 9 * s, y: 3 * s))
+                page.addQuadCurve(to: CGPoint(x: 6 * s, y: 6 * s), control: CGPoint(x: 6 * s, y: 3 * s))
+                page.addLine(to: CGPoint(x: 6 * s, y: 30 * s))
+                page.addQuadCurve(to: CGPoint(x: 9 * s, y: 33 * s), control: CGPoint(x: 6 * s, y: 33 * s))
+                page.addLine(to: CGPoint(x: 27 * s, y: 33 * s))
+                page.addQuadCurve(to: CGPoint(x: 30 * s, y: 30 * s), control: CGPoint(x: 30 * s, y: 33 * s))
+                page.addLine(to: CGPoint(x: 30 * s, y: 12 * s))
+                page.closeSubpath()
+                ctx.fill(page, with: glass)
+                ctx.stroke(page, with: metal, style: style)
+                var details = Path()
+                details.move(to: CGPoint(x: 21 * s, y: 3 * s))
+                details.addLine(to: CGPoint(x: 21 * s, y: 12 * s))
+                details.addLine(to: CGPoint(x: 30 * s, y: 12 * s))
+                if family == .document {
+                    details.move(to: CGPoint(x: 12 * s, y: 13.5 * s))
+                    details.addLine(to: CGPoint(x: 15 * s, y: 13.5 * s))
+                    details.move(to: CGPoint(x: 12 * s, y: 19.5 * s))
+                    details.addLine(to: CGPoint(x: 24 * s, y: 19.5 * s))
+                    details.move(to: CGPoint(x: 12 * s, y: 25.5 * s))
+                    details.addLine(to: CGPoint(x: 24 * s, y: 25.5 * s))
+                }
+                ctx.stroke(details, with: metal, style: style)
+
+            case .code:
+                var p = Path()
+                p.move(to: CGPoint(x: 12 * s, y: 9 * s))
+                p.addLine(to: CGPoint(x: 3 * s, y: 18 * s))
+                p.addLine(to: CGPoint(x: 12 * s, y: 27 * s))
+                p.move(to: CGPoint(x: 24 * s, y: 9 * s))
+                p.addLine(to: CGPoint(x: 33 * s, y: 18 * s))
+                p.addLine(to: CGPoint(x: 24 * s, y: 27 * s))
+                ctx.stroke(p, with: metal, style: style)
+
+            case .audio:
+                let c1 = Path(ellipseIn: CGRect(x: 4.5 * s, y: 22.5 * s, width: 9 * s, height: 9 * s))
+                let c2 = Path(ellipseIn: CGRect(x: 22.5 * s, y: 19.5 * s, width: 9 * s, height: 9 * s))
+                ctx.fill(c1, with: glass)
+                ctx.fill(c2, with: glass)
+                ctx.stroke(c1, with: metal, style: style)
+                ctx.stroke(c2, with: metal, style: style)
+                var stem = Path()
+                stem.move(to: CGPoint(x: 13.5 * s, y: 27 * s))
+                stem.addLine(to: CGPoint(x: 13.5 * s, y: 7.5 * s))
+                stem.addLine(to: CGPoint(x: 31.5 * s, y: 4.5 * s))
+                stem.addLine(to: CGPoint(x: 31.5 * s, y: 24 * s))
+                ctx.stroke(stem, with: metal, style: style)
+
+            case .archive:
+                let lid = Path(roundedRect: CGRect(x: 3 * s, y: 4.5 * s, width: 30 * s, height: 7.5 * s), cornerRadius: 1.5 * s)
+                let box = Path(roundedRect: CGRect(x: 6 * s, y: 12 * s, width: 24 * s, height: 19.5 * s), cornerRadius: 3 * s)
+                ctx.fill(lid, with: glass)
+                ctx.fill(box, with: glass)
+                ctx.stroke(lid, with: metal, style: style)
+                var body = Path()
+                body.move(to: CGPoint(x: 6 * s, y: 12 * s))
+                body.addLine(to: CGPoint(x: 6 * s, y: 28.5 * s))
+                body.addQuadCurve(to: CGPoint(x: 9 * s, y: 31.5 * s), control: CGPoint(x: 6 * s, y: 31.5 * s))
+                body.addLine(to: CGPoint(x: 27 * s, y: 31.5 * s))
+                body.addQuadCurve(to: CGPoint(x: 30 * s, y: 28.5 * s), control: CGPoint(x: 30 * s, y: 31.5 * s))
+                body.addLine(to: CGPoint(x: 30 * s, y: 12 * s))
+                body.move(to: CGPoint(x: 15 * s, y: 18 * s))
+                body.addLine(to: CGPoint(x: 21 * s, y: 18 * s))
+                ctx.stroke(body, with: metal, style: style)
+
+            case .spreadsheet:
+                for (x, y) in [(4.5, 4.5), (21.0, 4.5), (4.5, 21.0), (21.0, 21.0)] {
+                    let cell = Path(roundedRect: CGRect(x: x * s, y: y * s, width: 10.5 * s, height: 10.5 * s), cornerRadius: 1.5 * s)
+                    ctx.fill(cell, with: glass)
+                    ctx.stroke(cell, with: metal, style: style)
+                }
+
+            case .presentation:
+                var screen = Path()
+                screen.move(to: CGPoint(x: 6 * s, y: 4.5 * s))
+                screen.addLine(to: CGPoint(x: 6 * s, y: 22.5 * s))
+                screen.addQuadCurve(to: CGPoint(x: 8 * s, y: 24.5 * s), control: CGPoint(x: 6 * s, y: 24.5 * s))
+                screen.addLine(to: CGPoint(x: 28 * s, y: 24.5 * s))
+                screen.addQuadCurve(to: CGPoint(x: 30 * s, y: 22.5 * s), control: CGPoint(x: 30 * s, y: 24.5 * s))
+                screen.addLine(to: CGPoint(x: 30 * s, y: 4.5 * s))
+                ctx.fill(screen, with: glass)
+                ctx.stroke(screen, with: metal, style: style)
+                var lines = Path()
+                lines.move(to: CGPoint(x: 3 * s, y: 4.5 * s))
+                lines.addLine(to: CGPoint(x: 33 * s, y: 4.5 * s))
+                lines.move(to: CGPoint(x: 18 * s, y: 24.5 * s))
+                lines.addLine(to: CGPoint(x: 18 * s, y: 29.5 * s))
+                lines.move(to: CGPoint(x: 12.5 * s, y: 32.5 * s))
+                lines.addLine(to: CGPoint(x: 18 * s, y: 29.5 * s))
+                lines.addLine(to: CGPoint(x: 23.5 * s, y: 32.5 * s))
+                lines.move(to: CGPoint(x: 11.5 * s, y: 18 * s))
+                lines.addLine(to: CGPoint(x: 15.5 * s, y: 14 * s))
+                lines.addLine(to: CGPoint(x: 19.5 * s, y: 17.5 * s))
+                lines.addLine(to: CGPoint(x: 24.5 * s, y: 12 * s))
+                ctx.stroke(lines, with: metal, style: style)
+
+            case .app:
+                let box = Path(roundedRect: CGRect(x: 4.5 * s, y: 4.5 * s, width: 27 * s, height: 27 * s), cornerRadius: 3 * s)
+                ctx.fill(box, with: glass)
+                ctx.stroke(box, with: metal, style: style)
+                var arrow = Path()
+                arrow.move(to: CGPoint(x: 4.5 * s, y: 11.5 * s))
+                arrow.addLine(to: CGPoint(x: 31.5 * s, y: 11.5 * s))
+                arrow.move(to: CGPoint(x: 18 * s, y: 16 * s))
+                arrow.addLine(to: CGPoint(x: 18 * s, y: 26 * s))
+                arrow.move(to: CGPoint(x: 13.5 * s, y: 21.5 * s))
+                arrow.addLine(to: CGPoint(x: 18 * s, y: 26 * s))
+                arrow.addLine(to: CGPoint(x: 22.5 * s, y: 21.5 * s))
+                ctx.stroke(arrow, with: metal, style: style)
+            }
         }
-        .frame(width: size * 1.45, height: size * 1.45)
+        .frame(width: size, height: size)
     }
 }
 
@@ -228,7 +521,14 @@ private func dedentLines(_ raw: String, maxLines: Int) -> [String] {
     }
 }
 
-private func highlightCode(_ raw: String, maxLines: Int) -> AttributedString {
+private func highlightCode(_ raw: String, maxLines: Int, isDark: Bool = true) -> AttributedString {
+    let cDefault = isDark ? CardPalette.codeDefault : CardPalette.codeDefaultLight
+    let cKeyword = isDark ? CardPalette.codeKeyword : CardPalette.codeKeywordLight
+    let cFunction = isDark ? CardPalette.codeFunction : CardPalette.codeFunctionLight
+    let cType = isDark ? CardPalette.codeType : CardPalette.codeTypeLight
+    let cLiteral = isDark ? CardPalette.codeLiteral : CardPalette.codeLiteralLight
+    let cComment = isDark ? CardPalette.codeComment : CardPalette.codeCommentLight
+
     let lines = dedentLines(raw, maxLines: maxLines)
     var output = AttributedString()
     for (idx, line) in lines.enumerated() {
@@ -236,7 +536,7 @@ private func highlightCode(_ raw: String, maxLines: Int) -> AttributedString {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         if trimmed.hasPrefix("//") || trimmed.hasPrefix("#") || trimmed.hasPrefix("--") {
             var comment = AttributedString(line)
-            comment.foregroundColor = CardPalette.codeComment
+            comment.foregroundColor = cComment
             output.append(comment)
             continue
         }
@@ -246,7 +546,7 @@ private func highlightCode(_ raw: String, maxLines: Int) -> AttributedString {
             let ch = chars[i]
             if ch == "/" && i + 1 < chars.count && chars[i + 1] == "/" {
                 var rest = AttributedString(String(chars[i...]))
-                rest.foregroundColor = CardPalette.codeComment
+                rest.foregroundColor = cComment
                 output.append(rest)
                 break
             }
@@ -259,7 +559,7 @@ private func highlightCode(_ raw: String, maxLines: Int) -> AttributedString {
                     j += 1
                 }
                 var lit = AttributedString(String(chars[i..<j]))
-                lit.foregroundColor = CardPalette.codeLiteral
+                lit.foregroundColor = cLiteral
                 output.append(lit)
                 i = j
                 continue
@@ -270,7 +570,7 @@ private func highlightCode(_ raw: String, maxLines: Int) -> AttributedString {
                     j += 1
                 }
                 var num = AttributedString(String(chars[i..<j]))
-                num.foregroundColor = CardPalette.codeLiteral
+                num.foregroundColor = cLiteral
                 output.append(num)
                 i = j
                 continue
@@ -283,20 +583,20 @@ private func highlightCode(_ raw: String, maxLines: Int) -> AttributedString {
                 let word = String(chars[i..<j])
                 var token = AttributedString(word)
                 if codeKeywords.contains(word) {
-                    token.foregroundColor = CardPalette.codeKeyword
+                    token.foregroundColor = cKeyword
                 } else if j < chars.count && chars[j] == "(" {
-                    token.foregroundColor = CardPalette.codeFunction
+                    token.foregroundColor = cFunction
                 } else if word.first?.isUppercase == true {
-                    token.foregroundColor = CardPalette.codeType
+                    token.foregroundColor = cType
                 } else {
-                    token.foregroundColor = CardPalette.codeDefault
+                    token.foregroundColor = cDefault
                 }
                 output.append(token)
                 i = j
                 continue
             }
             var plain = AttributedString(String(ch))
-            plain.foregroundColor = CardPalette.codeDefault
+            plain.foregroundColor = cDefault
             output.append(plain)
             i += 1
         }
@@ -314,8 +614,9 @@ private func decodeHTMLEntities(_ text: String) -> String {
         .replacingOccurrences(of: "&apos;", with: "'")
 }
 
-private func parseRichHTML(_ html: String, fallback: String, baseSize: CGFloat = 14) -> AttributedString {
+private func parseRichHTML(_ html: String, fallback: String, baseSize: CGFloat = 14, isDark: Bool = true) -> AttributedString {
     let bounded = String(html.prefix(4096))
+    let linkColor = isDark ? CardPalette.richLink : CardPalette.richLinkLight
     var result = AttributedString()
     var boldDepth = 0
     var italicDepth = 0
@@ -344,7 +645,7 @@ private func parseRichHTML(_ html: String, fallback: String, baseSize: CGFloat =
             piece.underlineStyle = .single
         }
         if linkDepth > 0 {
-            piece.foregroundColor = CardPalette.richLink
+            piece.foregroundColor = linkColor
             piece.underlineStyle = .single
         }
         result.append(piece)
@@ -673,27 +974,55 @@ struct CategorySyncSheet: View {
     }
 }
 
-// MARK: - Clip Tile (File, Code, Rich Text Polished to Desktop Figma)
+// MARK: - Clip Tile (Matched to Desktop Cards)
 
 private struct ClipTile: View {
     @ObservedObject var model: ShelfModel
     var clip: Clip
     @State private var thumbnail: UIImage?
+    @Environment(\.colorScheme) private var colorScheme
 
+    private var isDark: Bool { colorScheme == .dark }
+    private var displayedThumb: UIImage? { thumbnail ?? clip.picture.flatMap(UIImage.init) }
+    private var isVideo: Bool { clip.mime?.hasPrefix("video/") == true }
     private var isVideoOrImage: Bool {
-        clip.kind == "image" || clip.mime?.hasPrefix("image/") == true || clip.mime?.hasPrefix("video/") == true
+        clip.kind == "image" || clip.mime?.hasPrefix("image/") == true || isVideo
     }
+    private var isColorCard: Bool {
+        clip.kind == "color" && swatch(clip.color ?? clip.text) != nil
+    }
+    private var linkThumbIsFavicon: Bool {
+        guard clip.kind == "link", let img = displayedThumb else { return false }
+        return isLinkFavicon(imageKind: clip.image_kind, image: img)
+    }
+    private var linkHasPreview: Bool {
+        clip.kind == "link" && displayedThumb != nil && !linkThumbIsFavicon
+    }
+    private var isRemoteCloud: Bool { model.cloudFileIsRemote(clip) }
+    private var hasTopBadge: Bool { clip.favorite || isRemoteCloud }
+    private var textTopPad: CGFloat { hasTopBadge ? 34 : 12 }
+    private var cardSurface: Color { Color(uiColor: .secondarySystemGroupedBackground) }
+    private var codeSurface: Color { isDark ? CardPalette.codeSurfaceDark : CardPalette.codeSurfaceLight }
+    private var cardBorder: Color { isDark ? CardPalette.border : CardPalette.borderLight }
 
-    private var showsTopLeadingCloudBadge: Bool {
-        thumbnail != nil || isVideoOrImage || clip.kind == "file"
+    private var badgeOnDarkSurface: Bool {
+        if isVideoOrImage || linkHasPreview { return true }
+        if isColorCard {
+            return !useDarkTextOnCardColor(clip.color ?? clip.text, isDarkBackground: isDark)
+        }
+        return false
     }
 
     var body: some View {
         Group {
             if clip.isProtected && !clip.isOpened {
                 protectedTile
-            } else if thumbnail != nil || isVideoOrImage {
-                standardTile
+            } else if isColorCard {
+                colorTile
+            } else if isVideoOrImage {
+                mediaTile
+            } else if clip.kind == "link" {
+                linkTile
             } else if clip.kind == "file" {
                 fileTile
             } else if isCodeClip(clip) {
@@ -701,27 +1030,42 @@ private struct ClipTile: View {
             } else if isRichTextClip(clip) {
                 richTextTile
             } else {
-                standardTile
+                textTile
             }
         }
+        .frame(maxWidth: .infinity)
+        .frame(height: 164)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(cardBorder, lineWidth: 0.8)
+        )
         .overlay(alignment: .topLeading) {
-            if model.cloudFileIsRemote(clip) && showsTopLeadingCloudBadge {
+            if isRemoteCloud {
+                let darkPlate = isDark || badgeOnDarkSurface
                 Image(systemName: "icloud")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.9))
+                    .foregroundStyle(darkPlate ? Color.white.opacity(0.92) : Color(red: 0x3C / 255, green: 0x44 / 255, blue: 0x52 / 255))
                     .frame(width: 22, height: 22)
-                    .background(Color.black.opacity(0.45), in: Circle())
+                    .background(darkPlate ? Color.black.opacity(0.52) : Color.white.opacity(0.92), in: Circle())
+                    .overlay(
+                        Circle()
+                            .strokeBorder(darkPlate ? Color.clear : Color.black.opacity(0.14), lineWidth: 0.5)
+                    )
                     .padding(9)
                     .accessibilityLabel("In Google Drive")
             }
         }
-        .overlay(alignment: .bottomTrailing) {
-            if model.cloudFileIsRemote(clip) && !showsTopLeadingCloudBadge {
-                Image(systemName: "icloud")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .padding(10)
-                    .accessibilityLabel("In Google Drive")
+        .overlay(alignment: .topTrailing) {
+            if clip.favorite {
+                let darkPlate = isDark || badgeOnDarkSurface || isColorCard
+                Image(systemName: "star.fill")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(darkPlate ? Color(red: 1, green: 0xB3 / 255, blue: 0x1A / 255) : Color(red: 0xD9 / 255, green: 0x91 / 255, blue: 0))
+                    .frame(width: 22, height: 22)
+                    .background(darkPlate ? Color.black.opacity(0.55) : Color.black.opacity(0.08), in: Circle())
+                    .padding(9)
+                    .accessibilityLabel("Favorite")
             }
         }
         .task(id: "\(clip.updated)-\(model.connected)-\(model.hasThumbnail(clip))") {
@@ -732,227 +1076,309 @@ private struct ClipTile: View {
         }
     }
 
-    /// A protected item: its title and its kind, and nothing of what is in it.
+    /// A protected item: centered warm copper lock + title and kind aligned at the bottom.
     private var protectedTile: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Spacer()
-                if clip.favorite {
-                    Image(systemName: "star.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.yellow)
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    MetallicFileGlyph(symbol: "lock", size: 38)
                 }
-            }
-            .frame(height: 14)
 
-            HStack {
-                Spacer()
-                MetallicFileGlyph(symbol: "lock", size: 32)
-                Spacer()
-            }
-            .padding(.vertical, 10)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(clip.label)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
 
-            Spacer(minLength: 6)
-
-            Text(clip.label)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-
-            if let detail = clip.custom_title == nil ? clip.source : clip.title {
-                Text(detail)
-                    .font(.caption2)
+                Text(clip.custom_title == nil ? "Protected" : (clip.title ?? "Protected"))
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .padding(.top, 3)
             }
+            .layoutPriority(1)
         }
-        .padding(14)
-        .frame(minHeight: 152, alignment: .topLeading)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            LinearGradient(
-                colors: [CardPalette.fileTop, CardPalette.fileMid, CardPalette.fileBottom],
-                startPoint: .top,
-                endPoint: .bottom
-            ),
-            in: .rect(cornerRadius: 14)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(CardPalette.border, lineWidth: 0.8)
-        )
+        .padding(12)
+        .background(cardSurface)
         .accessibilityElement(children: .combine)
         .accessibilityHint("Protected")
     }
 
-    private var fileTile: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Spacer()
-                if clip.favorite {
-                    Image(systemName: "star.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.yellow)
-                }
-            }
-            .frame(height: 14)
+    /// Flat solid colour swatch with auto-contrast text (no dark bottom scrim).
+    private var colorTile: some View {
+        let rawHex = (clip.color ?? clip.text ?? "#0A84FF").trimmingCharacters(in: .whitespacesAndNewlines)
+        let fill = swatch(rawHex) ?? BrandColor.blue
+        let darkInk = useDarkTextOnCardColor(rawHex, isDarkBackground: isDark)
+        let primaryInk = darkInk ? Color(red: 0x11 / 255, green: 0x11 / 255, blue: 0x13 / 255) : Color.white
+        let secondaryInk = darkInk ? Color.black.opacity(0.65) : Color.white.opacity(0.82)
+        let customTitle = clip.custom_title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
 
-            HStack {
-                Spacer()
-                MetallicFileGlyph(name: clip.name ?? clip.label, mime: clip.mime, size: 32)
-                Spacer()
-            }
-            .padding(.vertical, 10)
-
-            Spacer(minLength: 6)
-
-            Text(clip.custom_title ?? clip.name ?? clip.label)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                .truncationMode(.middle)
-
-            let meta = fileFooter(name: clip.name ?? clip.label, mime: clip.mime, size: clip.size)
-            if !meta.isEmpty {
-                Text(meta)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 2) {
+            Spacer(minLength: 0)
+            if let secondary = customTitle != nil ? rawHex.uppercased() : hexRGBReadout(rawHex) {
+                Text(secondary)
+                    .font(customTitle != nil ? Font.caption2.weight(.medium).monospaced() : Font.caption2.weight(.medium))
+                    .foregroundStyle(secondaryInk)
                     .lineLimit(1)
-                    .padding(.top, 3)
+            }
+            Text(customTitle ?? rawHex.uppercased())
+                .font(customTitle != nil ? Font.subheadline.weight(.semibold) : Font.subheadline.weight(.semibold).monospaced())
+                .foregroundStyle(primaryInk)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .padding(.top, textTopPad)
+        .background(fill)
+    }
+
+    /// Picture or video: edge-to-edge artwork on top, 1-line caption below on the plain card surface.
+    private var mediaTile: some View {
+        let displayName = clip.custom_title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? clip.name?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? clip.label
+        return VStack(alignment: .leading, spacing: 0) {
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    if let img = displayedThumb {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Rectangle()
+                            .fill(isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.05))
+                            .overlay {
+                                if !isVideo {
+                                    Image(systemName: "photo")
+                                        .font(.system(size: 26, weight: .light))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                    }
+                }
+                .clipped()
+                .overlay {
+                    if isVideo {
+                        ZStack {
+                            Circle()
+                                .fill(Color(red: 16 / 255, green: 21 / 255, blue: 31 / 255, opacity: 0.56))
+                                .frame(width: 34, height: 34)
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .offset(x: 1)
+                        }
+                    }
+                }
+
+            Text(displayName)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(cardSurface)
+                .layoutPriority(1)
+        }
+        .background(cardSurface)
+    }
+
+    /// Link: edge-to-edge preview on top when present, else centered favicon or desktop globe icon.
+    private var linkTile: some View {
+        let host = clip.link?.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
+            ?? clip.url ?? clip.text ?? ""
+        let explicitTitle = clip.custom_title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? clip.title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let primary = explicitTitle ?? (host.isEmpty ? clip.label : host)
+
+        return Group {
+            if let img = displayedThumb, !linkThumbIsFavicon {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay {
+                            Image(uiImage: img)
+                                .resizable()
+                                .scaledToFill()
+                        }
+                        .clipped()
+
+                    Text(primary)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
+                        .padding(.bottom, 12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(cardSurface)
+                        .layoutPriority(1)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay {
+                            if let img = displayedThumb, linkThumbIsFavicon {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 38, height: 38)
+                                    .clipShape(.rect(cornerRadius: 8))
+                            } else {
+                                MetallicFileGlyph(symbol: "globe", size: 38)
+                            }
+                        }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(primary)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+
+                        if explicitTitle != nil, !host.isEmpty,
+                           host.caseInsensitiveCompare(primary) != .orderedSame {
+                            Text(host)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .layoutPriority(1)
+                }
+                .padding(12)
             }
         }
-        .padding(14)
-        .frame(minHeight: 152, alignment: .topLeading)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            LinearGradient(
-                colors: [CardPalette.fileTop, CardPalette.fileMid, CardPalette.fileBottom],
-                startPoint: .top,
-                endPoint: .bottom
-            ),
-            in: .rect(cornerRadius: 14)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(CardPalette.border, lineWidth: 0.8)
-        )
+        .background(cardSurface)
+    }
+
+    private var fileTile: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    MetallicFileGlyph(name: clip.name ?? clip.label, mime: clip.mime, size: 38)
+                }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(clip.custom_title ?? clip.name ?? clip.label)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+
+                let meta = fileFooter(name: clip.name ?? clip.label, mime: clip.mime, size: clip.size)
+                if !meta.isEmpty {
+                    Text(meta)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .layoutPriority(1)
+        }
+        .padding(12)
+        .background(cardSurface)
     }
 
     private var codeTile: some View {
         let codeText = clip.text ?? clip.label
         let lang = detectCodeLanguage(codeText)
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(highlightCode(codeText, maxLines: 6))
-                .font(.system(size: 11.5, design: .monospaced))
-                .lineSpacing(3)
-                .lineLimit(6)
-                .multilineTextAlignment(.leading)
+        let customTitle = clip.custom_title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        return VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { geo in
+                let fitLines = max(1, Int(floor(geo.size.height / 17)))
+                Text(highlightCode(codeText, maxLines: fitLines, isDark: isDark))
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .lineSpacing(3)
+                    .lineLimit(fitLines)
+                    .multilineTextAlignment(.leading)
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .bottomLeading)
+                    .clipped()
+            }
 
-            Spacer(minLength: 4)
-
-            HStack(spacing: 5) {
-                Image(systemName: "chevron.left.forwardslash.chevron.right")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(CardPalette.codeFunction.opacity(0.85))
-                Text(lang)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
-                if clip.favorite {
-                    Image(systemName: "star.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.yellow)
+            VStack(alignment: .leading, spacing: 2) {
+                if let customTitle {
+                    Text(customTitle)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(isDark ? CardPalette.codeKeyword : CardPalette.codeKeywordLight)
+                    Text(lang)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
+            .layoutPriority(1)
         }
-        .padding(13)
-        .frame(minHeight: 152, alignment: .topLeading)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            LinearGradient(
-                colors: [CardPalette.codeTop, CardPalette.codeBottom],
-                startPoint: .top,
-                endPoint: .bottom
-            ),
-            in: .rect(cornerRadius: 14)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(CardPalette.border, lineWidth: 0.8)
-        )
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .padding(.top, textTopPad)
+        .background(codeSurface)
     }
 
     private var richTextTile: some View {
-        let rendered = parseRichHTML(clip.rich_html ?? "", fallback: clip.text ?? clip.label, baseSize: 13.5)
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(rendered)
-                .lineLimit(5)
-                .multilineTextAlignment(.leading)
-
-            Spacer(minLength: 4)
+        let rendered = parseRichHTML(clip.rich_html ?? "", fallback: clip.text ?? clip.label, baseSize: 13.5, isDark: isDark)
+        return VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { geo in
+                let lineH = max(16, UIFontMetrics(forTextStyle: .subheadline).scaledValue(for: 19))
+                let fitLines = max(1, Int(floor(geo.size.height / lineH)))
+                Text(rendered)
+                    .lineLimit(fitLines)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .bottomLeading)
+            }
 
             HStack(spacing: 5) {
                 Text("Aa")
                     .font(.system(size: 10, weight: .semibold, design: .serif))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(isDark ? CardPalette.richLink : CardPalette.richLinkLight)
                 Text("Rich Text")
-                    .font(.caption2)
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
-                Spacer()
-                if clip.favorite {
-                    Image(systemName: "star.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.yellow)
-                }
+                    .lineLimit(1)
             }
+            .layoutPriority(1)
         }
-        .padding(14)
-        .frame(minHeight: 152, alignment: .topLeading)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            LinearGradient(
-                colors: [CardPalette.fileTop, CardPalette.fileMid, CardPalette.fileBottom],
-                startPoint: .top,
-                endPoint: .bottom
-            ),
-            in: .rect(cornerRadius: 14)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(CardPalette.border, lineWidth: 0.8)
-        )
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .padding(.top, textTopPad)
+        .background(cardSurface)
     }
 
-    private var standardTile: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let thumbnail {
-                GeometryReader { geometry in
-                    Image(uiImage: thumbnail).resizable().scaledToFill()
-                        .frame(width: geometry.size.width, height: geometry.size.height).clipped()
-                }
-                .frame(height: 90)
-                .clipShape(.rect(cornerRadius: 8))
-            } else {
-                HStack {
-                    Image(systemName: clipIcon(clip.kind, clip.mime))
-                        .foregroundStyle(swatch(clip.color) ?? .secondary)
-                    Spacer()
-                    if clip.favorite { Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow) }
-                }
-            }
-            Text(clip.label).font(.subheadline.weight(.medium)).lineLimit(3)
-            Spacer(minLength: 0)
-            if let subtitle = clip.subtitle {
-                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
+    private var textTile: some View {
+        let customTitle = clip.custom_title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let bodyText = (clip.text ?? clip.label).trimmingCharacters(in: .whitespacesAndNewlines)
+        return GeometryReader { geo in
+            let lineH = max(16, ceil(UIFont.preferredFont(forTextStyle: .subheadline).lineHeight))
+            let fitLines = max(1, Int(floor(geo.size.height / lineH)))
+            Text(customTitle ?? (bodyText.isEmpty ? "(empty)" : bodyText))
+                .font(.subheadline.weight(customTitle != nil ? .semibold : .regular))
+                .foregroundStyle(.primary)
+                .lineLimit(fitLines)
+                .truncationMode(.tail)
+                .multilineTextAlignment(.leading)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .bottomLeading)
         }
-        .padding(14)
-        .frame(minHeight: 152, alignment: .topLeading)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .padding(.top, textTopPad)
+        .background(cardSurface)
     }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 // MARK: - Refined Item Detail ("Open Menu")

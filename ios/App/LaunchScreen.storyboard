@@ -16,17 +16,19 @@
                         <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
                         <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
                         <subviews>
-                            <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFill" horizontalHuggingPriority="251" verticalHuggingPriority="251" image="SplashGradient" translatesAutoresizingMaskIntoConstraints="NO" id="SPl-Gr-Img">
-                                <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                            <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" horizontalHuggingPriority="251" verticalHuggingPriority="251" image="SplashPlate" translatesAutoresizingMaskIntoConstraints="NO" id="SPl-Pl-Img">
+                                <rect key="frame" x="51.5" y="348.5" width="290" height="155"/>
+                                <constraints>
+                                    <constraint firstAttribute="width" constant="290" id="c01-wd-001"/>
+                                    <constraint firstAttribute="height" constant="155" id="c02-ht-002"/>
+                                </constraints>
                             </imageView>
                         </subviews>
                         <viewLayoutGuide key="safeArea" id="6Tk-OE-BBY"/>
-                        <color key="backgroundColor" red="0.003921568627" green="0.007843137255" blue="0.03921568627" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <color key="backgroundColor" red="0.0" green="0.0" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
                         <constraints>
-                            <constraint firstItem="SPl-Gr-Img" firstAttribute="top" secondItem="Ze5-6b-2t3" secondAttribute="top" id="c01-tp-001"/>
-                            <constraint firstItem="SPl-Gr-Img" firstAttribute="bottom" secondItem="Ze5-6b-2t3" secondAttribute="bottom" id="c02-bt-002"/>
-                            <constraint firstItem="SPl-Gr-Img" firstAttribute="leading" secondItem="Ze5-6b-2t3" secondAttribute="leading" id="c03-ld-003"/>
-                            <constraint firstItem="SPl-Gr-Img" firstAttribute="trailing" secondItem="Ze5-6b-2t3" secondAttribute="trailing" id="c04-tr-004"/>
+                            <constraint firstItem="SPl-Pl-Img" firstAttribute="centerX" secondItem="Ze5-6b-2t3" secondAttribute="centerX" id="c03-cx-003"/>
+                            <constraint firstItem="SPl-Pl-Img" firstAttribute="centerY" secondItem="Ze5-6b-2t3" secondAttribute="centerY" id="c04-cy-004"/>
                         </constraints>
                     </view>
                 </viewController>
@@ -36,6 +38,6 @@
         </scene>
     </scenes>
     <resources>
-        <image name="SplashGradient" width="340" height="736"/>
+        <image name="SplashPlate" width="580" height="310"/>
     </resources>
 </document>

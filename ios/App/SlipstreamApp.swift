@@ -18,15 +18,26 @@ struct SlipstreamApp: App {
         let demo: String? = nil
         #endif
         _model = StateObject(wrappedValue: ShelfModel(demo: demo))
-        _showSplash = State(initialValue: demo == nil || demo == "--screenshot-splash" || demo == "--screenshot-splash-mid")
+        _showSplash = State(initialValue: demo == nil
+            || demo == "--screenshot-splash"
+            || demo == "--screenshot-splash-mid"
+            || demo == "--screenshot-splash-late")
     }
 
     private var frozenSplashProgress: CGFloat? {
         switch model.demo {
         case "--screenshot-splash": return 0
-        case "--screenshot-splash-mid": return 0.5
+        case "--screenshot-splash-mid": return 0.35
+        case "--screenshot-splash-late": return 0.70
         default: return nil
         }
+    }
+
+    private var preferredScheme: ColorScheme {
+        #if DEBUG
+        if model.demo == "--screenshot-cards-light" { return .light }
+        #endif
+        return .dark
     }
 
     var body: some Scene {
@@ -39,7 +50,7 @@ struct SlipstreamApp: App {
                     }
                 }
             }
-            .preferredColorScheme(.dark)
+            .preferredColorScheme(preferredScheme)
             .tint(.primary)
             .onChange(of: scenePhase, initial: true) { _, phase in
                 model.coverScreen(phase)
@@ -272,6 +283,7 @@ struct ShelfHome: View {
         .onAppear {
             switch model.demo {
             case "--screenshot-category": path = [.category("ideas")]
+            case "--screenshot-cards", "--screenshot-cards-light": path = [.all]
             case "--screenshot-settings": path = [.settings]
             case "--screenshot-protected", "--screenshot-protected-item": path = [.category("ideas")]
             case "--screenshot-locked-closed", "--screenshot-locked-open": path = [.category("private")]

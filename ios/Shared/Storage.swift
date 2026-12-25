@@ -40,6 +40,7 @@ struct Clip: Codable, Identifiable {
     /// What it shows was read out of its box after the unlock. Never written to disk.
     var opened: Bool? = nil
     var picture: Data? = nil
+    var image_kind: String? = nil
 
     var isProtected: Bool { secret != nil }
     var isOpened: Bool { opened == true }
