@@ -38,35 +38,6 @@ import kotlinx.coroutines.withContext
 
 // ==================== Minimalist Apple-Stroke Vector Icons ====================
 
-@Composable
-fun BrandGlyphIcon(tint: Color, modifier: Modifier = Modifier.size(22.dp)) {
-    Canvas(modifier) {
-        val s = size.minDimension * 1.18f
-        val ox = (size.width - s) / 2f
-        val oy = (size.height - s) / 2f
-        val mark = Path().apply {
-            for (side in intArrayOf(-1, 1)) {
-                fun x(u: Float) = ox + (if (side == -1) u else 1f - u) * s
-                fun y(v: Float) = oy + v * s
-                moveTo(x(0.478f), y(0.135f))
-                lineTo(x(0.478f), y(0.353f))
-                cubicTo(x(0.478f), y(0.415f), x(0.440f), y(0.466f), x(0.336f), y(0.495f))
-                cubicTo(x(0.438f), y(0.514f), x(0.478f), y(0.554f), x(0.478f), y(0.620f))
-                lineTo(x(0.478f), y(0.684f))
-                lineTo(x(0.153f), y(0.863f))
-                lineTo(x(0.153f), y(0.776f))
-                cubicTo(x(0.153f), y(0.728f), x(0.168f), y(0.706f), x(0.194f), y(0.683f))
-                lineTo(x(0.314f), y(0.587f))
-                lineTo(x(0.171f), y(0.635f))
-                lineTo(x(0.171f), y(0.495f))
-                cubicTo(x(0.171f), y(0.452f), x(0.186f), y(0.431f), x(0.215f), y(0.402f))
-                close()
-            }
-        }
-        drawPath(mark, tint)
-    }
-}
-
 /** 4-square photo grid icon for History tab (matches cloudwind_v4.html). */
 @Composable
 fun HistoryGridTabIcon(tint: Color, modifier: Modifier = Modifier.size(22.dp)) {

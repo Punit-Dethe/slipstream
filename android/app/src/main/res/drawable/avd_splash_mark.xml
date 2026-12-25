@@ -1,47 +1,126 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Written by assets/brand/generate-icons.mjs -->
 <animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:drawable="@drawable/ic_splash_mark">
-    <target android:name="left_wing">
+    <target android:name="slip0">
         <aapt:attr name="android:animation">
-            <objectAnimator
-                android:duration="260"
-                android:interpolator="@android:interpolator/fast_out_slow_in"
-                android:propertyName="translateX"
-                android:valueFrom="-8"
-                android:valueTo="0"
-                android:valueType="floatType" />
+            <objectAnimator android:propertyName="translateX" android:valueFrom="14" android:valueTo="0" android:valueType="floatType"
+                android:startOffset="0" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
         </aapt:attr>
     </target>
-    <target android:name="right_wing">
+    <target android:name="letter0">
         <aapt:attr name="android:animation">
-            <objectAnimator
-                android:duration="260"
-                android:interpolator="@android:interpolator/fast_out_slow_in"
-                android:propertyName="translateX"
-                android:valueFrom="8"
-                android:valueTo="0"
-                android:valueType="floatType" />
+            <objectAnimator android:propertyName="fillAlpha" android:valueFrom="0" android:valueTo="1" android:valueType="floatType"
+                android:startOffset="0" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
         </aapt:attr>
     </target>
-    <target android:name="mark_root">
+    <target android:name="slip1">
         <aapt:attr name="android:animation">
-            <set android:ordering="together">
-                <objectAnimator
-                    android:duration="260"
-                    android:interpolator="@android:interpolator/fast_out_slow_in"
-                    android:propertyName="scaleX"
-                    android:valueFrom="0.92"
-                    android:valueTo="1.0"
-                    android:valueType="floatType" />
-                <objectAnimator
-                    android:duration="260"
-                    android:interpolator="@android:interpolator/fast_out_slow_in"
-                    android:propertyName="scaleY"
-                    android:valueFrom="0.92"
-                    android:valueTo="1.0"
-                    android:valueType="floatType" />
-            </set>
+            <objectAnimator android:propertyName="translateX" android:valueFrom="14" android:valueTo="0" android:valueType="floatType"
+                android:startOffset="16" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="letter1">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="fillAlpha" android:valueFrom="0" android:valueTo="1" android:valueType="floatType"
+                android:startOffset="16" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="slip2">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="translateX" android:valueFrom="14" android:valueTo="0" android:valueType="floatType"
+                android:startOffset="32" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="letter2">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="fillAlpha" android:valueFrom="0" android:valueTo="1" android:valueType="floatType"
+                android:startOffset="32" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="slip3">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="translateX" android:valueFrom="14" android:valueTo="0" android:valueType="floatType"
+                android:startOffset="48" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="letter3">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="fillAlpha" android:valueFrom="0" android:valueTo="1" android:valueType="floatType"
+                android:startOffset="48" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="slip4">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="translateX" android:valueFrom="14" android:valueTo="0" android:valueType="floatType"
+                android:startOffset="64" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="letter4">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="fillAlpha" android:valueFrom="0" android:valueTo="1" android:valueType="floatType"
+                android:startOffset="64" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="slip5">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="translateX" android:valueFrom="14" android:valueTo="0" android:valueType="floatType"
+                android:startOffset="80" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="letter5">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="fillAlpha" android:valueFrom="0" android:valueTo="1" android:valueType="floatType"
+                android:startOffset="80" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="slip6">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="translateX" android:valueFrom="14" android:valueTo="0" android:valueType="floatType"
+                android:startOffset="96" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="letter6">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="fillAlpha" android:valueFrom="0" android:valueTo="1" android:valueType="floatType"
+                android:startOffset="96" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="slip7">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="translateX" android:valueFrom="14" android:valueTo="0" android:valueType="floatType"
+                android:startOffset="112" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="letter7">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="fillAlpha" android:valueFrom="0" android:valueTo="1" android:valueType="floatType"
+                android:startOffset="112" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="slip8">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="translateX" android:valueFrom="14" android:valueTo="0" android:valueType="floatType"
+                android:startOffset="128" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="letter8">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="fillAlpha" android:valueFrom="0" android:valueTo="1" android:valueType="floatType"
+                android:startOffset="128" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="slip9">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="translateX" android:valueFrom="14" android:valueTo="0" android:valueType="floatType"
+                android:startOffset="144" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
+        </aapt:attr>
+    </target>
+    <target android:name="letter9">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:propertyName="fillAlpha" android:valueFrom="0" android:valueTo="1" android:valueType="floatType"
+                android:startOffset="144" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
         </aapt:attr>
     </target>
 </animated-vector>

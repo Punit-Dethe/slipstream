@@ -48,7 +48,7 @@ fi
 cp THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
 
 # Generate Slipstream.icns from the master 1024x1024 PNG using macOS built-in sips + iconutil.
-icon_src="assets/brand/slipstream-icon-1024.png"
+icon_src="assets/brand/slipstream-icon-macos-1024.png"
 if [ ! -f "$icon_src" ]; then
     echo "Missing app icon source: $icon_src" >&2
     exit 1

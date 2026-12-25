@@ -695,14 +695,7 @@ class ScreenshotTest {
                         )
                     } else {
                         Image(
-                            painter = painterResource(R.drawable.ic_launcher_background),
-                            contentDescription = null,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer(scaleX = 1.5f, scaleY = 1.5f),
-                        )
-                        Image(
-                            painter = painterResource(R.drawable.ic_launcher_foreground),
+                            painter = painterResource(R.mipmap.ic_launcher_background),
                             contentDescription = label,
                             modifier = Modifier
                                 .fillMaxSize()

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand/slipstream-icon-1024.png" width="84" alt="Slipstream logo">
+  <img src="assets/brand/slipstream-banner.png" width="400" alt="Slipstream">
 </p>
 
 <h1 align="center">Slipstream</h1>

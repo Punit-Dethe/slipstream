@@ -28,6 +28,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -75,6 +76,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -89,7 +91,6 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import dev.cloudwind.app.ui.AccountSwitchSheet
 import dev.cloudwind.app.ui.AllSwitchesSheet
 import dev.cloudwind.app.ui.BackupOffChoiceSheet
-import dev.cloudwind.app.ui.BrandGlyphIcon
 import dev.cloudwind.app.ui.CategoryEditorSheet
 import dev.cloudwind.app.ui.CategoryFileTooLargeSheet
 import dev.cloudwind.app.ui.CategoryPickerSheet
@@ -331,7 +332,7 @@ fun PairingScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            BrandGlyphIcon(col.blue, modifier = Modifier.size(20.dp))
+            Image(painterResource(R.drawable.slipstream_logo), contentDescription = null, modifier = Modifier.size(22.dp))
             Spacer(Modifier.size(8.dp))
             Text(
                 text = "Slipstream",

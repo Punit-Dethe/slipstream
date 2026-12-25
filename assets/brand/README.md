@@ -1,10 +1,29 @@
-# Temporary Slipstream logo
+# Slipstream logo
 
-Run `powershell -NoProfile -File assets/brand/generate-icons.ps1` from the repository root to regenerate the assets from `slipstream-logo-source.png`. Update the measured crop, corner radius, and mark bounds in the script when replacing the screenshot.
+The gradient is the logo. It has no shape inside, so it is used in two ways:
 
-- `slipstream-icon-1024.png` is the master. The 514 × 470 px badge crop is centered without stretching in a 514 × 514 px transparent canvas and upscaled about 2× with bicubic interpolation.
-- `slipstream-foreground-432.png` is the transparent black mark for Android adaptive icons. Pair it with a light background layer.
-- `slipstream.ico` provides native Windows frames at 16, 20, 24, 32, 40, 48, 64, and 256 px. The tray loads the frame that matches the taskbar's small-icon metrics at launch.
-- `slipstream-icon-64.png` is embedded by the desktop and shelf UI.
-- `slipstream-icon-192.png` is the larger logo on the desktop About page, scaled down from the 1024 px master.
-- `slipstream-icon-contact-sheet.png` shows the ICO frames and the expected tray artwork at 100%, 125%, 150%, and 200% scale.
+- **The icon**: the gradient in its rounded square. App icons, taskbar, tray, small places. No text on it.
+- **The plate**: the gradient in a wide rounded rectangle with the name on it. Wherever the square alone would look odd: start screen, README, banners.
+  The name sits on the dark upper part, in white.
+
+Where a system allows one colour only (Android status bar and themed icons), the gradient becomes a fade from faint to solid in the same shape.
+
+This logo is not final (December 2026). To change it, replace the source and run, from anywhere, without installing anything:
+
+```bash
+node assets/brand/generate-icons.mjs
+```
+
+| File | What it is |
+| --- | --- |
+| `slipstream-logo-source.png` | The original picture. The script trims the dark edge the background remover left. |
+| `slipstream-wordmark.svg` | "Slipstream" in Instrument Sans SemiBold (SIL Open Font License 1.1), -3 % spacing, as outlines |
+| `logo.mjs`, `generate-icons.mjs` | Draw everything below |
+| `slipstream-icon-{1024,192,64}.png` | Linux packages, desktop app, Shelf, macOS menu bar |
+| `slipstream-icon-macos-1024.png` | macOS app icon, with Apple's margin |
+| `slipstream.ico` | Windows: 16, 20, 24, 32, 40, 48, 64 and 256 px |
+| `slipstream-banner.png` | The plate |
+| `slipstream-icon-contact-sheet.png` | All small sizes on dark, light and white, to check by eye |
+
+It also writes the iPhone icon, and for Android the launcher icons, the status bar icon and the animated start screen. Record the pictures of the Android
+tests again afterwards: `./gradlew :app:recordPaparazziDebug --tests '*ScreenshotTest.brand*'`.

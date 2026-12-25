@@ -1,10 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Written by assets/brand/generate-icons.mjs -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M11.43,2.51 L11.43,8.18 C11.43,9.79 10.44,11.12 7.74,11.87 C10.39,12.36 11.43,13.4 11.43,15.12 L11.43,16.78 L2.98,21.44 L2.98,19.18 C2.98,17.93 3.37,17.36 4.04,16.76 L7.16,14.26 L3.45,15.51 L3.45,11.87 C3.45,10.75 3.84,10.21 4.59,9.45 Z M12.57,2.51 L12.57,8.18 C12.57,9.79 13.56,11.12 16.26,11.87 C13.61,12.36 12.57,13.4 12.57,15.12 L12.57,16.78 L21.02,21.44 L21.02,19.18 C21.02,17.93 20.63,17.36 19.96,16.76 L16.84,14.26 L20.55,15.51 L20.55,11.87 C20.55,10.75 20.16,10.21 19.41,9.45 Z" />
+    <path android:pathData="M22.01,12L22.01,13.32L21.99,14.68L21.86,16.08L21.54,17.51L20.95,18.87L20.08,20.08L18.93,21.03L17.57,21.65L16.12,21.94L14.68,22.01L13.32,22.02L12,22.02L10.68,22.02L9.32,22.01L7.88,21.94L6.43,21.65L5.07,21.03L3.92,20.08L3.05,18.87L2.46,17.51L2.14,16.08L2.01,14.68L1.99,13.32L1.99,12L1.99,10.68L2.01,9.32L2.14,7.92L2.46,6.49L3.05,5.13L3.92,3.92L5.07,2.97L6.43,2.35L7.88,2.06L9.32,1.99L10.68,1.98L12,1.98L13.32,1.98L14.68,1.99L16.12,2.06L17.57,2.35L18.93,2.97L20.08,3.92L20.95,5.13L21.54,6.49L21.86,7.92L21.99,9.32L22.01,10.68Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="2" android:endX="0" android:endY="22">
+                <item android:offset="0" android:color="#47FFFFFF" />
+                <item android:offset="0.3" android:color="#57FFFFFF" />
+                <item android:offset="0.52" android:color="#9EFFFFFF" />
+                <item android:offset="0.72" android:color="#E6FFFFFF" />
+                <item android:offset="1" android:color="#FFFFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>
