@@ -29,6 +29,8 @@ data class ShelfCategory(
     @kotlinx.serialization.Transient val shared: Boolean = true,
     /** "Back up to Google Drive". Not on the wire of the older connection. */
     @kotlinx.serialization.Transient val cloud: Boolean = true,
+    /** Its items are encrypted and only shown after an unlock. */
+    @kotlinx.serialization.Transient val locked: Boolean = false,
 ) {
     /** True for built-in collections like Grain that stay out of "All Clips" and Type views. */
     val isExcludedFromAll: Boolean
@@ -61,6 +63,10 @@ data class ShelfItem(
     val categories: List<String>? = null,
     /** Whether this item is in the built-in All folder (not on the older single-PC wire). */
     @kotlinx.serialization.Transient val inAll: Boolean = false,
+    /** Kind of secret of an item that is protected by itself. Nothing else tells what is in it. */
+    @kotlinx.serialization.Transient val secret: String? = null,
+    /** From an opened locked collection: this object holds what was encrypted. */
+    @kotlinx.serialization.Transient val locked: Boolean = false,
 ) {
     /**
      * All user collection ids this item belongs to, deduplicated in order.

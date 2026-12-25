@@ -29,6 +29,10 @@ val libraryJson = Json { ignoreUnknownKeys = true; encodeDefaults = false; expli
     val cloud: Field<Boolean>? = null,
     /** "Remove it from Drive" (ACCOUNT_AND_ALL.md section 4). Counts while `cloud` is off and not newer. */
     @SerialName("drive_removed") val driveRemoved: Field<Boolean>? = null,
+    /** What is in it is encrypted and only shown after an unlock (docs/LOCKED_COLLECTIONS.md). */
+    val locked: Field<Boolean>? = null,
+    /** Only in the pseudo collection `vault`: the keys of locked collections. */
+    val vault: Map<String, Field<String>> = emptyMap(),
     val aliases: List<String> = emptyList(),
     val keys: List<String> = emptyList(),
     val sources: Map<String, String> = emptyMap(),
@@ -44,11 +48,24 @@ val libraryJson = Json { ignoreUnknownKeys = true; encodeDefaults = false; expli
     val mime: String? = null,
     val size: Long? = null,
     val sha256: String? = null,
+    /** Kind of secret of a sealed item that is protected by itself. */
+    val secret: String? = null,
     val formats: Map<String, String> = emptyMap(),
     /** Beginning of a text that this phone only knows from an older connection. Never sent. */
     val preview: String? = null,
 ) {
+    /** Only a device with the key can read it. */
+    val sealed: Boolean get() = kind == LOCKED
+    /** The content is a file, or was put into one. */
+    val inFile: Boolean get() = kind == "image" || kind == "file" || sealed && text == null
+
     override fun toString() = "LibraryContent($kind)"
+
+    companion object {
+        const val LOCKED = "locked"
+        /** Name of the box among the formats. */
+        const val SEALED = "sealed"
+    }
 }
 
 @Serializable data class LibraryItem(
@@ -119,12 +136,13 @@ internal object LibraryRules {
     fun name(value: String) = value.isNotBlank() && bytes(value) <= 4096
     fun bytes(value: String) = value.toByteArray().size
 
-    fun valid(entry: LibraryCollection): Boolean = collectionId(entry.uid) &&
+    // Of the record with the keys only the keys are read, and a damaged one is left out by itself.
+    fun valid(entry: LibraryCollection): Boolean = entry.uid == Vaults.UID || collectionId(entry.uid) && entry.vault.isEmpty() &&
         (entry.uid != SharedLibrary.ALL_UID || entry.aliases.isEmpty() && entry.sources.isEmpty() && entry.keys.isEmpty()) &&
         entry.aliases.all { isHex(it, 32) } &&
         entry.sources.all { isHex(it.key, 32) && isHex(it.value, 32) } && entry.keys.all { bytes(it) <= 4096 } &&
         entry.name?.let { name(it.v) } != false && entry.color?.let { color(it.v) } != false &&
-        listOfNotNull(entry.name?.t, entry.color?.t, entry.order?.t, entry.deleted?.t, entry.cloud?.t, entry.driveRemoved?.t).all(Stamps::valid)
+        listOfNotNull(entry.name?.t, entry.color?.t, entry.order?.t, entry.deleted?.t, entry.cloud?.t, entry.driveRemoved?.t, entry.locked?.t).all(Stamps::valid)
 
     /** In the [cloud] long texts are inline, limited only by the length of a line. */
     fun valid(entry: LibraryItem, cloud: Boolean = false): Boolean = itemId(entry.uid) && entry.aliases.all(::itemId) &&
@@ -134,9 +152,12 @@ internal object LibraryRules {
         listOfNotNull(entry.content?.t, entry.title?.t, entry.favorite?.t, entry.deleted?.t, entry.withdrawn?.t, entry.metaStamp)
             .all(Stamps::valid)
 
-    fun valid(content: LibraryContent, cloud: Boolean): Boolean = content.kind in kinds &&
+    fun valid(content: LibraryContent, cloud: Boolean): Boolean = (if (content.sealed) sealed(content) else content.kind in kinds && content.secret == null) &&
         (content.text == null || content.kind != "image" && content.kind != "file" && (cloud || bytes(content.text) <= LibraryPage.INLINE_BYTES)) &&
         (content.sha256 == null || isHex(content.sha256, 64)) && (content.name == null || bytes(content.name) <= 4096) &&
         (content.mime == null || bytes(content.mime) <= 255) && (content.size ?: 0) >= 0 &&
-        content.formats.keys.all { it == "html" || it == "rtf" } && content.formats.values.sumOf(String::length) <= 1_398_112
+        content.formats.keys.all { if (content.sealed) it == LibraryContent.SEALED else it == "html" || it == "rtf" } && content.formats.values.sumOf(String::length) <= 1_398_112
+
+    private fun sealed(content: LibraryContent) = content.formats.isNotEmpty() && (content.secret == null || bytes(content.secret) <= 64) &&
+        (if (content.text == null) content.sha256 != null && content.size != null else content.text.isEmpty())
 }

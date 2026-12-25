@@ -78,16 +78,32 @@ class TestFiles : LibraryFiles {
     override fun save(sha256: String, bytes: ByteArray): String =
         (root?.resolve("text-$sha256")?.apply { writeBytes(bytes) }?.path ?: "text/$sha256").also { contents[it] = bytes }
     override fun inspect(path: String): StagedFile? = contents[path]?.let { StagedFile(sha256Hex(it), it.size.toLong()) }
-    override fun delete(path: String) { contents.remove(path) }
+    override fun delete(path: String) { contents.remove(path); if (root != null) java.io.File(path).delete() }
+
+    /** Files that were loaded from another device. */
+    val cache = HashMap<String, java.io.File>()
+    override fun cached(sha256: String) = cache[sha256]?.takeIf { it.isFile }
+    override fun thumbnail(source: java.io.File, mime: String?, limit: Int): ByteArray? =
+        if (mime?.startsWith("image/") == true) "small".toByteArray() else null
+    override fun forget(uid: String, sha256: String?) { if (sha256 != null) cache.remove(sha256)?.delete() }
+}
+
+/** Stands for the Android Keystore of one phone. */
+class TestWrap(private val phone: Int) : KeyWrap {
+    var broken = false
+    override fun wrap(secret: ByteArray): String = if (broken) error("full") else "$phone:" + base64(secret.reversedArray())
+    override fun unwrap(wrapped: String): ByteArray? =
+        if (broken || !wrapped.startsWith("$phone:")) null else unbase64(wrapped.substringAfter(':'))?.reversedArray()
 }
 
 class TestDevice(number: Int, var time: Long = 1_900_000_000_000) {
     val db = TestDb().also { database -> database.transaction { ShelfSchema.create(database) } }
     val files = TestFiles()
+    val keys = TestWrap(number)
     val id = number.toString().padStart(64, '0')
     var library = open()
     init { library.identify(id.takeLast(16), number.toString().padStart(32, 'a')) }
-    private fun open() = SharedLibrary(db, files, { time })
+    private fun open() = SharedLibrary(db, files, { time }, keys)
     /** Nothing may depend on what an object remembers. */
     fun restart() { library = open() }
 

@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -31,9 +32,18 @@ object FromPcIntents {
         Intent(Intent.ACTION_VIEW, Uri.parse(url.trim())).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     /** Android 13+ shows its own "copied" confirmation; older versions get a short toast. */
-    fun copy(ctx: Context, text: String) {
-        val cm = ctx.getSystemService(ClipboardManager::class.java)
-        cm.setPrimaryClip(ClipData.newPlainText("From your computer", text))
+    fun copy(ctx: Context, text: String) = copy(ctx, ClipData.newPlainText("From your computer", text))
+
+    /** For encrypted items: the keyboard and the system do not show what was copied. */
+    fun copySecret(ctx: Context, text: String) = copy(ctx, secretClip(text))
+
+    internal fun secretClip(text: String): ClipData = ClipData.newPlainText("Slipstream", text).apply {
+        // The name of ClipDescription.EXTRA_IS_SENSITIVE, which older versions of Android know as well.
+        description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+    }
+
+    private fun copy(ctx: Context, clip: ClipData) {
+        ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
     }
 }

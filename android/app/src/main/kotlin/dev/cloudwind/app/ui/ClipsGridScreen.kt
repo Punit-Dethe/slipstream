@@ -1,6 +1,13 @@
 package dev.cloudwind.app.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,6 +59,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.cloudwind.app.CLIP_PROTECTED
 import dev.cloudwind.app.CLIP_VIDEO
 import dev.cloudwind.app.HomeActions
 import dev.cloudwind.app.PendingShelfOp
@@ -78,6 +86,9 @@ fun ClipsGridScreen(
     onSearchIds: suspend (String) -> Set<String>? = { null },
     onAddFilesToCategory: (String) -> Unit = {},
     onEditAll: (() -> Unit)? = null,
+    onUnlock: () -> Unit = {},
+    onLockNow: () -> Unit = {},
+    onLoadPicture: suspend (ShelfItem) -> ByteArray? = { null },
 ) {
     val col = CwTheme.colors
     if (filter == ClipsFilter.FromPc) {
@@ -92,15 +103,31 @@ fun ClipsGridScreen(
     var chipKind by remember(filter) { mutableStateOf<String?>(null) }
     var chipCategory by remember(filter) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(query) {
-        if (query.isNotEmpty()) searchMatchIds = onSearchIds(query)
+    val collection = (filter as? ClipsFilter.Collection)?.let { shown -> ui.shelfCategories.firstOrNull { it.id == shown.categoryId } }
+    val lock = when {
+        collection?.locked != true -> CollectionLock.NONE
+        ui.lockedOpen -> CollectionLock.OPEN
+        ui.hasLockKey -> CollectionLock.CLOSED
+        else -> CollectionLock.NO_KEY
+    }
+    val closed = lock == CollectionLock.CLOSED || lock == CollectionLock.NO_KEY
+
+    LaunchedEffect(query, lock) {
+        // Nothing of a locked collection is in the search index.
+        if (query.isNotEmpty() && lock == CollectionLock.NONE) searchMatchIds = onSearchIds(query)
+    }
+    LaunchedEffect(closed) {
+        if (closed) {
+            searchOpen = false
+            searchQuery = ""
+        }
     }
 
     val screenTitle = when (filter) {
         ClipsFilter.All -> "All"
         ClipsFilter.Favorites -> "Favorites"
         ClipsFilter.FromPc -> if (ui.pcName.isNotBlank()) "From ${ui.pcName}" else "From your computer"
-        is ClipsFilter.Collection -> ui.shelfCategories.firstOrNull { it.id == filter.categoryId }?.name ?: "Collection"
+        is ClipsFilter.Collection -> collection?.name ?: "Collection"
         is ClipsFilter.Type -> kindLabel(filter.kind)
     }
 
@@ -108,8 +135,9 @@ fun ClipsGridScreen(
         ui.shelfCategories.filter { it.isExcludedFromAll }.mapTo(HashSet()) { it.id }
     }
 
-    val filtered = remember(ui.shelfItems, ui.sharedCollections, excludedCatIds, filter, chipKind, chipCategory, query, searchMatchIds) {
-        ui.shelfItems.filter { item ->
+    val source = if (lock == CollectionLock.NONE) ui.shelfItems else ui.lockedItems
+    val filtered = remember(source, ui.sharedCollections, excludedCatIds, filter, chipKind, chipCategory, query, searchMatchIds) {
+        source.filter { item ->
             val inExcluded = ShelfMirrorEngine.isExcludedFromAll(item, excludedCatIds)
             val baseMatch = when (filter) {
                 ClipsFilter.All -> if (ui.sharedCollections) item.inAll else (query.isNotEmpty() || !inExcluded)
@@ -198,7 +226,30 @@ fun ClipsGridScreen(
                         }
                     }
                 }
-                Box(
+                if (lock == CollectionLock.OPEN) {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .semantics(mergeDescendants = true) { role = Role.Button }
+                            .springClickable(onClick = onLockNow),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(CircleShape)
+                                .background(col.pillBg)
+                                .border(0.5.dp, col.cardBorder, CircleShape)
+                                .padding(horizontal = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            LockIcon(col.ink1, Modifier.size(15.dp))
+                            Text("Lock now", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = col.ink1)
+                        }
+                    }
+                }
+                if (!closed) Box(
                     modifier = Modifier
                         .size(48.dp)
                         .semantics(mergeDescendants = true) {
@@ -248,6 +299,17 @@ fun ClipsGridScreen(
             }
         }
 
+        AnimatedContent(
+            targetState = closed,
+            transitionSpec = {
+                // What was open is gone at once when it locks.
+                if (targetState) fadeIn(tween(200)) togetherWith fadeOut(snap())
+                else (fadeIn(tween(220)) + scaleIn(tween(240), initialScale = 0.985f)) togetherWith fadeOut(tween(120))
+            },
+            label = "locked",
+        ) { hidden ->
+        if (hidden) LockedCollectionNotice(screenTitle, hasKey = lock != CollectionLock.NO_KEY, onUnlock = onUnlock)
+        else Column(Modifier.fillMaxSize()) {
         // ---- Collapsible Search Bar ----
         AnimatedVisibility(visible = searchOpen) {
             Row(
@@ -316,7 +378,7 @@ fun ClipsGridScreen(
                     selected = chipCategory == null,
                     onClick = { chipCategory = null },
                 )
-                ui.shelfCategories.forEach { cat ->
+                ui.shelfCategories.filterNot { it.locked }.forEach { cat ->
                     FilterPill(
                         label = cat.name,
                         selected = chipCategory == cat.id,
@@ -343,6 +405,17 @@ fun ClipsGridScreen(
                     )
                 }
             }
+        }
+
+        if (lock == CollectionLock.OPEN && ui.lockedUnreadable > 0) {
+            Text(
+                text = if (ui.lockedUnreadable == 1) "1 item can't be shown on this phone yet. Sync your devices, then open it again."
+                else "${ui.lockedUnreadable} items can't be shown on this phone yet. Sync your devices, then open them again.",
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = col.amber,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
         }
 
         // ---- 2-Column Clips Grid ----
@@ -395,12 +468,15 @@ fun ClipsGridScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(filtered, key = { it.id }) { item ->
-                    if (item.has_thumb && item.id !in ui.shelfThumbPaths) {
+                    if (item.has_thumb && !item.locked && item.id !in ui.shelfThumbPaths) {
                         LaunchedEffect(item.id, ui.cloud.files, ui.pcOnNetwork) { onRequestThumb(item.id) }
                     }
+                    var picture by remember(item.id) { mutableStateOf<ByteArray?>(null) }
+                    if (item.has_thumb && item.locked) LaunchedEffect(item.id, item.updated) { picture = onLoadPicture(item) }
                     ClipGridCard(
                         item = item,
-                        thumbPath = ui.shelfThumbPaths[item.id],
+                        thumbPath = ui.shelfThumbPaths[item.id].takeUnless { item.locked },
+                        picture = picture,
                         onClick = { onSelectClip(item) },
                         inCloud = item.sha256 in ui.onlyInCloud,
                     )
@@ -408,8 +484,10 @@ fun ClipsGridScreen(
             }
         }
         }
+        }
+        }
 
-        if (filter is ClipsFilter.Collection) {
+        if (filter is ClipsFilter.Collection && lock != CollectionLock.NO_KEY) {
             AddToCategoryFab(
                 categoryName = screenTitle,
                 onClick = { onAddFilesToCategory(filter.categoryId) },
@@ -468,6 +546,7 @@ fun ClipGridCard(
     modifier: Modifier = Modifier,
     mediaUri: String? = null,
     inCloud: Boolean = false,
+    picture: ByteArray? = null,
 ) {
     val col = CwTheme.colors
     val shape = RoundedCornerShape(16.dp)
@@ -498,6 +577,8 @@ fun ClipGridCard(
             .springClickable(pressedScale = 0.97f, onClick = onClick),
     ) {
         when (kind) {
+            CLIP_PROTECTED -> ProtectedCard(item)
+
             ShelfSync.KIND_COLOR -> {
                 val hex = (item.color ?: item.text ?: "#0A84FF").trim()
                 val swatch = parseHexColor(hex, col.blue)
@@ -536,6 +617,7 @@ fun ClipGridCard(
                 ShelfThumbImage(
                     path = thumbPath,
                     mediaUri = mediaUri,
+                    data = picture,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
                     placeholder = {

@@ -50,7 +50,7 @@ internal fun cloudError(reason: CloudException.Reason, message: String? = null) 
     )
 
     fun sorted() = CloudRecord(
-        collection?.run { copy(sources = sources.toSortedMap()) },
+        collection?.run { copy(sources = sources.toSortedMap(), vault = vault.toSortedMap()) },
         item?.run {
             copy(
                 memberships = memberships.toSortedMap(),

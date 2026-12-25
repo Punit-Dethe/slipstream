@@ -6,10 +6,11 @@ package dev.cloudwind.core
  * display tables are a projection once this phone belongs to the user's devices. Version 7 adds what
  * the phone knows about the user's cloud, so that none of it has to stay in memory. Version 9 adds the
  * collection switches: which collections stay on this phone, and which cloud rows stay as they were.
- * Version 10 adds the built-in All collection, Drive removal tracking, and All batching.
+ * Version 10 adds the built-in All collection, Drive removal tracking, and All batching. Version 11 adds
+ * locked collections and protected items: their keys, and what is hidden because of a lock.
  */
 object ShelfSchema {
-    const val VERSION = 10
+    const val VERSION = 11
 
     private val DISPLAY = listOf(
         "CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)",
@@ -133,6 +134,20 @@ object ShelfSchema {
         "ALTER TABLE cloud_state ADD COLUMN all_batch_due INTEGER",
     )
 
+    private val LOCKS = listOf(
+        // The keys of locked collections. key is sealed by the Android Keystore, public is enough to put something in.
+        "CREATE TABLE library_vaults (id TEXT PRIMARY KEY, public TEXT NOT NULL, key TEXT NOT NULL) WITHOUT ROWID",
+        // Items that no list, count or search shows, because they are in a locked collection.
+        // todo: 0 = nothing, 1 = still has to be sealed, 2 = is to be opened again; since: when this phone saw that.
+        "CREATE TABLE library_locked (uid TEXT PRIMARY KEY, todo INTEGER NOT NULL, since INTEGER NOT NULL) WITHOUT ROWID",
+        "CREATE INDEX library_locked_todo ON library_locked(since) WHERE todo != 0",
+        "ALTER TABLE categories ADD COLUMN locked INTEGER NOT NULL DEFAULT 0",
+        // Kind of secret of an item that is protected by itself.
+        "ALTER TABLE items ADD COLUMN secret TEXT",
+        // What a computer with an older version refused. It is offered again, because that computer may have been updated.
+        "CREATE TABLE library_refused (peer TEXT NOT NULL, kind INTEGER NOT NULL, uid TEXT NOT NULL, PRIMARY KEY (peer, kind, uid)) WITHOUT ROWID",
+    )
+
     private const val HUB ="""CREATE TABLE cloud_hub (id INTEGER PRIMARY KEY CHECK (id = 1), file TEXT NOT NULL,
         sha256 TEXT NOT NULL, body TEXT NOT NULL)"""
 
@@ -143,6 +158,7 @@ object ShelfSchema {
         db.run(HUB)
         SWITCHES.forEach { db.run(it) }
         ALL_AND_ACCOUNTS.forEach { db.run(it) }
+        LOCKS.forEach { db.run(it) }
     }
 
     fun upgrade(db: SqlDb, from: Int) {
@@ -206,6 +222,13 @@ object ShelfSchema {
                 )
             }
         }
+        if (from < 11) {
+            LOCKS.forEach { db.run(it) }
+            // The last version left out what it did not know of locked collections, so everything is read once more.
+            db.run("UPDATE library_peers SET cursor = NULL")
+            db.run("INSERT OR IGNORE INTO cloud_dirty(bucket) SELECT DISTINCT bucket FROM cloud_objects WHERE read = 1 AND bucket IS NOT NULL")
+            db.run("UPDATE cloud_rows SET digest = ''")
+        }
     }
 
     /** Empties everything, as after a first start. The next library is a new participant. */
@@ -230,6 +253,7 @@ object ShelfSchema {
         "sync_meta", "categories", "items", "item_categories", "items_fts", "pending_ops", "recent_categories", "view_removed",
         "library_objects", "library_fields", "library_aliases", "library_keys", "library_peers", "library_files",
         "library_previews", "library_mirror_names", "library_mirror_edits", "library_private",
+        "library_vaults", "library_locked", "library_refused",
     )
 
     internal const val SEARCH_TEXT = """coalesce(custom_title || ' ', '') || coalesce(text || ' ', '') ||

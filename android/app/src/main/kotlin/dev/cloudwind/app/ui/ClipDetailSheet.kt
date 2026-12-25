@@ -27,7 +27,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -64,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.cloudwind.app.CLIP_PROTECTED
 import dev.cloudwind.app.CLIP_VIDEO
 import dev.cloudwind.app.CollectionSwitches
 import dev.cloudwind.app.PendingShelfOp
@@ -109,6 +114,13 @@ fun ClipDetailSheet(
     inCloud: Boolean = false,
     /** The file is in Downloads/Slipstream. */
     savedHere: Boolean = false,
+    /** The picture of an encrypted item. */
+    picture: ByteArray? = null,
+    /** Shows what is in a protected item, after the unlock. */
+    onShow: (() -> Unit)? = null,
+    /** Protects the item, or takes the protection away. */
+    onProtect: (() -> Unit)? = null,
+    protected: Boolean = false,
 ) {
     val col = CwTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -119,6 +131,10 @@ fun ClipDetailSheet(
         containerColor = col.sheetBg,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { SheetDragHandle() },
+        // The sheet is a window of its own.
+        properties = ModalBottomSheetProperties(
+            securePolicy = if (item.locked || item.secret != null) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
+        ),
     ) {
         ClipDetailContent(
             item = item,
@@ -144,6 +160,10 @@ fun ClipDetailSheet(
             removeLabel = removeLabel,
             inCloud = inCloud,
             savedHere = savedHere,
+            picture = picture,
+            onShow = onShow,
+            onProtect = onProtect,
+            protected = protected,
         )
     }
 }
@@ -177,6 +197,10 @@ fun ClipDetailContent(
     /** The file is in Downloads/Slipstream. */
     savedHere: Boolean = false,
     previewMoreMenu: Boolean = false,
+    picture: ByteArray? = null,
+    onShow: (() -> Unit)? = null,
+    onProtect: (() -> Unit)? = null,
+    protected: Boolean = false,
 ) {
     val col = CwTheme.colors
     var catMenuOpen by remember { mutableStateOf(false) }
@@ -228,7 +252,7 @@ fun ClipDetailContent(
         null -> null
         else -> categories.firstOrNull { it.id == currentPlace }?.name ?: "collection"
     }
-    val hasDeleteMenu = onDeleteFromPlace != null || onDeleteEverywhere != null || onDelete != null
+    val hasDeleteMenu = onProtect != null || onDeleteFromPlace != null || onDeleteEverywhere != null || onDelete != null
 
     Box(modifier = Modifier.fillMaxWidth()) {
     Column(
@@ -237,6 +261,7 @@ fun ClipDetailContent(
             .background(col.sheetBg)
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
+            .animateContentSize(spring(dampingRatio = 0.9f, stiffness = 420f))
             .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -328,6 +353,7 @@ fun ClipDetailContent(
                                 ) {
                                     FolderFilledIcon(parseHexColor(cat.color, col.blue), Modifier.size(16.dp))
                                     Text(cat.name, fontSize = 15.sp, color = col.ink1)
+                                    if (cat.locked) LockIcon(col.ink3, Modifier.size(13.dp).semantics { contentDescription = "Locked" })
                                     if (isMember) {
                                         Spacer(Modifier.weight(1f))
                                         CheckSmallIcon(col.blue, Modifier.size(14.dp))
@@ -353,7 +379,7 @@ fun ClipDetailContent(
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onToggleFavorite != null) DetailIconButton(
-                    label = if (item.favorite) "Unfavorite" else "Favorite",
+                    label = if (item.favorite) "Unstar" else "Star",
                     bg = if (item.favorite) col.amberTint else col.pillBg,
                     onClick = onToggleFavorite,
                 ) {
@@ -383,6 +409,13 @@ fun ClipDetailContent(
                                 placesCount = placesCount,
                                 placeLabel = placeLabel.takeIf { inCurrentPlace },
                                 removeLabel = removeLabel,
+                                protected = protected,
+                                onProtect = onProtect?.let { cb ->
+                                    {
+                                        moreMenuOpen = false
+                                        cb()
+                                    }
+                                },
                                 onDeleteFromPlace = onDeleteFromPlace?.let { cb ->
                                     {
                                         moreMenuOpen = false
@@ -404,6 +437,8 @@ fun ClipDetailContent(
 
         // ---- Hero Content Preview ----
         when (kind) {
+            CLIP_PROTECTED -> ProtectedHero(item, onShow)
+
             ShelfSync.KIND_COLOR -> {
                 val hex = (item.color ?: item.text ?: "#0A84FF").trim().uppercase()
                 val swatch = parseHexColor(hex, col.blue)
@@ -453,6 +488,7 @@ fun ClipDetailContent(
                     ShelfThumbImage(
                         path = thumbPath,
                         mediaUri = mediaUri,
+                        data = picture,
                         modifier = Modifier.fillMaxWidth().height(228.dp),
                         contentScale = ContentScale.Crop,
                         placeholder = {
@@ -770,7 +806,7 @@ fun ClipDetailContent(
         val metaLine = listOfNotNull(
             item.source?.takeIf { it.isNotBlank() },
             createdMs.takeIf { it > 0L }?.let(::formatClipDate),
-            item.size.takeIf { it > 0L && kind != ShelfSync.KIND_FILE }?.let(::formatBytes),
+            item.size.takeIf { it > 0L && kind != ShelfSync.KIND_FILE && item.secret == null }?.let(::formatBytes),
             if (savedHere) "On this phone" else "In Google Drive".takeIf { inCloud },
         ).joinToString(" · ")
         if (metaLine.isNotEmpty() || isPending) {
@@ -810,7 +846,20 @@ fun ClipDetailContent(
         val primaryBg = if (col.isDark) Color.White else col.blue
         val primaryFg = if (col.isDark) Color(0xFF0A0A0C) else Color.White
 
-        if (kind == ShelfSync.KIND_LINK && openAction != null && primaryLabel == null) {
+        if (kind == CLIP_PROTECTED) {
+            if (onShow != null) SheetFullButton("Show", onClick = onShow, bg = primaryBg, fg = primaryFg)
+            // What is in one of an unknown kind is only known after it was shown.
+            val opens = item.secret == "protected_file" || item.secret == "protected_link"
+            val copies = item.secret in COPIED_SECRETS
+            if (opens || copies) Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (opens && onOpen != null) SecondaryActionButton("Open", Modifier.weight(1f), onOpen) { ExternalLinkIcon(col.ink1, Modifier.size(15.dp)) }
+                if (copies && onCopy != null) SecondaryActionButton("Copy", Modifier.weight(1f), { onCopy(null) }) { CopyIcon(col.ink1, Modifier.size(15.dp)) }
+                if (onShare != null) SecondaryActionButton("Share", Modifier.weight(1f), { onShare(null) }) { ShareIcon(col.ink1, Modifier.size(15.dp)) }
+            }
+        } else if (kind == ShelfSync.KIND_LINK && openAction != null && primaryLabel == null) {
             // Links: Open is #1 action; Copy URL + Share sit neatly side by side.
             Row(
                 modifier = Modifier
@@ -956,6 +1005,8 @@ fun ClipDetailContent(
                 placesCount = placesCount,
                 placeLabel = placeLabel.takeIf { inCurrentPlace },
                 removeLabel = removeLabel,
+                protected = protected,
+                onProtect = onProtect,
                 onDeleteFromPlace = onDeleteFromPlace,
                 onDeleteEverywhere = onDeleteEverywhere ?: onDelete,
             )
@@ -964,16 +1015,35 @@ fun ClipDetailContent(
     }
 }
 
+/** Protected items with a text in them. */
+private val COPIED_SECRETS = setOf(
+    "api_key", "password", "auth_token", "private_key", "credit_card", "connection_string", "sign_in_link", "license_key", "protected_note",
+)
+
 @Composable
 private fun ClipOverflowMenuItems(
     favorite: Boolean,
     placesCount: Int,
     placeLabel: String?,
     removeLabel: String,
+    protected: Boolean,
+    onProtect: (() -> Unit)?,
     onDeleteFromPlace: (() -> Unit)?,
     onDeleteEverywhere: (() -> Unit)?,
 ) {
     val col = CwTheme.colors
+    if (onProtect != null) DropdownMenuItem(
+        text = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (protected) LockOpenIcon(col.ink2, Modifier.size(16.dp)) else LockIcon(col.ink2, Modifier.size(16.dp))
+                Text(if (protected) "Unprotect" else "Protect", fontSize = 15.sp, color = col.ink1)
+            }
+        },
+        onClick = onProtect,
+    )
     if (onDeleteFromPlace != null && placeLabel != null) {
         if (placesCount > 1) {
             DropdownMenuItem(
@@ -1178,6 +1248,7 @@ fun CategoryEditorSheet(
     onSave: (name: String, colorHex: String?, switches: CollectionSwitches) -> Unit,
     onDelete: (() -> Unit)? = null,
     switches: Boolean = false,
+    lock: @Composable () -> Unit = {},
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1186,7 +1257,7 @@ fun CategoryEditorSheet(
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { SheetDragHandle() },
     ) {
-        CategoryEditorBody(editing, switches, onSave, onDelete)
+        CategoryEditorBody(editing, switches, onSave, onDelete, lock)
     }
 }
 
@@ -1196,6 +1267,8 @@ internal fun CategoryEditorBody(
     switches: Boolean,
     onSave: (name: String, colorHex: String?, switches: CollectionSwitches) -> Unit,
     onDelete: (() -> Unit)?,
+    /** The rows for the lock of the collection. */
+    lock: @Composable () -> Unit = {},
 ) {
     val col = CwTheme.colors
     var name by remember(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
@@ -1297,7 +1370,8 @@ internal fun CategoryEditorBody(
             }
         }
 
-        if (switches) CollectionSwitchRows(shared, cloud, onShared = { shared = it }, onCloud = { cloud = it })
+        if (switches) CollectionSwitchRows(shared, cloud, onShared = { shared = it }, onCloud = { cloud = it }, locked = editing?.locked == true)
+        lock()
 
         SheetFullButton(
             text = if (editing == null) "Create Collection" else "Save Changes",
@@ -1318,6 +1392,7 @@ internal fun CategoryEditorBody(
 
 internal const val ONLY_HERE = "Only on this device. Your other devices keep what they already have."
 internal const val ONLY_WIFI = "Syncs only over your Wi-Fi."
+internal const val LOCKED_SYNCS = "A locked collection always syncs, encrypted."
 
 /** Bottom sheet for the built-in All collection's two switches (docs/ACCOUNT_AND_ALL.md §1). */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1443,15 +1518,18 @@ internal fun BackupOffChoiceBody(
 
 /** Backup only means something while the collection syncs, so it is greyed out otherwise and keeps its value. */
 @Composable
-internal fun CollectionSwitchRows(shared: Boolean, cloud: Boolean, onShared: (Boolean) -> Unit, onCloud: (Boolean) -> Unit) {
+internal fun CollectionSwitchRows(
+    shared: Boolean, cloud: Boolean, onShared: (Boolean) -> Unit, onCloud: (Boolean) -> Unit, locked: Boolean = false,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         InsetCard(containerColor = CwTheme.colors.pillBg) {
-            SwitchRow("Sync with your devices", shared, enabled = true, onShared)
+            SwitchRow("Sync with your devices", shared, enabled = !locked, onShared)
             Hairline()
             SwitchRow("Back up to Google Drive", cloud, enabled = shared, onCloud)
         }
         when {
             !shared -> SectionFootnote(ONLY_HERE)
+            locked -> SectionFootnote(if (cloud) LOCKED_SYNCS else "$LOCKED_SYNCS $ONLY_WIFI")
             !cloud -> SectionFootnote(ONLY_WIFI)
         }
     }
@@ -1560,6 +1638,7 @@ fun CategoryPickerSheet(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
+                            if (cat.locked) LockIcon(col.ink3, Modifier.size(14.dp).semantics { contentDescription = "Locked" })
                             ChevronIcon(col.ink3, Modifier.size(12.dp))
                         }
                     }

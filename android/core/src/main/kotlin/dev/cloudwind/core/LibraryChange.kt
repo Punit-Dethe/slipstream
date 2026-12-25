@@ -1,5 +1,12 @@
 package dev.cloudwind.core
 
+/** In `sync_meta`: a key arrived that this phone could not store. */
+internal const val KEYS_MISSING = "locked_keys_missing"
+/** Set in `sync_meta` until the storage behind the tables no longer has what was encrypted. */
+internal const val TIDY = "locked_tidy"
+
+internal fun noKey() = Explained("The key of your locked collections isn't on this phone yet. It comes with the next sync.")
+
 internal class LibraryState(
     var rev: Long, var view: Long, var clock: ClockState, var device: String, var replica: String, var mirrorOf: String?,
 )
@@ -18,7 +25,11 @@ internal class LibraryChange(
     private val cloud: Set<String>? = null,
     /** Items in the current cloud batch, so two cloud items never join by content within one batch. */
     private val cloudItems: Set<String> = emptySet(),
+    private val vaults: Vaults = Vaults(db, KeyWrap.None),
 ) {
+    /** Readable files and texts that were encrypted. They go once the transaction is done. */
+    val replaced = ArrayList<Pair<String, LibraryContent>>()
+
     private val view = state.view + 1
     private val queue = LinkedHashSet<String>()
     var shown = false
@@ -127,6 +138,8 @@ internal class LibraryChange(
     fun setPrivate(id: String, private: Boolean, at: Long?) {
         val isAll = id == SharedLibrary.ALL_UID
         val uid = if (isAll) SharedLibrary.ALL_UID else db.shown(CATEGORY, id)
+        // A locked collection always syncs, or its items could stay readable elsewhere.
+        if (private && db.locked(uid)) return
         val current = db.fields(CATEGORY, uid)
         if (!isAll && current.isEmpty()) return
         if (private) {
@@ -211,14 +224,88 @@ internal class LibraryChange(
         if (uid != SharedLibrary.ALL_UID) db.run("UPDATE categories SET view_rev = ? WHERE id = ?", rev, uid)
     }
 
+    /** What is in a locked collection is deleted with it on every device. Otherwise its items stay. */
     fun deleteCollection(id: String, at: Long?) {
         if (id == SharedLibrary.ALL_UID) return
         val uid = db.shown(CATEGORY, id)
         val current = db.fields(CATEGORY, uid)
         if (current.isNotEmpty()) {
-            edit(CATEGORY, uid, current, mapOf("deleted" to "true"), at, always = true)
+            val locked = db.locked(uid)
+            if (locked) for (item in members(uid)) {
+                val fields = db.fields(ITEM, item)
+                if (!deleted(fields) && !withdrawn(fields)) edit(ITEM, item, fields, mapOf("deleted" to "true"), at, always = true)
+            }
+            edit(CATEGORY, uid, current, if (locked) mapOf("locked" to "false", "deleted" to "true") else mapOf("deleted" to "true"), at, always = true)
             switched(uid)
         }
+    }
+
+    private fun members(uid: String) =
+        db.query("SELECT uid FROM library_fields WHERE kind = 1 AND length(field) = 32 AND field = ? AND value = 'true'", uid) { it.string(0) }
+
+    // ==================== Locked collections ====================
+
+    /** Before the first lock and the first protected item. Nobody is asked. */
+    fun makeVault() {
+        if (vaults.any) return
+        val key = VaultKey.generate()
+        if (!vaults.keep(key)) throw Explained("This phone couldn't store the key. Restart it, then try again.")
+        newObject(CATEGORY, Vaults.UID)
+        edit(CATEGORY, Vaults.UID, db.fields(CATEGORY, Vaults.UID), mapOf(Vaults.FIELD + Vaults.name(key.vault.id) to Vaults.HERE), null, always = true)
+    }
+
+    /** What is in it is hidden or shown at once, and sealed or opened by [LockedItems.settle]. */
+    fun setLocked(id: String, locked: Boolean, at: Long?) {
+        val uid = db.shown(CATEGORY, id)
+        val current = db.fields(CATEGORY, uid)
+        if (id == SharedLibrary.ALL_UID || current.isEmpty() || db.locked(uid) == locked) return
+        if (locked && db.private(uid)) throw Explained("Turn on \"Sync with your devices\" for this collection before you lock it.")
+        if (locked) makeVault() else if (!vaults.any) throw noKey()
+        edit(CATEGORY, uid, current, mapOf("locked" to locked.toString()), at)
+    }
+
+    /** The content is now a box, or is readable again. [app] only comes with the latter, because it is not kept next to a box. */
+    fun replaceContent(uid: String, current: MutableMap<String, Field<String>>, content: LibraryContent, values: Map<String, String>, app: String?) {
+        content(current)?.let { replaced += uid to it }
+        edit(ITEM, uid, current, values + ("content" to encode(content)), null, always = true)
+        if (app != null) put(ITEM, uid, "app", quote(app), (current["origin"] ?: current.getValue("content")).t)
+        settleSealed(uid, current)
+        if (!content.sealed) for ((place, member) in current) if (place != SharedLibrary.ALL_UID && isMember(place) && member.v == "true") {
+            matchKey(place, content)?.let { addKey(it, uid) }
+        }
+        showItem(uid, db.fields(ITEM, uid))
+    }
+
+    /** Title, app and fingerprints do not stay next to a box. */
+    private fun settleSealed(uid: String, current: MutableMap<String, Field<String>>) {
+        if (!sealed(current)) return
+        val title = current["title"]
+        forgetPlain(current)
+        current["title"]?.let { if (it != title) put(ITEM, uid, "title", it.v, it.t) }
+        if ("app" !in current) db.run("DELETE FROM library_fields WHERE kind = 1 AND uid = ? AND field = 'app'", uid)
+        db.run("DELETE FROM library_keys WHERE kind = 1 AND uid = ?", uid)
+    }
+
+    private fun mergeVault(peer: String, entry: LibraryCollection): String {
+        val incoming = HashMap<String, Field<String>>()
+        var failed = false
+        for ((name, field) in fieldsOf(entry)) {
+            val key = Vaults.read(name.substring(Vaults.FIELD.length), unquote(field.v).orEmpty()) ?: continue
+            // Without its field the key counts as unknown, so the next sync brings it again.
+            if (vaults.key(key.vault.id) != null || vaults.keep(key)) incoming[name] = Field(Vaults.HERE, field.t) else failed = true
+        }
+        if (failed) db.run("INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('$KEYS_MISSING', '1')")
+        else db.run("DELETE FROM sync_meta WHERE key = '$KEYS_MISSING'")
+        incoming.values.forEach { observe(it.t) }
+        if (incoming.isEmpty()) return Vaults.UID
+        newObject(CATEGORY, Vaults.UID)
+        val current = db.fields(CATEGORY, Vaults.UID)
+        if (mergeInto(CATEGORY, Vaults.UID, current, incoming)) {
+            // With the key, what is locked can be opened from now on.
+            changedView()
+            mark(CATEGORY, Vaults.UID, removed = false, source = peer.takeIf { current == incoming }, merged = true)
+        }
+        return Vaults.UID
     }
 
     fun addItem(collection: String, content: LibraryContent, path: String?, origin: String, at: Long?, includeInAll: Boolean? = null): String {
@@ -256,7 +343,7 @@ internal class LibraryChange(
         return uid
     }
 
-    private fun keepOriginal(uid: String, content: LibraryContent, path: String) {
+    fun keepOriginal(uid: String, content: LibraryContent, path: String) {
         val hash = content.sha256 ?: return
         val known = db.first("SELECT path FROM library_files WHERE sha256 = ?", hash) { it.string(0) }
         if (known == null) {
@@ -382,6 +469,7 @@ internal class LibraryChange(
     }
 
     fun mergeCollection(peer: String, entry: LibraryCollection): String {
+        if (entry.uid == Vaults.UID) return mergeVault(peer, entry)
         if (entry.uid == SharedLibrary.ALL_UID) {
             if (db.private(SharedLibrary.ALL_UID)) return mergePrivate(SharedLibrary.ALL_UID, entry)
             val incoming = fieldsOf(entry).filterKeys { it == "cloud" || it == DRIVE_REMOVED }
@@ -467,8 +555,10 @@ internal class LibraryChange(
             keys = emptySet()
         }
         val privatePlaces = LinkedHashSet<String>()
+        val readable = ArrayList<LibraryContent>()
         for (id in localIds) {
             val fields = db.fields(ITEM, id)
+            content(fields)?.takeUnless { it.sealed }?.let(readable::add)
             if (!deleted(fields) && !withdrawn(fields) && content(fields) != null) {
                 privatePlaces += db.liveCollections(fields).filter(db::private)
                 if (db.private(SharedLibrary.ALL_UID) && db.inAll(fields)) privatePlaces += SharedLibrary.ALL_UID
@@ -485,6 +575,10 @@ internal class LibraryChange(
                 current.keys.removeAll(PAYLOAD)
                 for (field in PAYLOAD) db.run("DELETE FROM library_fields WHERE kind = 1 AND uid = ? AND field = ?", uid, field)
                 db.run("DELETE FROM library_keys WHERE kind = 1 AND uid = ?", uid)
+            }
+            if (sealed(current)) {
+                settleSealed(uid, current)
+                readable.forEach { replaced += uid to it }
             }
             val complete = uid == entry.uid && current.all { (name, field) -> incoming[name] == field } &&
                 db.aliases(ITEM, uid).all(entry.aliases::contains) && db.itemKeys(uid).all(entry.keys::contains)
@@ -660,6 +754,7 @@ internal class LibraryChange(
         db.run("DELETE FROM library_keys WHERE kind = ? AND uid = ?", kind, uid)
         db.run("DELETE FROM library_aliases WHERE kind = ? AND uid = ?", kind, uid)
         db.run("DELETE FROM library_objects WHERE kind = ? AND uid = ?", kind, uid)
+        if (kind == ITEM) db.run("DELETE FROM library_locked WHERE uid = ?", uid)
         if (kind == CATEGORY) db.run("DELETE FROM library_private WHERE uid = ?", uid)
     }
 
@@ -667,6 +762,7 @@ internal class LibraryChange(
 
     /** The row in the lists follows its object to another id. */
     private fun handOver(kind: Int, uid: String, other: String) {
+        if (kind == ITEM) db.run("DELETE FROM library_locked WHERE uid = ?", other)
         if (!db.shows(kind, other)) return
         val taken = db.shows(kind, uid)
         if (kind == CATEGORY) {
@@ -700,18 +796,22 @@ internal class LibraryChange(
         val color = current["color"]?.let { unquote(it.v) }
         val order = current["order"]?.v?.toLongOrNull() ?: 0
         val updated = Stamps.clock(maxOf(current.getValue("name").t, current["color"]?.t.orEmpty()))?.millis ?: 0
-        if (db.shows(CATEGORY, uid)) {
+        val locked = flag(current["locked"]?.v == "true")
+        val before = db.first("SELECT locked FROM categories WHERE id = ?", uid) { it.long(0) }
+        if (before != null) {
             val changed = db.run(
-                """UPDATE categories SET name = ?, match_name = ?, color = ?, sort_order = ?, updated = ?, view_rev = ?
-                   WHERE id = ? AND (name IS NOT ? OR color IS NOT ? OR sort_order IS NOT ?)""",
-                name, normalizedName(name), color, order, updated, view, uid, name, color, order,
+                """UPDATE categories SET name = ?, match_name = ?, color = ?, sort_order = ?, updated = ?, locked = ?, view_rev = ?
+                   WHERE id = ? AND (name IS NOT ? OR color IS NOT ? OR sort_order IS NOT ? OR locked IS NOT ?)""",
+                name, normalizedName(name), color, order, updated, locked, view, uid, name, color, order, locked,
             )
             if (changed != 0) changedView()
+            // Its items are hidden or shown in the same step.
+            if (before != locked) queueMembers(uid)
             return
         }
         db.run(
-            "INSERT INTO categories(id, name, match_name, color, sort_order, updated, view_rev) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            uid, name, normalizedName(name), color, order, updated, changedView(),
+            "INSERT INTO categories(id, name, match_name, color, sort_order, updated, locked, view_rev) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            uid, name, normalizedName(name), color, order, updated, locked, changedView(),
         )
         back(CATEGORY, uid)
         db.run("INSERT OR IGNORE INTO library_fields(kind, uid, field, value, stamp) VALUES (0, ?, ?, ?, '')", uid, OWNER + state.replica, quote(uid))
@@ -719,13 +819,15 @@ internal class LibraryChange(
     }
 
     /** Items can arrive before their collection and wait for it. */
-    private fun queueMembers(uid: String) {
-        queue += db.query("SELECT uid FROM library_fields WHERE kind = 1 AND length(field) = 32 AND field = ? AND value = 'true'", uid) { it.string(0) }
-    }
+    private fun queueMembers(uid: String) { queue += members(uid) }
 
     /** In few statements, because a collection can hold thousands of items. */
     private fun hideCollection(uid: String, deleted: String?) {
         if (!db.shows(CATEGORY, uid)) return
+        // What a lock hides has no row in the lists.
+        queue += db.query(
+            """SELECT l.uid FROM library_locked l JOIN library_fields f ON f.kind = 1 AND f.uid = l.uid AND f.field = ? AND f.value = 'true'""", uid,
+        ) { it.string(0) }
         val only = """SELECT a.item_id FROM item_categories a JOIN items i ON i.id = a.item_id
             WHERE a.category_id = ? AND i.in_all = 0 AND NOT EXISTS
             (SELECT 1 FROM item_categories b WHERE b.item_id = a.item_id AND b.category_id != a.category_id)"""
@@ -761,7 +863,21 @@ internal class LibraryChange(
         val live = content != null && !deleted(current) && !withdrawn(current)
         val collections = if (live) db.liveCollections(current) else emptyList()
         val inAll = live && db.inAll(current)
-        if (!live || (collections.isEmpty() && !inAll)) {
+        val somewhere = collections.isNotEmpty() || inAll
+        val locked = collections.any(db::locked)
+        val hidden = somewhere && (locked || content!!.sealed && content.secret == null)
+        val before = db.first("SELECT todo FROM library_locked WHERE uid = ?", uid) { it.long(0).toInt() }
+        if (hidden) {
+            val todo = if (!locked) TO_OPEN else if (content!!.sealed && content.secret == null) SETTLED else TO_SEAL
+            if (before != todo) db.run("INSERT OR REPLACE INTO library_locked(uid, todo, since) VALUES (?, ?, ?)", uid, todo, now())
+            changedView()
+        } else if (before != null) {
+            db.run("DELETE FROM library_locked WHERE uid = ?", uid)
+            changedView()
+            // It did not leave this phone while it was to be sealed, so the others hear of it now.
+            if (before == TO_SEAL) mark(ITEM, uid, deleted(current))
+        }
+        if (hidden || !somewhere) {
             if (db.shows(ITEM, uid)) {
                 hideRow(uid)
                 gone(ITEM, uid)
@@ -775,19 +891,19 @@ internal class LibraryChange(
         val values = arrayOf<Any?>(
             next.category, next.kind, next.text, next.title, next.custom_title, next.url, next.color, next.name, next.mime, next.size,
             flag(next.favorite), next.source, next.created, next.updated, flag(next.has_file), flag(next.has_thumb), flag(next.has_rich),
-            next.rich_html, next.sha256, flag(next.inAll), changedView(), uid,
+            next.rich_html, next.sha256, flag(next.inAll), next.secret, changedView(), uid,
         )
         if (old != null) {
             db.run(
                 """UPDATE items SET category = ?, kind = ?, text = ?, title = ?, custom_title = ?, url = ?, color = ?, name = ?, mime = ?,
                    size = ?, favorite = ?, source = ?, created = ?, updated = ?, has_file = ?, has_thumb = ?, has_rich = ?, rich_html = ?,
-                   sha256 = ?, in_all = ?, view_rev = ? WHERE id = ?""", *values,
+                   sha256 = ?, in_all = ?, secret = ?, view_rev = ? WHERE id = ?""", *values,
             )
         } else {
             db.run(
                 """INSERT INTO items(category, kind, text, title, custom_title, url, color, name, mime, size, favorite, source, created,
-                   updated, has_file, has_thumb, has_rich, rich_html, sha256, in_all, view_rev, id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", *values,
+                   updated, has_file, has_thumb, has_rich, rich_html, sha256, in_all, secret, view_rev, id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", *values,
             )
             back(ITEM, uid)
         }
