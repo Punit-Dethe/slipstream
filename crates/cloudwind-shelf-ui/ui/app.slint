@@ -52,7 +52,7 @@ import { ShelfCard } from "card.slint";
 import { DragDropRow, CardSendZone } from "drag_view.slint";
 import { SendRing, SendStatusPill } from "send_status.slint";
 import { ShelfToast } from "toast.slint";
-import { PreviewPanel, PreviewData, PreviewColorRow, PreviewVideo } from "preview.slint";
+import { PreviewPanel, PressFocus, PreviewKeys, PreviewData, PreviewColorRow, PreviewVideo } from "preview.slint";
 // The small "Received from" / "Sent to" notch has its own window (status_notch.slint).
 export { StatusNotch, StackPanelRow } from "status_notch.slint";
 
@@ -78,9 +78,67 @@ export {
     PreviewVideo,
 }
 
+// Keyboard position in an open menu. The real focus stays on the Shelf itself, so it can never
+// get lost with a row that goes away; a row only compares its number with `current`.
+global MenuCursor {
+    // -1 until the keyboard is used in the menu.
+    in-out property <int> current: -1;
+    // The row Enter or Space was pressed on, until that row takes it back to -1.
+    in-out property <int> pressed: -1;
+    // Top of the current row inside its page, for scrolling it into view.
+    in-out property <length> top: -1px;
+}
+
+// Keyboard ring of a pill or header button (created only while it is shown).
+component KeyRing inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    border-radius: self.height / 2;
+    border-width: 2px;
+    border-color: Theme.card-focus-border;
+}
+
+// Lies over one menu row (these exist only while a menu is open).
+component MenuSlot inherits Rectangle {
+    in property <int> row-id: -1;
+    in property <length> top: 0px;
+    callback activated();
+
+    private property <bool> current: root.row-id >= 0 && MenuCursor.current == root.row-id;
+    private property <bool> hit: root.row-id >= 0 && MenuCursor.pressed == root.row-id;
+    changed hit => {
+        if root.hit {
+            MenuCursor.pressed = -1;
+            root.activated();
+        }
+    }
+    changed current => { if root.current { MenuCursor.top = root.top; } }
+
+    width: 100%;
+    height: 100%;
+    border-radius: 7px;
+    border-width: root.current ? 1.5px : 0px;
+    border-color: Theme.card-focus-border;
+}
+
+// A scrolling menu page that follows the keyboard position.
+component MenuPage inherits Flickable {
+    private property <length> follow: MenuCursor.top;
+    changed follow => {
+        if self.follow >= 0px {
+            self.content-y = -clamp(
+                clamp(-self.content-y, self.follow + MenuMetrics.row-height + 6px - self.height, self.follow - 6px),
+                0px, max(0px, self.content-height - self.height));
+        }
+    }
+    @children
+}
+
 // One action position in the header. The right segment always clears the
 // corresponding selection or stack, independently of the primary action.
 component ShelfAction inherits Rectangle {
+    // Keyboard position: 0 the action, 1 the clear button, -1 neither.
+    in property <int> key-focus: -1;
     in property <bool> stack;
     in property <bool> compact;
     in property <int> selected;
@@ -120,6 +178,7 @@ component ShelfAction inherits Rectangle {
         accessible-label: !root.stack ? "Copy " + root.selected + " items" :
             root.selected > 0 ? root.label + " (Alt+S)" :
             "Return to paste stack, " + root.queued + " items (Alt+S)";
+        accessible-item-index: 502;
         accessible-action-default => { root.activate(); }
         main := TouchArea {
             mouse-cursor: pointer;
@@ -143,6 +202,7 @@ component ShelfAction inherits Rectangle {
             x: root.compact-copy ? 19px : root.compact ? 23px : 26px;
             width: parent.width - self.x - (root.compact-copy ? 4px : root.compact ? 5px : 9px);
             height: parent.height;
+            accessible-role: none;
             text: !root.compact || !root.stack ? root.label :
                 root.selected > 0 ? "+" + root.selected : "" + root.queued;
             color: root.ink;
@@ -170,6 +230,7 @@ component ShelfAction inherits Rectangle {
         animate background { duration: Theme.anim-fast; }
         accessible-role: button;
         accessible-label: root.stack ? "Clear paste stack" : "Clear selection";
+        accessible-item-index: 503;
         accessible-action-default => { root.clear(); }
         clear-ta := TouchArea {
             mouse-cursor: pointer;
@@ -182,6 +243,10 @@ component ShelfAction inherits Rectangle {
             height: 9px;
             icon-color: root.ink.with-alpha(clear-ta.has-hover ? 1 : 0.72);
         }
+    }
+    if root.key-focus >= 0 : KeyRing {
+        x: root.key-focus == 0 ? 0px : parent.width - root.clear-size;
+        width: root.key-focus == 0 ? parent.width - root.clear-size : root.clear-size;
     }
 }
 
@@ -222,11 +287,14 @@ component IconChip inherits Rectangle {
     in property <string> accessible-name: "";
     in property <bool> drop-hover: false;
     in property <bool> pulse: false;
+    in property <bool> key-focus: false;
+    in property <int> key-index: 0;
+    in property <bool> selectable: false;
     callback clicked();
 
     private property <bool> round: root.icon-only && root.count < 0;
     private property <float> pulse-op: root.pulse ? 1 : 0;
-    animate pulse-op { duration: root.pulse ? 0ms : 560ms; easing: ease-out; }
+    animate pulse-op { duration: root.pulse || Theme.reduced-motion ? 0ms : 560ms; easing: ease-out; }
 
     height: Theme.tab-height;
     width: root.round ? CardMetrics.pill-icon-btn-width : self.preferred-width;
@@ -245,6 +313,12 @@ component IconChip inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.accessible-name;
+    accessible-value: root.count >= 0 ? root.count + (root.count == 1 ? " item" : " items") : "";
+    accessible-enabled: root.enabled;
+    accessible-item-selectable: root.selectable;
+    accessible-item-selected: root.active;
+    accessible-item-index: root.key-index;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
 
     // Soft Glass vertical sheen (diffused top cushion -> mid highlight -> bottom darkening;
     // no hard 1px top stroke so pill rims stay silky-smooth at standard Windows DPI).
@@ -282,6 +356,7 @@ component IconChip inherits Rectangle {
         @children
 
         if count >= 0 : Text {
+            accessible-role: none;
             text: count;
             color: active ? Theme.tab-active-count : Theme.tab-count;
             font-family: Theme.font-sans;
@@ -290,9 +365,13 @@ component IconChip inherits Rectangle {
             vertical-alignment: center;
         }
     }
+
+    if root.key-focus : KeyRing {}
 }
 
 component TextTabChip inherits Rectangle {
+    in property <bool> key-focus: false;
+    in property <int> key-index: 0;
     in property <TabChipData> tab;
     in property <bool> enabled: true;
     in property <bool> drop-hover: false;
@@ -309,7 +388,7 @@ component TextTabChip inherits Rectangle {
 
     private property <bool> lit: root.enabled && (ta.has-hover || root.menu-open);
     private property <float> pulse-op: root.pulse ? 1 : 0;
-    animate pulse-op { duration: root.pulse ? 0ms : 560ms; easing: ease-out; }
+    animate pulse-op { duration: root.pulse || Theme.reduced-motion ? 0ms : 560ms; easing: ease-out; }
 
     height: Theme.tab-height;
     border-radius: self.height / 2;
@@ -329,6 +408,14 @@ component TextTabChip inherits Rectangle {
 
     accessible-role: button;
     accessible-label: tab.label;
+    accessible-value: tab.count;
+    accessible-description: tab.private-cat ? "Only on this device"
+        : tab.is-category && tab.cloud-off ? "Not backed up to Google Drive" : "";
+    accessible-enabled: root.enabled;
+    accessible-item-selectable: true;
+    accessible-item-selected: tab.active;
+    accessible-item-index: root.key-index;
+    accessible-action-default => { if root.enabled { root.clicked(tab.id); } }
 
     // Soft Glass vertical sheen (diffused top cushion -> mid highlight -> bottom darkening;
     // no hard 1px top stroke so pill rims stay silky-smooth at standard Windows DPI).
@@ -418,6 +505,7 @@ component TextTabChip inherits Rectangle {
         }
 
         Text {
+            accessible-role: none;
             text: tab.label;
             color: tab.active
                 ? Theme.tab-active-fg
@@ -429,6 +517,7 @@ component TextTabChip inherits Rectangle {
         }
 
         Text {
+            accessible-role: none;
             text: tab.count;
             color: tab.active
                 ? Theme.tab-active-count
@@ -439,9 +528,12 @@ component TextTabChip inherits Rectangle {
             vertical-alignment: center;
         }
     }
+
+    if root.key-focus : KeyRing {}
 }
 
 component ColorSwatch inherits Rectangle {
+    in property <int> row-id: -1;
     in property <color> swatch-color;
     in property <bool> selected: false;
     in property <bool> enabled: true;
@@ -455,8 +547,13 @@ component ColorSwatch inherits Rectangle {
     border-width: root.selected ? 2px : (root.enabled && ta.has-hover ? 1.5px : 1px);
     border-color: root.selected ? Theme.swatch-selected-border : (root.enabled && ta.has-hover ? Theme.swatch-hover-border : Theme.swatch-border);
 
-    accessible-role: button;
+    accessible-role: radio-button;
     accessible-label: root.accessible-name;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-item-index: 1000 + root.row-id;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -471,11 +568,23 @@ component ColorSwatch inherits Rectangle {
         height: 10px;
         icon-color: Theme.on-media;
     }
+
+    MenuSlot {
+        x: -2.5px;
+        y: -2.5px;
+        width: parent.width + 5px;
+        height: parent.height + 5px;
+        border-radius: self.height / 2;
+        row-id: root.row-id;
+        activated => { root.clicked(); }
+    }
 }
 
 component FilterTabChip inherits Rectangle {
     in property <FilterChipData> chip;
     in property <bool> enabled: true;
+    in property <bool> key-focus: false;
+    in property <int> key-index: 0;
     callback clicked(id: string);
 
     height: Theme.tab-height;
@@ -494,6 +603,11 @@ component FilterTabChip inherits Rectangle {
 
     accessible-role: button;
     accessible-label: chip.label;
+    accessible-enabled: root.enabled;
+    accessible-item-selectable: true;
+    accessible-item-selected: chip.active;
+    accessible-item-index: root.key-index;
+    accessible-action-default => { if root.enabled { root.clicked(chip.id); } }
 
     if !chip.active : Rectangle {
         width: 100%;
@@ -520,6 +634,7 @@ component FilterTabChip inherits Rectangle {
         alignment: center;
 
         Text {
+            accessible-role: none;
             text: chip.label;
             color: chip.active ? Theme.tab-active-fg : root.enabled && ta.has-hover ? Theme.ink : Theme.tab-ink;
             font-family: Theme.font-sans;
@@ -528,6 +643,8 @@ component FilterTabChip inherits Rectangle {
             vertical-alignment: center;
         }
     }
+
+    if root.key-focus : KeyRing {}
 }
 
 global MenuMetrics {
@@ -542,8 +659,9 @@ global MenuMetrics {
     }
 }
 
-// One row of the card menu.
+// One row of a menu. `row` is its number for the keyboard (see `MenuCursor`).
 component MenuRow inherits Rectangle {
+    in property <int> row-id: -1;
     in property <string> text;
     in property <bool> enabled: true;
     in property <bool> danger: false;
@@ -556,6 +674,16 @@ component MenuRow inherits Rectangle {
     height: MenuMetrics.row-height;
     border-radius: 7px;
     background: enabled && ta.has-hover ? (danger ? Theme.red-tint : Theme.popup-hover) : transparent;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-description: root.detail;
+    accessible-enabled: root.enabled;
+    accessible-checkable: root.checked || root.switch-row;
+    accessible-checked: root.checked;
+    accessible-expandable: root.submenu;
+    accessible-item-index: 1000 + root.row-id;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -575,6 +703,7 @@ component MenuRow inherits Rectangle {
         }
 
         Text {
+            accessible-role: none;
             horizontal-stretch: 1;
             text: root.text;
             color: !root.enabled ? Theme.ink-3 : root.danger ? Theme.red : Theme.ink;
@@ -585,8 +714,9 @@ component MenuRow inherits Rectangle {
         }
 
         if root.detail != "" : Text {
+            accessible-role: none;
             text: root.detail;
-            color: Theme.ink-3;
+            color: Theme.ink-detail;
             font-family: Theme.font-sans;
             font-size: 10px;
             vertical-alignment: center;
@@ -620,18 +750,19 @@ component MenuRow inherits Rectangle {
             y: 8px;
             width: 10px;
             height: 10px;
-            icon-color: Theme.ink-3;
+            icon-color: Theme.ink-detail;
         }
+    }
+
+    MenuSlot {
+        row-id: root.row-id;
+        top: root.y;
+        activated => { if root.enabled { root.clicked(); } }
     }
 }
 
 component CollectionSwitchRow inherits MenuRow {
     switch-row: true;
-    accessible-role: checkbox;
-    accessible-label: root.text;
-    accessible-checked: root.checked;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { root.clicked(); } }
 }
 
 component CollectionMenuFootnote inherits VerticalLayout {
@@ -788,7 +919,7 @@ export component ShelfWindow inherits Window {
     private property <bool> menu-can-show-context: root.search-query != "" || root.search-tokens.length > 0 || root.active-type-filter != "";
     private property <bool> menu-delete-everywhere-visible: root.menu-card.multiple-places;
     private property <length> main-menu-height: root.menu-card.secret-concealed
-        ? MenuMetrics.page-height(8 + (root.menu-delete-everywhere-visible ? 1 : 0)
+        ? MenuMetrics.page-height(7 + (root.menu-delete-everywhere-visible ? 1 : 0)
             + (root.menu-can-open ? 1 : 0)
             + (root.menu-can-show-context ? 1 : 0)
             + (root.menu-card.secret-unlocked ? 1 : 0))
@@ -880,6 +1011,18 @@ export component ShelfWindow inherits Window {
     in-out property <bool> preview-edit-confirm-discard: false;
     in-out property <bool> preview-edit-focus-title: false;
     private property <int> preview-edit-focus-seq: 0;
+    // Counts requests to move the keyboard into the open preview.
+    private property <int> preview-focus-seq: 0;
+    // The preview's buttons come and go with what it shows. When one of these changes, the
+    // keyboard returns to the Shelf, so it never stays with a button that is gone.
+    private property <string> preview-buttons: !root.preview.active ? "" : root.preview.id + (root.preview.editing ? "e" : root.preview.secret-revealed ? "r" : "v")
+        + (root.preview-video.state == "unsupported" ? "u" : "");
+    changed preview-buttons => {
+        root.preview-focus-seq = 0;
+        if !root.preview.editing && !search-input.has-focus && !key-scope.has-focus && !root.adding-category && !root.show-about {
+            key-scope.focus();
+        }
+    }
     callback preview-copy();
     callback preview-copy-plain();
     callback preview-copy-color(row_index: int, transform: string);
@@ -1064,6 +1207,35 @@ export component ShelfWindow inherits Window {
     in-out property <string> copied-card-id: "";
     // True after arrow-key navigation (shows the focus ring); cleared by pointer clicks.
     in-out property <bool> keyboard-nav: false;
+
+    // Where the arrow keys act while the Shelf itself has the keyboard focus: 0 the cards,
+    // 1 the pills, 2 the buttons beside the search field and the notices. `nav-pos` counts
+    // inside the pills (0 Drop, 1 Favorites, 2 type filter, 3.. the row, then "+") or names
+    // the button (0 notice action, 1 send status, 2 and 3 selection or stack action and its
+    // clear, 4 New clip, 5 and 6 Copy and Retry of a download).
+    out property <int> nav-region: 0;
+    out property <int> nav-pos: 0;
+    private property <bool> nav-live: key-scope.has-focus && root.mode == UiShelfMode.normal && !root.show-about;
+    private property <int> pill-focus: root.nav-live && root.nav-region == 1 ? root.nav-pos : -1;
+    private property <int> bar-focus: root.nav-live && root.nav-region == 2 ? root.nav-pos : -1;
+    private property <int> pill-count: 3 + (root.show-filter-row ? root.filter-pills.length : root.tabs.length + 1);
+    changed pill-count => {
+        if root.nav-region == 1 && root.nav-pos >= root.pill-count { root.nav-pos = root.pill-count - 1; }
+    }
+    private property <int> bar-mask: (root.toast-shown && root.toast-action != "" ? 1 : 0)
+        + (root.send-status.active && (root.send-status.is-error || !root.send-status.finished) ? 2 : 0)
+        + (root.header-action ? 12 : 0)
+        + (root.mode == UiShelfMode.normal ? 16 : 0)
+        + (root.download-message != "" && root.download-can-copy ? 32 : 0)
+        + (root.download-message != "" && root.download-can-retry ? 64 : 0);
+    // The focused pill inside the scrolling row, for its menu.
+    private property <length> pill-focus-x;
+    // The next number from `from` in the direction of `step` that is set in `mask` (numbers
+    // from 31 on always count), wrapping around `count`; -1 when there is none.
+    pure callback cursor-step(mask: int, count: int, from: int, step: int) -> int;
+    pure callback tab-index(id: string) -> int;
+    // One bit per entry of `devices` that can receive.
+    in property <int> sendable-device-mask: 0;
 
     // Empty state copy & storage health status
     in property <string> empty-title: "No items yet";
@@ -1329,6 +1501,7 @@ export component ShelfWindow inherits Window {
             // The clip hides the input early in the open animation. Keep receiving keys
             // at card focus until Slint can move focus into the visible field.
             root.search-focus-pending = !root.search-visible;
+            root.nav-region = 0;
             if root.search-focus-pending || search-input.has-focus {
                 return;
             }
@@ -1340,8 +1513,320 @@ export component ShelfWindow inherits Window {
     public function focus-cards() {
         root.search-focus-pending = false;
         if !root.preview.editing {
+            root.nav-region = 0;
             key-scope.focus();
         }
+    }
+
+    // ── Keyboard outside the cards ──
+
+    function enter-cards() {
+        root.nav-region = 0;
+        key-scope.focus();
+        if root.total-card-count > 0 {
+            root.keyboard-nav = true;
+            root.key-navigate(0);
+        }
+    }
+
+    function enter-pills() {
+        root.dismiss-search-suggestions();
+        root.nav-pos = root.show-filter-row ? 2
+            : root.active-tab-id == "quick-send" ? 0
+            : root.active-tab-id == "favorites" ? 1
+            : 3 + max(0, root.tab-index(root.active-tab-id));
+        root.nav-region = 1;
+        key-scope.focus();
+    }
+
+    function enter-bar() {
+        root.dismiss-search-suggestions();
+        root.nav-pos = max(0, root.cursor-step(root.bar-mask, 7, -1, 1));
+        root.nav-region = 2;
+        key-scope.focus();
+    }
+
+    // F6 / Shift+F6: search, pills, cards, preview, buttons, and round again.
+    function next-region(back: bool) {
+        let here = search-input.has-focus ? 0
+            : root.preview.active && !key-scope.has-focus ? 3
+            : root.nav-region == 1 ? 1 : root.nav-region == 2 ? 4 : 2;
+        let step = mod(here + (back ? 4 : 1), 5);
+        let next = step == 3 && !root.preview.active ? (back ? 2 : 4) : step;
+        if next == 0 { root.focus-search(); }
+        else if next == 1 { root.enter-pills(); }
+        else if next == 2 { root.enter-cards(); }
+        else if next == 3 { root.preview-focus-seq += 1; }
+        else { root.enter-bar(); }
+    }
+
+    // Keep the focused pill of the scrolling row in view.
+    function reveal-pill(x: length, w: length) {
+        root.pill-focus-x = x;
+        root.pending-scroll-tabs-end = false;
+        let room = root.tab-clip-width - root.tab-pinned-cover;
+        if x - 26px < root.tab-scroll-target {
+            root.tab-scroll-target = clamp(x - 26px, 0px, root.tab-max-scroll);
+        } else if x + w + 26px > root.tab-scroll-target + room {
+            root.tab-scroll-target = clamp(x + w + 26px - room, 0px, root.tab-max-scroll);
+        }
+    }
+
+    function move-pill(step: int) {
+        root.nav-pos = mod(root.nav-pos + step + root.pill-count, root.pill-count);
+        if !root.vertical && root.nav-pos < 3 { root.tab-scroll-target = 0px; }
+        else if !root.vertical && !root.show-filter-row && root.nav-pos == root.pill-count - 1 {
+            root.tab-scroll-target = root.tab-max-scroll;
+        }
+    }
+
+    function toggle-type-filter() {
+        root.dismiss-search-suggestions();
+        root.cancel-add-category();
+        root.close-pill-menu();
+        root.filter-toggle-clicked();
+    }
+
+    function press-pill() {
+        let i = root.nav-pos - 3;
+        if root.nav-pos == 0 { root.tab-selected("quick-send"); }
+        else if root.nav-pos == 1 { root.tab-selected("favorites"); }
+        else if root.nav-pos == 2 { root.toggle-type-filter(); }
+        else if root.pill-fading-out { }
+        else if root.show-filter-row {
+            if i < root.filter-pills.length { root.type-filter-clicked(root.filter-pills[i].id); }
+        } else if i < root.tabs.length { root.tab-selected(root.tabs[i].id); }
+        else { root.start-add-category(); }
+    }
+
+    function press-bar() {
+        if root.nav-pos == 0 { root.toast-action-clicked(); }
+        else if root.nav-pos == 1 { root.dismiss-send-status(); }
+        else if root.nav-pos == 2 { root.header-activate(); }
+        else if root.nav-pos == 3 { root.header-clear(); }
+        else if root.nav-pos == 4 { root.open-new-clip(); }
+        else if root.nav-pos == 5 { root.download-copy-ready(); }
+        else if root.nav-pos == 6 { root.download-retry(); }
+    }
+
+    function header-activate() {
+        if !root.stack-action { root.key-enter(); }
+        else if root.selected-count > 0 { root.stack-add-selection(); }
+        else { root.stack-arm(); }
+    }
+
+    function header-clear() {
+        if root.stack-action { root.stack-clear(); }
+        else { root.clear-selection-clicked(); }
+    }
+
+    // Keys while the pills or the header buttons have the keyboard.
+    function region-key(ev: KeyEvent) -> bool {
+        if ev.modifiers.meta || ev.modifiers.alt {
+            return false;
+        }
+        if ev.modifiers.control {
+            // Ctrl+Left / Ctrl+Right moves a collection, like dragging its pill.
+            let i = root.nav-pos - 3;
+            let to = i + (ev.text == Key.LeftArrow ? -1 : 1);
+            if root.nav-region == 1 && (ev.text == Key.LeftArrow || ev.text == Key.RightArrow) {
+                if !root.show-filter-row && i > 0 && i < root.tabs.length && root.tabs[i].is-category
+                    && to > 0 && to < root.tabs.length {
+                    root.category-reordered(root.tabs[i].id, root.tabs[to].id);
+                    root.nav-pos = to + 3;
+                }
+                return true;
+            }
+            return false;
+        }
+        if ev.text == Key.LeftArrow || ev.text == Key.RightArrow {
+            let step = ev.text == Key.LeftArrow ? -1 : 1;
+            if root.nav-region == 1 { root.move-pill(step); }
+            else { root.nav-pos = max(0, root.cursor-step(root.bar-mask, 7, root.nav-pos, step)); }
+            return true;
+        }
+        if ev.text == Key.DownArrow {
+            if root.nav-region == 1 { root.enter-cards(); } else { root.enter-pills(); }
+            return true;
+        }
+        if ev.text == Key.UpArrow {
+            if root.nav-region == 1 { root.focus-search(); }
+            return true;
+        }
+        if ev.text == Key.Home || ev.text == Key.End {
+            if root.nav-region == 1 {
+                root.nav-pos = ev.text == Key.Home ? root.pill-count - 1 : 0;
+                root.move-pill(ev.text == Key.Home ? 1 : -1);
+            } else {
+                root.nav-pos = max(0, ev.text == Key.Home
+                    ? root.cursor-step(root.bar-mask, 7, -1, 1) : root.cursor-step(root.bar-mask, 7, 7, -1));
+            }
+            return true;
+        }
+        if ev.text == Key.Return || ev.text == " " {
+            if ev.repeat { return true; }
+            if root.nav-region == 1 { root.press-pill(); } else { root.press-bar(); }
+            return true;
+        }
+        return ev.text == Key.Delete;
+    }
+
+    function is-menu-key(ev: KeyEvent) -> bool {
+        return ev.text == Key.Menu || (ev.text == Key.F10 && ev.modifiers.shift);
+    }
+
+    // Menu key / Shift+F10: the menu of the focused card or pill, with its first row chosen.
+    function open-focused-menu() {
+        if root.nav-region == 1 {
+            let i = root.nav-pos - 3;
+            if !root.show-filter-row && i >= 0 && i < root.tabs.length {
+                root.open-pill-menu(root.tabs[i], root.tab-row-x + root.pill-focus-x + 12px,
+                    root.tab-row-y + root.pill-y-inset + Theme.tab-height + 4px);
+                if root.pill-menu-open { MenuCursor.current = root.menu-first(); }
+            }
+        } else if root.nav-region == 0 && root.visible-cards.length > 0 {
+            let slot = root.focused-card-index - root.visible-cards[0].model-index;
+            if slot >= 0 && slot < root.visible-cards.length && root.total-card-count > 0 {
+                root.keyboard-nav = true;
+                let along = root.list-pad + root.focused-card-index * root.card-stride - root.card-scroll-target;
+                root.open-card-menu(root.visible-cards[slot],
+                    cards-viewport.absolute-position.x + (root.vertical ? 24px : along + 24px),
+                    cards-viewport.absolute-position.y + (root.vertical ? along + 24px : 24px), false);
+                MenuCursor.current = root.menu-first();
+            }
+        }
+    }
+
+    // The rows of the open menu page that can be chosen, one bit per row number. Keep in step
+    // with the rows below; `tests/keyboard.rs` compares them.
+    pure function menu-mask() -> int {
+        if root.pill-menu-open {
+            return root.pill-menu-page == "confirm-delete" ? 32 + 64
+                : root.pill-menu-page == "backup-off" ? 128 + 256 + 512
+                : (root.pill-menu-cat-id != "all" ? 1 + 8 + 16 : 0) + 2 + (root.pill-menu-private ? 0 : 4);
+        }
+        if root.category-menu-page == "transforms" {
+            return 1 + (root.menu-card.kind == CardKind.text ? 62 : root.menu-card.kind == CardKind.link ? 64
+                : root.menu-card.kind == CardKind.color ? 896 : 0);
+        }
+        if root.category-menu-page == "categories" {
+            return 2147483647;
+        }
+        if root.category-menu-page == "send-devices" {
+            return 1 + 2 * root.sendable-device-mask;
+        }
+        let secret = root.menu-card.secret-concealed;
+        let open = !secret || root.menu-card.secret-unlocked;
+        return (secret ? 1 + 4 : 0) + 2
+            + (root.menu-can-open ? 8 : 0) + (root.menu-can-reveal ? 16 : 0)
+            + (root.menu-can-show-context ? 32 : 0) + (root.menu-can-copy-plain ? 64 : 0)
+            + (root.menu-can-transform ? 128 : 0) + (open && root.has-sendable-device ? 256 : 0)
+            + (root.menu-card.can-save && !secret && root.menu-card.save-state == "" ? 512 : 0)
+            + (secret ? 0 : 1024) + 2048 + 4096 + 8192
+            + (root.menu-sel-n > 0 || (!root.menu-card.favorite && open) ? 16384 : 0)
+            + (root.menu-delete-everywhere-visible && !root.menu-card.favorite && open ? 32768 : 0);
+    }
+
+    pure function menu-rows() -> int {
+        return root.pill-menu-open ? 10
+            : root.category-menu-page == "categories" ? 2 + root.categories.length
+            : root.category-menu-page == "send-devices" ? 1 + root.devices.length : 16;
+    }
+
+    // First choice of the page; the "back" row on top of a card menu's sub page comes last.
+    function menu-first() -> int {
+        return root.cursor-step(root.menu-mask(), root.menu-rows(),
+            !root.pill-menu-open && root.category-menu-page != "main" ? 0 : -1, 1);
+    }
+
+    function open-card-menu-page(page: string) {
+        let from = root.category-menu-page;
+        root.category-menu-page = page;
+        MenuCursor.top = -1px;
+        MenuCursor.pressed = -1;
+        if MenuCursor.current >= 0 {
+            MenuCursor.current = page != "main" ? root.menu-first()
+                : from == "transforms" ? 7 : from == "send-devices" ? 8 : 12;
+        }
+    }
+
+    function open-pill-menu-page(page: string) {
+        let from = root.pill-menu-page;
+        root.pill-menu-page = page;
+        MenuCursor.top = -1px;
+        MenuCursor.pressed = -1;
+        if MenuCursor.current >= 0 {
+            MenuCursor.current = page != "main" ? root.menu-first() : from == "confirm-delete" ? 4 : 2;
+        }
+    }
+
+    function choose-color(hex: string) {
+        root.pill-menu-color = hex;
+        root.pill-menu-color-expanded = false;
+        if MenuCursor.current >= 0 { MenuCursor.current = 0; }
+        root.category-set-color(root.pill-menu-cat-id, hex);
+    }
+
+    // Up and down in a menu. The colour drawer (100..111, two rows of six, then 112 "None")
+    // opens below the colour row.
+    function menu-step(step: int) {
+        let at = MenuCursor.current;
+        let drawer = root.pill-menu-open && root.pill-menu-page == "main" && root.pill-menu-color-expanded;
+        if drawer && at >= 100 {
+            let to = step > 0 ? (at < 106 ? at + 6 : at < 112 ? 112 : 1) : (at == 112 ? 106 : at >= 106 ? at - 6 : 0);
+            MenuCursor.current = to;
+        } else if drawer && at == 0 && step > 0 {
+            MenuCursor.current = 100;
+        } else if drawer && at == 1 && step < 0 {
+            MenuCursor.current = 112;
+        } else {
+            MenuCursor.current = root.cursor-step(root.menu-mask(), root.menu-rows(),
+                at < 0 && step < 0 ? root.menu-rows() : at, step);
+        }
+    }
+
+    // Every key while a menu is open. Nothing without Ctrl or ⌘ reaches the Shelf behind it.
+    function menu-key(ev: KeyEvent) -> bool {
+        if ev.modifiers.control || ev.modifiers.meta || ev.text == Key.Control || ev.text == Key.Meta {
+            return false;
+        }
+        let page = root.pill-menu-open ? root.pill-menu-page : root.category-menu-page;
+        let at = MenuCursor.current;
+        if ev.text == Key.DownArrow || (ev.text == Key.Tab && !ev.modifiers.shift) {
+            root.menu-step(1);
+        } else if ev.text == Key.UpArrow || ev.text == Key.Backtab || ev.text == Key.Tab {
+            root.menu-step(-1);
+        } else if ev.text == Key.Home || ev.text == Key.End {
+            MenuCursor.current = ev.text == Key.Home
+                ? root.cursor-step(root.menu-mask(), root.menu-rows(), -1, 1)
+                : root.cursor-step(root.menu-mask(), root.menu-rows(), root.menu-rows(), -1);
+        } else if (ev.text == Key.Return || ev.text == " ") && !ev.repeat {
+            MenuCursor.pressed = at;
+        } else if ev.text == Key.LeftArrow || ev.text == Key.RightArrow {
+            let right = ev.text == Key.RightArrow;
+            if at >= 100 {
+                MenuCursor.current = clamp(at + (right ? 1 : -1), 100, 112);
+            } else if !root.pill-menu-open && !right && page != "main" {
+                root.open-card-menu-page("main");
+            } else if !root.pill-menu-open && right && page == "main"
+                && (at == 7 || at == 12 || (at == 8 && root.sendable-device-count > 1)) {
+                MenuCursor.pressed = at;
+            }
+        } else if ev.text == Key.Escape || root.is-menu-key(ev) {
+            // Esc goes back one step: colour drawer, sub page, then the menu itself.
+            if ev.text == Key.Escape && root.pill-menu-open && root.pill-menu-color-expanded {
+                root.pill-menu-color-expanded = false;
+                if at >= 100 { MenuCursor.current = 0; }
+            } else if ev.text == Key.Escape && root.pill-menu-open && page != "main" {
+                root.open-pill-menu-page("main");
+            } else if ev.text == Key.Escape && !root.pill-menu-open && page != "main" {
+                root.open-card-menu-page("main");
+            } else {
+                root.close-pill-menu();
+                root.close-card-menu();
+            }
+        }
+        return true;
     }
 
     public function focus-preview-editor(focus-title: bool) {
@@ -1362,6 +1847,16 @@ export component ShelfWindow inherits Window {
             root.preview-edit-confirm-discard = true;
         } else {
             root.preview-edit-cancel();
+        }
+    }
+
+    // Esc while editing. In the "Discard unsaved changes?" question it goes back to the text.
+    public function escape-preview-edit() {
+        if root.preview.editing && root.preview-edit-confirm-discard {
+            root.preview-edit-confirm-discard = false;
+            root.focus-preview-editor(root.preview-edit-focus-title);
+        } else {
+            root.request-preview-edit-cancel();
         }
     }
 
@@ -1612,6 +2107,9 @@ export component ShelfWindow inherits Window {
         root.category-menu-current-cat = card.category-id;
         root.card-menu-opened(card.id);
         root.category-menu-page = "main";
+        MenuCursor.current = -1;
+        MenuCursor.top = -1px;
+        MenuCursor.pressed = -1;
         root.category-menu-x = root.canvas-left + x - (align-right ? root.menu-width : 0px);
         root.category-menu-y = root.canvas-top + y;
         root.category-menu-open = true;
@@ -1638,6 +2136,9 @@ export component ShelfWindow inherits Window {
         root.pill-menu-page = "main";
         root.pill-menu-x = x;
         root.pill-menu-y = y;
+        MenuCursor.current = -1;
+        MenuCursor.top = -1px;
+        MenuCursor.pressed = -1;
         root.pill-menu-open = true;
         key-scope.focus();
     }
@@ -1665,6 +2166,27 @@ export component ShelfWindow inherits Window {
     key-scope := FocusScope {
         width: 100%;
         height: 100%;
+        // The focus stays here while the arrow keys move over menu rows, pills, buttons and
+        // cards; this tells a screen reader which one they are on.
+        accessible-role: region;
+        accessible-label: "Slipstream Shelf";
+        accessible-delegate-focus:
+            root.pill-menu-open || root.category-menu-open ? (MenuCursor.current >= 0 ? 1000 + MenuCursor.current : -1)
+            : root.nav-region == 1 ? root.nav-pos
+            : root.nav-region == 2 ? 500 + root.nav-pos
+            : root.total-card-count > 0 ? 100000 + root.focused-card-index : -1;
+
+        // Tab went past the preview's last button: the cards again, or the text being edited.
+        focus-gained(reason) => {
+            if reason == FocusReason.tab-navigation {
+                if root.preview.editing && !root.preview-edit-confirm-discard {
+                    root.focus-preview-editor(root.preview-edit-focus-title);
+                } else {
+                    root.nav-region = 0;
+                    root.keyboard-nav = root.total-card-count > 0;
+                }
+            }
+        }
 
         // Runs before any focused child (including `search-input`) sees the key.
         // - Tracks Ctrl (⌘ on macOS, where Slint reports Cmd as `control` and Ctrl as `meta`)
@@ -1681,6 +2203,22 @@ export component ShelfWindow inherits Window {
                 root.slint-pick-modifier-held = true;
             } else {
                 root.slint-pick-modifier-held = false;
+            }
+
+            if (root.pill-menu-open || root.category-menu-open) && root.menu-key(ev) {
+                return accept;
+            }
+
+            // F6 / Shift+F6: the next part of the Shelf.
+            if ev.text == Key.F6 && root.mode == UiShelfMode.normal && !root.show-about
+                && !root.preview.editing && !root.adding-category {
+                root.next-region(ev.modifiers.shift);
+                return accept;
+            }
+
+            // Tab stays in the name field of a new collection; it used to throw the name away.
+            if root.adding-category && (ev.text == Key.Tab || ev.text == Key.Backtab) {
+                return accept;
             }
 
             // Ctrl+1..9 (⌘1..9 on macOS): pick the Nth visible card regardless of search focus.
@@ -1808,7 +2346,7 @@ export component ShelfWindow inherits Window {
         key-pressed(ev) => {
             if ev.text == Key.Escape {
                 if root.preview.editing {
-                    root.request-preview-edit-cancel();
+                    root.escape-preview-edit();
                     return accept;
                 }
                 if root.show-about {
@@ -1890,13 +2428,16 @@ export component ShelfWindow inherits Window {
 
             // Tab / Shift+Tab: when an inline Power Search suggestion is open, Tab promotes the
             // highlighted filter chip (or jumps to a matched collection); otherwise cycles lanes.
-            // When a video preview is open, let Tab move keyboard focus to its Play/Pause & Mute
-            // controls (Enter activates them; Space still closes the preview).
+            // While a preview is open, Tab moves into its buttons and on through them.
             if ev.text == Key.Tab || ev.text == Key.Backtab {
-                if root.preview.active && root.preview.kind == "video" {
+                let back = ev.text == Key.Backtab || ev.modifiers.shift;
+                if root.preview.active && !ev.modifiers.control {
+                    if key-scope.has-focus {
+                        root.preview-focus-seq += 1;
+                        return accept;
+                    }
                     return reject;
                 }
-                let back = ev.text == Key.Backtab || ev.modifiers.shift;
                 root.close-pill-menu();
                 if !back && !ev.modifiers.control && root.search-suggestions-open && root.search-suggestions.length > 0 {
                     let idx = clamp(root.search-suggestion-index, 0, root.search-suggestions.length - 1);
@@ -1915,8 +2456,31 @@ export component ShelfWindow inherits Window {
                 return accept;
             }
 
+            // Ctrl+Z: the notice's Undo. The search field keeps its own undo while it has text.
+            if (ev.modifiers.control || ev.modifiers.meta) && (ev.text == "z" || ev.text == "Z")
+                && root.toast-shown && root.toast-action != ""
+                && (!search-input.has-focus || root.search-query == "") {
+                root.toast-action-clicked();
+                return accept;
+            }
+
             if search-input.has-focus {
                 return reject;
+            }
+
+            if root.is-menu-key(ev) {
+                root.open-focused-menu();
+                return accept;
+            }
+
+            if root.preview.active && (ev.text == Key.PageUp || ev.text == Key.PageDown) {
+                PreviewKeys.turn = ev.text == Key.PageUp ? -1 : 1;
+                PreviewKeys.presses += 1;
+                return accept;
+            }
+
+            if root.nav-region != 0 && root.region-key(ev) {
+                return accept;
             }
 
             // Ctrl+C copies the selection (or the focused card), like Enter.
@@ -1926,10 +2490,33 @@ export component ShelfWindow inherits Window {
                 return accept;
             }
 
-            // Ctrl+Z: the toast's Undo (search field keeps its own text undo).
-            if (ev.modifiers.control || ev.modifiers.meta) && (ev.text == "z" || ev.text == "Z")
-                && root.toast-shown && root.toast-action != "" {
-                root.toast-action-clicked();
+            // Ctrl+D (⌘D): star or unstar the focused card.
+            if ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt && !ev.modifiers.shift
+                && (ev.text == "d" || ev.text == "D") {
+                let slot = root.visible-cards.length > 0 ? root.focused-card-index - root.visible-cards[0].model-index : -1;
+                if slot >= 0 && slot < root.visible-cards.length && root.total-card-count > 0 {
+                    root.card-favorite(root.visible-cards[slot].id);
+                }
+                return accept;
+            }
+
+            // Up from a row of cards, or from the top of a column, reaches the pills.
+            if ev.text == Key.UpArrow && !ev.modifiers.shift
+                && (!root.vertical || root.focused-card-index <= 0 || root.total-card-count == 0) {
+                root.enter-pills();
+                return accept;
+            }
+
+            // Shift with an arrow extends the selection, like Shift+click.
+            if ev.modifiers.shift && root.total-card-count > 0
+                && (ev.text == (root.vertical ? Key.UpArrow : Key.LeftArrow)
+                    || ev.text == (root.vertical ? Key.DownArrow : Key.RightArrow)) {
+                let to = root.focused-card-index + (ev.text == Key.UpArrow || ev.text == Key.LeftArrow ? -1 : 1);
+                if to >= 0 && to < root.total-card-count {
+                    root.keyboard-nav = true;
+                    root.card-clicked("", to, false, true);
+                    root.ensure-card-visible(to);
+                }
                 return accept;
             }
 
@@ -2040,6 +2627,8 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.stack-count > 0 : Text {
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: root.stack-count + (root.stack-count == 1 ? " item" : " items") + " in the paste stack";
                             horizontal-stretch: 0;
                             text: root.stack-count;
                             color: Theme.ink;
@@ -2196,7 +2785,9 @@ export component ShelfWindow inherits Window {
                                 : (stack-plain-ta.has-hover ? Theme.chip-hover : Theme.chip-bg);
                             animate background { duration: Theme.anim-fast; }
                             accessible-role: button;
-                            accessible-label: root.stack-plain-text ? "Paste as plain text: on" : "Paste as plain text: off";
+                            accessible-label: "Paste as plain text";
+                            accessible-checkable: true;
+                            accessible-checked: root.stack-plain-text;
                             accessible-action-default => { root.stack-toggle-plain-text(); }
 
                             stack-plain-ta := TouchArea {
@@ -2312,6 +2903,7 @@ export component ShelfWindow inherits Window {
                                     spacing: 4px;
 
                                     Text {
+                                        accessible-role: none;
                                         text: tok.label;
                                         color: Theme.ink;
                                         font-family: Theme.font-sans;
@@ -2330,6 +2922,7 @@ export component ShelfWindow inherits Window {
                                         background: tok-rm-ta.has-hover ? Theme.popup-hover : transparent;
                                         accessible-role: button;
                                         accessible-label: "Remove " + tok.label + " filter";
+                                        accessible-action-default => { tok-rm-ta.clicked(); }
 
                                         tok-rm-ta := TouchArea {
                                             mouse-cursor: pointer;
@@ -2356,6 +2949,7 @@ export component ShelfWindow inherits Window {
                                 height: 100%;
 
                                 if root.search-query == "" : Text {
+                                    accessible-role: none;
                                     x: 0px;
                                     width: 100%;
                                     height: 100%;
@@ -2373,6 +2967,13 @@ export component ShelfWindow inherits Window {
                                     width: 100%;
                                     height: 100%;
                                     text <=> root.search-query;
+                                    accessible-role: text-input;
+                                    accessible-label: "Search";
+                                    accessible-value: self.text;
+                                    accessible-description: root.search-suggestions-open && root.search-suggestion-navigated
+                                        && root.search-suggestion-index >= 0 && root.search-suggestion-index < root.search-suggestions.length
+                                        ? root.search-suggestions[root.search-suggestion-index].label + ", "
+                                            + root.search-suggestions[root.search-suggestion-index].category-label : "";
                                     color: Theme.ink;
                                     selection-foreground-color: Theme.ink;
                                     selection-background-color: Theme.editor-selection-bg;
@@ -2406,6 +3007,7 @@ export component ShelfWindow inherits Window {
                                 background: jump-ta.has-hover ? Theme.chip-hover : Theme.chip-bg;
                                 accessible-role: button;
                                 accessible-label: "Go to " + root.search-jump-label;
+                                accessible-action-default => { jump-ta.clicked(); }
 
                                 jump-ta := TouchArea {
                                     mouse-cursor: pointer;
@@ -2420,6 +3022,7 @@ export component ShelfWindow inherits Window {
                                     padding-right: 6px;
                                     spacing: 5px;
                                     Text {
+                                        accessible-role: none;
                                         text: root.search-jump-label;
                                         color: Theme.ink;
                                         font-family: Theme.font-sans;
@@ -2434,8 +3037,9 @@ export component ShelfWindow inherits Window {
                                         width: tab-key.preferred-width + 8px;
                                         height: 14px;
                                         border-radius: 4px;
-                                        background: #ffffff14;
+                                        background: Theme.card-hint-bg;
                                         tab-key := Text {
+                                            accessible-role: none;
                                             text: "Tab";
                                             color: Theme.ink-2;
                                             font-family: Theme.font-sans;
@@ -2459,6 +3063,7 @@ export component ShelfWindow inherits Window {
                                 accessible-action-default => { root.clear-search-all(); }
 
                                 if search-field.compact-count : Text {
+                                    accessible-role: none;
                                     x: 3px;
                                     width: 13px;
                                     height: 100%;
@@ -2506,6 +3111,7 @@ export component ShelfWindow inherits Window {
                         kind: root.toast-kind;
                         action: root.toast-label;
                         interactive: root.toast-shown;
+                        key-focus: root.bar-focus == 0;
                         action-clicked => { root.toast-action-clicked(); }
                     }
 
@@ -2516,6 +3122,7 @@ export component ShelfWindow inherits Window {
                         limit-width: root.send-limit;
                         status: root.send-status.active ? root.send-status : root.last-send;
                         interactive: root.send-status.active;
+                        key-focus: root.bar-focus == 1;
                         dismiss => { root.dismiss-send-status(); }
                         geometry-changed(px, py, pw, ph) => {
                             root.send-pill-x = px;
@@ -2532,15 +3139,9 @@ export component ShelfWindow inherits Window {
                         stack: root.stack-action;
                         selected: root.selected-count;
                         queued: root.stack-count;
-                        activate => {
-                            if !root.stack-action { root.key-enter(); }
-                            else if root.selected-count > 0 { root.stack-add-selection(); }
-                            else { root.stack-arm(); }
-                        }
-                        clear => {
-                            if root.stack-action { root.stack-clear(); }
-                            else { root.clear-selection-clicked(); }
-                        }
+                        key-focus: root.bar-focus == 2 ? 0 : root.bar-focus == 3 ? 1 : -1;
+                        activate => { root.header-activate(); }
+                        clear => { root.header-clear(); }
                     }
 
                     // Subtle New clip button (Ctrl+N)
@@ -2552,6 +3153,9 @@ export component ShelfWindow inherits Window {
                         background: new-clip-ta.has-hover ? Theme.chip-hover : transparent;
                         accessible-role: button;
                         accessible-label: "New clip";
+                        accessible-item-index: 504;
+                        accessible-action-default => { root.open-new-clip(); }
+                        if root.bar-focus == 4 : KeyRing {}
 
                         new-clip-ta := TouchArea {
                             mouse-cursor: pointer;
@@ -2583,6 +3187,7 @@ export component ShelfWindow inherits Window {
                         kind: root.toast-kind;
                         action: root.toast-label;
                         interactive: root.toast-shown;
+                        key-focus: root.bar-focus == 0;
                         action-clicked => { root.toast-action-clicked(); }
                     }
                 }
@@ -2598,6 +3203,7 @@ export component ShelfWindow inherits Window {
                         tooltip-limit-width: max(120px, root.side-width - 24px);
                         status: root.send-status.active ? root.send-status : root.last-send;
                         interactive: root.send-status.active;
+                        key-focus: root.bar-focus == 1;
                         dismiss => { root.dismiss-send-status(); }
                         geometry-changed(px, py, pw, ph) => {
                             root.send-pill-x = px;
@@ -2625,6 +3231,7 @@ export component ShelfWindow inherits Window {
                         height: CardMetrics.nav-row-height;
                         clicked => {
                             if root.search-suggestions-open { root.dismiss-search-suggestions(); }
+                            root.nav-region = 0;
                             key-scope.focus();
                         }
                         scroll-event(ev) => {
@@ -2687,6 +3294,11 @@ export component ShelfWindow inherits Window {
                                             x: parent.grabbed ? root.reorder-left - parent.row-x : parent.gap-offset;
                                             width: parent.width;
                                             tab: tab;
+                                            key-index: 3 + i;
+                                            key-focus: root.pill-focus == 3 + i && !root.show-filter-row;
+                                            changed key-focus => {
+                                                if self.key-focus { root.reveal-pill(parent.row-x, parent.width); }
+                                            }
                                             reorderable: tab.is-category && root.mode == UiShelfMode.normal && !root.card-dragging;
                                             enabled: !root.show-filter-row
                                                 && (!root.pill-fading-out || root.mode == UiShelfMode.drag || root.card-dragging);
@@ -2743,6 +3355,11 @@ export component ShelfWindow inherits Window {
 
                                     for fp[i] in root.filter-pills : FilterTabChip {
                                         chip: fp;
+                                        key-index: 3 + i;
+                                        key-focus: root.pill-focus == 3 + i && root.show-filter-row;
+                                        changed key-focus => {
+                                            if self.key-focus { root.reveal-pill(swappable-group.x + self.x, self.width); }
+                                        }
                                         enabled: root.show-filter-row && !root.pill-fading-out;
                                         opacity: root.pill-stagger-opacity(i);
                                         clicked(id) => {
@@ -2781,6 +3398,8 @@ export component ShelfWindow inherits Window {
                                 count: root.vertical ? -1 : root.quick-send-count;
                                 enabled: root.mode != UiShelfMode.drag && !root.card-dragging;
                                 accessible-name: "Drop";
+                                selectable: true;
+                                key-focus: root.pill-focus == 0;
                                 clicked => {
                                     root.cancel-add-category();
                                     root.tab-selected("quick-send");
@@ -2796,6 +3415,7 @@ export component ShelfWindow inherits Window {
                                 }
 
                                 if !root.vertical : Text {
+                                    accessible-role: none;
                                     text: "Drop";
                                     color: root.active-tab-id == "quick-send"
                                         ? Theme.tab-active-fg
@@ -2816,12 +3436,9 @@ export component ShelfWindow inherits Window {
                                 icon-only: true;
                                 enabled: root.mode != UiShelfMode.drag && !root.card-dragging;
                                 accessible-name: root.filter-mode ? "Close type filters" : "Filter by type";
-                                clicked => {
-                                    root.dismiss-search-suggestions();
-                                    root.cancel-add-category();
-                                    root.close-pill-menu();
-                                    root.filter-toggle-clicked();
-                                }
+                                key-index: 2;
+                                key-focus: root.pill-focus == 2;
+                                clicked => { root.toggle-type-filter(); }
 
                                 GridIcon {
                                     y: (Theme.tab-height - CardMetrics.nav-icon-size) / 2;
@@ -2841,6 +3458,9 @@ export component ShelfWindow inherits Window {
                             active: root.active-tab-id == "favorites";
                             icon-only: true;
                             accessible-name: "Favorites";
+                            selectable: true;
+                            key-index: 1;
+                            key-focus: root.pill-focus == 1;
                             drop-hover: root.card-drop-tab == "favorites";
                             pulse: root.pulse-tab == "favorites";
                             clicked => {
@@ -2917,6 +3537,8 @@ export component ShelfWindow inherits Window {
                                 && (!root.pill-fading-out || root.mode == UiShelfMode.drag || root.card-dragging);
                             opacity: root.pill-stagger-opacity(root.tabs.length + 1);
                             accessible-name: "Add collection";
+                            key-index: 3 + root.tabs.length;
+                            key-focus: root.pill-focus == 3 + root.tabs.length && !root.show-filter-row;
                             clicked => { root.start-add-category(); }
 
                             PlusIcon {
@@ -2951,10 +3573,12 @@ export component ShelfWindow inherits Window {
                                     height: 100%;
 
                                     if root.new-category-name == "" : Text {
+                                        accessible-role: none;
                                         width: 100%;
                                         height: 100%;
                                         text: "Category name";
-                                        color: Theme.ink-3;
+                                        overflow: elide;
+                                        color: Theme.search-placeholder;
                                         font-family: Theme.font-sans;
                                         font-size: 11px;
                                         vertical-alignment: center;
@@ -2964,6 +3588,9 @@ export component ShelfWindow inherits Window {
                                         width: 100%;
                                         height: 100%;
                                         text <=> root.new-category-name;
+                                        accessible-role: text-input;
+                                        accessible-label: "Category name";
+                                        accessible-value: self.text;
                                         color: Theme.ink;
                                         selection-foreground-color: Theme.ink;
                                         selection-background-color: Theme.accent-tint;
@@ -2995,6 +3622,9 @@ export component ShelfWindow inherits Window {
                                     height: 20px;
                                     border-radius: 10px;
                                     background: confirm-cat-ta.has-hover ? Theme.tab-active-bg : Theme.tab-drop-bg;
+                                    accessible-role: button;
+                                    accessible-label: "Add category";
+                                    accessible-action-default => { confirm-cat-ta.clicked(); }
 
                                     confirm-cat-ta := TouchArea {
                                         mouse-cursor: pointer;
@@ -3023,6 +3653,9 @@ export component ShelfWindow inherits Window {
                                     height: 20px;
                                     border-radius: 10px;
                                     background: cancel-cat-ta.has-hover ? Theme.tab-hover : transparent;
+                                    accessible-role: button;
+                                    accessible-label: "Cancel";
+                                    accessible-action-default => { root.cancel-add-category(); }
 
                                     cancel-cat-ta := TouchArea {
                                         mouse-cursor: pointer;
@@ -3194,6 +3827,7 @@ export component ShelfWindow inherits Window {
                                     root.dismiss-search-suggestions();
                                 }
                                 root.keyboard-nav = false;
+                                root.nav-region = 0;
                                 key-scope.focus();
                                 if root.selected-count > 0 {
                                     root.clear-selection-clicked();
@@ -3227,17 +3861,17 @@ export component ShelfWindow inherits Window {
                                     (root.stack-drag-source > root.stack-drag-target
                                         && card.model-index >= root.stack-drag-target
                                         && card.model-index < root.stack-drag-source) ? root.card-stride : 0px;
-                                animate stack-gap-offset { duration: 200ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                animate stack-gap-offset { duration: Theme.reduced-motion ? 0ms : 200ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                                 // Dropped card smoothly glides from its release offset into its exact slot.
                                 private property <length> stack-settle-x: self.is-stack-settling ? root.stack-settle-offset : 0px;
                                 animate stack-settle-x {
-                                    duration: root.stack-settle-animate ? 180ms : 0ms;
+                                    duration: root.stack-settle-animate && !Theme.reduced-motion ? 180ms : 0ms;
                                     easing: cubic-bezier(0.22, 1, 0.36, 1);
                                 }
                                 private property <length> grab-lift:
                                     self.is-stack-grabbed || (self.is-stack-settling && !root.stack-settle-animate) ? -5px : 0px;
                                 animate grab-lift {
-                                    duration: self.is-stack-settling && !root.stack-settle-animate ? 0ms : 160ms;
+                                    duration: Theme.reduced-motion || (self.is-stack-settling && !root.stack-settle-animate) ? 0ms : 160ms;
                                     easing: cubic-bezier(0.22, 1, 0.36, 1);
                                 }
 
@@ -3267,7 +3901,7 @@ export component ShelfWindow inherits Window {
                                 force-hover: root.force-hover-card-id != "" && root.force-hover-card-id == card.id;
                                 copied: root.copied-card-id != "" && root.copied-card-id == card.id;
                                 menu-open: root.category-menu-open && root.category-menu-item-id == card.id;
-                                focus-visible: root.keyboard-nav && card.focused;
+                                focus-visible: root.keyboard-nav && card.focused && root.nav-region == 0;
                                 in-stack: root.is-stack;
                                 previews-enabled: root.previews-enabled;
                                 stack-vertical: root.vertical;
@@ -3276,12 +3910,14 @@ export component ShelfWindow inherits Window {
                                 card-clicked(id, idx, ctrl, shift) => {
                                     if root.search-suggestions-open { root.dismiss-search-suggestions(); }
                                     root.keyboard-nav = false;
+                                    root.nav-region = 0;
                                     key-scope.focus();
                                     root.card-clicked(id, idx, ctrl, shift);
                                 }
                                 preview-clicked(id, idx) => {
                                     if root.search-suggestions-open { root.dismiss-search-suggestions(); }
                                     root.keyboard-nav = false;
+                                    root.nav-region = 0;
                                     key-scope.focus();
                                     root.card-preview-clicked(id, idx);
                                 }
@@ -3474,7 +4110,7 @@ export component ShelfWindow inherits Window {
                     // Swallow clicks on the menu chrome so they don't dismiss it.
                     TouchArea {}
 
-                    Flickable {
+                    MenuPage {
                         visible: root.pill-menu-page == "main";
                         width: parent.width;
                         height: parent.height;
@@ -3500,6 +4136,15 @@ export component ShelfWindow inherits Window {
 
                                     accessible-role: button;
                                     accessible-label: "Colour: " + root.pill-menu-current-swatch.name;
+                                    accessible-expandable: true;
+                                    accessible-expanded: root.pill-menu-color-expanded;
+                                    accessible-item-index: 1000;
+                                    accessible-action-default => { color-row-ta.clicked(); }
+
+                                    MenuSlot {
+                                        row-id: 0;
+                                        activated => { color-row-ta.clicked(); }
+                                    }
 
                                     color-row-ta := TouchArea {
                                         mouse-cursor: pointer;
@@ -3525,6 +4170,7 @@ export component ShelfWindow inherits Window {
                                         }
 
                                         Text {
+                                            accessible-role: none;
                                             horizontal-stretch: 1;
                                             text: "Colour";
                                             color: Theme.ink;
@@ -3569,6 +4215,7 @@ export component ShelfWindow inherits Window {
                                                 }
 
                                                 Text {
+                                                    accessible-role: none;
                                                     text: root.pill-menu-current-swatch.name;
                                                     color: root.pill-menu-current-swatch.hex != "" ? Theme.ink : Theme.ink-2;
                                                     font-family: Theme.font-sans;
@@ -3603,16 +4250,13 @@ export component ShelfWindow inherits Window {
                                             height: 20px;
                                             alignment: space-between;
 
-                                            for sw in root.color-swatches-muted : ColorSwatch {
+                                            for sw[i] in root.color-swatches-muted : ColorSwatch {
+                                                row-id: 100 + i;
                                                 swatch-color: sw.color;
                                                 selected: root.pill-menu-color == sw.hex;
                                                 enabled: root.pill-menu-color-expanded;
                                                 accessible-name: sw.name;
-                                                clicked => {
-                                                    root.pill-menu-color = sw.hex;
-                                                    root.pill-menu-color-expanded = false;
-                                                    root.category-set-color(root.pill-menu-cat-id, sw.hex);
-                                                }
+                                                clicked => { root.choose-color(sw.hex); }
                                             }
                                         }
 
@@ -3620,16 +4264,13 @@ export component ShelfWindow inherits Window {
                                             height: 20px;
                                             alignment: space-between;
 
-                                            for sw in root.color-swatches-tonal : ColorSwatch {
+                                            for sw[i] in root.color-swatches-tonal : ColorSwatch {
+                                                row-id: 106 + i;
                                                 swatch-color: sw.color;
                                                 selected: root.pill-menu-color == sw.hex;
                                                 enabled: root.pill-menu-color-expanded;
                                                 accessible-name: sw.name;
-                                                clicked => {
-                                                    root.pill-menu-color = sw.hex;
-                                                    root.pill-menu-color-expanded = false;
-                                                    root.category-set-color(root.pill-menu-cat-id, sw.hex);
-                                                }
+                                                clicked => { root.choose-color(sw.hex); }
                                             }
                                         }
 
@@ -3647,14 +4288,24 @@ export component ShelfWindow inherits Window {
                                                 border-width: 1px;
                                                 border-color: root.pill-menu-color == "" ? Theme.pill-chip-active-border : Theme.pill-chip-border;
 
+                                                accessible-role: radio-button;
+                                                accessible-label: "None";
+                                                accessible-enabled: root.pill-menu-color-expanded;
+                                                accessible-checkable: true;
+                                                accessible-checked: root.pill-menu-color == "";
+                                                accessible-item-index: 1112;
+                                                accessible-action-default => { none-ta.clicked(); }
+
+                                                MenuSlot {
+                                                    row-id: 112;
+                                                    border-radius: 9px;
+                                                    activated => { root.choose-color(""); }
+                                                }
+
                                                 none-ta := TouchArea {
                                                     enabled: root.pill-menu-color-expanded;
                                                     mouse-cursor: root.pill-menu-color-expanded ? pointer : default;
-                                                    clicked => {
-                                                        root.pill-menu-color = "";
-                                                        root.pill-menu-color-expanded = false;
-                                                        root.category-set-color(root.pill-menu-cat-id, "");
-                                                    }
+                                                    clicked => { root.choose-color(""); }
                                                 }
 
                                                 none-row := HorizontalLayout {
@@ -3671,6 +4322,7 @@ export component ShelfWindow inherits Window {
                                                     }
 
                                                     Text {
+                                                        accessible-role: none;
                                                         text: "None";
                                                         color: root.pill-menu-color == "" ? Theme.ink : Theme.ink-2;
                                                         font-family: Theme.font-sans;
@@ -3688,6 +4340,7 @@ export component ShelfWindow inherits Window {
                             if root.pill-menu-cat-id != "all" : MenuSeparator {}
 
                             CollectionSwitchRow {
+                                row-id: 1;
                                 text: "Sync with your devices";
                                 checked: !root.pill-menu-private;
                                 clicked => {
@@ -3700,6 +4353,7 @@ export component ShelfWindow inherits Window {
                             }
 
                             CollectionSwitchRow {
+                                row-id: 2;
                                 text: "Back up to Google Drive";
                                 checked: !root.pill-menu-cloud-off;
                                 enabled: !root.pill-menu-private;
@@ -3709,7 +4363,7 @@ export component ShelfWindow inherits Window {
                                         root.close-pill-menu();
                                     } else {
                                         // Ask once whether what is already in Drive stays.
-                                        root.pill-menu-page = "backup-off";
+                                        root.open-pill-menu-page("backup-off");
                                     }
                                 }
                             }
@@ -3718,6 +4372,7 @@ export component ShelfWindow inherits Window {
                             }
 
                             if root.pill-menu-cat-id != "all" : MenuRow {
+                                row-id: 3;
                                 text: "Shortcut…";
                                 clicked => {
                                     root.close-pill-menu();
@@ -3738,9 +4393,10 @@ export component ShelfWindow inherits Window {
                             if root.pill-menu-cat-id != "all" : MenuSeparator {}
 
                             if root.pill-menu-cat-id != "all" : MenuRow {
+                                row-id: 4;
                                 text: "Delete category";
                                 danger: true;
-                                clicked => { root.pill-menu-page = "confirm-delete"; }
+                                clicked => { root.open-pill-menu-page("confirm-delete"); }
                                 TrashIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.red; }
                             }
                         }
@@ -3779,11 +4435,13 @@ export component ShelfWindow inherits Window {
                         MenuSeparator {}
 
                         MenuRow {
+                            row-id: 5;
                             text: "Cancel";
                             clicked => { root.close-pill-menu(); }
                         }
 
                         MenuRow {
+                            row-id: 6;
                             text: "Delete category";
                             danger: true;
                             clicked => {
@@ -3829,6 +4487,7 @@ export component ShelfWindow inherits Window {
                         MenuSeparator {}
 
                         MenuRow {
+                            row-id: 7;
                             text: "Keep what's in Drive";
                             clicked => {
                                 root.category-backup-off(root.pill-menu-cat-id, false);
@@ -3837,6 +4496,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         MenuRow {
+                            row-id: 8;
                             text: "Remove it from Drive";
                             clicked => {
                                 root.category-backup-off(root.pill-menu-cat-id, true);
@@ -3845,6 +4505,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         MenuRow {
+                            row-id: 9;
                             text: "Cancel";
                             clicked => { root.close-pill-menu(); }
                         }
@@ -3902,7 +4563,10 @@ export component ShelfWindow inherits Window {
                             border-radius: 6px;
                             background: (self.selected || sug-ta.has-hover) ? Theme.popup-hover : transparent;
                             accessible-role: button;
-                            accessible-label: sug.label + " " + sug.category-label;
+                            accessible-label: sug.label + ", " + sug.category-label;
+                            accessible-item-selectable: true;
+                            accessible-item-selected: self.selected;
+                            accessible-action-default => { root.search-suggestion-accepted(sug.id); }
 
                             sug-ta := TouchArea {
                                 mouse-cursor: pointer;
@@ -3961,6 +4625,7 @@ export component ShelfWindow inherits Window {
                                 }
 
                                 Text {
+                                    accessible-role: none;
                                     horizontal-stretch: 1;
                                     text: sug.label;
                                     color: Theme.ink;
@@ -3972,6 +4637,7 @@ export component ShelfWindow inherits Window {
                                 }
 
                                 Text {
+                                    accessible-role: none;
                                     horizontal-stretch: 0;
                                     text: sug.count > 0
                                         ? (sug.category-label + " · " + sug.count)
@@ -3990,6 +4656,7 @@ export component ShelfWindow inherits Window {
                                     border-radius: 4px;
                                     background: Theme.card-hint-bg;
                                     sug-tab-lbl := Text {
+                                        accessible-role: none;
                                         text: "Tab";
                                         color: Theme.ink-2;
                                         font-family: Theme.font-sans;
@@ -4017,13 +4684,15 @@ export component ShelfWindow inherits Window {
             private property <length> ph: root.preview-panel-height;
             // Expand from the shelf side: 88% to 100% of the panel's depth.
             private property <float> grow: 0.88 + 0.12 * self.r;
+            // The part that lies over the shelf because the screen is too low for it.
+            private property <length> over: root.vertical ? 0px : max(0px, self.ph + 8px - root.preview-reserve);
             width: root.vertical ? self.pw * self.grow : self.pw;
             height: root.vertical ? self.ph : self.ph * self.grow;
             x: root.edge == NotchEdge.left ? root.near-offset + root.shelf-depth + 8px - self.slide
                 : root.edge == NotchEdge.right ? root.width - root.near-offset - root.shelf-depth - 8px - self.width + self.slide
                 : (root.width - self.width) / 2;
-            y: root.edge == NotchEdge.top ? root.near-offset + root.shelf-depth + 8px - self.slide
-                : root.edge == NotchEdge.bottom ? root.height - root.near-offset - root.shelf-depth - 8px - self.height + self.slide
+            y: root.edge == NotchEdge.top ? root.near-offset + root.shelf-depth + 8px - self.slide - self.over
+                : root.edge == NotchEdge.bottom ? root.height - root.near-offset - root.shelf-depth - 8px - self.height + self.slide + self.over
                 : (root.height - self.height) / 2;
             opacity: self.r * root.notch-opacity;
             visible: self.r > 0;
@@ -4033,6 +4702,8 @@ export component ShelfWindow inherits Window {
             drop-shadow-offset-y: 10px;
             drop-shadow-color: Theme.ql-shadow;
             clip: true;
+
+            if self.over > 0px : TouchArea {}
 
             quick-look-panel := PreviewPanel {
                 width: parent.pw;
@@ -4048,6 +4719,7 @@ export component ShelfWindow inherits Window {
                 edit-confirm-discard <=> root.preview-edit-confirm-discard;
                 edit-focus-title: root.preview-edit-focus-title;
                 edit-focus-seq: root.preview-edit-focus-seq;
+                focus-seq: root.preview-focus-seq;
                 copy-clicked => { root.preview-copy(); }
                 copy-plain-clicked => { root.preview-copy-plain(); }
                 copy-color-clicked(idx, tr) => { root.preview-copy-color(idx, tr); }
@@ -4078,9 +4750,11 @@ export component ShelfWindow inherits Window {
                 border-color: Theme.toast-border;
                 drop-shadow-blur: 10px;
                 drop-shadow-color: Theme.toast-shadow;
-                animate background { duration: 90ms; easing: ease-out; }
+                animate background { duration: Theme.reduced-motion ? 0ms : 90ms; easing: ease-out; }
                 accessible-role: button;
                 accessible-label: root.preview-download-hint;
+                accessible-action-default => { root.preview-video-toggle(); }
+                PressFocus { clicked => { root.preview-video-toggle(); } }
                 pdl-ta := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.preview-video-toggle(); }
@@ -4105,6 +4779,7 @@ export component ShelfWindow inherits Window {
                     Text {
                         horizontal-stretch: 1;
                         min-width: 0px;
+                        accessible-role: none;
                         text: root.preview-download-hint;
                         color: Theme.toast-ink;
                         font-family: Theme.font-sans;
@@ -4142,6 +4817,9 @@ export component ShelfWindow inherits Window {
                     progress: root.download-progress;
                 }
                 Text {
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: root.download-message;
+                    accessible-live-region: polite;
                     horizontal-stretch: 1;
                     min-width: 0px;
                     text: root.download-message;
@@ -4166,11 +4844,15 @@ export component ShelfWindow inherits Window {
                     background: dl-copy-ta.pressed ? Theme.toast-action-pressed : dl-copy-ta.has-hover ? Theme.toast-action-hover : transparent;
                     accessible-role: button;
                     accessible-label: "Copy";
+                    accessible-item-index: 505;
+                    accessible-action-default => { root.download-copy-ready(); }
+                    if root.bar-focus == 5 : KeyRing {}
                     dl-copy-ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.download-copy-ready(); }
                     }
                     dl-copy-lbl := Text {
+                        accessible-role: none;
                         width: 100%;
                         height: 100%;
                         text: "Copy";
@@ -4190,11 +4872,15 @@ export component ShelfWindow inherits Window {
                     background: dl-retry-ta.pressed ? Theme.toast-action-pressed : dl-retry-ta.has-hover ? Theme.toast-action-hover : transparent;
                     accessible-role: button;
                     accessible-label: "Retry";
+                    accessible-item-index: 506;
+                    accessible-action-default => { root.download-retry(); }
+                    if root.bar-focus == 6 : KeyRing {}
                     dl-retry-ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.download-retry(); }
                     }
                     dl-retry-lbl := Text {
+                        accessible-role: none;
                         width: 100%;
                         height: 100%;
                         text: "Retry";
@@ -4250,7 +4936,7 @@ export component ShelfWindow inherits Window {
                 // Swallow clicks on the menu chrome so they don't dismiss it.
                 TouchArea {}
 
-                if root.category-menu-page == "main" : Flickable {
+                if root.category-menu-page == "main" : MenuPage {
                     width: 100%;
                     height: 100%;
                     mouse-drag-pan-enabled: false;
@@ -4261,6 +4947,7 @@ export component ShelfWindow inherits Window {
                         spacing: MenuMetrics.spacing;
 
                         if root.menu-card.secret-concealed && !root.menu-card.secret-unlocked : MenuRow {
+                            row-id: 0;
                             text: "Unlock";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -4271,6 +4958,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-card.secret-concealed && root.menu-card.secret-unlocked : MenuRow {
+                            row-id: 0;
                             text: "Lock";
                             detail: root.menu-card.secret-countdown;
                             clicked => {
@@ -4282,6 +4970,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-card.secret-concealed : MenuRow {
+                            row-id: 1;
                             text: "Copy secret";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -4292,6 +4981,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if !root.menu-card.secret-concealed : MenuRow {
+                            row-id: 1;
                             text: root.menu-sel-n > 0 ? "Copy " + root.menu-sel-n + " items" : "Copy";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -4302,6 +4992,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-card.secret-concealed : MenuRow {
+                            row-id: 2;
                             text: "Rename title";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -4312,6 +5003,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-can-open : MenuRow {
+                            row-id: 3;
                             text: "Open";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -4322,6 +5014,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-can-reveal : MenuRow {
+                            row-id: 4;
                             text: "Show in folder";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -4332,6 +5025,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-can-show-context : MenuRow {
+                            row-id: 5;
                             text: root.menu-card.is-quick-send ? "Show in Drop" : "Show in All";
                             detail: root.mac-keys ? "⌘G" : "Ctrl+G";
                             clicked => {
@@ -4343,6 +5037,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-can-copy-plain : MenuRow {
+                            row-id: 6;
                             text: "Copy as plain text";
                             detail: root.mac-keys ? "⇧↵" : "Shift+Enter";
                             clicked => {
@@ -4354,20 +5049,22 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-can-transform : MenuRow {
+                            row-id: 7;
                             text: "Transform & copy";
                             submenu: true;
-                            clicked => { root.category-menu-page = "transforms"; }
+                            clicked => { root.open-card-menu-page("transforms"); }
                             TransformIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
                         if !root.menu-card.secret-concealed || root.menu-card.secret-unlocked : MenuRow {
+                            row-id: 8;
                             text: root.menu-sel-n > 0 ? "Send " + root.menu-sel-n + " items" : "Send to device";
                             enabled: root.has-sendable-device;
                             submenu: root.sendable-device-count > 1;
                             detail: root.sendable-device-count > 1 ? "" : (root.has-sendable-device ? root.selected-device-alias : "Offline");
                             clicked => {
                                 if root.sendable-device-count > 1 {
-                                    root.category-menu-page = "send-devices";
+                                    root.open-card-menu-page("send-devices");
                                 } else {
                                     let id = root.menu-card.id;
                                     root.close-card-menu();
@@ -4378,6 +5075,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-card.can-save && !root.menu-card.secret-concealed : MenuRow {
+                            row-id: 9;
                             text: root.menu-card.save-state == "saved" ? "Saved to device" : root.menu-card.save-state == "saving" ? "Saving" : "Save to device";
                             enabled: root.menu-card.save-state == "";
                             clicked => {
@@ -4389,6 +5087,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if !root.menu-card.secret-concealed : MenuRow {
+                            row-id: 10;
                             text: root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link ? "Edit clip" : "Rename";
                             detail: root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link
                                 ? (root.mac-keys ? "⌘E" : "Ctrl+E")
@@ -4404,6 +5103,7 @@ export component ShelfWindow inherits Window {
                         // Unified Paste-style Stack action: creates a live stack when none is active,
                         // or adds/removes in the active stack without an unarmed middle state.
                         MenuRow {
+                            row-id: 11;
                             text: root.stack-armed
                                 ? (root.menu-sel-n > 0 ? "Add " + root.menu-sel-n + " to stack"
                                     : root.menu-card.stack-order > 0 ? "Remove from stack" : "Add to stack")
@@ -4423,14 +5123,16 @@ export component ShelfWindow inherits Window {
                         }
 
                         MenuRow {
+                            row-id: 12;
                             text: root.menu-sel-n > 0 ? "Add " + root.menu-sel-n + " to category"
                                 : root.menu-card.ttl-text == "" ? "Categories" : "Save to category";
                             submenu: true;
-                            clicked => { root.category-menu-page = "categories"; }
+                            clicked => { root.open-card-menu-page("categories"); }
                             FolderIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
                         MenuRow {
+                            row-id: 13;
                             text: root.menu-card.secret-concealed ? "Unprotect"
                                 : root.menu-sel-n > 0 ? "Protect " + root.menu-sel-n + " items" : "Protect";
                             detail: root.menu-card.secret-concealed ? "" : "Encrypt";
@@ -4446,6 +5148,7 @@ export component ShelfWindow inherits Window {
                         MenuSeparator {}
 
                         MenuRow {
+                            row-id: 14;
                             text: root.menu-sel-n > 0 ? "Delete " + root.menu-sel-n + " items"
                                 : root.menu-card.secret-concealed ? "Delete secret" : "Delete";
                             enabled: root.menu-sel-n > 0 || (!root.menu-card.favorite && (!root.menu-card.secret-concealed || root.menu-card.secret-unlocked));
@@ -4462,6 +5165,7 @@ export component ShelfWindow inherits Window {
                             TrashIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.red; }
                         }
                         if root.menu-delete-everywhere-visible : MenuRow {
+                            row-id: 15;
                             text: "Delete everywhere";
                             enabled: !root.menu-card.favorite && (!root.menu-card.secret-concealed || root.menu-card.secret-unlocked);
                             danger: true;
@@ -4475,7 +5179,7 @@ export component ShelfWindow inherits Window {
                     }
                 }
 
-                if root.category-menu-page == "transforms" : Flickable {
+                if root.category-menu-page == "transforms" : MenuPage {
                     width: 100%;
                     height: 100%;
                     mouse-drag-pan-enabled: false;
@@ -4486,14 +5190,16 @@ export component ShelfWindow inherits Window {
                         spacing: MenuMetrics.spacing;
 
                         MenuRow {
+                            row-id: 0;
                             text: "Transform & copy";
-                            clicked => { root.category-menu-page = "main"; }
+                            clicked => { root.open-card-menu-page("main"); }
                             ChevronLeftIcon { y: 8px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
                         }
 
                         MenuSeparator {}
 
                         if root.menu-card.kind == CardKind.text : MenuRow {
+                            row-id: 1;
                             text: "UPPERCASE";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -4503,6 +5209,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-card.kind == CardKind.text : MenuRow {
+                            row-id: 2;
                             text: "lowercase";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -4512,6 +5219,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-card.kind == CardKind.text : MenuRow {
+                            row-id: 3;
                             text: "Title Case";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -4521,6 +5229,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-card.kind == CardKind.text : MenuRow {
+                            row-id: 4;
                             text: "Trim & clean whitespace";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -4530,6 +5239,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-card.kind == CardKind.text : MenuRow {
+                            row-id: 5;
                             text: "Join lines";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -4539,6 +5249,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-card.kind == CardKind.link : MenuRow {
+                            row-id: 6;
                             text: "Strip tracking parameters";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -4548,6 +5259,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-card.kind == CardKind.color : MenuRow {
+                            row-id: 7;
                             text: "Copy as HEX";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -4557,6 +5269,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-card.kind == CardKind.color : MenuRow {
+                            row-id: 8;
                             text: "Copy as RGB";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -4566,6 +5279,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-card.kind == CardKind.color : MenuRow {
+                            row-id: 9;
                             text: "Copy as HSL";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -4576,7 +5290,7 @@ export component ShelfWindow inherits Window {
                     }
                 }
 
-                if root.category-menu-page == "categories" : Flickable {
+                if root.category-menu-page == "categories" : MenuPage {
                     width: 100%;
                     height: 100%;
                     mouse-drag-pan-enabled: false;
@@ -4587,14 +5301,16 @@ export component ShelfWindow inherits Window {
                         spacing: MenuMetrics.spacing;
 
                         MenuRow {
+                            row-id: 0;
                             text: root.menu-card.ttl-text == "" ? "Categories" : "Save to category";
-                            clicked => { root.category-menu-page = "main"; }
+                            clicked => { root.open-card-menu-page("main"); }
                             ChevronLeftIcon { y: 8px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
                         }
 
                         MenuSeparator {}
 
                         MenuRow {
+                            row-id: 1;
                             text: "All";
                             checked: root.menu-card.in-all;
                             clicked => {
@@ -4604,7 +5320,8 @@ export component ShelfWindow inherits Window {
                             }
                         }
 
-                        for cat in root.categories : MenuRow {
+                        for cat[i] in root.categories : MenuRow {
+                            row-id: 2 + i;
                             text: cat.name;
                             detail: cat.count;
                             checked: cat.checked;
@@ -4617,7 +5334,7 @@ export component ShelfWindow inherits Window {
                     }
                 }
 
-                if root.category-menu-page == "send-devices" : Flickable {
+                if root.category-menu-page == "send-devices" : MenuPage {
                     width: 100%;
                     height: 100%;
                     mouse-drag-pan-enabled: false;
@@ -4628,14 +5345,16 @@ export component ShelfWindow inherits Window {
                         spacing: MenuMetrics.spacing;
 
                         MenuRow {
+                            row-id: 0;
                             text: root.menu-sel-n > 0 ? "Send " + root.menu-sel-n + " items" : "Send to device";
-                            clicked => { root.category-menu-page = "main"; }
+                            clicked => { root.open-card-menu-page("main"); }
                             ChevronLeftIcon { y: 8px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
                         }
 
                         MenuSeparator {}
 
-                        for dev in root.devices : MenuRow {
+                        for dev[i] in root.devices : MenuRow {
+                            row-id: 1 + i;
                             visible: dev.sendable;
                             height: dev.sendable ? MenuMetrics.row-height : 0px;
                             text: dev.alias;

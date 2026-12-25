@@ -309,8 +309,8 @@ fn refresh(hooks: &Hooks) {
 /// Stage through the normal clipboard API. Secret verification can display an OS dialog, so
 /// run it off the UI thread and write the result only while this item is still at the front.
 fn stage(hooks: &Hooks, generation: u64, id: ItemId) {
-    let item = hooks.api.store().get(&id);
-    let secret = item.as_ref().filter(|it| it.secret_concealed).cloned();
+    let item = hooks.api.stackable(&id);
+    let secret = item.as_ref().filter(|it| it.is_private()).cloned();
     let Some(secret) = secret else {
         let plain = lock(&stack()).plain_text();
         let is_text = item
@@ -390,7 +390,7 @@ fn on_copied(generation: u64, sequence: u32, ids: Vec<ItemId>) {
         if let Some(front) = restage {
             stage(&hooks, generation, front);
         } else if let [first] = ids.as_slice() {
-            if hooks.api.store().get(first).is_some_and(|item| item.secret_concealed) {
+            if hooks.api.stackable(first).is_some_and(|item| item.is_private()) {
                 stage(&hooks, generation, first.clone());
             } else {
                 // The first ordinary copy is already on the clipboard in its original formats.

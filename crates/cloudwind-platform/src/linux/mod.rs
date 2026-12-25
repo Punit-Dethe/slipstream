@@ -27,6 +27,30 @@ pub fn is_wayland() -> bool {
     )
 }
 
+/// The desktop asks for less motion (GNOME's "Animation Effects" switched off).
+///
+/// Read once per run on a thread of its own, started by the first call: until the answer is
+/// there, and on desktops without the setting, this is `false`.
+pub fn reduce_motion() -> bool {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Once,
+    };
+    static ASK: Once = Once::new();
+    static REDUCED: AtomicBool = AtomicBool::new(false);
+    ASK.call_once(|| {
+        std::thread::spawn(|| {
+            let answer = std::process::Command::new("gsettings")
+                .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+                .output();
+            if answer.is_ok_and(|a| a.status.success() && a.stdout.trim_ascii() == b"false") {
+                REDUCED.store(true, Ordering::Relaxed);
+            }
+        });
+    });
+    REDUCED.load(Ordering::Relaxed)
+}
+
 /// Bridge `GDK_SCALE` to `WINIT_X11_SCALE_FACTOR` on X11 when neither `WINIT_X11_SCALE_FACTOR`
 /// nor `Xft.dpi` is configured (winit 0.30 ignores `GDK_SCALE` natively).
 ///

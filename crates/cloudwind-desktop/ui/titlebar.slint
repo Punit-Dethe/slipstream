@@ -99,10 +99,12 @@ component CaptionButton inherits Rectangle {
     background: root.is-close
         ? (root.down ? #b02517 : root.hovered ? #c42b1c : transparent)
         : (root.down ? DesktopTheme.caption-down : root.hovered ? DesktopTheme.caption-hover : transparent);
-    animate background { duration: 90ms; }
+    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; }
 
+    // Not in the Tab order, like every window's own buttons.
     accessible-role: button;
     accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
 
     ta := TouchArea {
         mouse-cursor: default;

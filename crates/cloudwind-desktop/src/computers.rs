@@ -936,6 +936,19 @@ fn update_rows<T: Clone + PartialEq + 'static>(model: &ModelRc<T>, rows: Vec<T>)
     }
 }
 
+/// The rows for a list that is on screen: the same model again where there is one, because a new
+/// model rebuilds every row and takes the keyboard focus away.
+pub(crate) fn rows_in_place<T: Clone + PartialEq + 'static>(
+    current: ModelRc<T>,
+    rows: Vec<T>,
+) -> ModelRc<T> {
+    if current.as_any().downcast_ref::<VecModel<T>>().is_none() {
+        return ModelRc::new(VecModel::from(rows));
+    }
+    update_rows(&current, rows);
+    current
+}
+
 fn device_display_name(name: &str, kind: &str) -> String {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() {

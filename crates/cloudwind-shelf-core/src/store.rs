@@ -328,6 +328,11 @@ pub trait ItemStore: Send + Sync {
         StorageHealth::ok()
     }
 
+    /// Whether an item is in a locked collection, open or not.
+    fn is_locked(&self, _id: &ItemId) -> bool {
+        false
+    }
+
     /// Give cached pages back (the shelf just hid). Reads repopulate them from the OS file cache.
     fn release_memory(&self) {}
 

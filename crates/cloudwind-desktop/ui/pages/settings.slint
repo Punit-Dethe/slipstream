@@ -8,6 +8,8 @@ import { ThisDeviceCard, DevicesState } from "devices.slint";
 import { ComputersState } from "computers.slint";
 import {
     ButtonFocus,
+    FocusSpot,
+    PageScroll,
     PageTitle,
     SectionHeader,
     SurfaceCard,
@@ -139,6 +141,26 @@ export global SettingsState {
     // A switch or a restore is replacing this computer's data.
     in property <bool> cloud-replacing;
     in-out property <bool> cloud-restore-confirming: false;
+    // Closes the open question or form and gives the focus back to what opened it. False when
+    // there is none.
+    public function close-cloud-question() -> bool {
+        if self.cloud-confirming {
+            FocusSpot.wanted = self.cloud-turning-off ? "cloud-toggle" : "cloud-sign-out";
+            self.cloud-confirming = false;
+            return true;
+        }
+        if self.cloud-editing {
+            FocusSpot.wanted = "cloud-limits";
+            self.cloud-editing = false;
+            return true;
+        }
+        if self.cloud-restore-confirming {
+            FocusSpot.wanted = "cloud-restore";
+            self.cloud-restore-confirming = false;
+            return true;
+        }
+        return false;
+    }
     callback cloud-switch(bool);
     callback cloud-restore();
     callback cloud-refresh();
@@ -236,11 +258,18 @@ component HomeStatTile inherits Rectangle {
     horizontal-stretch: 1;
     border-radius: 12px;
     background: ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-    animate background { duration: 90ms; }
+    border-width: focus.ring ? 2px : 0px;
+    border-color: DesktopTheme.focus;
+    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; }
+    accessible-role: button;
+    accessible-label: root.label + ", " + root.value;
+    accessible-description: root.sub;
+    accessible-action-default => { root.clicked(); }
 
+    focus := ButtonFocus { activate => { root.clicked(); } }
     ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => { focus.click-focus(); root.clicked(); }
     }
 
     VerticalLayout {
@@ -251,10 +280,12 @@ component HomeStatTile inherits Rectangle {
         spacing: 4px;
 
         Text {
+            accessible-role: none;
             text: root.label;
             color: DesktopTheme.ink-2;
             font-family: Theme.font-sans;
             font-size: 12px;
+            overflow: elide;
         }
 
         HorizontalLayout {
@@ -270,6 +301,7 @@ component HomeStatTile inherits Rectangle {
             }
 
             Text {
+                accessible-role: none;
                 text: root.value;
                 color: DesktopTheme.ink;
                 font-family: Theme.font-sans;
@@ -281,6 +313,7 @@ component HomeStatTile inherits Rectangle {
         }
 
         if root.sub != "": Text {
+            accessible-role: none;
             text: root.sub;
             color: DesktopTheme.ink-2;
             font-family: Theme.font-sans;
@@ -293,6 +326,9 @@ component HomeStatTile inherits Rectangle {
 // ---- Uniform Apple macOS stepped slider (visible tick marks, clean blue fill, shadowed white knob) ----
 
 component AppleSteppedSlider inherits Rectangle {
+    // What it sets and how that reads ("200 ms" is "0.2s"), for screen readers.
+    in property <string> label;
+    in property <string> value-text;
     in-out property <int> value: 0;
     in property <int> min-val: 0;
     in property <int> max-val: 10;
@@ -310,6 +346,27 @@ component AppleSteppedSlider inherits Rectangle {
     height: 28px;
     background: transparent;
     opacity: root.enabled ? 1.0 : 0.45;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-description: root.value-text;
+    accessible-enabled: root.enabled;
+    accessible-value: root.value;
+    accessible-value-minimum: root.min-val;
+    accessible-value-maximum: root.max-val;
+    accessible-value-step: root.step;
+    accessible-action-increment => { root.set-to(root.value + root.step); }
+    accessible-action-decrement => { root.set-to(root.value - root.step); }
+    accessible-action-set-value(v) => { if v.is-float() { root.set-to(round(v.to-float())); } }
+
+    // One step by keyboard or screen reader: shown and saved at once.
+    function set-to(to: int) {
+        let next = clamp(to, root.min-val, root.max-val);
+        if root.enabled && next != root.value {
+            root.value = next;
+            root.changed-value(next);
+            root.committed(next);
+        }
+    }
 
     property <length> pad: 9px;
     property <length> track-w: max(1px, root.width - root.pad * 2);
@@ -364,10 +421,39 @@ component AppleSteppedSlider inherits Rectangle {
         border-radius: 8px;
         background: #ffffff;
         border-width: 1px;
-        border-color: DesktopTheme.dark ? #00000000 : (ta.pressed ? #00000050 : #0000001f);
+        border-color: ta.pressed && !DesktopTheme.dark ? #00000098 : DesktopTheme.slider-knob-edge;
         drop-shadow-blur: 4px;
         drop-shadow-offset-y: 1px;
         drop-shadow-color: #00000034;
+    }
+
+    if focus.ring: Rectangle {
+        x: -2px;
+        y: -3px;
+        width: root.width + 4px;
+        height: root.height + 4px;
+        border-radius: 8px;
+        border-width: 2px;
+        border-color: DesktopTheme.focus;
+    }
+
+    focus := ButtonFocus {
+        enabled: root.enabled;
+        // Enter and Space have nothing to press here.
+        key-pressed(e) => {
+            let far = max(root.step, round((root.max-val - root.min-val) / root.step / 5) * root.step);
+            if e.text == Key.RightArrow || e.text == Key.UpArrow { root.set-to(root.value + root.step); return accept; }
+            if e.text == Key.LeftArrow || e.text == Key.DownArrow { root.set-to(root.value - root.step); return accept; }
+            if e.text == Key.PageUp { root.set-to(root.value + far); return accept; }
+            if e.text == Key.PageDown { root.set-to(root.value - far); return accept; }
+            if e.text == Key.Home { root.set-to(root.min-val); return accept; }
+            if e.text == Key.End { root.set-to(root.max-val); return accept; }
+            if root.has-default && (e.text == Key.Delete || e.text == Key.Backspace) {
+                root.set-to(root.default-val);
+                return accept;
+            }
+            reject
+        }
     }
 
     ta := TouchArea {
@@ -376,6 +462,7 @@ component AppleSteppedSlider inherits Rectangle {
         pointer-event(e) => {
             if !root.enabled { return; }
             if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                focus.click-focus();
                 let next = root.snap-from-x(self.mouse-x);
                 if next != root.value {
                     root.value = next;
@@ -416,6 +503,10 @@ component ValueBadge inherits Text {
 }
 
 component ShortcutKey inherits HorizontalLayout {
+    // The narrowest a compact key gets.
+    in property <length> least: 64px;
+    // What the shortcut does, for screen readers.
+    in property <string> action;
     in property <string> label;
     in property <string> target;
     in property <bool> clearable: true;
@@ -425,13 +516,23 @@ component ShortcutKey inherits HorizontalLayout {
     private property <bool> saving: SettingsState.saving-shortcut && SettingsState.recording-target == root.target;
     private property <bool> has-value: root.label != "";
 
+    function press() {
+        if SettingsState.saving-shortcut { return; }
+        if root.active {
+            SettingsState.set-recording(false);
+        } else {
+            SettingsState.recording-target = root.target;
+            SettingsState.set-recording(true);
+        }
+    }
+
     spacing: 4px;
     height: root.compact ? 26px : 28px;
     alignment: end;
 
     Rectangle {
         height: root.compact ? 26px : 28px;
-        min-width: root.compact ? 64px : 84px;
+        min-width: root.compact ? root.least : 84px;
         border-radius: 7px;
         background: root.active ? DesktopTheme.field-bg
             : root.has-value
@@ -439,13 +540,32 @@ component ShortcutKey inherits HorizontalLayout {
                 : (ta.has-hover ? DesktopTheme.keycap-bg : transparent);
         border-width: root.active ? 1.5px : (root.has-value || ta.has-hover ? 1px : 0px);
         border-color: root.active ? DesktopTheme.focus : DesktopTheme.keycap-border;
-        animate background { duration: 90ms; }
+        animate background { duration: Theme.reduced-motion ? 0ms : 90ms; }
+        accessible-role: button;
+        accessible-label: root.action + ", shortcut";
+        accessible-description: shown.text;
+        accessible-enabled: !SettingsState.saving-shortcut;
+        accessible-live-region: root.active || root.saving ? polite : off;
+        accessible-action-default => { root.press(); }
+
+        key-focus := ButtonFocus { activate => { root.press(); } }
+        if key-focus.ring && !root.active: Rectangle {
+            x: -3px;
+            y: -3px;
+            width: parent.width + 6px;
+            height: parent.height + 6px;
+            border-radius: 10px;
+            border-width: 2px;
+            border-color: DesktopTheme.focus;
+        }
 
         HorizontalLayout {
             padding-left: root.compact ? 7px : 10px;
             padding-right: root.compact ? 7px : 10px;
             alignment: center;
-            Text {
+            shown := Text {
+                accessible-role: none;
+                overflow: elide;
                 text: root.saving ? "Saving…"
                     : root.active ? "Press keys…"
                     : root.has-value ? root.label
@@ -463,14 +583,7 @@ component ShortcutKey inherits HorizontalLayout {
         ta := TouchArea {
             enabled: !SettingsState.saving-shortcut;
             mouse-cursor: pointer;
-            clicked => {
-                if root.active {
-                    SettingsState.set-recording(false);
-                } else {
-                    SettingsState.recording-target = root.target;
-                    SettingsState.set-recording(true);
-                }
-            }
+            clicked => { key-focus.click-focus(); root.press(); }
         }
     }
 
@@ -479,7 +592,23 @@ component ShortcutKey inherits HorizontalLayout {
         height: root.compact ? 26px : 28px;
         border-radius: 6px;
         background: clear-ta.has-hover ? DesktopTheme.danger-bg : transparent;
+        border-width: clear-focus.ring ? 2px : 0px;
+        border-color: DesktopTheme.focus;
+        accessible-role: button;
+        accessible-label: "Remove shortcut for " + root.action;
+        accessible-enabled: !SettingsState.saving-shortcut;
+        accessible-action-default => { self.clear(); }
+
+        // This button goes away with the shortcut, so the focus moves to the key beside it.
+        function clear() {
+            if SettingsState.saving-shortcut { return; }
+            key-focus.focus();
+            SettingsState.set-recording(false);
+            SettingsState.clear-shortcut(root.target);
+        }
+        clear-focus := ButtonFocus { activate => { parent.clear(); } }
         Text {
+            accessible-role: none;
             text: "×";
             color: clear-ta.has-hover ? DesktopTheme.danger-fg : DesktopTheme.ink-3;
             font-family: Theme.font-sans;
@@ -490,10 +619,7 @@ component ShortcutKey inherits HorizontalLayout {
         clear-ta := TouchArea {
             enabled: !SettingsState.saving-shortcut;
             mouse-cursor: pointer;
-            clicked => {
-                SettingsState.set-recording(false);
-                SettingsState.clear-shortcut(root.target);
-            }
+            clicked => { FocusSpot.by-keyboard(false); parent.clear(); }
         }
     }
 
@@ -532,6 +658,7 @@ component PathInfoRow inherits HorizontalLayout {
             y: 0px;
             width: parent.width;
             height: parent.height;
+            accessible-label: root.label + ": " + root.value;
             text: root.elide-path ? PathDisplay.middle-elide(root.value, floor(self.width / 7px)) : root.value;
             color: DesktopTheme.ink;
             font-family: Theme.font-mono;
@@ -551,6 +678,7 @@ component CloudNote inherits Text {
 }
 
 component CloudErrorNote inherits Text {
+    accessible-live-region: assertive;
     font-family: Theme.font-sans;
     font-size: 12px;
     color: DesktopTheme.danger-fg;
@@ -570,7 +698,8 @@ component CloudLimit inherits HorizontalLayout {
         horizontal-stretch: 1;
         overflow: elide;
     }
-    field := DarkInput { width: 94px; }
+    in property <bool> auto-focus: false;
+    field := DarkInput { width: 94px; label: root.label; auto-focus: root.auto-focus; }
 }
 
 // "Restore from a copy": replaces this computer's data, so it asks before the file picker.
@@ -595,7 +724,8 @@ component CloudRestoreConfirm inherits VerticalLayout {
         PillButton {
             label: "Cancel";
             variant: "ghost";
-            clicked => { SettingsState.cloud-restore-confirming = false; }
+            focus-id: "cloud-restore-cancel";
+            clicked => { FocusSpot.wanted = "cloud-restore"; SettingsState.cloud-restore-confirming = false; }
         }
     }
 }
@@ -677,7 +807,8 @@ component CloudBackupSection inherits VerticalLayout {
                         label: "Restore from a copy";
                         variant: "ghost";
                         enabled: !root.busy;
-                        clicked => { SettingsState.cloud-restore-confirming = true; }
+                        focus-id: "cloud-restore";
+                        clicked => { FocusSpot.wanted = "cloud-restore-cancel"; SettingsState.cloud-restore-confirming = true; }
                     }
                 }
                 if SettingsState.cloud-restore-confirming: CloudRestoreConfirm { busy: root.busy; }
@@ -711,6 +842,11 @@ component CloudBackupSection inherits VerticalLayout {
                     VerticalLayout {
                         alignment: center;
                         ToggleSwitch {
+                            property <string> wanted: FocusSpot.wanted;
+                            changed wanted => {
+                                if self.wanted == "cloud-toggle" { FocusSpot.wanted = ""; self.focus(); }
+                            }
+                            label: "Back up to Google Drive";
                             checked <=> SettingsState.cloud-toggle;
                             enabled: !root.busy && !SettingsState.cloud-delete-pending && !SettingsState.cloud-switching;
                             toggled(value) => {
@@ -719,6 +855,7 @@ component CloudBackupSection inherits VerticalLayout {
                                 else {
                                     SettingsState.cloud-editing = false;
                                     SettingsState.cloud-turning-off = true;
+                                    FocusSpot.wanted = "cloud-cancel";
                                     SettingsState.cloud-confirming = true;
                                 }
                             }
@@ -772,6 +909,7 @@ component CloudBackupSection inherits VerticalLayout {
                         VerticalLayout {
                             alignment: center;
                             ToggleSwitch {
+                                label: "Save a copy first";
                                 checked <=> SettingsState.cloud-save-copy;
                                 enabled: !root.busy;
                             }
@@ -822,6 +960,7 @@ component CloudBackupSection inherits VerticalLayout {
                         }
                         if !SettingsState.cloud-delete-pending: PillButton {
                             label: "Limits…";
+                            focus-id: "cloud-limits";
                             enabled: !root.busy;
                             clicked => {
                                 root.file-gb = SettingsState.cloud-file-gb;
@@ -834,7 +973,8 @@ component CloudBackupSection inherits VerticalLayout {
                         if !SettingsState.cloud-enabled && !SettingsState.cloud-delete-pending: PillButton {
                             label: "Restore from a copy";
                             enabled: !root.busy;
-                            clicked => { SettingsState.cloud-restore-confirming = true; }
+                            focus-id: "cloud-restore";
+                            clicked => { FocusSpot.wanted = "cloud-restore-cancel"; SettingsState.cloud-restore-confirming = true; }
                         }
                         if SettingsState.cloud-delete-pending: PillButton {
                             label: "Retry deletion";
@@ -847,7 +987,9 @@ component CloudBackupSection inherits VerticalLayout {
                             label: "Sign out";
                             variant: "ghost";
                             enabled: !root.busy;
+                            focus-id: "cloud-sign-out";
                             clicked => {
+                                FocusSpot.wanted = "cloud-cancel";
                                 SettingsState.cloud-turning-off = false;
                                 SettingsState.cloud-confirming = true;
                             }
@@ -868,7 +1010,7 @@ component CloudBackupSection inherits VerticalLayout {
                                 label: "Keep backup";
                                 variant: "primary";
                                 clicked => {
-                                    SettingsState.cloud-confirming = false;
+                                    SettingsState.close-cloud-question();
                                     SettingsState.cloud-action(SettingsState.cloud-turning-off ? "disable" : "sign_out");
                                 }
                             }
@@ -876,14 +1018,15 @@ component CloudBackupSection inherits VerticalLayout {
                                 label: "Delete backup";
                                 variant: "danger";
                                 clicked => {
-                                    SettingsState.cloud-confirming = false;
+                                    SettingsState.close-cloud-question();
                                     SettingsState.cloud-action("delete_backup");
                                 }
                             }
                             PillButton {
                                 label: "Cancel";
                                 variant: "ghost";
-                                clicked => { SettingsState.cloud-confirming = false; }
+                                focus-id: "cloud-cancel";
+                                clicked => { SettingsState.close-cloud-question(); }
                             }
                         }
                     }
@@ -892,7 +1035,7 @@ component CloudBackupSection inherits VerticalLayout {
                         padding-top: 4px;
                         padding-bottom: 4px;
                         spacing: 9px;
-                        CloudLimit { label: "Maximum per file (GB)"; value <=> root.file-gb; }
+                        CloudLimit { auto-focus: true; label: "Maximum per file (GB)"; value <=> root.file-gb; }
                         CloudLimit { label: "Maximum backup size (GB)"; value <=> root.total-gb; }
                         CloudLimit { label: "Free space to keep in Drive (GB)"; value <=> root.reserve-gb; }
                         HorizontalLayout {
@@ -904,19 +1047,36 @@ component CloudBackupSection inherits VerticalLayout {
                                 variant: "primary";
                                 clicked => {
                                     SettingsState.cloud-save-limits(root.file-gb, root.total-gb, root.reserve-gb);
-                                    SettingsState.cloud-editing = false;
+                                    SettingsState.close-cloud-question();
                                 }
                             }
                             PillButton {
                                 label: "Cancel";
                                 variant: "ghost";
-                                clicked => { SettingsState.cloud-editing = false; }
+                                clicked => { SettingsState.close-cloud-question(); }
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+// A collection's name on a line of its own, above its shortcuts.
+component CollectionName inherits HorizontalLayout {
+    in property <string> text;
+    in property <int> font-weight: 500;
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-top: 9px;
+    Text {
+        text: root.text;
+        color: DesktopTheme.ink;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+        font-weight: root.font-weight;
+        overflow: elide;
     }
 }
 
@@ -930,7 +1090,7 @@ export component SettingsPage inherits Rectangle {
         return floor(round(ms / 100.0) / 10) + "." + mod(round(ms / 100.0), 10) + "s";
     }
 
-    Flickable {
+    PageScroll {
         width: 100%;
         height: 100%;
         content-width: self.width;
@@ -995,10 +1155,12 @@ export component SettingsPage inherits Rectangle {
                         spacing: 0px;
 
                         HomeStatTile {
+                            // A long name leaves the others their place.
+                            max-width: 0.44 * (root.width - 56px);
                             label: "This device";
                             value: DevicesState.pc-name != "" ? DevicesState.pc-name : "This device";
                             sub: DevicesState.pc-lan-info != "" ? DevicesState.pc-lan-info : "Ready on local network";
-                            clicked => { SettingsState.category = "General"; }
+                            clicked => { FocusSpot.wanted = "nav"; SettingsState.category = "General"; }
                         }
 
                         VerticalLayout {
@@ -1035,7 +1197,7 @@ export component SettingsPage inherits Rectangle {
                             label: "Open Shelf";
                             value: SettingsState.hotkey-label != "" ? SettingsState.hotkey-label : "Not set";
                             sub: "Customize shortcuts";
-                            clicked => { SettingsState.category = "Shortcuts"; }
+                            clicked => { FocusSpot.wanted = "nav"; SettingsState.category = "Shortcuts"; }
                         }
                     }
                 }
@@ -1059,7 +1221,7 @@ export component SettingsPage inherits Rectangle {
                         variant: "default";
                         btn-height: 32px;
                         hpad: 16px;
-                        clicked => { SettingsState.category = "Shelf"; }
+                        clicked => { FocusSpot.wanted = "nav"; SettingsState.category = "Shelf"; }
                     }
                 }
             }
@@ -1080,6 +1242,7 @@ export component SettingsPage inherits Rectangle {
                         spacing: 8px;
                         alignment: end;
                         Text {
+                            accessible-role: none;
                             text: "Keep Shelf open";
                             color: DesktopTheme.ink-2;
                             font-family: Theme.font-sans;
@@ -1088,6 +1251,7 @@ export component SettingsPage inherits Rectangle {
                             vertical-alignment: center;
                         }
                         ToggleSwitch {
+                            label: "Keep Shelf open";
                             y: (parent.height - self.height) / 2;
                             checked <=> SettingsState.keep-shelf-open;
                             toggled(v) => { SettingsState.set-keep-shelf-open(v); }
@@ -1105,6 +1269,7 @@ export component SettingsPage inherits Rectangle {
                             SettingRow {
                                 title: "Position";
                                 SegmentedTrack {
+                                    label: "Position";
                                     if SettingsState.shelf-allow-top: SegChoice {
                                         label: "Top";
                                         active: SettingsState.shelf-position == "top";
@@ -1133,6 +1298,7 @@ export component SettingsPage inherits Rectangle {
                             SettingRow {
                                 title: "Style";
                                 SegmentedTrack {
+                                    label: "Style";
                                     SegChoice {
                                         label: "Docked";
                                         active: SettingsState.shelf-style == "docked";
@@ -1152,6 +1318,8 @@ export component SettingsPage inherits Rectangle {
                                 title: "Shelf width";
                                 subtitle: "Double-click slider to reset";
                                 AppleSteppedSlider {
+                                    label: "Shelf width";
+                                    value-text: SettingsState.shelf-breadth + "%";
                                     min-val: 0;
                                     max-val: 96;
                                     step: 8;
@@ -1175,6 +1343,7 @@ export component SettingsPage inherits Rectangle {
                             SettingRow {
                                 title: "Card size";
                                 SegmentedTrack {
+                                    label: "Card size";
                                     SegChoice {
                                         label: "Small";
                                         active: SettingsState.card-size == "small";
@@ -1206,6 +1375,7 @@ export component SettingsPage inherits Rectangle {
                             SettingRow {
                                 title: "Shelf theme";
                                 SegmentedTrack {
+                                    label: "Shelf theme";
                                     SegChoice {
                                         label: "Dark";
                                         active: SettingsState.shelf-appearance == "dark";
@@ -1228,6 +1398,7 @@ export component SettingsPage inherits Rectangle {
                             if SettingsState.shelf-appearance != "light": SettingRow {
                                 title: "Background";
                                 AppleSteppedSlider {
+                                    label: "Background";
                                     min-val: 0;
                                     max-val: 3;
                                     step: 1;
@@ -1250,6 +1421,7 @@ export component SettingsPage inherits Rectangle {
                             if SettingsState.shelf-appearance != "light": SettingRow {
                                 title: "Card surface";
                                 AppleSteppedSlider {
+                                    label: "Card surface";
                                     min-val: 0;
                                     max-val: 3;
                                     step: 1;
@@ -1279,6 +1451,8 @@ export component SettingsPage inherits Rectangle {
                                         text: SettingsState.card-text-size-badge;
                                     }
                                     AppleSteppedSlider {
+                                        label: "Text size";
+                                        value-text: SettingsState.card-text-size-badge;
                                         min-val: -10;
                                         max-val: 10;
                                         step: 2;
@@ -1310,6 +1484,8 @@ export component SettingsPage inherits Rectangle {
                                         text: SettingsState.card-text-weight-badge;
                                     }
                                     AppleSteppedSlider {
+                                        label: "Font weight";
+                                        value-text: SettingsState.card-text-weight-badge;
                                         min-val: 300;
                                         max-val: 500;
                                         step: 50;
@@ -1344,6 +1520,7 @@ export component SettingsPage inherits Rectangle {
                                 title: "Open on hover";
                                 subtitle: "Slide open when your cursor touches the screen edge";
                                 ToggleSwitch {
+                                    label: "Open on hover";
                                     checked <=> SettingsState.hover-open-enabled;
                                     toggled(v) => { SettingsState.set-hover-open-enabled(v); }
                                 }
@@ -1359,6 +1536,8 @@ export component SettingsPage inherits Rectangle {
                                         text: root.format-hover-delay(SettingsState.hover-open-delay-ms);
                                     }
                                     AppleSteppedSlider {
+                                        label: "Hover delay";
+                                        value-text: root.format-hover-delay(SettingsState.hover-open-delay-ms);
                                         min-val: 0;
                                         max-val: 2000;
                                         step: 200;
@@ -1383,6 +1562,7 @@ export component SettingsPage inherits Rectangle {
                                 title: "Card previews";
                                 subtitle: "Show thumbnails and text snippets on cards";
                                 ToggleSwitch {
+                                    label: "Card previews";
                                     checked <=> SettingsState.show-previews;
                                     toggled(v) => { SettingsState.set-show-previews(v); }
                                 }
@@ -1394,6 +1574,7 @@ export component SettingsPage inherits Rectangle {
                                 title: "Link previews";
                                 subtitle: "Fetch page titles and icons for saved links";
                                 ToggleSwitch {
+                                    label: "Link previews";
                                     checked <=> SettingsState.link-previews;
                                     toggled(v) => { SettingsState.set-link-previews(v); }
                                 }
@@ -1404,6 +1585,7 @@ export component SettingsPage inherits Rectangle {
                                 title: "Drag to open";
                                 subtitle: "Open the Shelf while dragging files toward its edge";
                                 ToggleSwitch {
+                                    label: "Drag to open";
                                     checked <=> SettingsState.hot-zone-enabled;
                                     toggled(v) => { SettingsState.set-hot-zone-enabled(v); }
                                 }
@@ -1415,6 +1597,7 @@ export component SettingsPage inherits Rectangle {
                                 title: "Show on arrival";
                                 subtitle: "Briefly reveal the Shelf when a phone transfer arrives";
                                 ToggleSwitch {
+                                    label: "Show on arrival";
                                     checked <=> SettingsState.auto-reveal;
                                     toggled(v) => { SettingsState.set-auto-reveal(v); }
                                 }
@@ -1442,6 +1625,7 @@ export component SettingsPage inherits Rectangle {
                                 title: "Auto-capture clipboard";
                                 subtitle: "Save copied text, links, and images to your history";
                                 ToggleSwitch {
+                                    label: "Auto-capture clipboard";
                                     checked <=> SettingsState.clipboard-capture;
                                     toggled(v) => { SettingsState.set-clipboard-capture(v); }
                                 }
@@ -1451,6 +1635,7 @@ export component SettingsPage inherits Rectangle {
                                 title: "Keep Grain out of All";
                                 subtitle: "Show voice transcripts only in the Grain collection";
                                 ToggleSwitch {
+                                    label: "Keep Grain out of All";
                                     checked <=> SettingsState.keep-grain-out-of-all;
                                     toggled(v) => { SettingsState.set-keep-grain-out-of-all(v); }
                                 }
@@ -1472,6 +1657,7 @@ export component SettingsPage inherits Rectangle {
                                     spacing: 8px;
                                     alignment: end;
                                     DarkInput {
+                                        label: "Items to keep";
                                         width: 66px;
                                         text <=> SettingsState.clipboard-max-items;
                                         placeholder: "500";
@@ -1485,6 +1671,7 @@ export component SettingsPage inherits Rectangle {
                                         vertical-alignment: center;
                                     }
                                     DarkInput {
+                                        label: "Days to keep";
                                         width: 56px;
                                         text <=> SettingsState.clipboard-max-days;
                                         placeholder: "15";
@@ -1520,6 +1707,7 @@ export component SettingsPage inherits Rectangle {
                                 title: "Hide detected secrets";
                                 subtitle: "Mask API keys, tokens, and passwords automatically";
                                 ToggleSwitch {
+                                    label: "Hide detected secrets";
                                     checked <=> SettingsState.detect-secrets;
                                     toggled(v) => { SettingsState.set-detect-secrets(v); }
                                 }
@@ -1529,6 +1717,7 @@ export component SettingsPage inherits Rectangle {
                                 title: "Require authentication";
                                 subtitle: "Verify with system biometrics before revealing secrets";
                                 ToggleSwitch {
+                                    label: "Require authentication";
                                     enabled: SettingsState.detect-secrets;
                                     checked <=> SettingsState.require-auth-for-secrets;
                                     toggled(v) => { SettingsState.set-require-auth-for-secrets(v); }
@@ -1557,6 +1746,7 @@ export component SettingsPage inherits Rectangle {
                                         }
                                         Text {
                                             text: "Never capture clipboard items copied from these apps";
+                                            wrap: word-wrap;
                                             color: DesktopTheme.ink-2;
                                             font-family: Theme.font-sans;
                                             font-size: 12px;
@@ -1564,7 +1754,8 @@ export component SettingsPage inherits Rectangle {
                                     }
                                     HorizontalLayout {
                                         spacing: 6px;
-                                        DarkInput {
+                                        app-name := DarkInput {
+                                            label: "App to exclude";
                                             width: 155px;
                                             text <=> SettingsState.new-excluded-app;
                                             placeholder: "App name…";
@@ -1580,11 +1771,11 @@ export component SettingsPage inherits Rectangle {
                                     }
                                 }
 
-                                if SettingsState.excluded-apps.length > 0: HorizontalLayout {
+                                if SettingsState.excluded-apps.length > 0: excluded := FlexboxLayout {
                                     spacing: 6px;
-                                    alignment: start;
                                     for app in SettingsState.excluded-apps: Rectangle {
                                         height: 24px;
+                                        max-width: excluded.width;
                                         border-radius: 12px;
                                         background: DesktopTheme.recessed-bg;
                                         border-width: 1px;
@@ -1595,6 +1786,7 @@ export component SettingsPage inherits Rectangle {
                                             spacing: 5px;
                                             Text {
                                                 text: app;
+                                                overflow: elide;
                                                 color: DesktopTheme.ink;
                                                 font-family: Theme.font-sans;
                                                 font-size: 12px;
@@ -1603,9 +1795,30 @@ export component SettingsPage inherits Rectangle {
                                             Rectangle {
                                                 width: 14px;
                                                 height: 14px;
+                                                y: (parent.height - self.height) / 2;
                                                 border-radius: 7px;
                                                 background: rm-ta.has-hover ? DesktopTheme.danger-bg : transparent;
+                                                accessible-role: button;
+                                                accessible-label: "Stop excluding " + app;
+                                                accessible-action-default => { SettingsState.remove-excluded-app(app); }
+                                                // This button goes away with the app, so the focus moves to the field above.
+                                                rm-focus := ButtonFocus {
+                                                    activate => {
+                                                        app-name.focus();
+                                                        SettingsState.remove-excluded-app(app);
+                                                    }
+                                                }
+                                                if rm-focus.ring: Rectangle {
+                                                    x: -2px;
+                                                    y: -2px;
+                                                    width: 18px;
+                                                    height: 18px;
+                                                    border-radius: 9px;
+                                                    border-width: 2px;
+                                                    border-color: DesktopTheme.focus;
+                                                }
                                                 Text {
+                                                    accessible-role: none;
                                                     text: "×";
                                                     color: rm-ta.has-hover ? DesktopTheme.danger-fg : DesktopTheme.ink-2;
                                                     font-size: 12px;
@@ -1646,6 +1859,7 @@ export component SettingsPage inherits Rectangle {
                                 SettingRow {
                                     title: "Open Shelf";
                                     ShortcutKey {
+                                        action: "Open Shelf";
                                         label: SettingsState.hotkey-label;
                                         target: "open";
                                         clearable: false;
@@ -1655,6 +1869,7 @@ export component SettingsPage inherits Rectangle {
                                 SettingRow {
                                     title: "Paste stack";
                                     ShortcutKey {
+                                        action: "Paste stack";
                                         label: SettingsState.paste-stack-label;
                                         target: "paste_stack";
                                     }
@@ -1673,6 +1888,7 @@ export component SettingsPage inherits Rectangle {
                                     title: "Paste as plain text";
                                     subtitle: "Strip rich formatting and paste raw text";
                                     ShortcutKey {
+                                        action: "Paste as plain text";
                                         label: SettingsState.paste-plain-label;
                                         target: "paste_plain";
                                     }
@@ -1682,6 +1898,7 @@ export component SettingsPage inherits Rectangle {
                                     title: "Paste primary type only";
                                     subtitle: "Paste only the primary clipboard format (files, image, or text)";
                                     ShortcutKey {
+                                        action: "Paste primary type only";
                                         label: SettingsState.paste-primary-label;
                                         target: "paste_primary";
                                     }
@@ -1691,6 +1908,7 @@ export component SettingsPage inherits Rectangle {
                                     title: "Paste latest local item";
                                     subtitle: "Paste the most recent item copied on this device";
                                     ShortcutKey {
+                                        action: "Paste latest local item";
                                         label: SettingsState.paste-latest-local-label;
                                         target: "paste_latest_local";
                                     }
@@ -1700,6 +1918,7 @@ export component SettingsPage inherits Rectangle {
                                     title: "Paste latest remote item";
                                     subtitle: "Paste the most recent item received from a paired device";
                                     ShortcutKey {
+                                        action: "Paste latest remote item";
                                         label: SettingsState.paste-latest-remote-label;
                                         target: "paste_latest_remote";
                                     }
@@ -1709,7 +1928,11 @@ export component SettingsPage inherits Rectangle {
                     }
 
                     // Collections: All first, then user collections
-                    VerticalLayout {
+                    table := VerticalLayout {
+                        // In a narrow window the name stands above its shortcuts.
+                        property <bool> wide: root.width >= 596px;
+                        property <length> gap: self.wide ? 10px : 4px;
+                        property <length> cell: self.wide ? 112px : min(112px, (root.width - 176px - 4 * self.gap) / 3);
                         spacing: 8px;
                         SectionHeader { title: "Collections"; }
                         SurfaceCard {
@@ -1719,17 +1942,17 @@ export component SettingsPage inherits Rectangle {
                                     padding-right: 16px;
                                     padding-top: 9px;
                                     padding-bottom: 9px;
-                                    spacing: 10px;
+                                    spacing: table.gap;
                                     Text {
                                         horizontal-stretch: 1;
-                                        text: "Collection";
+                                        text: table.wide ? "Collection" : "";
                                         color: DesktopTheme.ink-3;
                                         font-family: Theme.font-sans;
                                         font-size: 11px;
                                         font-weight: 600;
                                     }
                                     Rectangle {
-                                        width: 112px;
+                                        width: table.cell;
                                         Text {
                                             x: 0px;
                                             width: parent.width - 26px;
@@ -1742,7 +1965,7 @@ export component SettingsPage inherits Rectangle {
                                         }
                                     }
                                     Rectangle {
-                                        width: 112px;
+                                        width: table.cell;
                                         Text {
                                             x: 0px;
                                             width: parent.width - 26px;
@@ -1755,7 +1978,7 @@ export component SettingsPage inherits Rectangle {
                                         }
                                     }
                                     Rectangle {
-                                        width: 112px;
+                                        width: table.cell;
                                         Text {
                                             x: 0px;
                                             width: parent.width - 26px;
@@ -1780,16 +2003,17 @@ export component SettingsPage inherits Rectangle {
 
                                 // Built-in "All" collection row
                                 Hairline { }
+                                if !table.wide: CollectionName { text: "All"; font-weight: 600; }
                                 HorizontalLayout {
                                     padding-left: 16px;
                                     padding-right: 16px;
-                                    padding-top: 9px;
+                                    padding-top: table.wide ? 9px : 5px;
                                     padding-bottom: 9px;
-                                    spacing: 10px;
+                                    spacing: table.gap;
 
                                     Text {
                                         horizontal-stretch: 1;
-                                        text: "All";
+                                        text: table.wide ? "All" : "";
                                         color: DesktopTheme.ink;
                                         font-family: Theme.font-sans;
                                         font-size: 13px;
@@ -1797,31 +2021,37 @@ export component SettingsPage inherits Rectangle {
                                         vertical-alignment: center;
                                     }
                                     Rectangle {
-                                        width: 112px;
+                                        width: table.cell;
                                         height: 26px;
                                         ShortcutKey {
+                                            action: "Open All";
                                             width: 100%;
                                             compact: true;
+                                            least: min(64px, table.cell - 26px);
                                             label: SettingsState.open-all-label;
                                             target: "open_all";
                                         }
                                     }
                                     Rectangle {
-                                        width: 112px;
+                                        width: table.cell;
                                         height: 26px;
                                         ShortcutKey {
+                                            action: "Capture to All";
                                             width: 100%;
                                             compact: true;
+                                            least: min(64px, table.cell - 26px);
                                             label: SettingsState.capture-label;
                                             target: "capture";
                                         }
                                     }
                                     Rectangle {
-                                        width: 112px;
+                                        width: table.cell;
                                         height: 26px;
                                         ShortcutKey {
+                                            action: "Screenshot to All";
                                             width: 100%;
                                             compact: true;
+                                            least: min(64px, table.cell - 26px);
                                             label: SettingsState.screenshot-label;
                                             target: "screenshot";
                                         }
@@ -1836,59 +2066,69 @@ export component SettingsPage inherits Rectangle {
                                     Hairline { }
                                     Rectangle {
                                         background: row.id == SettingsState.focus-collection ? DesktopTheme.nav-active-bg : transparent;
-                                        HorizontalLayout {
-                                            padding-left: 16px;
-                                            padding-right: 16px;
-                                            padding-top: 9px;
-                                            padding-bottom: 9px;
-                                            spacing: 10px;
-
-                                            Text {
-                                                horizontal-stretch: 1;
-                                                text: row.name;
-                                                color: DesktopTheme.ink;
-                                                font-family: Theme.font-sans;
-                                                font-size: 13px;
-                                                font-weight: 500;
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                            }
-                                            Rectangle {
-                                                width: 112px;
-                                                height: 26px;
-                                                ShortcutKey {
-                                                    width: 100%;
-                                                    compact: true;
-                                                    label: row.open;
-                                                    target: "open:" + row.id;
-                                                }
-                                            }
-                                            Rectangle {
-                                                width: 112px;
-                                                height: 26px;
-                                                ShortcutKey {
-                                                    width: 100%;
-                                                    compact: true;
-                                                    label: row.capture;
-                                                    target: "capture:" + row.id;
-                                                }
-                                            }
-                                            Rectangle {
-                                                width: 112px;
-                                                height: 26px;
-                                                ShortcutKey {
-                                                    width: 100%;
-                                                    compact: true;
-                                                    label: row.screenshot;
-                                                    target: "screenshot:" + row.id;
-                                                }
-                                            }
+                                        VerticalLayout {
+                                            if !table.wide: CollectionName { text: row.name; }
                                             HorizontalLayout {
-                                                width: 82px;
-                                                alignment: end;
-                                                ToggleSwitch {
-                                                    checked: row.keep-out-of-all;
-                                                    toggled(v) => { SettingsState.set-collection-keep-out-of-all(row.id, v); }
+                                                padding-left: 16px;
+                                                padding-right: 16px;
+                                                padding-top: table.wide ? 9px : 5px;
+                                                padding-bottom: 9px;
+                                                spacing: table.gap;
+
+                                                Text {
+                                                    horizontal-stretch: 1;
+                                                    text: table.wide ? row.name : "";
+                                                    color: DesktopTheme.ink;
+                                                    font-family: Theme.font-sans;
+                                                    font-size: 13px;
+                                                    font-weight: 500;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+                                                Rectangle {
+                                                    width: table.cell;
+                                                    height: 26px;
+                                                    ShortcutKey {
+                                                        action: "Open " + row.name;
+                                                        width: 100%;
+                                                        compact: true;
+                                                        least: min(64px, table.cell - 26px);
+                                                        label: row.open;
+                                                        target: "open:" + row.id;
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    width: table.cell;
+                                                    height: 26px;
+                                                    ShortcutKey {
+                                                        action: "Capture to " + row.name;
+                                                        width: 100%;
+                                                        compact: true;
+                                                        least: min(64px, table.cell - 26px);
+                                                        label: row.capture;
+                                                        target: "capture:" + row.id;
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    width: table.cell;
+                                                    height: 26px;
+                                                    ShortcutKey {
+                                                        action: "Screenshot to " + row.name;
+                                                        width: 100%;
+                                                        compact: true;
+                                                        least: min(64px, table.cell - 26px);
+                                                        label: row.screenshot;
+                                                        target: "screenshot:" + row.id;
+                                                    }
+                                                }
+                                                HorizontalLayout {
+                                                    width: 82px;
+                                                    alignment: end;
+                                                    ToggleSwitch {
+                                                        label: "Keep " + row.name + " out of All";
+                                                        checked <=> row.keep-out-of-all;
+                                                        toggled(v) => { SettingsState.set-collection-keep-out-of-all(row.id, v); }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1907,6 +2147,7 @@ export component SettingsPage inherits Rectangle {
                             SettingRow {
                                 title: "Capture slot " + (idx + 1);
                                 ComboBox {
+                                    accessible-label: "Capture slot " + (idx + 1);
                                     width: 160px;
                                     model: SettingsState.collection-names;
                                     current-index: choice;
@@ -1940,6 +2181,7 @@ export component SettingsPage inherits Rectangle {
                                 title: "Launch at login";
                                 subtitle: "Start Slipstream automatically when you sign in";
                                 ToggleSwitch {
+                                    label: "Launch at login";
                                     checked <=> SettingsState.start-on-login;
                                     toggled(v) => { SettingsState.set-start-on-login(v); }
                                 }
@@ -1985,11 +2227,18 @@ export component SettingsPage inherits Rectangle {
                                 border-color: DesktopTheme.focus;
                                 accessible-role: button;
                                 accessible-label: "Local API and session log";
+                                accessible-expandable: true;
+                                accessible-expanded: SettingsState.advanced-open;
+                                accessible-action-default => { SettingsState.advanced-open = !SettingsState.advanced-open; }
+                                accessible-action-expand => { SettingsState.advanced-open = !SettingsState.advanced-open; }
 
                                 adv-focus := ButtonFocus { activate => { SettingsState.advanced-open = !SettingsState.advanced-open; } }
                                 adv-ta := TouchArea {
                                     mouse-cursor: pointer;
-                                    clicked => { SettingsState.advanced-open = !SettingsState.advanced-open; }
+                                    clicked => {
+                                        adv-focus.click-focus();
+                                        SettingsState.advanced-open = !SettingsState.advanced-open;
+                                    }
                                 }
 
                                 SettingRow {
@@ -2019,6 +2268,7 @@ export component SettingsPage inherits Rectangle {
                                     HorizontalLayout {
                                         spacing: 6px;
                                         DarkInput {
+                                            label: "Local API port";
                                             width: 90px;
                                             text <=> SettingsState.ui-port;
                                             accepted(v) => { SettingsState.save-ui-port(v); }
@@ -2086,6 +2336,7 @@ export component SettingsPage inherits Rectangle {
                         Image {
                             width: 88px;
                             height: 88px;
+                            accessible-role: none;
                             source: @image-url("../../../../assets/brand/slipstream-icon-192.png");
                             image-fit: contain;
                         }

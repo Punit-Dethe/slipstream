@@ -3,7 +3,7 @@ import { NotificationToast, NotificationState } from "notification.slint";
 import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "desktop_theme.slint";
 import { SendIcon } from "../../cloudwind-shelf-ui/ui/icons.slint";
-import { ButtonFocus, PathDisplay, PillButton } from "settings/controls.slint";
+import { ButtonFocus, FocusSpot, PageScroll, PathDisplay, PillButton } from "settings/controls.slint";
 import { CustomTitleBar, ResizeHandles, TitleBarState, TitleDragArea } from "titlebar.slint";
 import { LibraryState } from "pages/library.slint";
 import { SendPage, SendState, SendTarget, OutgoingItemView, ReceivedItemView } from "pages/send.slint";
@@ -13,6 +13,7 @@ import { SettingsPage, SettingsState, ActivityView, ShortcutRowView } from "page
 
 export {
     DesktopTheme,
+    FocusSpot,
     NotificationState,
     Theme,
     PathDisplay,
@@ -170,12 +171,24 @@ component SidebarItem inherits Rectangle {
     background: root.active ? DesktopTheme.nav-active-bg : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
     border-width: focus.ring ? 2px : 0px;
     border-color: DesktopTheme.focus;
-    animate background { duration: 90ms; }
-    accessible-role: button;
+    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; }
+    accessible-role: tab;
     accessible-label: root.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    // Takes the focus when the control that had it is gone from the page.
+    property <string> wanted: FocusSpot.wanted;
+    changed wanted => {
+        if self.wanted == "nav" && root.active {
+            FocusSpot.wanted = "";
+            focus.focus();
+        }
+    }
 
     focus := ButtonFocus { activate => { root.clicked(); } }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { focus.focus(); root.clicked(); } }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { focus.click-focus(); root.clicked(); } }
 
     HorizontalLayout {
         padding-left: 11px;
@@ -191,11 +204,49 @@ component SidebarItem inherits Rectangle {
         }
 
         Text {
+            accessible-role: none;
             text: root.label;
             color: root.active ? DesktopTheme.nav-active-fg : ta.has-hover ? DesktopTheme.ink : DesktopTheme.nav-ink;
             font-family: Theme.font-sans;
             font-size: 13px;
             font-weight: root.active ? 550 : 450;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component AppearanceChoice inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    horizontal-stretch: 1;
+    border-radius: 6px;
+    background: root.active ? DesktopTheme.seg-thumb : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
+    border-width: focus.ring ? 2px : 0px;
+    border-color: DesktopTheme.focus;
+    accessible-role: radio-button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    focus := ButtonFocus { activate => { root.clicked(); } }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { focus.click-focus(); root.clicked(); }
+    }
+    HorizontalLayout {
+        alignment: center;
+        spacing: 5px;
+        @children
+        Text {
+            accessible-role: none;
+            text: root.label;
+            color: root.active ? DesktopTheme.ink : DesktopTheme.ink-2;
+            font-family: Theme.font-sans;
+            font-size: 11.5px;
+            font-weight: root.active ? 600 : 450;
             vertical-alignment: center;
         }
     }
@@ -207,8 +258,11 @@ export component MainWindow inherits Window {
     no-frame: TitleBarState.no-frame;
     preferred-width: 820px;
     preferred-height: 620px;
-    min-width: 720px;
-    min-height: 500px;
+    // Lowered on a screen that has less room than this (1280x720 at 200 %).
+    in property <length> least-width: 720px;
+    in property <length> least-height: 500px;
+    min-width: root.least-width;
+    min-height: root.least-height;
     background: DesktopTheme.canvas-bg;
 
     // "settings" | "send"
@@ -242,177 +296,178 @@ export component MainWindow inherits Window {
         root.page-changed("send");
     }
 
-    HorizontalLayout {
-        x: 0px;
-        width: 100%;
-        height: 100%;
-
-        // Clean unified macOS sidebar
-        sidebar := Rectangle {
-            width: 192px;
-            background: DesktopTheme.sidebar-bg;
-
-            VerticalLayout {
-                width: 100%;
-                height: 100%;
-                spacing: 0px;
-
-                Rectangle {
-                    height: TitleBarState.bar-height;
-                    visible: TitleBarState.bar-height > 0px;
-                    background: transparent;
-                    TitleDragArea { }
+    // Esc and the page keys, for whatever has the focus.
+    forward-focus: keys;
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if e.text == Key.Escape && !root.agent-offline {
+                if root.page == "send" ? ComputersState.close-question() : SettingsState.close-cloud-question() {
+                    return accept;
                 }
+            }
+            if e.text == Key.PageDown || e.text == Key.PageUp {
+                FocusSpot.page-step = e.text == Key.PageDown ? 1 : -1;
+                return accept;
+            }
+            reject
+        }
 
-                // Brand lockup
-                HorizontalLayout {
-                    height: 36px;
-                    padding-left: 16px;
-                    padding-right: 12px;
-                    spacing: 8px;
-                    alignment: start;
+        HorizontalLayout {
+            x: 0px;
+            width: 100%;
+            height: 100%;
 
-                    Image {
-                        width: 20px;
-                        height: 20px;
-                        y: (parent.height - self.height) / 2;
-                        source: @image-url("../../../assets/brand/slipstream-icon-64.png");
-                        image-fit: contain;
-                    }
+            // Clean unified macOS sidebar
+            sidebar := Rectangle {
+                width: 192px;
+                background: DesktopTheme.sidebar-bg;
 
-                    Text {
-                        text: "Slipstream";
-                        color: DesktopTheme.ink;
-                        font-family: Theme.font-sans;
-                        font-size: 14.5px;
-                        font-weight: 650;
-                        letter-spacing: -0.2px;
-                        vertical-alignment: center;
-                    }
-                }
+                VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    spacing: 0px;
 
-                if !root.agent-offline: VerticalLayout {
-                    vertical-stretch: 1;
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    padding-top: 10px;
-                    padding-bottom: 12px;
-                    spacing: 2px;
-
-                    // Primary hub
-                    SidebarItem {
-                        label: "Home";
-                        active: root.page == "settings" && SettingsState.category == "Home";
-                        clicked => { root.select-settings-tab("Home"); }
-                        HomeNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Home") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
-                    }
-
-                    SidebarItem {
-                        label: "Send";
-                        active: root.page == "send";
-                        clicked => { root.open-send-tab(false); }
-                        SendIcon { icon-color: root.page == "send" ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
-                    }
-
-                    Rectangle { height: 8px; }
-                    Rectangle { height: 1px; background: DesktopTheme.hairline; }
-                    Rectangle { height: 8px; }
-
-                    // Settings group
-                    if SettingsState.shelf-available: SidebarItem {
-                        label: "Shelf";
-                        active: root.page == "settings" && SettingsState.category == "Shelf";
-                        clicked => { root.select-settings-tab("Shelf"); }
-                        ShelfNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Shelf") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
-                    }
-
-                    if SettingsState.shelf-available: SidebarItem {
-                        label: "Clipboard";
-                        active: root.page == "settings" && SettingsState.category == "Clipboard";
-                        clicked => { root.select-settings-tab("Clipboard"); }
-                        ClipboardNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Clipboard") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
-                    }
-
-                    if SettingsState.shelf-available: SidebarItem {
-                        label: "Shortcuts";
-                        active: root.page == "settings" && SettingsState.category == "Shortcuts";
-                        clicked => { root.select-settings-tab("Shortcuts"); }
-                        ShortcutsNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Shortcuts") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
-                    }
-
-                    SidebarItem {
-                        label: "General";
-                        active: root.page == "settings" && SettingsState.category == "General";
-                        clicked => { root.select-settings-tab("General"); }
-                        GeneralNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "General") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
-                    }
-
-                    Rectangle { vertical-stretch: 1; }
-
-                    Rectangle { height: 1px; background: DesktopTheme.hairline; }
-                    Rectangle { height: 8px; }
-
-                    SidebarItem {
-                        label: "About";
-                        active: root.page == "settings" && SettingsState.category == "About";
-                        clicked => { root.select-settings-tab("About"); }
-                        AboutNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "About") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
-                    }
-
-                    Rectangle { height: 8px; }
-
-                    // Independent Desktop Light / Dark appearance switcher
                     Rectangle {
-                        height: 30px;
-                        border-radius: 8px;
-                        background: DesktopTheme.recessed-bg;
+                        height: TitleBarState.bar-height;
+                        visible: TitleBarState.bar-height > 0px;
+                        background: transparent;
+                        TitleDragArea { }
+                    }
 
-                        HorizontalLayout {
-                            padding: 2px;
+                    // Brand lockup
+                    HorizontalLayout {
+                        height: 36px;
+                        padding-left: 16px;
+                        padding-right: 12px;
+                        spacing: 8px;
+                        alignment: start;
+
+                        Image {
+                            width: 20px;
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            accessible-role: none;
+                            source: @image-url("../../../assets/brand/slipstream-icon-64.png");
+                            image-fit: contain;
+                        }
+
+                        Text {
+                            text: "Slipstream";
+                            color: DesktopTheme.ink;
+                            font-family: Theme.font-sans;
+                            font-size: 14.5px;
+                            font-weight: 650;
+                            letter-spacing: -0.2px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // Scrolls only in a window too low for it.
+                    if !root.agent-offline: PageScroll {
+                        vertical-stretch: 1;
+                        page-keys: false;
+                        interactive: self.content-height > self.height;
+                        content-width: self.width;
+                        content-height: max(self.height, nav.min-height);
+                        nav := VerticalLayout {
+                            width: 100%;
+                            height: parent.content-height;
+                            accessible-role: tab-list;
+                            accessible-label: "Pages";
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 10px;
+                            padding-bottom: 12px;
                             spacing: 2px;
 
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                border-radius: 6px;
-                                background: !DesktopTheme.dark ? DesktopTheme.seg-thumb : light-ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-                                light-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { DesktopTheme.dark = false; }
-                                }
-                                HorizontalLayout {
-                                    alignment: center;
-                                    spacing: 5px;
-                                    SunIcon { y: (parent.height - self.height) / 2; icon-color: !DesktopTheme.dark ? DesktopTheme.ink : DesktopTheme.ink-2; }
-                                    Text {
-                                        text: "Light";
-                                        color: !DesktopTheme.dark ? DesktopTheme.ink : DesktopTheme.ink-2;
-                                        font-family: Theme.font-sans;
-                                        font-size: 11.5px;
-                                        font-weight: !DesktopTheme.dark ? 600 : 450;
-                                        vertical-alignment: center;
-                                    }
-                                }
+                            // Primary hub
+                            SidebarItem {
+                                label: "Home";
+                                active: root.page == "settings" && SettingsState.category == "Home";
+                                clicked => { root.select-settings-tab("Home"); }
+                                HomeNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Home") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
                             }
 
+                            SidebarItem {
+                                label: "Send";
+                                active: root.page == "send";
+                                clicked => { root.open-send-tab(false); }
+                                SendIcon { icon-color: root.page == "send" ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
+                            }
+
+                            Rectangle { height: 8px; }
+                            Rectangle { height: 1px; background: DesktopTheme.hairline; }
+                            Rectangle { height: 8px; }
+
+                            // Settings group
+                            if SettingsState.shelf-available: SidebarItem {
+                                label: "Shelf";
+                                active: root.page == "settings" && SettingsState.category == "Shelf";
+                                clicked => { root.select-settings-tab("Shelf"); }
+                                ShelfNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Shelf") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
+                            }
+
+                            if SettingsState.shelf-available: SidebarItem {
+                                label: "Clipboard";
+                                active: root.page == "settings" && SettingsState.category == "Clipboard";
+                                clicked => { root.select-settings-tab("Clipboard"); }
+                                ClipboardNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Clipboard") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
+                            }
+
+                            if SettingsState.shelf-available: SidebarItem {
+                                label: "Shortcuts";
+                                active: root.page == "settings" && SettingsState.category == "Shortcuts";
+                                clicked => { root.select-settings-tab("Shortcuts"); }
+                                ShortcutsNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Shortcuts") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
+                            }
+
+                            SidebarItem {
+                                label: "General";
+                                active: root.page == "settings" && SettingsState.category == "General";
+                                clicked => { root.select-settings-tab("General"); }
+                                GeneralNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "General") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
+                            }
+
+                            Rectangle { vertical-stretch: 1; }
+
+                            Rectangle { height: 1px; background: DesktopTheme.hairline; }
+                            Rectangle { height: 8px; }
+
+                            SidebarItem {
+                                label: "About";
+                                active: root.page == "settings" && SettingsState.category == "About";
+                                clicked => { root.select-settings-tab("About"); }
+                                AboutNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "About") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
+                            }
+
+                            Rectangle { height: 8px; }
+
+                            // Independent Desktop Light / Dark appearance switcher
                             Rectangle {
-                                horizontal-stretch: 1;
-                                border-radius: 6px;
-                                background: DesktopTheme.dark ? DesktopTheme.seg-thumb : dark-ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-                                dark-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { DesktopTheme.dark = true; }
-                                }
+                                height: 30px;
+                                border-radius: 8px;
+                                background: DesktopTheme.recessed-bg;
+                                accessible-role: radio-group;
+                                accessible-label: "Appearance";
+
                                 HorizontalLayout {
-                                    alignment: center;
-                                    spacing: 5px;
-                                    MoonIcon { y: (parent.height - self.height) / 2; icon-color: DesktopTheme.dark ? DesktopTheme.ink : DesktopTheme.ink-2; }
-                                    Text {
-                                        text: "Dark";
-                                        color: DesktopTheme.dark ? DesktopTheme.ink : DesktopTheme.ink-2;
-                                        font-family: Theme.font-sans;
-                                        font-size: 11.5px;
-                                        font-weight: DesktopTheme.dark ? 600 : 450;
-                                        vertical-alignment: center;
+                                    padding: 2px;
+                                    spacing: 2px;
+
+                                    AppearanceChoice {
+                                        label: "Light";
+                                        active: !DesktopTheme.dark;
+                                        clicked => { DesktopTheme.dark = false; }
+                                        SunIcon { y: (parent.height - self.height) / 2; icon-color: !DesktopTheme.dark ? DesktopTheme.ink : DesktopTheme.ink-2; }
+                                    }
+
+                                    AppearanceChoice {
+                                        label: "Dark";
+                                        active: DesktopTheme.dark;
+                                        clicked => { DesktopTheme.dark = true; }
+                                        MoonIcon { y: (parent.height - self.height) / 2; icon-color: DesktopTheme.dark ? DesktopTheme.ink : DesktopTheme.ink-2; }
                                     }
                                 }
                             }
@@ -420,61 +475,64 @@ export component MainWindow inherits Window {
                     }
                 }
             }
-        }
 
-        // Crisp sidebar divider
-        Rectangle {
-            width: 1px;
-            background: DesktopTheme.divider;
-        }
-
-        // Main content pane
-        VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: 0px;
-
-            CustomTitleBar { }
-
+            // Crisp sidebar divider
             Rectangle {
-                vertical-stretch: 1;
-                clip: true;
-                background: DesktopTheme.canvas-bg;
+                width: 1px;
+                background: DesktopTheme.divider;
+            }
 
-                if !root.agent-offline && root.page == "send": SendPage { }
-                if !root.agent-offline && root.page != "send": SettingsPage {
-                    open-send(open-qr) => { root.open-send-tab(open-qr); }
-                }
+            // Main content pane
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 0px;
 
-                if root.agent-offline: VerticalLayout {
-                    alignment: center;
-                    spacing: 12px;
-                    padding: 28px;
-                    Text {
-                        text: "Slipstream isn't running";
-                        color: DesktopTheme.ink;
-                        font-family: DesktopTheme.font-display;
-                        font-size: 24px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                    }
-                    Text {
-                        text: root.agent-message;
-                        color: DesktopTheme.ink-2;
-                        font-size: 13px;
-                        wrap: word-wrap;
-                        horizontal-alignment: center;
-                    }
-                    HorizontalLayout {
-                        alignment: center;
-                        PillButton {
-                            label: "Start Slipstream";
-                            variant: "primary";
-                            clicked => { root.start-agent(); }
+                CustomTitleBar { }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+                    background: DesktopTheme.canvas-bg;
+
+                    if !root.agent-offline && root.page == "send": SendPage { }
+                    if !root.agent-offline && root.page != "send": SettingsPage {
+                        open-send(open-qr) => {
+                            FocusSpot.wanted = open-qr ? "pair-done" : "nav";
+                            root.open-send-tab(open-qr);
                         }
                     }
-                }
 
-                NotificationToast { pane-width: parent.width; pane-height: parent.height; }
+                    if root.agent-offline: VerticalLayout {
+                        alignment: center;
+                        spacing: 12px;
+                        padding: 28px;
+                        Text {
+                            text: "Slipstream isn't running";
+                            color: DesktopTheme.ink;
+                            font-family: DesktopTheme.font-display;
+                            font-size: 24px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: root.agent-message;
+                            color: DesktopTheme.ink-2;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            PillButton {
+                                label: "Start Slipstream";
+                                variant: "primary";
+                                clicked => { root.start-agent(); }
+                            }
+                        }
+                    }
+
+                    NotificationToast { pane-width: parent.width; pane-height: parent.height; }
+                }
             }
         }
     }

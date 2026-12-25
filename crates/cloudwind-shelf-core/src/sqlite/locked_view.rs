@@ -286,10 +286,6 @@ impl LockedShelf {
         Ok(item)
     }
 
-    /// Whether the item is in a locked collection, open or not.
-    pub fn is_locked(&self, id: &ItemId) -> bool {
-        self.main.is_locked_item(id)
-    }
 }
 
 impl Items {
@@ -642,6 +638,9 @@ impl ItemStore for LockedShelf {
     }
     fn subscribe_with_wake(&self, wake: EventWake) -> Receiver<ShelfEvent> {
         ItemStore::subscribe_with_wake(&*self.main, wake)
+    }
+    fn is_locked(&self, id: &ItemId) -> bool {
+        self.main.is_locked_item(id)
     }
     fn health(&self) -> StorageHealth {
         self.main.health()

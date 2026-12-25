@@ -904,7 +904,7 @@ impl ShelfApi for AgentShelfApi {
                 let item = store
                     .get(id)
                     .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
-                if item.secret_concealed || item.lane == Lane::Locked {
+                if item.is_private() {
                     return Err(ShelfError::InvalidInput(
                         "Concealed secrets stay on this device and cannot be sent".into(),
                     ));
@@ -945,7 +945,7 @@ impl ShelfApi for AgentShelfApi {
             .iter()
             .map(|id| self.live_item(id))
             .collect::<Result<Vec<_>>>()?;
-        let private = |item: &Item| item.secret_concealed || item.lane == Lane::Locked;
+        let private = |item: &Item| item.is_private();
         if !live_items.iter().any(private) {
             return self.send_to_device(dev, items);
         }
@@ -1117,7 +1117,7 @@ impl ShelfApi for AgentShelfApi {
         {
             return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
         }
-        if item.secret_concealed || item.lane == Lane::Locked {
+        if item.is_private() {
             return self.copy_concealed(&item);
         }
         let result = match item.payload {
@@ -1165,7 +1165,7 @@ impl ShelfApi for AgentShelfApi {
         {
             return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
         }
-        if item.secret_concealed || item.lane == Lane::Locked {
+        if item.is_private() {
             return self.copy_concealed(&item);
         }
         let result = match item.payload {
@@ -1393,7 +1393,7 @@ impl ShelfApi for AgentShelfApi {
         }
         if !items
             .iter()
-            .any(|it| it.secret_concealed || it.lane == Lane::Locked)
+            .any(|it| it.is_private())
         {
             let clip = cloudwind_shelf_core::combine_for_clipboard(&items, now, |id, path| {
                 self.file_path(id, path.to_path_buf())

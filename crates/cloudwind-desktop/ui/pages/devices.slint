@@ -3,6 +3,7 @@ import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
 import { ComputerFigure } from "../figures.slint";
 import {
+    FocusSpot,
     SurfaceCard,
     PillButton,
     RowDetail,
@@ -76,6 +77,7 @@ export component PairingQrCard inherits SurfaceCard {
                 y: 6px;
                 width: 162px;
                 height: 162px;
+                accessible-label: "QR code to scan with Slipstream on your phone";
                 source: DevicesState.pair-qr;
                 image-fit: contain;
                 image-rendering: pixelated;
@@ -106,6 +108,7 @@ export component PairingQrCard inherits SurfaceCard {
                 font-weight: 650;
             }
             Text {
+                accessible-live-region: polite;
                 text: DevicesState.pair-replacing && DevicesState.pair-joined-name != ""
                     ? DevicesState.pair-joined-name + " joined your devices. A new code will appear in a moment."
                     : "Scan this with Slipstream on your phone, or type the code on your other computer.";
@@ -118,7 +121,7 @@ export component PairingQrCard inherits SurfaceCard {
                 text: DevicesState.pair-display-code;
                 color: DesktopTheme.ink;
                 font-family: Theme.font-mono;
-                font-size: 28px;
+                font-size: root.width < 440px ? 22px : 28px;
                 font-weight: 650;
                 letter-spacing: 3px;
             }
@@ -136,6 +139,7 @@ export component PairingQrCard inherits SurfaceCard {
                 }
                 PillButton {
                     label: "Done";
+                    focus-id: "pair-done";
                     variant: "ghost";
                     clicked => { root.done(); }
                 }
@@ -147,11 +151,12 @@ export component PairingQrCard inherits SurfaceCard {
 // The device name, edited in place.
 component NameField inherits Rectangle {
     height: 34px;
+    min-width: 0px;
     border-radius: 7px;
     background: ti.has-focus ? DesktopTheme.field-bg : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
     border-width: ti.has-focus ? 1.5px : 0px;
     border-color: DesktopTheme.focus;
-    animate background { duration: 90ms; }
+    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; }
 
     ta := TouchArea {
         mouse-cursor: text;
@@ -160,6 +165,7 @@ component NameField inherits Rectangle {
 
     // Sizes the pencil to the name.
     measure := Text {
+        accessible-role: none;
         visible: false;
         text: ti.text;
         font-family: ti.font-family;
@@ -175,6 +181,7 @@ component NameField inherits Rectangle {
         if ti.text == "": Text {
             x: 0px;
             height: 100%;
+            accessible-role: none;
             text: "Device name";
             color: DesktopTheme.ink-3;
             font-family: Theme.font-sans;
@@ -182,7 +189,22 @@ component NameField inherits Rectangle {
             font-weight: 600;
             vertical-alignment: center;
         }
+        // The end of a long name shows as "…" until it is edited.
+        if !ti.has-focus && measure.preferred-width > parent.width - 20px: Text {
+            accessible-role: none;
+            x: 0px;
+            width: parent.width - 18px;
+            height: 100%;
+            text: ti.text;
+            color: ti.color;
+            font-family: ti.font-family;
+            font-size: ti.font-size;
+            font-weight: ti.font-weight;
+            vertical-alignment: center;
+            overflow: elide;
+        }
         ti := TextInput {
+            opacity: !self.has-focus && measure.preferred-width > root.width - 20px ? 0 : 1;
             width: 100%;
             height: 100%;
             text <=> DevicesState.pc-name;
@@ -197,6 +219,9 @@ component NameField inherits Rectangle {
             edited => { DevicesState.pc-name-dirty = true; }
             accepted => { if DevicesState.pc-name-dirty { DevicesState.save-pc-name(self.text); } }
             changed has-focus => {
+                if self.has-focus {
+                    FocusSpot.show(root.absolute-position.x, root.absolute-position.y, root.height);
+                }
                 if !self.has-focus && DevicesState.pc-name-dirty { DevicesState.save-pc-name(self.text); }
             }
         }

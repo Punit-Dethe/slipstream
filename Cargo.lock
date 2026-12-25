@@ -887,6 +887,7 @@ version = "0.1.7"
 dependencies = [
  "anyhow",
  "cloudwind-platform",
+ "i-slint-core",
  "image",
  "libc",
  "objc2 0.6.5",

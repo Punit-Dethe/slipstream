@@ -78,4 +78,6 @@ slint-build = { version = "1.19.1", default-features = false, features = ["compa
 winresource = "0.1"
 
 [dev-dependencies]
+# Reads the accessibility tree in tests. Pinned like the Shelf's (see its Cargo.toml).
+i-slint-core = { version = "=1.19.1", default-features = false }
 tempfile = "3"

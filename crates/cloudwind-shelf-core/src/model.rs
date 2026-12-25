@@ -372,6 +372,12 @@ impl Item {
         self.categories.iter().any(|c| c == id) || self.category.as_ref() == Some(id)
     }
 
+    /// Protected by itself or in a locked collection: what leaves the shelf must not be kept by
+    /// the clipboard history or sent on in the open.
+    pub fn is_private(&self) -> bool {
+        self.secret_concealed || self.lane == Lane::Locked
+    }
+
     /// Whether this item belongs to at least one category.
     pub fn is_categorized(&self) -> bool {
         !self.categories.is_empty() || self.category.is_some()

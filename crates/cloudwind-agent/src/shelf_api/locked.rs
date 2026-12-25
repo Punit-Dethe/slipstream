@@ -71,6 +71,12 @@ impl AgentShelfApi {
         Ok(())
     }
 
+    /// An item for the paste stack. One from a locked collection comes without its content.
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    pub(crate) fn stackable(&self, id: &ItemId) -> Option<Item> {
+        self.bridge.store().get(id)
+    }
+
     fn ask_to_unlock(&self, reason: &str) -> Result<()> {
         // Always asked, also where single secrets are set to open without it.
         self.secret_sessions

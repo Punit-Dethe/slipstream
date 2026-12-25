@@ -200,7 +200,7 @@ export global Theme {
     out property <color> tab-count: is-light ? #545c6a : #888e9a;
     out property <color> tab-active-bg: #f5f7fa;
     out property <color> tab-active-fg: #1b212c;
-    out property <color> tab-active-count: #1b212c8c;
+    out property <color> tab-active-count: #1b212ca6;
     // Something dragged over a pill that accepts it: a crisp inset ring and faint lift.
     out property <color> tab-drop-bg: is-light ? #0066dc22 : #ffffff1f;
     out property <color> tab-drop-border: is-light ? #0066dc : #ffffffb3;
@@ -307,7 +307,7 @@ export global Theme {
     out property <color> code-type: is-light ? #953800 : #e1c293;
     out property <color> code-literal: is-light ? #b35920 : #e3a78b;
     out property <color> code-field: is-light ? #1b4d7e : #b7c8dc;
-    out property <color> code-comment: is-light ? #6e7781 : #7d8594;
+    out property <color> code-comment: is-light ? #69727c : #868e9d;
 
     public pure function code-color(role: int) -> color {
         if role == 1 { return root.code-keyword; }
@@ -424,11 +424,14 @@ export global Theme {
     out property <color> quick-send-border: is-light ? #0066dc59 : #0a84ff66;
     out property <color> quick-send-icon-bg: is-light ? #0066dc22 : #ffffff1f;
     out property <color> quick-send-icon-fg: is-light ? #0052b4 : #f5f5f7;
+    out property <color> quick-send-hot-ink: is-light ? #0052b4 : #6cb4ff;
 
     // Text hierarchy
     out property <color> ink: is-light ? #141418 : #f5f5f7;
     out property <color> ink-2: is-light ? #484852 : #ebebf599;
     out property <color> ink-3: is-light ? #63636e : #ebebf54d;
+    // Small print and marks that must stay readable; ink-3 is only for what is switched off.
+    out property <color> ink-detail: is-light ? #63636e : #ebebf58f;
     out property <color> link-url: is-light ? #343440 : #ebebf5c4;
     out property <color> globe-stroke: is-light ? #386291 : #83a5cc;
     out property <color> globe-stroke-on-media: #83a5cc;
@@ -444,7 +447,7 @@ export global Theme {
     out property <color> green-border: is-light ? #12763666 : #30d15866;
     out property <color> green-border-strong: is-light ? #12763699 : #30d15899;
     out property <color> orange: is-light ? #a64b00 : #ff9f0a;
-    out property <color> orange-tint: is-light ? #a64b001f : #ff9f0a29;
+    out property <color> orange-tint: is-light ? #a64b0018 : #ff9f0a29;
     out property <color> orange-border: is-light ? #a64b0048 : #ff9f0a48;
     // Paste Stack order badges in card footers: high-contrast monochrome (no amber/yellow).
     // Position #1 ("next to paste") uses solid high-contrast fill; #2+ uses a crisp translucent pill.
@@ -474,7 +477,7 @@ export global Theme {
     out property <color> stack-armed-border: is-light ? #00000026 : #ffffff29;
     out property <color> stack-armed-ink: is-light ? #141418 : #f5f5f7;
     out property <color> red: is-light ? #c81e1e : #ff453a;
-    out property <color> red-tint: is-light ? #c81e1e1c : #ff453a29;
+    out property <color> red-tint: is-light ? #c81e1e14 : #ff453a18;
     out property <color> red-border: is-light ? #c81e1e48 : #ff453a48;
     out property <color> red-border-mid: is-light ? #c81e1e66 : #ff453a66;
     out property <color> red-border-strong: is-light ? #c81e1e99 : #ff453a99;
@@ -504,8 +507,8 @@ export global Theme {
     out property <color> ql-pill-muted: is-light ? #252a33 : #e6e7ec;
     out property <color> ql-pill-icon: is-light ? #272d37 : #e6e7ec;
     out property <color> ql-copied-check: is-light ? #235a9a : #ffffff;
-    out property <color> ql-save-bg: is-light ? #1768ccc2 : #e9eaee;
-    out property <color> ql-save-hover: is-light ? #1768cce6 : #ffffff;
+    out property <color> ql-save-bg: is-light ? #1768cce6 : #e9eaee;
+    out property <color> ql-save-hover: is-light ? #1768cc : #ffffff;
     out property <color> ql-save-disabled-bg: is-light ? #1768cc66 : #303136;
     out property <color> ql-save-fg: is-light ? #ffffff : #17171b;
     out property <color> ql-save-disabled-fg: is-light ? #ffffffa6 : #f5f5f780;
@@ -514,7 +517,7 @@ export global Theme {
     out property <color> ql-well-scroll-bg: is-light ? #ffffffd1 : #101012;
     out property <color> ql-well-border: is-light ? #bac2d073 : #ffffff0e;
     out property <color> ql-well-border-edit: is-light ? #8d99ad8c : #ffffff24;
-    out property <color> ql-well-border-focus: is-light ? #1768cc80 : #ffffff47;
+    out property <color> ql-well-border-focus: is-light ? #1768ccb8 : #ffffff5a;
     out property <color> ql-input-bg: is-light ? #ffffffd1 : #17171a;
     out property <color> ql-input-border: is-light ? #bac2d073 : #ffffff1a;
     out property <color> ql-media-bg: is-light ? #e4e8ef : #17171a;
@@ -567,7 +570,7 @@ export global Theme {
     out property <color> toast-error: is-light ? #c81e1e : #ff7a6e;
     out property <color> toast-action: is-light ? #0066dc : #6cb4ff;
     out property <color> toast-action-hover: is-light ? #0066dc14 : #ffffff14;
-    out property <color> toast-action-pressed: is-light ? #0066dc24 : #ffffff24;
+    out property <color> toast-action-pressed: is-light ? #0066dc1c : #ffffff24;
     out property <color> toast-divider: is-light ? #0000001a : #ffffff1f;
     out property <color> toast-shadow: is-light ? #00000028 : #00000099;
 }

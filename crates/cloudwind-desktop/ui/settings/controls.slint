@@ -2,23 +2,116 @@
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
 
+// Where the keyboard focus is. A scrolled page brings it into view, and a control that takes
+// another one's place (a question, or the button that asked it) takes the focus over.
+export global FocusSpot {
+    out property <length> left;
+    out property <length> top;
+    out property <length> height;
+    out property <int> turn;
+    // The keyboard leads: a focus that moved by itself is shown too. A click ends it.
+    out property <bool> keyboard;
+    // `focus-id` of the control that takes the focus as soon as it appears.
+    in-out property <string> wanted;
+    // PageUp / PageDown: the direction, back to 0 once a page has moved.
+    in-out property <int> page-step;
+
+    public function show(left: length, top: length, height: length) {
+        self.left = left;
+        self.top = top;
+        self.height = height;
+        self.turn += 1;
+    }
+    public function forget() { self.height = 0px; }
+    public function by-keyboard(on: bool) {
+        self.keyboard = on;
+        self.wanted = "";
+    }
+}
+
 export component ButtonFocus inherits FocusScope {
+    // Takes the focus when it appears while `FocusSpot.wanted` has this name.
+    in property <string> focus-id;
     // True only when the keyboard moved focus here, so a mouse click leaves no ring behind.
     out property <bool> ring: false;
     callback activate();
-    focus-gained(reason) => { root.ring = reason == FocusReason.tab-navigation; }
-    focus-lost => { root.ring = false; }
+    // Only a press that started here counts: the focus may arrive with Enter still held down.
+    private property <bool> down: false;
+
+    public function click-focus() {
+        FocusSpot.by-keyboard(false);
+        root.focus();
+    }
+
+    init => {
+        if root.focus-id != "" && root.focus-id == FocusSpot.wanted {
+            FocusSpot.wanted = "";
+            root.focus();
+        }
+    }
+    focus-gained(reason) => {
+        if reason == FocusReason.tab-navigation { FocusSpot.by-keyboard(true); }
+        root.ring = reason != FocusReason.pointer-click && FocusSpot.keyboard;
+        if root.ring {
+            FocusSpot.show(root.absolute-position.x, root.absolute-position.y, root.height);
+        }
+    }
+    focus-lost => {
+        root.ring = false;
+        root.down = false;
+    }
     key-pressed(e) => {
-        if e.text == Key.Space || e.text == Key.Return { return accept; }
+        if e.text == Key.Space || e.text == Key.Return {
+            root.down = true;
+            return accept;
+        }
         reject
     }
     key-released(e) => {
-        if e.text == Key.Space || e.text == Key.Return { root.activate(); return accept; }
+        if root.down && (e.text == Key.Space || e.text == Key.Return) {
+            root.down = false;
+            FocusSpot.by-keyboard(true);
+            root.ring = true;
+            root.activate();
+            return accept;
+        }
         reject
     }
 }
 
+// A page that follows the keyboard focus and PageUp / PageDown.
+export component PageScroll inherits Flickable {
+    in property <bool> page-keys: true;
+    property <int> turn: FocusSpot.turn;
+    property <int> step: FocusSpot.page-step;
+
+    function move-to(y: length) {
+        root.content-y = clamp(y, min(0px, root.height - root.content-height), 0px);
+    }
+
+    // Whatever had the focus before this page was made is not on it.
+    init => { FocusSpot.forget(); }
+    changed turn => {
+        let x = FocusSpot.left - root.absolute-position.x;
+        let top = FocusSpot.top - root.absolute-position.y;
+        if FocusSpot.height > 0px && x >= 0px && x < root.width {
+            if top < 24px {
+                root.move-to(root.content-y - top + 24px);
+            } else if top + FocusSpot.height > root.height - 24px {
+                root.move-to(root.content-y - (top + FocusSpot.height - root.height + 24px));
+            }
+        }
+    }
+    changed step => {
+        if root.page-keys && root.step != 0 {
+            root.move-to(root.content-y - root.step * root.height * 0.85);
+            FocusSpot.page-step = 0;
+        }
+    }
+}
+
 export component PageTitle inherits Text {
+    overflow: elide;
     color: DesktopTheme.ink;
     font-family: DesktopTheme.font-display;
     font-size: 26px;
@@ -90,7 +183,8 @@ export component SettingRow inherits HorizontalLayout {
             font-size: 13px;
             font-weight: root.title-weight;
         }
-        if root.subtitle != "": RowDetail { text: root.subtitle; }
+        // A path without spaces breaks instead of pushing the control out.
+        if root.subtitle != "": RowDetail { min-width: 0px; text: root.subtitle; }
     }
 
     VerticalLayout {
@@ -101,6 +195,8 @@ export component SettingRow inherits HorizontalLayout {
 }
 
 export component ToggleSwitch inherits Rectangle {
+    // What it switches, for screen readers.
+    in property <string> label;
     in-out property <bool> checked: false;
     in property <bool> enabled: true;
     callback toggled(bool);
@@ -110,9 +206,14 @@ export component ToggleSwitch inherits Rectangle {
     border-radius: 11px;
     background: root.checked ? DesktopTheme.accent : DesktopTheme.toggle-off;
     opacity: root.enabled ? 1.0 : 0.4;
-    animate background { duration: 130ms; }
-    accessible-role: checkbox;
+    animate background { duration: Theme.reduced-motion ? 0ms : 130ms; }
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
     accessible-checked: root.checked;
+    accessible-action-default => { if root.enabled { root.toggle(); } }
+    forward-focus: focus;
     function toggle() {
         root.checked = !root.checked;
         root.toggled(root.checked);
@@ -139,14 +240,14 @@ export component ToggleSwitch inherits Rectangle {
         drop-shadow-blur: 3px;
         drop-shadow-offset-y: 1px;
         drop-shadow-color: #00000030;
-        animate x { duration: 130ms; easing: ease-out; }
+        animate x { duration: Theme.reduced-motion ? 0ms : 130ms; easing: ease-out; }
     }
 
     TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
         clicked => {
-            focus.focus();
+            focus.click-focus();
             root.toggle();
         }
     }
@@ -159,6 +260,7 @@ export component PillButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <length> btn-height: 30px;
     in property <length> hpad: 13px;
+    in property <string> focus-id;
     callback clicked();
 
     property <bool> hovered: root.enabled && ta.has-hover;
@@ -175,7 +277,7 @@ export component PillButton inherits Rectangle {
         : root.variant == "ghost"
         ? (root.pressed ? DesktopTheme.nav-pressed-bg : root.hovered ? DesktopTheme.nav-hover-bg : transparent)
         : (root.pressed ? DesktopTheme.btn-pressed : root.hovered ? DesktopTheme.btn-hover : DesktopTheme.btn-bg);
-    animate background { duration: 90ms; }
+    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; }
 
     if focus.ring: Rectangle {
         x: -3px;
@@ -192,7 +294,11 @@ export component PillButton inherits Rectangle {
         padding-right: root.hpad;
         alignment: center;
         Text {
+            accessible-role: none;
             text: root.label;
+            // Gives way only when it is unusually long.
+            min-width: min(self.preferred-width, 240px);
+            overflow: elide;
             color: root.variant == "primary" ? DesktopTheme.on-accent
                 : root.variant == "danger" ? #ffffff
                 : root.variant == "ghost" ? DesktopTheme.ink-2
@@ -207,11 +313,13 @@ export component PillButton inherits Rectangle {
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
-    focus := ButtonFocus { enabled: root.enabled; activate => { root.clicked(); } }
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: focus;
+    focus := ButtonFocus { focus-id: root.focus-id; enabled: root.enabled; activate => { root.clicked(); } }
     ta := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
-        clicked => { focus.focus(); root.clicked(); }
+        clicked => { focus.click-focus(); root.clicked(); }
     }
 }
 
@@ -222,6 +330,8 @@ export component StatusText inherits HorizontalLayout {
     in property <string> tone: "neutral";
     in property <bool> centered: false;
     in property <bool> wraps: false;
+    // Part of a control that already says it.
+    in property <bool> silent: false;
     spacing: 6px;
     alignment: root.centered ? center : start;
 
@@ -238,6 +348,7 @@ export component StatusText inherits HorizontalLayout {
         }
     }
     Text {
+        accessible-label: root.silent ? "" : root.text;
         text: root.text;
         horizontal-stretch: root.centered ? 0 : 1;
         overflow: elide;
@@ -254,6 +365,10 @@ export global PathDisplay {
 }
 
 export component DarkInput inherits Rectangle {
+    // What belongs in it, for screen readers. The placeholder stands in for it.
+    in property <string> label;
+    // Take the keyboard as soon as it appears.
+    in property <bool> auto-focus: false;
     in-out property <string> text;
     in property <string> placeholder: "";
     in property <bool> mono: false;
@@ -265,6 +380,7 @@ export component DarkInput inherits Rectangle {
     callback blurred(string);
 
     height: 30px;
+    forward-focus: ti;
     opacity: root.enabled ? 1 : 0.45;
     border-radius: 7px;
     background: DesktopTheme.field-bg;
@@ -278,6 +394,7 @@ export component DarkInput inherits Rectangle {
         height: root.height;
         clip: true;
         if root.text == "" && root.placeholder != "": Text {
+            accessible-role: none;
             text: root.placeholder;
             overflow: elide;
             color: DesktopTheme.ink-3;
@@ -300,15 +417,23 @@ export component DarkInput inherits Rectangle {
             vertical-alignment: center;
             single-line: true;
             enabled: root.enabled;
+            accessible-label: root.label != "" ? root.label : root.placeholder;
+            accessible-placeholder-text: root.placeholder;
+            init => { if root.auto-focus { self.focus(); } }
             opacity: root.path && !self.has-focus ? 0 : 1;
             input-type: root.password ? InputType.password : InputType.text;
             accepted => { root.accepted(self.text); }
             edited => { root.edited(self.text); }
             changed has-focus => {
-                if !self.has-focus { root.blurred(self.text); }
+                if self.has-focus {
+                    FocusSpot.show(root.absolute-position.x, root.absolute-position.y, root.height);
+                } else {
+                    root.blurred(self.text);
+                }
             }
         }
         if root.path && !ti.has-focus && root.text != "": Text {
+            accessible-role: none;
             x: 0px;
             width: parent.width;
             height: parent.height;
@@ -336,9 +461,12 @@ export component SegChoice inherits Rectangle {
     drop-shadow-blur: root.active ? 3px : 0px;
     drop-shadow-offset-y: root.active ? 1px : 0px;
     drop-shadow-color: DesktopTheme.seg-thumb-shadow;
-    animate background { duration: 90ms; }
-    accessible-role: button;
+    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; }
+    accessible-role: radio-button;
     accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-action-default => { root.clicked(); }
     focus := ButtonFocus { activate => { root.clicked(); } }
 
     HorizontalLayout {
@@ -346,6 +474,7 @@ export component SegChoice inherits Rectangle {
         padding-right: 11px;
         alignment: center;
         Text {
+            accessible-role: none;
             text: root.label;
             color: root.active || ta.has-hover ? DesktopTheme.ink : DesktopTheme.ink-2;
             font-family: Theme.font-sans;
@@ -357,11 +486,15 @@ export component SegChoice inherits Rectangle {
 
     ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => { focus.focus(); root.clicked(); }
+        clicked => { focus.click-focus(); root.clicked(); }
     }
 }
 
 export component SegmentedTrack inherits Rectangle {
+    // What is chosen here, for screen readers.
+    in property <string> label;
+    accessible-role: radio-group;
+    accessible-label: root.label;
     height: 28px;
     border-radius: 8px;
     background: DesktopTheme.recessed-bg;
@@ -383,10 +516,12 @@ export component ChoicePill inherits Rectangle {
     border-radius: 13px;
     background: root.active ? (ta.has-hover ? DesktopTheme.accent-hover : DesktopTheme.accent)
         : ta.has-hover ? DesktopTheme.btn-hover : DesktopTheme.btn-bg;
-    animate background { duration: 90ms; }
+    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; }
     accessible-role: checkbox;
     accessible-label: root.label;
+    accessible-checkable: true;
     accessible-checked: root.active;
+    accessible-action-default => { root.clicked(); }
     focus := ButtonFocus { activate => { root.clicked(); } }
 
     if focus.ring: Rectangle {
@@ -403,6 +538,7 @@ export component ChoicePill inherits Rectangle {
         padding-left: 12px;
         padding-right: 12px;
         Text {
+            accessible-role: none;
             text: root.label;
             color: root.active ? DesktopTheme.on-accent : DesktopTheme.ink-2;
             font-family: Theme.font-sans;
@@ -413,7 +549,7 @@ export component ChoicePill inherits Rectangle {
     }
     ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => { focus.focus(); root.clicked(); }
+        clicked => { focus.click-focus(); root.clicked(); }
     }
 }
 
@@ -433,6 +569,8 @@ component MenuChevrons inherits Path {
 
 // One value out of a list. Shows only the current value until it is opened.
 export component MenuSelect inherits Rectangle {
+    // What is chosen here, for screen readers.
+    in property <string> label;
     in property <[string]> options;
     in property <int> current: -1;
     // Shown when the value is none of the options.
@@ -441,18 +579,26 @@ export component MenuSelect inherits Rectangle {
     callback picked(int);
 
     property <int> marked: 0;
+    property <bool> opened: false;
     property <length> row-h: 28px;
 
     height: 28px;
     horizontal-stretch: 0;
     border-radius: 7px;
     background: ta.pressed ? DesktopTheme.btn-pressed : ta.has-hover ? DesktopTheme.btn-hover : DesktopTheme.btn-bg;
-    animate background { duration: 90ms; }
+    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; }
     accessible-role: combobox;
+    accessible-label: root.label;
     accessible-value: root.value;
+    accessible-expandable: true;
+    // The menu has the focus for as long as it is open.
+    accessible-expanded: root.opened && !focus.has-focus;
+    accessible-action-default => { root.open(); }
+    accessible-action-expand => { root.open(); }
 
     function open() {
         root.marked = max(0, root.current);
+        root.opened = true;
         menu.show();
     }
 
@@ -479,6 +625,7 @@ export component MenuSelect inherits Rectangle {
         padding-right: 9px;
         spacing: 8px;
         Text {
+            accessible-role: none;
             text: root.value;
             color: DesktopTheme.ink;
             font-family: Theme.font-sans;
@@ -494,13 +641,13 @@ export component MenuSelect inherits Rectangle {
 
     ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.open(); }
+        clicked => { focus.click-focus(); root.open(); }
     }
 
     menu := PopupWindow {
         x: root.width - self.width;
         y: root.height + 4px;
-        width: 156px;
+        width: max(156px, root.width);
         height: root.options.length * root.row-h + 10px;
         close-policy: close-on-click-outside;
 
@@ -514,8 +661,21 @@ export component MenuSelect inherits Rectangle {
             drop-shadow-color: DesktopTheme.dark ? #00000070 : #00000024;
 
             FocusScope {
+                accessible-role: list;
+                accessible-label: root.label;
+                accessible-delegate-focus: root.marked;
                 init => { self.focus(); }
                 key-pressed(e) => {
+                    if e.text == Key.Home || e.text == Key.PageUp {
+                        root.marked = 0;
+                        return accept;
+                    }
+                    if e.text == Key.End || e.text == Key.PageDown {
+                        root.marked = root.options.length - 1;
+                        return accept;
+                    }
+                    // Nothing else in the menu takes the focus.
+                    if e.text == Key.Tab || e.text == Key.Backtab { return accept; }
                     if e.text == Key.DownArrow {
                         root.marked = min(root.options.length - 1, root.marked + 1);
                         return accept;
@@ -535,45 +695,54 @@ export component MenuSelect inherits Rectangle {
                     }
                     reject
                 }
-            }
 
-            for option[i] in root.options: Rectangle {
-                x: 5px;
-                y: 5px + i * root.row-h;
-                width: parent.width - 10px;
-                height: root.row-h;
-                border-radius: 5px;
-                background: root.marked == i ? DesktopTheme.nav-hover-bg : transparent;
+                for option[i] in root.options: Rectangle {
+                    accessible-role: list-item;
+                    accessible-label: option;
+                    accessible-item-index: i;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: root.current == i;
+                    accessible-action-default => { root.pick(i); }
+                    x: 5px;
+                    y: 5px + i * root.row-h;
+                    width: parent.width - 10px;
+                    height: root.row-h;
+                    border-radius: 5px;
+                    background: root.marked == i ? DesktopTheme.nav-hover-bg : transparent;
+                    border-width: root.marked == i && FocusSpot.keyboard ? 2px : 0px;
+                    border-color: DesktopTheme.focus;
 
-                if root.current == i: Path {
-                    x: 9px;
-                    y: (parent.height - self.height) / 2;
-                    width: 11px;
-                    height: 9px;
-                    viewbox-width: 11;
-                    viewbox-height: 9;
-                    fill: transparent;
-                    stroke: DesktopTheme.ink;
-                    stroke-width: 1.6px;
-                    stroke-line-cap: round;
-                    stroke-line-join: round;
-                    commands: "M 1.2 4.8 L 4 7.6 L 9.8 1.4";
-                }
-                Text {
-                    x: 28px;
-                    width: parent.width - 36px;
-                    height: 100%;
-                    text: option;
-                    color: DesktopTheme.ink;
-                    font-family: Theme.font-sans;
-                    font-size: 12.5px;
-                    font-weight: root.current == i ? 550 : 450;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                option-ta := TouchArea {
-                    changed has-hover => { if self.has-hover { root.marked = i; } }
-                    clicked => { root.pick(i); }
+                    if root.current == i: Path {
+                        x: 9px;
+                        y: (parent.height - self.height) / 2;
+                        width: 11px;
+                        height: 9px;
+                        viewbox-width: 11;
+                        viewbox-height: 9;
+                        fill: transparent;
+                        stroke: DesktopTheme.ink;
+                        stroke-width: 1.6px;
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                        commands: "M 1.2 4.8 L 4 7.6 L 9.8 1.4";
+                    }
+                    Text {
+                        accessible-role: none;
+                        x: 28px;
+                        width: parent.width - 36px;
+                        height: 100%;
+                        text: option;
+                        color: DesktopTheme.ink;
+                        font-family: Theme.font-sans;
+                        font-size: 12.5px;
+                        font-weight: root.current == i ? 550 : 450;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    option-ta := TouchArea {
+                        changed has-hover => { if self.has-hover { root.marked = i; } }
+                        clicked => { FocusSpot.by-keyboard(false); root.pick(i); }
+                    }
                 }
             }
         }
@@ -594,6 +763,7 @@ export component FeedbackBar inherits Rectangle {
         padding-bottom: 10px;
         Text {
             horizontal-stretch: 1;
+            accessible-live-region: root.is-error ? assertive : polite;
             text: root.message;
             color: root.is-error ? DesktopTheme.danger-fg : DesktopTheme.ink;
             font-family: Theme.font-sans;

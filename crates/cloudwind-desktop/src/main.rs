@@ -14,6 +14,8 @@ mod cloud_backup;
 mod copy_dialog;
 mod single_instance;
 mod titlebar;
+#[cfg(test)]
+mod accessibility_tests;
 
 use std::time::Duration;
 use slint::{Timer, TimerMode};
@@ -151,6 +153,11 @@ fn main() -> anyhow::Result<()> {
                     };
                     let preferred = cloudwind_platform::Size { width: 820, height: 620 };
                     let min_size = cloudwind_platform::Size { width: 720, height: 500 };
+                    // The smallest size must fit too, or the window reaches past the screen
+                    // (1280x720 at 200 %).
+                    let fits = |least: u32, room: u32| least.min(room.max(400)) as f32;
+                    win_bg.set_least_width(fits(min_size.width, work_logical.width));
+                    win_bg.set_least_height(fits(min_size.height, work_logical.height.max(300)));
                     let clamped =
                         cloudwind_platform::clamp_window_size_logical(preferred, min_size, work_logical);
                     if clamped != preferred {

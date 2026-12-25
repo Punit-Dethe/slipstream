@@ -107,6 +107,43 @@ export struct PreviewData {
     edit-body-notice: string,
 }
 
+// Keyboard side of a button: Tab reaches it, Enter or Space presses it, and the ring shows
+// where the keyboard is. A click leaves the focus where it was, so mouse users never see it.
+export component PressFocus inherits FocusScope {
+    in property <color> ring: Theme.card-focus-border;
+    in property <length> radius: self.height / 2;
+    // Moves the keyboard here whenever it changes to a new number.
+    in property <int> take: 0;
+    callback clicked();
+
+    changed take => { if root.take > 0 { root.focus(); } }
+
+    width: 100%;
+    height: 100%;
+    focus-on-click: false;
+    key-pressed(ev) => {
+        if (ev.text == Key.Return || ev.text == " ") && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt {
+            if !ev.repeat { root.clicked(); }
+            return accept;
+        }
+        reject
+    }
+    if root.has-focus : Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: root.radius;
+        border-width: 2px;
+        border-color: root.ring;
+    }
+}
+
+// Page Up / Page Down for the text in view (one scroller exists at a time).
+export global PreviewKeys {
+    // Which way the last press went, and a count of the presses.
+    in-out property <int> turn: 1;
+    in-out property <int> presses: 0;
+}
+
 // ── Header pills (exact Figma 28px height, 14px radius, 1px subtle border) ──────────────────────
 
 component HeaderChip inherits Rectangle {
@@ -145,6 +182,9 @@ component HeaderTextButton inherits Rectangle {
     in property <bool> copied: false;
     in property <length> pill-h: 28px;
     in property <length> pad-x: 10px;
+    in property <int> take: 0;
+    // Take the keyboard as soon as the button appears.
+    in property <bool> auto-focus: false;
     callback clicked();
 
     height: root.pill-h;
@@ -157,9 +197,18 @@ component HeaderTextButton inherits Rectangle {
         : (ta.pressed ? Theme.ql-pill-pressed : ta.has-hover ? Theme.ql-pill-hover : Theme.ql-pill-bg);
     border-width: root.primary && !Theme.is-light ? 1px : 1px;
     border-color: root.primary && !root.enabled ? transparent : Theme.ql-pill-border;
-    animate background { duration: 90ms; easing: ease-out; }
+    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; easing: ease-out; }
     accessible-role: button;
-    accessible-label: root.label;
+    accessible-label: root.copied ? "Copied" : root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    init => { if root.auto-focus { fs.focus(); } }
+    fs := PressFocus {
+        enabled: root.enabled;
+        take: root.take;
+        clicked => { root.clicked(); }
+    }
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -168,6 +217,7 @@ component HeaderTextButton inherits Rectangle {
     }
 
     lbl := Text {
+        accessible-role: none;
         width: 100%;
         height: 100%;
         visible: !root.copied;
@@ -194,6 +244,7 @@ component HeaderTextButton inherits Rectangle {
 component HeaderIconButton inherits Rectangle {
     in property <string> label;
     in property <length> pill-h: 28px;
+    in property <int> take: 0;
     callback clicked();
 
     width: 30px;
@@ -202,9 +253,16 @@ component HeaderIconButton inherits Rectangle {
     background: ta.pressed ? Theme.ql-pill-pressed : ta.has-hover ? Theme.ql-pill-hover : Theme.ql-pill-bg;
     border-width: 1px;
     border-color: Theme.ql-pill-border;
-    animate background { duration: 90ms; easing: ease-out; }
+    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; easing: ease-out; }
     accessible-role: button;
     accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    PressFocus {
+        enabled: root.visible;
+        take: root.take;
+        clicked => { root.clicked(); }
+    }
 
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -225,10 +283,18 @@ component PreviewTitleRow inherits Rectangle {
 
     height: root.row-height;
     border-radius: 6px;
-    background: root.editable && ta.has-hover ? Theme.ql-pill-bg : transparent;
-    animate background { duration: 90ms; easing: ease-out; }
+    background: root.editable && (ta.has-hover || fs.has-focus) ? Theme.ql-pill-bg : transparent;
+    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; easing: ease-out; }
     accessible-role: button;
     accessible-label: root.editable ? ("Edit title: " + root.title) : root.title;
+    accessible-enabled: root.editable;
+    accessible-action-default => { if root.editable { root.clicked(); } }
+
+    fs := PressFocus {
+        enabled: root.editable;
+        radius: 6px;
+        clicked => { root.clicked(); }
+    }
 
     ta := TouchArea {
         enabled: root.editable;
@@ -237,12 +303,13 @@ component PreviewTitleRow inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: root.editable && ta.has-hover ? 6px : 0px;
-        padding-right: root.editable && ta.has-hover ? 6px : 0px;
+        padding-left: root.editable && (ta.has-hover || fs.has-focus) ? 6px : 0px;
+        padding-right: root.editable && (ta.has-hover || fs.has-focus) ? 6px : 0px;
         spacing: 6px;
         alignment: start;
 
         Text {
+            accessible-role: none;
             horizontal-stretch: 1;
             text: root.title;
             color: root.ink;
@@ -252,7 +319,7 @@ component PreviewTitleRow inherits Rectangle {
             overflow: elide;
             vertical-alignment: center;
         }
-        if root.editable && ta.has-hover : EditIcon {
+        if root.editable && (ta.has-hover || fs.has-focus) : EditIcon {
             y: (parent.height - self.height) / 2;
             width: 12px;
             height: 12px;
@@ -280,6 +347,11 @@ component PreviewTextScroller inherits Rectangle {
 
     changed revision => {
         flick.content-y = 0px;
+    }
+
+    private property <int> pages: PreviewKeys.presses;
+    changed pages => {
+        flick.content-y = clamp(flick.content-y - PreviewKeys.turn * flick.height * 0.9, -root.max-scroll, 0px);
     }
 
     clip: true;
@@ -326,7 +398,7 @@ component PreviewTextScroller inherits Rectangle {
             border-radius: 2px;
             background: sb-ta.pressed || sb-ta.has-hover
                 ? Theme.scrollbar-thumb-hover : Theme.scrollbar-thumb;
-            animate background { duration: 90ms; easing: ease-out; }
+            animate background { duration: Theme.reduced-motion ? 0ms : 90ms; easing: ease-out; }
         }
 
         sb-ta := TouchArea {
@@ -382,6 +454,11 @@ component PreviewCodeScroller inherits Rectangle {
         flick.content-y = 0px;
     }
 
+    private property <int> pages: PreviewKeys.presses;
+    changed pages => {
+        flick.content-y = clamp(flick.content-y - PreviewKeys.turn * flick.height * 0.9, -root.max-scroll-y, 0px);
+    }
+
     clip: true;
 
     flick := Flickable {
@@ -431,7 +508,7 @@ component PreviewCodeScroller inherits Rectangle {
             border-radius: 2px;
             background: sb-ta.pressed || sb-ta.has-hover
                 ? Theme.scrollbar-thumb-hover : Theme.scrollbar-thumb;
-            animate background { duration: 90ms; easing: ease-out; }
+            animate background { duration: Theme.reduced-motion ? 0ms : 90ms; easing: ease-out; }
         }
 
         sb-ta := TouchArea {
@@ -471,7 +548,7 @@ component PreviewCodeScroller inherits Rectangle {
             border-radius: 2px;
             background: sbx-ta.pressed || sbx-ta.has-hover
                 ? Theme.scrollbar-thumb-hover : Theme.scrollbar-thumb;
-            animate background { duration: 90ms; easing: ease-out; }
+            animate background { duration: Theme.reduced-motion ? 0ms : 90ms; easing: ease-out; }
         }
 
         sbx-ta := TouchArea {
@@ -511,6 +588,11 @@ component PreviewRichScroller inherits Rectangle {
 
     changed revision => {
         flick.content-y = 0px;
+    }
+
+    private property <int> pages: PreviewKeys.presses;
+    changed pages => {
+        flick.content-y = clamp(flick.content-y - PreviewKeys.turn * flick.height * 0.9, -root.max-scroll, 0px);
     }
 
     clip: true;
@@ -566,7 +648,7 @@ component PreviewRichScroller inherits Rectangle {
             border-radius: 2px;
             background: sb-ta.pressed || sb-ta.has-hover
                 ? Theme.scrollbar-thumb-hover : Theme.scrollbar-thumb;
-            animate background { duration: 90ms; easing: ease-out; }
+            animate background { duration: Theme.reduced-motion ? 0ms : 90ms; easing: ease-out; }
         }
 
         sb-ta := TouchArea {
@@ -603,8 +685,17 @@ component LinkUrlWell inherits Rectangle {
     background: Theme.ql-well-bg;
     border-width: 1px;
     border-color: ta.has-hover ? Theme.ql-well-border-edit : Theme.ql-well-border;
-    animate border-color { duration: 90ms; easing: ease-out; }
+    animate border-color { duration: Theme.reduced-motion ? 0ms : 90ms; easing: ease-out; }
     clip: true;
+
+    accessible-role: button;
+    accessible-label: "Open link: " + root.url;
+    accessible-action-default => { root.clicked(); }
+
+    PressFocus {
+        radius: 8px;
+        clicked => { root.clicked(); }
+    }
 
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -612,6 +703,7 @@ component LinkUrlWell inherits Rectangle {
     }
 
     Text {
+        accessible-role: none;
         x: 12px;
         width: max(0px, parent.width - 24px);
         height: parent.height;
@@ -634,6 +726,7 @@ component LinkDomainRow inherits HorizontalLayout {
     alignment: start;
 
     if root.has-favicon : Image {
+        accessible-role: none;
         y: 1.5px;
         width: 16px;
         height: 16px;
@@ -676,6 +769,7 @@ component LinkDescription inherits Text {
 // Decoded raster inside a rounded plate; defaults to exact `contain` (no nearest-neighbor
 // cover-stretch on images/videos), with opt-in `snap` for link hero banners.
 component MediaImage inherits Image {
+    accessible-role: none;
     in property <float> snap: 0.0;
     private property <float> image-ratio: self.source.width / max(1, self.source.height);
     private property <float> box-ratio: self.width / max(1px, self.height);
@@ -688,27 +782,22 @@ component MediaImage inherits Image {
 component VideoButton inherits Rectangle {
     in property <string> label;
     in property <length> size: 28px;
+    in property <int> take: 0;
+    out property <bool> has-focus: fs.has-focus;
     callback clicked();
+    init => { if root.take > 0 { fs.focus(); } }
     width: root.size;
     height: root.size;
     border-radius: root.size / 2;
     background: ta.pressed ? Theme.video-btn-pressed : ta.has-hover ? Theme.video-btn-hover : transparent;
-    border-width: fs.has-focus ? 1.5px : 0px;
-    border-color: Theme.on-media;
-    animate background { duration: 90ms; easing: ease-out; }
+    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; easing: ease-out; }
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
-    fs := FocusScope {
-        width: 100%;
-        height: 100%;
-        key-pressed(ev) => {
-            if ev.text == Key.Return {
-                root.clicked();
-                return accept;
-            }
-            reject
-        }
+    fs := PressFocus {
+        ring: Theme.on-media;
+        take: root.take;
+        clicked => { root.clicked(); }
     }
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -724,7 +813,37 @@ component SeekBar inherits Rectangle {
     height: 18px;
     accessible-role: slider;
     accessible-label: "Seek";
-    accessible-value: Math.round(root.progress * 100) + "%";
+    accessible-value: Math.round(root.progress * 100);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: 5;
+    accessible-action-increment => { root.jump(root.progress + 0.05); }
+    accessible-action-decrement => { root.jump(root.progress - 0.05); }
+    accessible-action-set-value(v) => { if v.is-float() { root.jump(v.to-float() / 100); } }
+
+    out property <bool> has-focus: fs.has-focus;
+    function jump(to: float) {
+        root.scrub(clamp(to, 0, 1), 0);
+        root.scrub(clamp(to, 0, 1), 2);
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(ev) => {
+            if ev.modifiers.control || ev.modifiers.meta || ev.modifiers.alt { return reject; }
+            if ev.text == Key.LeftArrow { root.jump(root.progress - 0.05); return accept; }
+            if ev.text == Key.RightArrow { root.jump(root.progress + 0.05); return accept; }
+            if ev.text == Key.Home { root.jump(0); return accept; }
+            if ev.text == Key.End { root.jump(1); return accept; }
+            reject
+        }
+        if self.has-focus : Rectangle {
+            x: -4px;
+            width: parent.width + 8px;
+            border-radius: self.height / 2;
+            border-width: 2px;
+            border-color: Theme.on-media;
+        }
+    }
 
     Rectangle {
         y: (parent.height - self.height) / 2;
@@ -780,7 +899,14 @@ component VideoOverlay inherits Rectangle {
     private property <bool> unsupported: root.video.state == "unsupported";
     private property <bool> playing: root.video.state == "playing"
         || (root.video.state == "loading" && root.video.started);
-    private property <bool> bar-shown: surface.has-hover || !root.playing || root.video.scrubbing;
+    // Which control of the bar has the keyboard (0 none); the bar stays visible for it.
+    private property <int> bar-focus: 0;
+    private property <bool> bar-shown: surface.has-hover || !root.playing || root.video.scrubbing || root.bar-focus > 0;
+    // Pressing the big Play circle takes it away: the keyboard goes on to the bar's button.
+    private property <int> bar-take: 0;
+    function note-focus(control: int, on: bool) {
+        if on { root.bar-focus = control; } else if root.bar-focus == control { root.bar-focus = 0; }
+    }
 
     surface := TouchArea {
         mouse-cursor: root.unsupported ? default : pointer;
@@ -798,21 +924,17 @@ component VideoOverlay inherits Rectangle {
             height: 58px;
             border-radius: 29px;
             background: play-ta.pressed ? Theme.ql-video-play-pressed : play-ta.has-hover ? Theme.ql-video-play-hover : Theme.ql-video-play-bg;
-            animate background { duration: 90ms; easing: ease-out; }
-            border-width: play-fs.has-focus ? 2px : 1px;
-            border-color: play-fs.has-focus ? Theme.on-media : Theme.ql-video-play-border;
+            animate background { duration: Theme.reduced-motion ? 0ms : 90ms; easing: ease-out; }
+            border-width: 1px;
+            border-color: Theme.ql-video-play-border;
             accessible-role: button;
             accessible-label: "Play";
             accessible-action-default => { root.toggle(); }
-            play-fs := FocusScope {
-                width: 100%;
-                height: 100%;
-                key-pressed(ev) => {
-                    if ev.text == Key.Return {
-                        root.toggle();
-                        return accept;
-                    }
-                    reject
+            PressFocus {
+                ring: Theme.on-media;
+                clicked => {
+                    root.toggle();
+                    root.bar-take += 1;
                 }
             }
             PlayOutlineIcon {
@@ -834,7 +956,7 @@ component VideoOverlay inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 40px;
             height: 40px;
-            accessible-role: text;
+            accessible-role: AccessibleRole.text;
             accessible-label: "Loading video";
             private property <int> tick: Theme.reduced-motion ? 0 : Math.mod(Math.floor(animation-tick() / 80ms), 12);
             for i in 12 : Rectangle {
@@ -879,11 +1001,16 @@ component VideoOverlay inherits Rectangle {
                         height: 32px;
                         border-radius: 16px;
                         background: open-ta.pressed ? Theme.ql-video-unsupported-btn-hover : open-ta.has-hover ? Theme.ql-video-unsupported-btn-hover : Theme.ql-video-unsupported-btn;
-                        animate background { duration: 90ms; easing: ease-out; }
+                        animate background { duration: Theme.reduced-motion ? 0ms : 90ms; easing: ease-out; }
                         accessible-role: button;
                         accessible-label: "Open in player";
                         accessible-action-default => { root.open-external(); }
+                        PressFocus {
+                            ring: Theme.on-media;
+                            clicked => { root.open-external(); }
+                        }
                         open-label := Text {
+                            accessible-role: none;
                             width: 100%;
                             height: 100%;
                             text: "Open in player";
@@ -908,7 +1035,7 @@ component VideoOverlay inherits Rectangle {
             y: parent.height - self.height;
             height: 100px;
             opacity: root.bar-shown ? 1 : 0;
-            animate opacity { duration: 140ms; easing: ease-out; }
+            animate opacity { duration: Theme.anim-fast; easing: ease-out; }
             background: @linear-gradient(180deg,
                 Theme.media-scrim-0 0%,
                 Theme.ql-video-scrim-1 35%,
@@ -921,6 +1048,7 @@ component VideoOverlay inherits Rectangle {
                 y: 40px;
                 width: max(0px, parent.width - 28px);
                 progress: root.progress;
+                changed has-focus => { root.note-focus(1, self.has-focus); }
                 scrub(f, phase) => { root.scrub(f, phase); }
             }
 
@@ -939,6 +1067,8 @@ component VideoOverlay inherits Rectangle {
 
                     VideoButton {
                         label: root.playing ? "Pause" : "Play";
+                        take: root.bar-take;
+                        changed has-focus => { root.note-focus(2, self.has-focus); }
                         clicked => { root.toggle(); }
                         if root.playing : PauseOutlineIcon {
                             x: 4.5px;
@@ -970,6 +1100,7 @@ component VideoOverlay inherits Rectangle {
 
                 VideoButton {
                     label: root.video.muted ? "Unmute" : "Mute";
+                    changed has-focus => { root.note-focus(3, self.has-focus); }
                     clicked => { root.mute(); }
                     VolumeIcon {
                         x: 5px;
@@ -1193,9 +1324,12 @@ component ColorFormatRows inherits VerticalLayout {
             height: 28px;
             border-radius: 14px;
             background: copy-ta.pressed ? Theme.ql-pill-pressed : copy-ta.has-hover ? Theme.ql-color-btn-hover : Theme.ql-color-btn-bg;
-            animate background { duration: 90ms; easing: ease-out; }
+            animate background { duration: Theme.reduced-motion ? 0ms : 90ms; easing: ease-out; }
             accessible-role: button;
-            accessible-label: "Copy " + row.label;
+            accessible-label: root.copied-row == idx ? "Copied " + row.label : "Copy " + row.label;
+            accessible-action-default => { root.copy-row(idx, row.transform); }
+
+            PressFocus { clicked => { root.copy-row(idx, row.transform); } }
 
             copy-ta := TouchArea {
                 mouse-cursor: pointer;
@@ -1203,6 +1337,7 @@ component ColorFormatRows inherits VerticalLayout {
             }
 
             if root.copied-row != idx : Text {
+                accessible-role: none;
                 width: 100%;
                 height: 100%;
                 text: "Copy";
@@ -1274,6 +1409,7 @@ component PreviewBodyEditor inherits Rectangle {
     }
 
     if root.text == "" : Text {
+        accessible-role: none;
         x: 12px;
         y: 12px;
         width: max(0px, parent.width - 24px);
@@ -1304,7 +1440,8 @@ component PreviewBodyEditor inherits Rectangle {
             single-line: false;
             wrap: word-wrap;
             accessible-role: text-input;
-            accessible-label: "Clip body";
+            accessible-label: "Clip content";
+            accessible-value: self.text;
 
             init => {
                 if root.auto-focus {
@@ -1357,7 +1494,7 @@ component PreviewBodyEditor inherits Rectangle {
             border-radius: 2px;
             background: sb-ta.pressed || sb-ta.has-hover
                 ? Theme.scrollbar-thumb-hover : Theme.scrollbar-thumb;
-            animate background { duration: 90ms; easing: ease-out; }
+            animate background { duration: Theme.reduced-motion ? 0ms : 90ms; easing: ease-out; }
         }
 
         sb-ta := TouchArea {
@@ -1406,6 +1543,7 @@ component InlineTitleField inherits VerticalLayout {
     spacing: root.is-new ? 4px : 3px;
 
     Text {
+        accessible-role: none;
         height: root.is-new ? 18px : 15px;
         text: "Title";
         color: root.is-new ? Theme.ql-ink-label : Theme.ql-ink-field-label;
@@ -1429,6 +1567,7 @@ component InlineTitleField inherits VerticalLayout {
         }
 
         if root.text == "" : Text {
+            accessible-role: none;
             x: 12px;
             width: max(0px, parent.width - 24px);
             height: parent.height;
@@ -1453,6 +1592,7 @@ component InlineTitleField inherits VerticalLayout {
             vertical-alignment: center;
             accessible-role: text-input;
             accessible-label: "Clip title";
+            accessible-value: self.text;
 
             init => {
                 if root.auto-focus || !root.body-editable {
@@ -1532,6 +1672,7 @@ component InlineUrlField inherits Rectangle {
         vertical-alignment: center;
         accessible-role: text-input;
         accessible-label: "Link URL";
+        accessible-value: self.text;
 
         init => {
             if root.auto-focus {
@@ -1595,6 +1736,7 @@ component PreviewEditorBody inherits VerticalLayout {
         vertical-stretch: 1;
         spacing: 4px;
         Text {
+            accessible-role: none;
             height: 18px;
             text: "Content";
             color: Theme.ql-ink-label;
@@ -1710,6 +1852,7 @@ component PreviewEditorBody inherits VerticalLayout {
         border-color: Theme.ql-well-border;
         clip: true;
         if root.data.has-image : Image {
+            accessible-role: none;
             x: 16px;
             y: 16px;
             width: parent.width - 32px;
@@ -1790,6 +1933,9 @@ export component PreviewPanel inherits Rectangle {
     in-out property <bool> edit-confirm-discard: false;
     in property <bool> edit-focus-title: false;
     in property <int> edit-focus-seq: 0;
+    // Counts requests to put the keyboard on the first button of the open preview.
+    in property <int> focus-seq: 0;
+    private property <bool> copy-first: root.is-secret-view || root.data.can-copy;
 
     callback video-toggle();
     callback video-mute();
@@ -1925,6 +2071,7 @@ export component PreviewPanel inherits Rectangle {
                     label: "Copy";
                     text: "Copy";
                     bright: true;
+                    take: root.focus-seq;
                     copied: root.data.copied-feedback;
                     pill-h: root.header-pill-h;
                     clicked => { root.copy-clicked(); }
@@ -1969,6 +2116,7 @@ export component PreviewPanel inherits Rectangle {
                 // Revealed secret actions: Copy + Hide (Figma 161:6580..6582)
                 if root.is-secret-view && root.data.secret-revealed : HeaderTextButton {
                     label: "Copy secret";
+                    take: root.focus-seq;
                     text: "Copy";
                     copied: root.data.copied-feedback;
                     pill-h: root.header-pill-h;
@@ -2019,6 +2167,7 @@ export component PreviewPanel inherits Rectangle {
                 visible: !root.data.editing || root.data.edit-is-new;
                 pill-h: root.header-pill-h;
                 label: root.data.editing ? "Cancel new clip" : "Close preview";
+                take: root.copy-first && !root.data.editing ? 0 : root.focus-seq;
                 clicked => {
                     if root.data.editing {
                         root.request-edit-cancel();
@@ -2088,6 +2237,7 @@ export component PreviewPanel inherits Rectangle {
                     spacing: 8px;
                     alignment: start;
                     HeaderTextButton {
+                        auto-focus: true;
                         label: "Keep editing";
                         text: "Keep editing";
                         bright: true;
@@ -2277,6 +2427,7 @@ export component PreviewPanel inherits Rectangle {
                     border-color: Theme.ql-well-border;
                     clip: true;
                     if root.data.has-image : Image {
+                        accessible-role: none;
                         x: 16px;
                         y: 16px;
                         width: parent.width - 32px;
@@ -2449,7 +2600,8 @@ export component PreviewPanel inherits Rectangle {
                 alignment: center;
                 spacing: 0px;
 
-                HorizontalLayout {
+                // On a very low screen the button must stay in sight: the drawing goes first.
+                if root.height >= 236px : HorizontalLayout {
                     alignment: center;
                     LockIcon {
                         width: 42px;
@@ -2458,9 +2610,9 @@ export component PreviewPanel inherits Rectangle {
                     }
                 }
 
-                Rectangle { height: 10px; }
+                Rectangle { height: root.height >= 236px ? 10px : 0px; }
 
-                Text {
+                if root.height >= 180px : Text {
                     text: root.data.secret-is-file
                         ? ("Open " + (root.data.title != "" ? root.data.title : root.data.type-label))
                         : ("Unlock " + (root.data.title != "" ? root.data.title : root.data.type-label));
@@ -2472,9 +2624,9 @@ export component PreviewPanel inherits Rectangle {
                     overflow: elide;
                 }
 
-                Rectangle { height: 8px; }
+                Rectangle { height: root.height >= 180px ? 8px : 0px; }
 
-                Text {
+                if root.height >= 180px : Text {
                     text: root.data.secret-verifying
                         ? "Waiting for system verification…"
                         : "Confirm your identity to continue.";
@@ -2485,7 +2637,7 @@ export component PreviewPanel inherits Rectangle {
                     overflow: elide;
                 }
 
-                Rectangle { height: 24px; }
+                Rectangle { height: root.height >= 236px ? 24px : root.height >= 180px ? 12px : 0px; }
 
                 HorizontalLayout {
                     alignment: center;
@@ -2497,9 +2649,16 @@ export component PreviewPanel inherits Rectangle {
                             ? Theme.ql-pill-bg
                             : (auth-ta.pressed || auth-ta.has-hover ? Theme.ql-auth-hover : Theme.ql-auth-bg);
                         opacity: root.data.secret-verifying ? 0.65 : 1.0;
-                        animate background { duration: 90ms; easing: ease-out; }
+                        animate background { duration: Theme.reduced-motion ? 0ms : 90ms; easing: ease-out; }
                         accessible-role: button;
                         accessible-label: root.data.secret-verifying ? "Verifying" : root.data.secret-is-file ? "Open protected file" : "Authenticate";
+                        accessible-enabled: !root.data.secret-verifying;
+                        accessible-action-default => { if !root.data.secret-verifying { root.reveal-secret-clicked(); } }
+
+                        PressFocus {
+                            take: root.focus-seq;
+                            clicked => { if !root.data.secret-verifying { root.reveal-secret-clicked(); } }
+                        }
 
                         auth-ta := TouchArea {
                             enabled: !root.data.secret-verifying;
@@ -2508,6 +2667,7 @@ export component PreviewPanel inherits Rectangle {
                         }
 
                         Text {
+                            accessible-role: none;
                             width: 100%;
                             height: 100%;
                             text: root.data.secret-verifying
@@ -2536,6 +2696,12 @@ export component PreviewPanel inherits Rectangle {
                     border-width: 1px;
                     border-color: Theme.ql-secret-well-border;
                     clip: true;
+
+                    private property <int> pages: PreviewKeys.presses;
+                    changed pages => {
+                        secret-view.content-y = clamp(secret-view.content-y - PreviewKeys.turn * secret-view.height * 0.9,
+                            min(0px, secret-view.height - secret-view.content-height), 0px);
+                    }
 
                     secret-view := Flickable {
                         x: 16px;
@@ -2603,6 +2769,6 @@ export component PreviewPanel inherits Rectangle {
         width: parent.width * clamp(root.data.secret-remaining-frac, 0, 1);
         height: 3px;
         background: Theme.ql-secret-bar;
-        animate width { duration: 950ms; easing: linear; }
+        animate width { duration: Theme.reduced-motion ? 0ms : 950ms; easing: linear; }
     }
 }
