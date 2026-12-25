@@ -904,7 +904,7 @@ class CloudEngine(
         status()
     }
 
-    private fun pictured(mime: String?) = mime != null && (mime.startsWith("image/") || mime.startsWith("video/") || mime == "application/pdf")
+    private fun pictured(mime: String?) = mime != null && (mime.startsWith("image/") || mime.startsWith("video/"))
     private fun ready(key: String) = retry[key]?.let { it.first <= now() } ?: true
 
     private fun attempt(key: String, send: () -> Unit) {

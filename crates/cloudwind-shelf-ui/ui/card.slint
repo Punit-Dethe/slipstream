@@ -726,7 +726,7 @@ export component ShelfCard inherits Rectangle {
         width: 100%;
         height: 100%;
 
-        if data.thumbnail.width <= 0 : FileCardGlyph {
+        FileCardGlyph {
             private property <length> d: CardMetrics.center-icon;
             x: (parent.width - self.width) / 2;
             y: root.center-icon-y;
@@ -734,15 +734,6 @@ export component ShelfCard inherits Rectangle {
             height: self.d;
             family: data.file-family;
             stroke-w: CardMetrics.size == 0 ? 1.85px : CardMetrics.size == 2 ? 2.15px : 2.0px;
-        }
-
-        if data.thumbnail.width > 0 : Image {
-            x: root.pad;
-            y: 5px;
-            width: root.content-w;
-            height: max(0px, root.content-bottom - root.line * 2 - 5px);
-            source: data.thumbnail;
-            image-fit: contain;
         }
 
         VerticalLayout {

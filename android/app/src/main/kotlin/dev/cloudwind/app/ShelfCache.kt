@@ -2,12 +2,9 @@ package dev.cloudwind.app
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.ImageDecoder
-import android.graphics.pdf.PdfRenderer
 import android.media.ThumbnailUtils
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.util.Log
 import android.util.Size
@@ -165,13 +162,12 @@ object ShelfCache {
         out.toByteArray()
     }
 
-    /** A picture of an image, a video or the first page of a PDF in at most [limit] bytes, for devices without the file. */
+    /** A picture of an image or a video in at most [limit] bytes, for devices without the file. */
     fun small(file: File, mime: String?, limit: Int): ByteArray? {
         for (pixels in intArrayOf(256, 160, 96)) {
             val bytes = try {
                 jpeg(
                     when {
-                        mime == "application/pdf" -> page(file, pixels)
                         mime?.startsWith("video/") == true -> ThumbnailUtils.createVideoThumbnail(file, Size(pixels, pixels), null)
                         else -> image(file, pixels)
                     },
@@ -179,23 +175,10 @@ object ShelfCache {
                 )
             } catch (_: IOException) {
                 return null
-            } catch (_: SecurityException) {
-                return null // A PDF with a password.
             }
             if (bytes.size <= limit) return bytes
         }
         return null
-    }
-
-    private fun page(file: File, pixels: Int): Bitmap = PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)).use { pdf ->
-        if (pdf.pageCount == 0) throw IOException("No pages")
-        pdf.openPage(0).use { page ->
-            val scale = pixels.toFloat() / maxOf(page.width, page.height, 1)
-            Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888).also {
-                it.eraseColor(Color.WHITE)
-                page.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-            }
-        }
     }
 
     /** The shared files that are here, by their checksum. */

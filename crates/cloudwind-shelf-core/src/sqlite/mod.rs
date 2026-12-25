@@ -929,7 +929,7 @@ impl SqliteStore {
             let mut stmt = conn
                 .prepare(
                     "SELECT seq, id, file_path, kind, thumb FROM items
-                     WHERE seq > ?1 AND file_path IS NOT NULL
+                     WHERE seq > ?1 AND file_path IS NOT NULL AND kind IN ('image', 'video')
                        AND length(CAST(file_path AS BLOB)) <= 131072
                        AND (thumb IS NULL OR length(CAST(thumb AS BLOB)) <= 131072)
                      ORDER BY seq LIMIT ?2",

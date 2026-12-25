@@ -2626,6 +2626,17 @@ fn preview_shots(out_dir: &Path, scale: f32) -> anyhow::Result<()> {
     }
 
     text("https://example.org/guide", FIXED_NOW - 540)?;
+    // 9, 10 = files, which show the glyph of their type even with a stored picture.
+    for (name, mime, at) in [
+        ("Contract.pdf", "application/pdf", FIXED_NOW - 600),
+        ("settings.json", "application/json", FIXED_NOW - 660),
+    ] {
+        let path = media.join(name);
+        fs::write(&path, "{}")?;
+        file(&path, mime, at)?;
+        let id = store.list(&cloudwind_shelf_core::Query::All, 32, 0).last().expect("oldest item").id.clone();
+        store.set_thumb(&id, Some(&og))?;
+    }
     let ctrl = showcase(store, CardSize::Default)?;
     ctrl.window()
         .window()
@@ -2646,6 +2657,8 @@ fn preview_shots(out_dir: &Path, scale: f32) -> anyhow::Result<()> {
         (6, "59a_preview_link_thumbnail.png"),
         (7, "59b_preview_link_favicon.png"),
         (8, "59c_preview_link_without_metadata.png"),
+        (9, "59d_preview_file_pdf.png"),
+        (10, "59e_preview_file_json.png"),
     ];
     for (index, name) in shots {
         ctrl.preview_card(index);

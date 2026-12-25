@@ -504,7 +504,7 @@ fn run(
 }
 
 fn thumb_job(item: &Item) -> Option<ThumbnailJob> {
-    if !item.kind.is_file_backed() || item.thumb.as_ref().is_some_and(|t| t.is_file()) {
+    if !item.kind.has_picture() || item.thumb.as_ref().is_some_and(|t| t.is_file()) {
         return None;
     }
     match &item.payload {

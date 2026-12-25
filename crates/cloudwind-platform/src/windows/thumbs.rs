@@ -37,18 +37,12 @@ pub(super) fn shell_thumbnail(path: &Path, max: u32) -> Result<Image> {
             "expected a regular file for thumbnailing".into(),
         ));
     }
-    let shell = ShellItem::open(path);
-    if let Ok(shell) = &shell {
-        if let Ok(image) = shell.image(max, SIIGBF_THUMBNAILONLY) {
-            return Ok(image);
-        }
+    if let Ok(image) = ShellItem::open(path).and_then(|shell| shell.image(max, SIIGBF_THUMBNAILONLY)) {
+        return Ok(image);
     }
-    // A real image is preferable to the file-type icon if Explorer cannot decode it.
-    if let Ok(image) = decode_thumbnail(path, max) {
-        return Ok(image.into());
-    }
-    // Providers are optional. Use Explorer's icon for file types with no thumbnail provider.
-    shell?.image(max, SIIGBF_ICONONLY)
+    // Never Explorer's file-type icon: it belongs to whichever app opens the file, and the
+    // interface draws its own.
+    Ok(decode_thumbnail(path, max)?.into())
 }
 
 /// Video frame size and duration from the Shell property store (no decode, no MF pipeline).
@@ -500,6 +494,13 @@ mod tests {
             .unwrap()
             .save(&path)
             .unwrap();
+
+        let plain = path.with_extension("json");
+        fs::write(&plain, "{}").unwrap();
+        assert!(
+            crate::shell_thumbnail(&plain, 63).is_err(),
+            "a file without a picture must not get Explorer's type icon"
+        );
 
         // Exercise the native factory directly so the portable decoder cannot mask a failure.
         // A test machine can have thumbnails disabled, so also accept the Shell file icon.

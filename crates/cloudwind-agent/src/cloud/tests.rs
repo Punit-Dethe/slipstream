@@ -62,18 +62,31 @@ pub(super) fn note(shelf: &SqliteStore, cat: &CategoryId, text: &str) -> Item {
         .0
 }
 
-fn pdf(shelf: &SqliteStore, cat: &CategoryId, mut data: &[u8]) -> Item {
+fn pdf(shelf: &SqliteStore, cat: &CategoryId, data: &[u8]) -> Item {
+    owned_file(shelf, cat, data, "shelf.pdf", "application/pdf")
+}
+
+/// Unlike other files, a video has a picture.
+fn video(shelf: &SqliteStore, cat: &CategoryId, data: &[u8]) -> Item {
+    owned_file(shelf, cat, data, "shelf.mp4", "video/mp4")
+}
+
+fn owned_file(
+    shelf: &SqliteStore,
+    cat: &CategoryId,
+    mut data: &[u8],
+    name: &str,
+    mime: &str,
+) -> Item {
     let bytes = data.len() as u64;
-    let (path, hash) = shelf
-        .write_owned_file_from("shelf.pdf", &mut data, bytes)
-        .unwrap();
+    let (path, hash) = shelf.write_owned_file_from(name, &mut data, bytes).unwrap();
     shelf
         .insert_with_status(
             NewItem::from_file(
                 Lane::Clipboard,
                 path,
                 bytes,
-                "application/pdf",
+                mime,
                 Some(hash),
                 Origin::pc(None),
                 cloudwind_shelf_core::now_secs(),
@@ -585,7 +598,7 @@ fn drive_withholds_new_payloads_and_preserves_old_objects_and_memberships() {
     let backup = cat(&a, "Backup");
     let mixed = note(&a, &wifi, "mixed");
     a.add_category(&mixed.id, &backup).unwrap();
-    let old_file = pdf(&a, &wifi, b"existing Wi-Fi file");
+    let old_file = video(&a, &wifi, b"existing Wi-Fi file");
     let thumb = a
         .write_owned_file("existing.png", b"existing thumbnail", true)
         .unwrap();
@@ -613,7 +626,7 @@ fn drive_withholds_new_payloads_and_preserves_old_objects_and_memberships() {
         .unwrap()
         .uid;
     a.set_category_cloud(&wifi, false).unwrap();
-    let new_file = pdf(&a, &wifi, b"new Wi-Fi file");
+    let new_file = video(&a, &wifi, b"new Wi-Fi file");
     let thumb = a
         .write_owned_file("new.png", b"new thumbnail", true)
         .unwrap();
@@ -778,7 +791,7 @@ fn blob_limits_thumbnail_and_ranges() {
     let a = shelf(&dir.path().join("a"), 1);
     let shared = cat(&a, "Shared");
     pdf(&a, &shared, b"larger file data");
-    let small = pdf(&a, &shared, b"smaller");
+    let small = video(&a, &shared, b"smaller");
     let thumb = a
         .write_owned_file("thumb.png", b"verified preview", true)
         .unwrap();

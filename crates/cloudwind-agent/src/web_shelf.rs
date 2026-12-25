@@ -238,7 +238,7 @@ fn summary(item: &Item, api: &AgentShelfApi) -> ItemSummary {
             && (item.thumb.is_some()
                 || (link_previews && link.is_some_and(|m| m.image.is_some()))
                 || item.kind == Kind::Image
-                || matches!(&item.payload, Payload::PendingFile { mime, .. } if item.kind == Kind::Video || mime == "application/pdf")),
+                || (item.kind == Kind::Video && item.payload.is_pending())),
         mime,
         source_app: item.origin.app.as_ref().map(|a| a.name.clone()),
         has_icon: source_icon.is_some(),

@@ -15,7 +15,7 @@ import {
     VolumeIcon,
     GlobeIcon,
     EditIcon,
-    FileGlyph,
+    FileCardGlyph,
     LockIcon,
     CheckIcon,
 } from "icons.slint";
@@ -1122,13 +1122,11 @@ component FileIdentityCard inherits Rectangle {
         spacing: 16px;
         alignment: start;
 
-        FileGlyph {
+        FileCardGlyph {
             y: (parent.height - self.height) / 2;
             width: 44px;
             height: 44px;
-            opacity: 0.92;
             family: root.file-family;
-            icon-color: Theme.file-color(root.file-family);
         }
 
         VerticalLayout {
@@ -2256,13 +2254,7 @@ export component PreviewPanel inherits Rectangle {
             // ── View Mode: File (Figma 161:4245 / 161:4963: 100px File identity card) ───────
             if !root.data.editing && root.data.kind == "file" : Rectangle {
                 height: 100px;
-                if root.data.has-image : MediaImage {
-                    width: parent.width;
-                    height: parent.height;
-                    source: root.data.image;
-                    image-fit: contain;
-                }
-                if !root.data.has-image : FileIdentityCard {
+                FileIdentityCard {
                     width: parent.width;
                     filename: root.data.title;
                     file-ext: root.data.file-ext;

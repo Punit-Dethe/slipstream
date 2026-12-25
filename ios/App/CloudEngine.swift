@@ -1137,7 +1137,7 @@ actor CloudEngine {
         }
         let uploadBlob = !backed && (wifi || row.size <= Self.wifiLimit) && (retry[key]?.date ?? .distantPast) <= Date()
         let hasThumbnail = mediaObjects()[thumb] != nil
-        let canThumbnail = row.mime?.hasPrefix("image/") == true || row.mime?.hasPrefix("video/") == true || row.mime == "application/pdf"
+        let canThumbnail = row.mime?.hasPrefix("image/") == true || row.mime?.hasPrefix("video/") == true
         if hasThumbnail || !canThumbnail { retry[thumb] = nil }
         let uploadThumb = (uploadBlob || backed) && !hasThumbnail && canThumbnail && (retry[thumb]?.date ?? .distantPast) <= Date()
         guard uploadBlob || uploadThumb else { return nil }
@@ -1219,16 +1219,6 @@ actor CloudEngine {
             generator.maximumSize = CGSize(width: 256, height: 256)
             generator.appliesPreferredTrackTransform = true
             preview = try? await generator.image(at: .zero).image
-        } else if mime == "application/pdf", let pdf = CGPDFDocument(file as CFURL), let page = pdf.page(at: 1) {
-            let bounds = CGRect(x: 0, y: 0, width: 256, height: 256)
-            guard let canvas = CGContext(data: nil, width: 256, height: 256, bitsPerComponent: 8,
-                                         bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
-            canvas.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
-            canvas.fill(bounds)
-            canvas.concatenate(page.getDrawingTransform(.mediaBox, rect: bounds, rotate: 0, preserveAspectRatio: true))
-            canvas.drawPDFPage(page)
-            preview = canvas.makeImage()
         } else { preview = nil }
         guard image != nil || preview != nil else { return nil }
         for pixels in [256, 160, 96] {

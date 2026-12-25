@@ -520,7 +520,7 @@ pub fn register_global_hotkey(spec: &str, cb: Box<dyn Fn() + Send>) -> Result<Ho
 
 /// Thumbnail for a file, at most `max` pixels on the long side.
 /// On Windows, use Explorer's thumbnail providers (including video posters), then try image
-/// decoding and finally the Shell file icon. On other platforms, use image decoding alone.
+/// decoding. On other platforms, use image decoding alone. A file without a picture is an error.
 /// Call from a background thread, as both Shell extraction and decoding can block.
 pub fn shell_thumbnail(path: &Path, max: u32) -> Result<Image> {
     if max == 0 {

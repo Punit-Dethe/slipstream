@@ -2603,7 +2603,8 @@ impl SqliteStore {
         let changed = conn
             .execute(
                 "UPDATE items SET thumb = ?3, thumb_bytes = ?4
-             WHERE id = ?1 AND sha256 = ?2 AND thumb IS NULL AND secret_concealed = 0",
+             WHERE id = ?1 AND sha256 = ?2 AND thumb IS NULL AND secret_concealed = 0
+               AND kind IN ('image', 'video')",
                 params![id.0, hash, path_str(path)?, bytes],
             )
             .db()?
@@ -2683,11 +2684,9 @@ impl SqliteStore {
         let uid = canonical(&conn, ITEM, uid)?;
         conn.query_row(
             "SELECT id, thumb FROM items WHERE sync_uid = ?1 AND sha256 = ?2
-               AND secret_concealed = 0 AND kind IN ('image', 'video', 'file')
+               AND secret_concealed = 0 AND kind IN ('image', 'video')
                AND NOT EXISTS (SELECT 1 FROM library_fields
                                WHERE kind = 1 AND uid = items.sync_uid AND field = 'local:private')
-               AND (
-                   kind IN ('image', 'video') OR mime = 'application/pdf')
                AND (EXISTS (SELECT 1 FROM item_categories JOIN categories ON categories.id = category_id
                             WHERE item_id = items.id AND shared = 1)
                     OR EXISTS (SELECT 1 FROM library_fields

@@ -33,6 +33,12 @@ impl Kind {
         matches!(self, Kind::Image | Kind::Video | Kind::File)
     }
 
+    /// File kinds whose card shows a picture made from the file. Any other file shows the glyph
+    /// of its type, the same one on every system.
+    pub fn has_picture(self) -> bool {
+        matches!(self, Kind::Image | Kind::Video)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Image => "image",

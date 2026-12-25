@@ -1131,7 +1131,7 @@ impl Library {
         }
         let preview_path = match d.summary.kind.as_str() {
             "image" => Some("preview"),
-            "video" | "file" if d.summary.has_thumb => Some("thumb"),
+            "video" if d.summary.has_thumb => Some("thumb"),
             "link" if d.summary.has_thumb => Some("preview"),
             _ => None,
         };

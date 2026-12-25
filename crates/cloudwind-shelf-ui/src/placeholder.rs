@@ -152,7 +152,6 @@ impl DecodeKey {
         }
         match item.kind {
             Kind::Image | Kind::Video => Some(Self::thumb(item)),
-            Kind::File if item.thumb.is_some() => Some(Self::thumb(item)),
             Kind::Link => {
                 let meta = item.link_meta.as_ref()?;
                 match meta.image_kind {

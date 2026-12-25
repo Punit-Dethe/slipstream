@@ -1099,13 +1099,13 @@ impl ThumbCache {
         self.state.stopping.store(true, Ordering::Release);
     }
 
-    /// Queue a file-backed item. A full queue can be retried later. IDs must be nonempty ASCII
+    /// Queue an image or a video. A full queue can be retried later. IDs must be nonempty ASCII
     /// letters, digits, dashes or underscores so they can be used as cache file names.
     pub fn request(&self, item_id: ItemId, source_path: PathBuf, kind: Kind) -> RequestStatus {
         if self.state.stopping.load(Ordering::Acquire) {
             return RequestStatus::Closed;
         }
-        if !kind.is_file_backed()
+        if !kind.has_picture()
             || source_path.as_os_str().len() > 128 * 1024
             || !crate::model::valid_thumbnail_id(&item_id.0)
         {
@@ -1475,7 +1475,7 @@ mod tests {
             RequestStatus::Skipped
         );
         assert_eq!(
-            request(&cache, "../escape", "unused", Kind::File),
+            request(&cache, "../escape", "unused", Kind::Image),
             RequestStatus::Skipped
         );
         assert_eq!(
@@ -1538,14 +1538,14 @@ mod tests {
             ("removed", "valid"),
             ("ready", "valid"),
         ] {
-            assert_eq!(request(&cache, id, path, Kind::File), RequestStatus::Queued);
+            assert_eq!(request(&cache, id, path, Kind::Image), RequestStatus::Queued);
         }
         assert_eq!(ready_rx.recv_timeout(TIMEOUT).unwrap(), "ready");
         for id in ["retry", "panic", "removed"] {
             assert!(!dir.path().join(format!("{id}.png")).exists());
         }
         assert_eq!(
-            request(&cache, "retry", "valid", Kind::File),
+            request(&cache, "retry", "valid", Kind::Image),
             RequestStatus::Queued
         );
         assert_eq!(ready_rx.recv_timeout(TIMEOUT).unwrap(), "retry");

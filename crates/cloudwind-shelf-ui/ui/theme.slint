@@ -196,7 +196,7 @@ export global Theme {
     out property <color> tab-hover-border: is-light ? #0000001e : #ffffff.with-alpha(0.22 * glass-intensity);
     out property <color> tab-tinted-border: is-light ? #00000012 : self.glass-colored-border-hi;
     out property <color> tab-ink: is-light ? #1e242e : #d4d8e0;
-    out property <color> tab-icon-ink: is-light ? #343b48 : #aeb5c1;
+    out property <color> tab-icon-ink: is-light ? #2f3642 : #c2c8d2;
     out property <color> tab-count: is-light ? #545c6a : #888e9a;
     out property <color> tab-active-bg: #f5f7fa;
     out property <color> tab-active-fg: #1b212c;
@@ -570,34 +570,4 @@ export global Theme {
     out property <color> toast-action-pressed: is-light ? #0066dc24 : #ffffff24;
     out property <color> toast-divider: is-light ? #0000001a : #ffffff1f;
     out property <color> toast-shadow: is-light ? #00000028 : #00000099;
-
-    // File families: one restrained accent per family, tuned to clear >= 4.5:1 as label text
-    // on card-bg (#1a1a1c in dark mode, #ffffff in light mode).
-    out property <color> file-pdf: is-light ? #c8281c : #ff6f61;
-    out property <color> file-doc: is-light ? #1758c4 : #5c9dff;
-    out property <color> file-sheet: is-light ? #137443 : #45c27f;
-    out property <color> file-slides: is-light ? #b84a06 : #ff9a52;
-    out property <color> file-text: is-light ? #4a5260 : #a9b0bc;
-    out property <color> file-audio: is-light ? #7833b8 : #c486ff;
-    out property <color> file-video: is-light ? #b81d66 : #ff72b0;
-    out property <color> file-archive: is-light ? #8c6200 : #e3b64f;
-    out property <color> file-image: is-light ? #0c716b : #40c8c0;
-    out property <color> file-code: is-light ? #4448c8 : #8f92ff;
-    out property <color> file-app: is-light ? #3b597d : #94aac6;
-    out property <color> file-other: is-light ? #565660 : #8e8e96;
-
-    public pure function file-color(family: string) -> color {
-        if family == "pdf" { return root.file-pdf; }
-        if family == "doc" { return root.file-doc; }
-        if family == "sheet" { return root.file-sheet; }
-        if family == "slides" { return root.file-slides; }
-        if family == "text" { return root.file-text; }
-        if family == "audio" { return root.file-audio; }
-        if family == "video" { return root.file-video; }
-        if family == "archive" { return root.file-archive; }
-        if family == "image" { return root.file-image; }
-        if family == "code" { return root.file-code; }
-        if family == "app" { return root.file-app; }
-        return root.file-other;
-    }
 }
