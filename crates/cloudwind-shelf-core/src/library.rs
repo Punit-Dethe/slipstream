@@ -34,6 +34,9 @@ impl LibraryTab {
     }
 
     pub fn matches(&self, item: &Item) -> bool {
+        if item.lane == Lane::Locked {
+            return false;
+        }
         match self {
             LibraryTab::History => item.lane == Lane::Clipboard && !item.hidden_from_history,
             LibraryTab::Favorites => item.favorite,

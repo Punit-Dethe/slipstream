@@ -34,9 +34,13 @@ mod grain;
 mod library;
 mod library_sync;
 mod library_sync_schema;
+mod locked;
+mod locked_view;
 pub use account::CopySummary;
 pub use cloud_sync::*;
 pub use library_sync::*;
+pub use locked::{LockedItem, VaultStatus};
+pub use locked_view::LockedShelf;
 mod maintenance;
 pub mod peer_feed;
 mod promotion;
@@ -187,6 +191,9 @@ pub struct SqliteStore {
     keep_grain_out_of_all: AtomicBool,
     peer_feed_wake: (Mutex<u64>, Condvar),
     gc_scan: Mutex<Option<(fs::ReadDir, fs::ReadDir)>>,
+    /// Something readable was replaced by its encrypted form, and older versions of its row may
+    /// still be in unused parts of the database file.
+    purge_due: AtomicBool,
     sealer: Mutex<Option<Arc<dyn crate::secrets::SecretSealer>>>,
 }
 
@@ -272,7 +279,7 @@ fn kind_from_str(s: &str) -> Option<Kind> {
 }
 
 fn lane_from_str(s: &str) -> Option<Lane> {
-    [Lane::QuickSend, Lane::Clipboard]
+    [Lane::QuickSend, Lane::Clipboard, Lane::Locked]
         .into_iter()
         .find(|l| l.as_str() == s)
 }
@@ -584,6 +591,7 @@ impl SqliteStore {
                     keep_grain_out_of_all: AtomicBool::new(true),
                     peer_feed_wake: Default::default(),
                     gc_scan: Mutex::new(None),
+            purge_due: AtomicBool::new(false),
                     sealer: Mutex::new(None),
                 };
                 if let Err(err) = store.collect_orphan_blobs(GC_GRACE) {
@@ -652,6 +660,7 @@ impl SqliteStore {
                     keep_grain_out_of_all: AtomicBool::new(true),
                     peer_feed_wake: Default::default(),
                     gc_scan: Mutex::new(None),
+            purge_due: AtomicBool::new(false),
                     sealer: Mutex::new(None),
                 })
             }
@@ -687,6 +696,7 @@ impl SqliteStore {
             keep_grain_out_of_all: AtomicBool::new(true),
                     peer_feed_wake: Default::default(),
             gc_scan: Mutex::new(None),
+            purge_due: AtomicBool::new(false),
             sealer: Mutex::new(None),
         };
         if let Err(err) = store.collect_orphan_blobs(GC_GRACE) {
@@ -1640,14 +1650,14 @@ impl SqliteStore {
         let res = (|| -> rusqlite::Result<Vec<Item>> {
             let conn = self.lock();
             let (filter, arg): (&str, Option<Box<dyn ToSql>>) = match q {
-                Query::All => ("", None),
+                Query::All => ("WHERE lane != 'locked'", None),
                 Query::Lane(Lane::Clipboard) => (
                     "WHERE lane = 'clipboard' AND hidden_from_history = 0",
                     None,
                 ),
                 Query::Lane(l) => ("WHERE lane = ?3", Some(Box::new(l.as_str()))),
                 Query::Category(c) => (
-                    "WHERE EXISTS (SELECT 1 FROM item_categories ic WHERE ic.item_id = items.id AND ic.category_id = ?3)",
+                    "WHERE EXISTS (SELECT 1 FROM item_categories ic WHERE ic.item_id = items.id AND ic.category_id = ?3) AND lane != 'locked'",
                     Some(Box::new(c.0.clone())),
                 ),
                 Query::Favorites => ("WHERE favorite = 1 AND lane = 'clipboard'", None),
@@ -1655,14 +1665,14 @@ impl SqliteStore {
                 Query::Search(needle) => {
                     let n = needle.trim().to_lowercase();
                     if n.is_empty() {
-                        ("", None)
+                        ("WHERE lane != 'locked'", None)
                     } else if self.fts && n.chars().count() >= FTS_MIN_CHARS {
                         (
-                            "WHERE seq IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?3)",
+                            "WHERE seq IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?3) AND lane != 'locked'",
                             Some(Box::new(fts_phrase(&n))),
                         )
                     } else {
-                        ("WHERE instr(search_body, ?3) > 0", Some(Box::new(n)))
+                        ("WHERE instr(search_body, ?3) > 0 AND lane != 'locked'", Some(Box::new(n)))
                     }
                 }
             };
@@ -1695,7 +1705,7 @@ impl SqliteStore {
         let res = (|| -> rusqlite::Result<Counts> {
             let conn = self.lock();
             let mut c = conn.query_row(
-                "SELECT COUNT(*) FILTER (WHERE ?1 OR grain_dictation_id IS NULL),
+                "SELECT COUNT(*) FILTER (WHERE (?1 OR grain_dictation_id IS NULL) AND lane != 'locked'),
                         COUNT(*) FILTER (WHERE lane = 'quick_send'),
                         COUNT(*) FILTER (WHERE lane = 'clipboard' AND hidden_from_history = 0 AND (?1 OR grain_dictation_id IS NULL)),
                         COUNT(*) FILTER (WHERE favorite AND lane = 'clipboard')
@@ -1718,6 +1728,16 @@ impl SqliteStore {
             for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
                 let (id, n) = row?;
                 c.by_category.insert(CategoryId(id), n as u32);
+            }
+            let mut st = conn.prepare(
+                "SELECT ic.category_id, COUNT(*) FROM items i JOIN item_categories ic ON ic.item_id = i.id
+                 WHERE i.lane = 'locked' GROUP BY 1",
+            )?;
+            for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+                let (id, n) = row?;
+                if let Some(count) = c.by_category.get_mut(&CategoryId(id)) {
+                    *count = count.saturating_sub(n as u32);
+                }
             }
             Ok(c)
         })()
@@ -1901,6 +1921,9 @@ impl SqliteStore {
         local_only: bool,
     ) -> Result<(Item, bool)> {
         let res = (|| -> Result<(Item, bool)> {
+            if let Some(category) = &item.category {
+                self.check_can_lock(category)?;
+            }
             // Seal outside the SQLite connection lock so OS keychain / DPAPI calls never block DB readers.
             let sealed = if item.secret_concealed {
                 let sealer = self.current_sealer()?;
@@ -1945,7 +1968,11 @@ impl SqliteStore {
                 )?
             };
             tx.commit().db()?;
+            drop(conn);
             self.emit(stored_events(&stored, inserted, refreshed));
+            if stored.category.is_some() {
+                self.settle_item(&stored.id)?;
+            }
             Ok((stored, inserted))
         })();
         self.observe(res, true)
@@ -2633,6 +2660,9 @@ impl ItemStore for SqliteStore {
 
     fn set_category(&self, id: &ItemId, c: Option<CategoryId>) -> Result<()> {
         let res = (|| {
+            if self.move_out_of_lock(id, c.as_ref())? {
+                return Ok(());
+            }
             let mut conn = self.lock();
             let tx = conn.transaction().db()?;
             check_category(&tx, &c)?;
@@ -2669,6 +2699,8 @@ impl ItemStore for SqliteStore {
                 return Err(ShelfError::ItemNotFound(id.0.clone()));
             }
             tx.commit().db()?;
+            drop(conn);
+            self.settle_item(id)?;
             self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
             Ok(())
         })();
@@ -2677,6 +2709,9 @@ impl ItemStore for SqliteStore {
 
     fn add_category(&self, id: &ItemId, c: &CategoryId) -> Result<()> {
         let res = (|| {
+            if self.move_out_of_lock(id, Some(c))? {
+                return Ok(());
+            }
             let mut conn = self.lock();
             let tx = conn.transaction().db()?;
             check_category(&tx, &Some(c.clone()))?;
@@ -2701,6 +2736,8 @@ impl ItemStore for SqliteStore {
             )
             .db()?;
             tx.commit().db()?;
+            drop(conn);
+            self.settle_item(id)?;
             self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
             Ok(())
         })();
@@ -2721,11 +2758,15 @@ impl ItemStore for SqliteStore {
             }
             let item = query_one(&tx, "WHERE id = ?1", &[&id.0])?
                 .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
-            if item.lane == Lane::Clipboard
+            if item.lane != Lane::QuickSend
                 && item.hidden_from_history
                 && item.all_categories().as_slice() == [c.clone()]
             {
-                let last = library_sync::last_place(&tx, id, &c.0)?;
+                let last = if item.lane == Lane::Locked {
+                    library_sync::LastPlace::Delete
+                } else {
+                    library_sync::last_place(&tx, id, &c.0)?
+                };
                 if !matches!(last, library_sync::LastPlace::Delete) {
                     tx.execute(
                         "DELETE FROM item_categories WHERE item_id = ?1 AND category_id = ?2",
@@ -2795,7 +2836,7 @@ impl ItemStore for SqliteStore {
             let conn = self.lock();
             let n = conn
                 .execute(
-                    "UPDATE items SET hidden_from_history = ?1 WHERE id = ?2",
+                    "UPDATE items SET hidden_from_history = (?1 OR lane = 'locked') WHERE id = ?2",
                     params![hidden, id.0],
                 )
                 .db()?;
@@ -2843,6 +2884,12 @@ impl ItemStore for SqliteStore {
         custom_title: Option<Option<String>>,
     ) -> Result<Item> {
         let res = (|| {
+            if self.sealed_box(id)?.is_some() {
+                self.update_locked(id, text, custom_title)?;
+                return self
+                    .try_get_item(id)?
+                    .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()));
+            }
             let mut conn = self.lock();
             let tx = conn.transaction().db()?;
             let mut item = query_one(&tx, "WHERE id = ?1", &[&id.0])?

@@ -60,6 +60,17 @@ pub fn decode_preview_image_box(
     decode_image(path, max_width, max_height, DecodeMode::Preview)
 }
 
+/// Decode a small PNG or JPEG that is only in memory, at most `max` pixels per side.
+pub fn decode_picture_bytes(bytes: &[u8], max: u32) -> io::Result<Thumbnail> {
+    let mut reader = ImageReader::new(io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(max);
+    limits.max_image_height = Some(max);
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    reader.limits(limits);
+    Ok(reader.decode().map_err(io::Error::other)?.into_rgba8())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DecodeMode {
     Thumbnail,

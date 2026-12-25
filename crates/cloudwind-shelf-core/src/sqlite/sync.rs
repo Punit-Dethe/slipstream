@@ -225,8 +225,10 @@ pub(super) fn sync_exclude_secrets(tx: &rusqlite::Transaction<'_>) -> rusqlite::
 }
 
 fn phone_categories(row: &str) -> String {
+    // The triggers of older databases use this too; they see a lock through sync_touch.
+    let open = if row == "items" { "AND items.lane != 'locked'" } else { "" };
     format!(
-        "SELECT id FROM categories WHERE shared = 1
+        "SELECT id FROM categories WHERE shared = 1 {open}
              AND NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 1
                  AND uid = {row}.sync_uid AND field = 'local:private')
              AND (id = {row}.category OR id IN
@@ -674,6 +676,11 @@ impl SqliteStore {
             self.emit([ShelfEvent::CountsChanged]);
             return Ok(());
         }
+        if !shared && super::locked::is_locked(&tx, &id.0)? {
+            return Err(ShelfError::InvalidInput(
+                "A locked collection always syncs with your devices. Remove the lock first.".into(),
+            ));
+        }
         if shared {
             super::library_sync_schema::begin_reshare(&tx, &id.0)?;
         } else {
@@ -876,6 +883,11 @@ impl SqliteStore {
         let tx = conn.transaction().db()?;
         if category_row(&tx, &id.0).db()?.is_none() {
             return Ok(false);
+        }
+        if super::locked::is_locked(&tx, &id.0)? {
+            return Err(ShelfError::InvalidInput(
+                "Remove the lock of this collection before you delete it".into(),
+            ));
         }
         let moved: Vec<String> = {
             let mut st = tx

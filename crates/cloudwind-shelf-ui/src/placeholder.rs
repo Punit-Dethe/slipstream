@@ -770,6 +770,14 @@ fn decode_thumb_buffer(
 ) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
     let max_side = MAX_THUMBNAIL_DIMENSION;
     let path = preview.or(fallback)?;
+    if let Some(bytes) = cloudwind_shelf_core::locked_picture(path) {
+        let picture = cloudwind_shelf_core::thumbs::decode_picture_bytes(&bytes, 1024).ok()?;
+        return Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+            picture.as_raw(),
+            picture.width(),
+            picture.height(),
+        ));
+    }
     if !path.is_file() {
         return None;
     }

@@ -59,6 +59,8 @@ pub enum Lane {
     QuickSend,
     /// Copied on this PC ("History"). Keeps the newest N items younger than the max age.
     Clipboard,
+    /// In a locked collection. No list, count or search shows it (docs/LOCKED_COLLECTIONS.md).
+    Locked,
 }
 
 impl Lane {
@@ -66,6 +68,7 @@ impl Lane {
         match self {
             Lane::QuickSend => "quick_send",
             Lane::Clipboard => "clipboard",
+            Lane::Locked => "locked",
         }
     }
 }

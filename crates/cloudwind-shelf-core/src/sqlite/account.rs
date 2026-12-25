@@ -131,6 +131,8 @@ impl SqliteStore {
         let removed = item_ids(&conn)?;
         let tx = conn.transaction().db()?;
         clear_library(&tx, &[])?;
+        tx.execute("DELETE FROM meta WHERE key GLOB 'vault.*'", [])
+            .db()?;
         restart_sync(&tx)?;
         for (key, value) in account_meta {
             tx.execute(
@@ -508,7 +510,8 @@ fn copy_library(tx: &Transaction<'_>, moved: &[(String, String)]) -> Result<Copy
     // New local changes must still pass every stamp and revision the copy brought.
     tx.execute_batch(
         "INSERT OR REPLACE INTO main.meta(key, value)
-             SELECT key, value FROM copy.meta WHERE key IN ('grain_category', 'library_all_private');
+             SELECT key, value FROM copy.meta WHERE key IN ('grain_category', 'library_all_private')
+                 OR key GLOB 'vault.key:*';
          UPDATE main.library_state SET
              millis = max(millis, (SELECT millis FROM copy.library_state)) + 1, counter = 0,
              rev = max(rev, (SELECT rev FROM copy.library_state)) + 1, applying = 0;

@@ -168,9 +168,9 @@ fn category_fields(initial: bool) -> String {
 
 fn content(row: &str, formats: &str) -> String {
     format!(
-        "json_object('kind', CASE {row}.kind WHEN 'video' THEN 'file' ELSE {row}.kind END,
-             'text', {row}.text, 'name', {row}.file_name, 'size', {row}.file_size,
-             'mime', {row}.mime, 'sha256', {row}.sha256, 'formats', json({formats}))"
+        "json_object('kind', CASE WHEN {row}.sealed THEN 'locked' WHEN {row}.kind = 'video' THEN 'file' ELSE {row}.kind END,
+             'text', {row}.text, 'name', iif({row}.sealed, NULL, {row}.file_name), 'size', {row}.file_size,
+             'mime', iif({row}.sealed, NULL, {row}.mime), 'sha256', {row}.sha256, 'formats', json({formats}))"
     )
 }
 
@@ -228,7 +228,7 @@ fn triggers() -> String {
     let new_cat = "(SELECT sync_uid FROM categories WHERE id = new.category_id)";
     let make_member = capture_member(ITEM_UID, "new.item_id", new_cat, "1");
     let new_content = content("new", &formats("new.id"));
-    let content_columns = "kind, ptype, text, file_name, file_size, mime, sha256";
+    let content_columns = "kind, ptype, text, file_name, file_size, mime, sha256, sealed";
     let content_changed = content_columns
         .split(", ")
         .map(|col| format!("old.{col} IS NOT new.{col}"))
@@ -290,7 +290,7 @@ fn triggers() -> String {
         "new.sync_uid",
         "'app'",
         "json_quote(new.app_name)",
-        "old.secret_concealed != 0",
+        "old.secret_concealed != 0 OR (old.sealed != 0 AND new.sealed = 0)",
     );
     let restore_created = field(
         ITEM,
@@ -426,7 +426,24 @@ END;",
     sql
 }
 
+/// The triggers read this column, so it has to be there from the first of them on.
+pub(super) fn ensure_sealed(conn: &Connection) -> Result<()> {
+    let there: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('items') WHERE name = 'sealed')",
+            [],
+            |r| r.get(0),
+        )
+        .db()?;
+    if !there {
+        conn.execute_batch("ALTER TABLE items ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0;")
+            .db()?;
+    }
+    Ok(())
+}
+
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
+    ensure_sealed(tx)?;
     tx.execute_batch(TABLES).db()?;
     // Use the same triggers for migration and normal operation. Seed each collection once,
     // then backfill every membership including secondary ones.
@@ -449,6 +466,7 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
 }
 
 pub(super) fn migrate_clock(tx: &Transaction<'_>) -> Result<()> {
+    ensure_sealed(tx)?;
     let mut query = tx
         .prepare(
             "SELECT name FROM sqlite_schema WHERE type = 'trigger' AND
@@ -654,6 +672,26 @@ pub(super) fn set_category_cloud(
             if cloud { "'true'" } else { "'false'" },
             "1"
         )
+    ))
+    .db()
+}
+
+/// Stamp one field of a collection. `value` is JSON.
+pub(super) fn stamp_category_field(
+    conn: &Connection,
+    uid: &str,
+    name: &str,
+    value: &str,
+) -> Result<()> {
+    let quote = |text: &str| -> Result<String> {
+        conn.query_row("SELECT quote(?1)", [text], |r| r.get(0)).db()
+    };
+    let target = quote(uid)?;
+    conn.execute_batch(&format!(
+        "{} {} {}",
+        tick(CATEGORY, &target),
+        touch(CATEGORY, &target),
+        field(CATEGORY, &target, &quote(name)?, &quote(value)?, "1")
     ))
     .db()
 }

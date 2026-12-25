@@ -108,11 +108,11 @@ impl SqliteStore {
             LibraryTab::History => clauses.push("lane = 'clipboard' AND hidden_from_history = 0".into()),
             LibraryTab::QuickSend => clauses.push("lane = 'quick_send'".into()),
             LibraryTab::Favorites => clauses.push("favorite = 1 AND lane = 'clipboard'".into()),
-            LibraryTab::All => {}
+            LibraryTab::All => clauses.push("lane != 'locked'".into()),
             LibraryTab::Category(c) => {
                 args.push(Value::Text(c.0.clone()));
                 clauses.push(format!(
-                    "EXISTS (SELECT 1 FROM item_categories ic WHERE ic.item_id = items.id AND ic.category_id = ?{})",
+                    "EXISTS (SELECT 1 FROM item_categories ic WHERE ic.item_id = items.id AND ic.category_id = ?{}) AND lane != 'locked'",
                     args.len()
                 ));
             }
@@ -139,6 +139,8 @@ impl SqliteStore {
         // and Drop items. Browsing with an empty query keeps the standard All view.
         if include_grain_hide || filter.tab != LibraryTab::History {
             Self::build_tab_clause(&filter.tab, &mut clauses, &mut args);
+        } else {
+            clauses.push("lane != 'locked'".into());
         }
         if let Some(kind) = filter.kind {
             let mut marks = Vec::new();
@@ -836,7 +838,7 @@ impl SqliteStore {
         let mut clauses: Vec<String> = Vec::new();
         let mut args: Vec<Value> = vec![Value::Text(needle.to_owned())];
         match filter.tab {
-            LibraryTab::History => {}
+            LibraryTab::History => clauses.push("lane != 'locked'".into()),
             LibraryTab::QuickSend => {
                 args.push(Value::Text("quick_send".into()));
                 clauses.push(format!("lane = ?{}", args.len()));

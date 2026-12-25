@@ -57,12 +57,12 @@ impl Query {
             Query::Lane(l) => {
                 item.lane == *l && (*l != Lane::Clipboard || !item.hidden_from_history)
             }
-            Query::Category(c) => item.has_category(c),
+            Query::Category(c) => item.lane != Lane::Locked && item.has_category(c),
             Query::Favorites => item.lane == Lane::Clipboard && item.favorite,
-            Query::All => true,
-            Query::Search(needle) => search_matches(item, needle),
+            Query::All => item.lane != Lane::Locked,
+            Query::Search(needle) => item.lane != Lane::Locked && search_matches(item, needle),
             Query::TypedSearch { kind, search } => {
-                kind.matches(item) && search_matches(item, search)
+                item.lane != Lane::Locked && kind.matches(item) && search_matches(item, search)
             }
         }
     }
@@ -168,6 +168,9 @@ impl Counts {
             ..Default::default()
         };
         for it in items {
+            if it.lane == Lane::Locked {
+                continue;
+            }
             c.all += 1;
             match it.lane {
                 Lane::QuickSend => c.quick_send += 1,
@@ -176,6 +179,7 @@ impl Counts {
                         c.clipboard += 1;
                     }
                 }
+                Lane::Locked => {}
             }
             if it.lane == Lane::Clipboard && it.favorite {
                 c.favorites += 1;
@@ -191,6 +195,7 @@ impl Counts {
         match lane {
             Lane::QuickSend => self.quick_send,
             Lane::Clipboard => self.clipboard,
+            Lane::Locked => 0,
         }
     }
 

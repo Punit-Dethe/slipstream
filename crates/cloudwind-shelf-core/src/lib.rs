@@ -36,6 +36,8 @@ pub mod transforms;
 pub mod fake;
 #[cfg(feature = "linkmeta")]
 pub mod linkmeta;
+mod pictures;
+pub use pictures::locked_picture;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 #[cfg(feature = "sqlite")]

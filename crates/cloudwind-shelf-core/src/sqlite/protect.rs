@@ -119,7 +119,7 @@ impl SqliteStore {
         Ok(())
     }
 
-    fn read_sealed_row(&self, id: &ItemId) -> Result<Option<Vec<u8>>> {
+    pub(super) fn read_sealed_row(&self, id: &ItemId) -> Result<Option<Vec<u8>>> {
         let conn = self.lock();
         let row: Option<(Vec<u8>, bool)> = conn
             .query_row(
@@ -147,12 +147,13 @@ impl SqliteStore {
     }
 
     /// Shred and delete owned plaintext copies no other item references.
-    fn shred_owned_paths(&self, conn: &Connection, paths: &[PathBuf]) {
+    pub(super) fn shred_owned_paths(&self, conn: &Connection, paths: &[PathBuf]) {
         for p in paths {
             let Some(s) = p.to_str() else { continue };
             let still_used = conn
                 .query_row(
-                    "SELECT 1 FROM items WHERE file_path = ?1 OR thumb = ?1 OR link_image = ?1 LIMIT 1",
+                    "SELECT 1 FROM items WHERE file_path = ?1 OR thumb = ?1 OR link_image = ?1
+                        OR link_favicon = ?1 LIMIT 1",
                     [s],
                     |_| Ok(()),
                 )
@@ -170,19 +171,53 @@ impl SqliteStore {
 
     /// Seal `env` and write the row under `secure_delete`, then merge the FTS index and
     /// truncate the WAL so freed pages holding plaintext are zeroed.
-    fn with_secure_delete<T>(
+    pub(super) fn with_secure_delete<T>(
         &self,
         write: impl FnOnce(&mut Connection) -> Result<T>,
     ) -> Result<(T, super::MutexGuard<'_, Connection>)> {
         let mut conn = self.lock();
         conn.pragma_update(None, "secure_delete", true).db()?;
         let res = write(&mut *conn);
-        if res.is_ok() && self.fts {
+        self.forget_freed(&conn, res.is_ok());
+        res.map(|v| (v, conn))
+    }
+
+    /// After a write with `secure_delete`: leave nothing readable in freed pages and the log.
+    pub(super) fn forget_freed(&self, conn: &Connection, written: bool) {
+        if written && self.fts {
             let _ = conn.execute_batch("INSERT INTO items_fts(items_fts) VALUES('optimize');");
         }
         let _ = conn.pragma_update(None, "secure_delete", false);
         let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-        res.map(|v| (v, conn))
+    }
+
+    /// Encrypt a file into the sealed folder. Returns its key and its size.
+    pub(super) fn protect_stream<R: std::io::Read>(
+        &self,
+        id: &ItemId,
+        name: &str,
+        open: impl FnMut() -> std::io::Result<R>,
+    ) -> Result<(String, u64)> {
+        let key = cloudwind_core::LibraryKey::generate();
+        fs::create_dir_all(self.sealed_dir())?;
+        let dst = self.sealed_blob_path(id);
+        let part = dst.with_extension(format!("{SEALED_EXT}.part"));
+        let written = (|| -> Result<cloudwind_core::Meta> {
+            let mut w = BufWriter::new(fs::File::create(&part)?);
+            let meta = cloudwind_core::encrypt(&key, name, None, open, &mut w).map_err(crypto_err)?;
+            let out = w.into_inner().map_err(|e| ShelfError::from(e.into_error()))?;
+            out.sync_all()?;
+            drop(out);
+            fs::rename(&part, &dst)?;
+            Ok(meta)
+        })();
+        match written {
+            Ok(meta) => Ok((key.to_base64(), meta.size)),
+            Err(err) => {
+                let _ = fs::remove_file(&part);
+                Err(err)
+            }
+        }
     }
 
     /// See [`crate::ItemStore::protect_item`].
@@ -203,6 +238,11 @@ impl SqliteStore {
             };
             if item.secret_concealed {
                 return Err(ShelfError::InvalidInput("This item is already protected".into()));
+            }
+            if item.lane == Lane::Locked {
+                return Err(ShelfError::InvalidInput(
+                    "Everything in a locked collection is protected already".into(),
+                ));
             }
             if external.as_deref().is_some_and(|e| e.starts_with("drop:"))
                 || (item.lane == Lane::QuickSend && item.expires_at.is_some())
@@ -234,41 +274,15 @@ impl SqliteStore {
                     if !path.is_file() {
                         return Err(ShelfError::InvalidInput("The file is unavailable".into()));
                     }
-                    let key = cloudwind_core::LibraryKey::generate();
-                    let dir = self.sealed_dir();
-                    fs::create_dir_all(&dir)?;
-                    let dst = self.sealed_blob_path(id);
-                    let part = dst.with_extension(format!("{SEALED_EXT}.part"));
-                    let written = (|| -> Result<cloudwind_core::Meta> {
-                        let out = fs::File::create(&part)?;
-                        let mut w = BufWriter::new(out);
-                        let meta = cloudwind_core::encrypt(
-                            &key,
-                            name,
-                            None,
-                            || fs::File::open(path).map(BufReader::new),
-                            &mut w,
-                        )
-                        .map_err(crypto_err)?;
-                        let out = w.into_inner().map_err(|e| ShelfError::from(e.into_error()))?;
-                        out.sync_all()?;
-                        drop(out);
-                        fs::rename(&part, &dst)?;
-                        Ok(meta)
-                    })();
-                    let meta = match written {
-                        Ok(meta) => meta,
-                        Err(err) => {
-                            let _ = fs::remove_file(&part);
-                            return Err(err);
-                        }
-                    };
-                    blob = Some(dst);
+                    let (key, size) = self.protect_stream(id, name, || {
+                        fs::File::open(path).map(BufReader::new)
+                    })?;
+                    blob = Some(self.sealed_blob_path(id));
                     let mut p = ProtectedPayload::text(ProtectedType::File, item.kind, String::new());
                     p.file_name = name.clone();
                     p.mime = mime.clone();
-                    p.size = meta.size;
-                    p.file_key = Some(key.to_base64());
+                    p.size = size;
+                    p.file_key = Some(key);
                     (p, SecretKind::ProtectedFile)
                 }
             };
@@ -535,30 +549,39 @@ impl SqliteStore {
         }
         let key = cloudwind_core::LibraryKey::from_base64(payload.file_key.as_deref().unwrap_or_default())
             .map_err(crypto_err)?;
-        fs::create_dir_all(dst_dir)?;
-        let mut builder = tempfile::Builder::new();
-        builder.prefix("open-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let dir = builder.tempdir_in(dst_dir)?;
-        let path = dir.path().join(clean_file_name(&payload.file_name));
+        let name = payload.file_name.clone();
         drop(payload);
-        let run = || -> Result<()> {
+        readable_copy(dst_dir, &name, |out| {
             let src = BufReader::new(fs::File::open(self.sealed_blob_path(id))?);
-            let out = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
             let mut w = BufWriter::new(out);
             cloudwind_core::decrypt(&key, src, &mut w).map_err(crypto_err)?;
             w.flush()?;
             Ok(())
-        };
-        if let Err(err) = run() {
-            shred_file(&path);
-            return Err(err);
-        }
-        let _ = dir.keep();
-        Ok(path)
+        })
     }
+}
+
+/// Write a readable copy called `name` in a new folder of its own in `dst_dir`.
+pub(super) fn readable_copy(
+    dst_dir: &Path,
+    name: &str,
+    write: impl FnOnce(fs::File) -> Result<()>,
+) -> Result<PathBuf> {
+    fs::create_dir_all(dst_dir)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("open-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir_in(dst_dir)?;
+    let path = dir.path().join(clean_file_name(name));
+    let out = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+    if let Err(err) = write(out) {
+        shred_file(&path);
+        return Err(err);
+    }
+    let _ = dir.keep();
+    Ok(path)
 }

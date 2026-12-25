@@ -63,6 +63,12 @@ pub struct LibraryCollection {
     /// counts while `cloud` is off and this stamp is not older than the `cloud` stamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive_removed: Option<Stamped<bool>>,
+    /// What is in it is encrypted (LOCKED_COLLECTIONS.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<Stamped<bool>>,
+    /// Only in the pseudo collection `vault`: the keys of locked collections.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vault: BTreeMap<String, Stamped<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -435,6 +441,11 @@ fn removed_from_drive(fields: &Fields) -> bool {
 
 fn withdrawn(fields: &Fields) -> bool {
     fields.get("withdrawn").is_some_and(|s| s.v == "true")
+}
+
+/// Not collections, but they travel like one.
+fn pseudo(uid: &str) -> bool {
+    matches!(uid, "all" | locked::VAULT)
 }
 
 fn is_member(field: &str) -> bool {
@@ -836,6 +847,10 @@ fn content_key(fields: &Fields) -> Result<Option<String>> {
         .and_then(|c| membership_key(&c.v.kind, c.v.text.as_deref(), c.v.sha256.as_deref())))
 }
 
+fn locked_content(fields: &Fields) -> Result<bool> {
+    Ok(get::<LibraryContent>(fields, "content")?.is_some_and(|c| c.v.kind == LOCKED))
+}
+
 fn join_identity(
     conn: &Connection,
     kind: i64,
@@ -1048,7 +1063,7 @@ fn project_category(
     remember_owner: bool,
     events: &mut Vec<ShelfEvent>,
 ) -> Result<()> {
-    if uid == "all" {
+    if pseudo(uid) {
         events.push(ShelfEvent::CountsChanged);
         return Ok(());
     }
@@ -1138,7 +1153,15 @@ fn output_content(mut c: LibraryContent, cloud: bool) -> Result<LibraryContent> 
 }
 
 fn content_kind(s: &str) -> bool {
-    matches!(s, "text" | "link" | "color" | "image" | "file")
+    matches!(s, "text" | "link" | "color" | "image" | "file" | LOCKED)
+}
+
+/// The kind of content that only a device with the key can read.
+const LOCKED: &str = "locked";
+
+/// Whether the content is a file, or was put into one.
+fn is_file(c: &LibraryContent) -> bool {
+    matches!(c.kind.as_str(), "image" | "file") || (c.kind == LOCKED && c.text.is_none())
 }
 
 fn validate_content(c: &LibraryContent, cloud: bool) -> Result<()> {
@@ -1150,7 +1173,14 @@ fn validate_content(c: &LibraryContent, cloud: bool) -> Result<()> {
         || c.sha256.as_ref().is_some_and(|h| !hex(h, 64))
         || c.name.as_ref().is_some_and(|s| s.len() > 4096)
         || c.mime.as_ref().is_some_and(|s| s.len() > 255)
-        || c.formats.keys().any(|k| k != "html" && k != "rtf")
+        || c.formats.keys().any(|k| match k.as_str() {
+            "html" | "rtf" => c.kind == LOCKED,
+            _ => k != locked::SEALED || c.kind != LOCKED,
+        })
+        || (c.kind == LOCKED
+            && (c.formats.is_empty()
+                || c.text.as_ref().is_some_and(|text| !text.is_empty())
+                || (c.text.is_none() && (c.sha256.is_none() || c.size.is_none()))))
         || c.formats.values().map(String::len).sum::<usize>() > 1_398_112
         || (matches!(c.kind.as_str(), "image" | "file") && c.text.is_some())
     {
@@ -1164,6 +1194,15 @@ fn category_fields(page: &LibraryCollection) -> Result<Fields> {
     if page.uid == "all" {
         put(&mut result, "cloud", page.cloud.as_ref())?;
         put(&mut result, "drive_removed", page.drive_removed.as_ref())?;
+        return Ok(result);
+    }
+    if page.uid == locked::VAULT {
+        for (name, value) in &page.vault {
+            if !locked::vault_field(name) || value.v.len() > 1024 {
+                return Err(bad_page());
+            }
+            put(&mut result, &format!("{}{name}", locked::FIELD), Some(value))?;
+        }
         return Ok(result);
     }
     if !hex(&page.uid, 32)
@@ -1191,11 +1230,14 @@ fn category_fields(page: &LibraryCollection) -> Result<Fields> {
     put(&mut result, "deleted", page.deleted.as_ref())?;
     put(&mut result, "cloud", page.cloud.as_ref())?;
     put(&mut result, "drive_removed", page.drive_removed.as_ref())?;
+    put(&mut result, "locked", page.locked.as_ref())?;
     Ok(result)
 }
 
 fn membership_key(kind: &str, text: Option<&str>, hash: Option<&str>) -> Option<String> {
-    if matches!(kind, "image" | "file") {
+    if kind == LOCKED {
+        None
+    } else if matches!(kind, "image" | "file") {
         hash.map(|hash| format!("{kind}/sha256:{hash}"))
     } else if let Some(text) = text {
         Some(format!("{kind}/text:{:x}", Sha256::digest(text.as_bytes())))
@@ -1308,7 +1350,7 @@ fn available_payload(
 ) -> Result<Option<Payload>> {
     if let Some(text) = &c.text {
         return Ok(Some(match c.kind.as_str() {
-            "text" => Payload::Text(text.clone()),
+            "text" | LOCKED => Payload::Text(text.clone()),
             "link" => Payload::Url(text.clone()),
             "color" => Payload::Hex(text.clone()),
             _ => return Err(bad_page()),
@@ -1317,7 +1359,7 @@ fn available_payload(
     let (Some(hash), Some(size)) = (c.sha256.as_deref(), c.size) else {
         return Ok(None);
     };
-    if !matches!(c.kind.as_str(), "image" | "file") {
+    if !is_file(c) {
         let Some((_, path)) = completed.filter(|(digest, _)| *digest == hash) else {
             if let Some(item) = item {
                 if let Payload::Text(text) | Payload::Url(text) | Payload::Hex(text) = &item.payload
@@ -1552,11 +1594,12 @@ fn project_item(
         return Ok(false);
     };
     let c = content.v;
+    let sealed = c.kind == LOCKED;
     let payload = match available_payload(conn, old.as_ref(), &c, completed)? {
         Some(payload) => payload,
         None => match (&c.sha256, c.size) {
             (Some(sha256), Some(size))
-                if matches!(c.kind.as_str(), "image" | "file")
+                if is_file(&c)
                     && old.as_ref().is_none_or(|item| item.payload.is_pending()) =>
             {
                 Payload::PendingFile {
@@ -1569,17 +1612,42 @@ fn project_item(
                     sha256: sha256.clone(),
                 }
             }
-            _ => return Ok(c.sha256.is_some() && c.size.is_some()),
+            _ => {
+                if let Some(item) = old.filter(|_| sealed) {
+                    // What is here is hidden now, and replaced when the encrypted file arrives.
+                    if locked::hide_item(conn, &item.id.0, &cats)? {
+                        events.push(ShelfEvent::Removed(item.id));
+                    }
+                }
+                return Ok(c.sha256.is_some() && c.size.is_some());
+            }
         },
     };
     let pending = payload.is_pending();
-    let title = get::<Option<String>>(fields, "title")?.and_then(|s| s.v);
+    let title = get::<Option<String>>(fields, "title")?
+        .and_then(|s| s.v)
+        .filter(|_| !sealed);
     let favorite = get::<bool>(fields, "favorite")?.is_some_and(|s| s.v);
     let kind = match (c.kind.as_str(), c.mime.as_deref()) {
         ("file", Some(mime)) if mime.starts_with("video/") => Kind::Video,
+        (LOCKED, _) if is_file(&c) => Kind::File,
+        (LOCKED, _) => Kind::Text,
         _ => kind_from_str(&c.kind).ok_or_else(bad_page)?,
     };
     let existed = old.is_some();
+    let was_sealed = match &old {
+        Some(item) => locked::is_sealed(conn, &item.id.0)?,
+        None => false,
+    };
+    if let Some(item) = old.as_ref().filter(|_| sealed != was_sealed) {
+        if let Payload::File { path, .. } = &item.payload {
+            removed.push(path.clone());
+        }
+        removed.extend(item.thumb.clone());
+        if let Some(link) = &item.link_meta {
+            removed.extend(link.image.iter().chain(&link.favicon).cloned());
+        }
+    }
     let (item, mut changed) = if let Some(mut item) = old {
         let content_changed = item.payload != payload || item.kind != kind;
         let keep_thumb = item.payload == payload
@@ -1625,7 +1693,7 @@ fn project_item(
                     dedupe_key(&item.payload),
                     search_body(&item),
                     library::payload_is_code(&item.payload),
-                    !c.formats.is_empty(),
+                    !sealed && !c.formats.is_empty(),
                     now_ms_db(),
                     content_changed,
                     rich_changed,
@@ -1652,7 +1720,7 @@ fn project_item(
             conn,
             NewItem {
                 kind,
-                lane: Lane::Clipboard,
+                lane: if sealed { Lane::Locked } else { Lane::Clipboard },
                 payload,
                 origin,
                 created_at: get::<u64>(fields, "created")?
@@ -1672,11 +1740,19 @@ fn project_item(
         )?;
         if !c.formats.is_empty() {
             apply_formats(conn, &item.id, &c)?;
-            conn.execute("UPDATE items SET has_rich = 1 WHERE id = ?1", [&item.id.0])
-                .db()?;
+            conn.execute(
+                "UPDATE items SET has_rich = ?2 WHERE id = ?1",
+                params![item.id.0, !sealed],
+            )
+            .db()?;
         }
         (item, true)
     };
+    if sealed != was_sealed || (sealed && changed) {
+        let app = get::<Option<String>>(fields, "app")?.and_then(|s| s.v);
+        locked::mark_sealed(conn, &item.id.0, sealed, app.as_deref())?;
+        changed = true;
+    }
     let mut add = conn.prepare_cached(
         "INSERT OR IGNORE INTO item_categories(item_id, category_id, added_at) VALUES (?1, ?2, ?3)",
     ).db()?;
@@ -1735,6 +1811,18 @@ fn read_category(conn: &Connection, uid: String) -> Result<Option<LibraryCollect
         deleted: get(&f, "deleted")?,
         cloud: get(&f, "cloud")?,
         drive_removed: get(&f, "drive_removed")?,
+        locked: get(&f, "locked")?,
+        vault: if uid == locked::VAULT {
+            f.keys()
+                .filter_map(|field| field.strip_prefix(locked::FIELD))
+                .filter_map(|name| {
+                    let value = get(&f, &format!("{}{name}", locked::FIELD)).transpose()?;
+                    Some(value.map(|value| (name.to_owned(), value)))
+                })
+                .collect::<Result<_>>()?
+        } else {
+            BTreeMap::new()
+        },
         aliases: aliases(conn, CATEGORY, &uid)?,
         keys,
         sources: owners(conn, &uid)?,
@@ -1855,6 +1943,10 @@ fn read_item(
     let mut content = None;
     if !hidden {
         if let Some(mut s) = get::<LibraryContent>(&f, "content")? {
+            if s.v.kind != LOCKED && locked::withheld(conn, &uid)? {
+                // This device is about to encrypt it.
+                return Ok(None);
+            }
             if matches!(s.v.kind.as_str(), "file" | "image") && s.v.sha256.is_none() {
                 // A file originally stored by reference may never have had a digest. Only
                 // announce it if we can read it. Its absence cannot become a delete.
@@ -1872,7 +1964,7 @@ fn read_item(
                     return Ok(None);
                 }
             }
-            if cloud && !matches!(s.v.kind.as_str(), "file" | "image") && s.v.text.is_none() {
+            if cloud && !is_file(&s.v) && s.v.text.is_none() {
                 // A large text received on the LAN initially has only its file-style digest.
                 // Publish the verified text inline so replacing state also erases the old text.
                 let Some(item) = query_one(
@@ -2060,7 +2152,7 @@ fn parse_session(
     if tokens.next().is_some()
         || !(base.max(start)..=end).contains(&high)
         || !matches!(phase, CATEGORY | ITEM)
-        || !(uid.is_empty() || item_uid(&uid))
+        || !(uid.is_empty() || item_uid(&uid) || pseudo(&uid))
     {
         return None;
     }
@@ -2076,6 +2168,7 @@ fn parse_session(
 }
 
 pub(super) fn migrate_pending_files(conn: &Connection) -> Result<()> {
+    super::library_sync_schema::ensure_sealed(conn)?;
     conn.execute_batch(
         "CREATE INDEX items_file_hash ON items(sha256, file_size) WHERE file_path IS NOT NULL;
          CREATE TRIGGER library_pending_delete AFTER DELETE ON items
@@ -2527,6 +2620,9 @@ impl SqliteStore {
         if withdrawn(&f) || deleted(&f) {
             return Ok(false);
         }
+        if locked::withheld(&conn, &uid)? {
+            return Ok(true);
+        }
         for (field, s) in &f {
             if is_member(field) && s.v == "true" {
                 let category = fields(&conn, CATEGORY, field)?;
@@ -2775,7 +2871,7 @@ impl SqliteStore {
             } else {
                 c
             };
-            let join_backup = if c.uid != "all"
+            let join_backup = if !pseudo(&c.uid)
                 && !uid_only_match
                 && local_id(&tx, CATEGORY, &canonical(&tx, CATEGORY, &c.uid)?)?.is_none()
             {
@@ -2799,9 +2895,9 @@ impl SqliteStore {
                 &tx,
                 CATEGORY,
                 &c.uid,
-                if c.uid == "all" { &[] } else { &c.aliases },
+                if pseudo(&c.uid) { &[] } else { &c.aliases },
                 (&[], None),
-                (c.uid != "all").then_some(matchable),
+                (!pseudo(&c.uid)).then_some(matchable),
                 false,
                 &mut events,
             )?
@@ -2821,7 +2917,7 @@ impl SqliteStore {
                 let projected = events.len();
                 project_category(&tx, &uid, &merged, !by_uid, &mut events)?;
                 if events.len() == projected
-                    && c.cloud.is_some()
+                    && (c.cloud.is_some() || c.locked.is_some())
                     && local_id(&tx, CATEGORY, &uid)?.is_some()
                 {
                     events.push(ShelfEvent::CountsChanged);
@@ -2830,6 +2926,8 @@ impl SqliteStore {
             }
         }
         let mut want = BTreeSet::new();
+        let mut sealing = false;
+        let mut replaced = false;
         for item in &page.items {
             let (mut incoming, mut keys) = item_fields(&tx, item, lan.is_none())?;
             advance_clock(&tx, &incoming, now)?;
@@ -2888,8 +2986,20 @@ impl SqliteStore {
                 continue;
             };
             let changed = merge_fields(&tx, ITEM, &uid, &incoming)? || identity;
-            let merged = fields(&tx, ITEM, &uid)?;
+            let mut merged = fields(&tx, ITEM, &uid)?;
+            if locked_content(&merged)? {
+                if !sealing {
+                    sealing = true;
+                    let _ = tx.pragma_update(None, "secure_delete", true);
+                }
+                replaced |= previous.contains_key("content") && !locked_content(&previous)?;
+                locked::forget_plain(&tx, &uid)?;
+                merged = fields(&tx, ITEM, &uid)?;
+            }
             if withdrawn(&merged) {
+                if previous.contains_key("content") {
+                    self.purge_due.store(true, Ordering::Relaxed);
+                }
                 // Keep the withdrawal and membership stamps. Do not preserve data or
                 // fingerprints for a withdrawn clip, including stale payloads from a relay.
                 tx.execute("DELETE FROM library_fields WHERE kind = 1 AND uid = ?1
@@ -2991,7 +3101,15 @@ impl SqliteStore {
         }
         let changed = state(&tx)?.1 != prior_rev;
         tx.commit().db()?;
-        self.remove_owned_paths(&conn, removed.iter().map(PathBuf::as_path));
+        if sealing {
+            self.shred_owned_paths(&conn, &removed);
+            self.forget_freed(&conn, replaced);
+            if replaced {
+                self.purge_due.store(true, Ordering::Relaxed);
+            }
+        } else {
+            self.remove_owned_paths(&conn, removed.iter().map(PathBuf::as_path));
+        }
         if changed || !events.is_empty() {
             events.push(ShelfEvent::CountsChanged);
             self.emit(events);
