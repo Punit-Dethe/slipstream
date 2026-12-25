@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { draw, encodePng, icon, loadLogo, loadOutline, overlay, plate, softPlate } from './logo.mjs';
+import { draw, encodePng, icon, loadLogo, loadOutline, overlay, plate, risingGlow } from './logo.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url)), root = path.join(here, '../..');
 const logo = loadLogo(path.join(here, 'slipstream-logo-source.png'));
@@ -117,23 +117,37 @@ const fade = low => [[0, low], [0.3, low + 0.06], [0.52, 0.62], [0.72, 0.9], [1,
 save(`${res}drawable/ic_launcher_monochrome.xml`, vector(108, 108, shape(outline(54, 23), 31, 77, fade(0.22))));
 save(`${res}drawable/ic_stat.xml`, vector(24, 24, shape(outline(12, 10), 2, 22, fade(0.28))));
 
-// Soft-edged phone splash plate (580x310, true alpha + ±1 dithering against banding).
-// Displayed centred on the home screen's plain background; smaller in memory and on disk
-// than the old full-screen gradient while keeping the white wordmark crisp inside the solid core.
+// Phone splash "Rising glow" strip (360x360, only the bottom glow height, pure black at top,
+// ±1 triangular dithering against banding) + crisp white wordmark for Android and iPhone.
 {
-  const W = 580, H = 310, wordWidth = 280, scale = wordWidth / word.width;
-  const plateImage = softPlate(logo, W, H, { margin: 10, feather: 84, coreRadius: 52 });
-  overlay(plateImage, word, scale, (W - wordWidth) / 2, H * 0.48 - word.height * 0.42 * scale);
-  const platePng = encodePng(plateImage);
+  const glowPng = encodePng(risingGlow(logo, 360, 360));
+  save(`${res}drawable-nodpi/splash_glow.png`, glowPng);
 
-  save(`${res}drawable-nodpi/splash_plate.png`, platePng);
+  const wordXml = `${xml}<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="240dp"
+    android:height="${n(240 * word.height / word.width)}dp"
+    android:viewportWidth="${word.width}"
+    android:viewportHeight="${word.height}">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="${word.d}" />
+</vector>
+`;
+  save(`${res}drawable/splash_wordmark.xml`, wordXml);
+
+  const wmW = 720, wmH = Math.ceil(wmW * word.height / word.width);
+  const wmImg = { width: wmW, height: wmH, px: Buffer.alloc(wmW * wmH * 4) };
+  overlay(wmImg, word, wmW / word.width, 0, 0, 8);
+  const wmPng = encodePng(wmImg);
 
   const imageset = filename => JSON.stringify({
     images: [{ filename, idiom: 'universal' }],
     info: { author: 'xcode', version: 1 },
   }, null, 2) + '\n';
-  save('ios/Assets.xcassets/SplashPlate.imageset/SplashPlate.png', platePng);
-  save('ios/Assets.xcassets/SplashPlate.imageset/Contents.json', imageset('SplashPlate.png'));
+  save('ios/Assets.xcassets/SplashGlow.imageset/SplashGlow.png', glowPng);
+  save('ios/Assets.xcassets/SplashGlow.imageset/Contents.json', imageset('SplashGlow.png'));
+  save('ios/Assets.xcassets/SplashWordmark.imageset/SplashWordmark.png', wmPng);
+  save('ios/Assets.xcassets/SplashWordmark.imageset/Contents.json', imageset('SplashWordmark.png'));
 }
 
 // ---- One look at everything
