@@ -62,3 +62,18 @@ Single pages reach 15-25 for a moment while pictures are decoded, before and aft
 About 4.3 MB heap (Slint 0.75, SQLite about 0.4, picture and text caches, the rest Windows components), 1.3-1.5 MB frame buffer, 0.4 MB thread
 stacks, 1.7 MB writable library data. Text input support (TSF, about 2 MB in total) and the frame buffer stay: they are needed for typing and smooth drawing.
 No Windows-only saving was found that does not cost speed or a feature.
+
+## macOS and Linux (CI, `dd799c43` against `3469dd12`, text items only, one run each)
+
+| 5,000 items | Before | After |
+| --- | ---: | ---: |
+| macOS footprint: never opened / open | 10.6 / 17.0 | 10.5 / 17.0 |
+| Linux Wayland, heap written, never opened / closed after 20 openings | 1.80 / 2.12 | 1.50 / 1.82 |
+| Linux X11, heap written, never opened / closed after 20 openings | 2.25 / 2.72 | 1.94 / 2.45 |
+| Linux Wayland, private dirty, closed after 20 openings | 4.82 | 3.95 |
+| Linux X11, private dirty, closed after 20 openings | 5.89 | 5.22 |
+| Linux Wayland / X11, private dirty, open (single sample) | 6.03 / 7.25 | 6.35 / 8.03 |
+
+Linux loses about 0.3 of heap everywhere and 0.7-0.9 of written memory once closed; the open sample is taken once, right after opening, and varies by
+1-2. macOS shows no measurable change. These runs have no pictures and no second device, so neither the picture saving nor the end of the endless Drive
+pass shows in them; that fix is in shared code and applies there too, but was only measured on Windows.
