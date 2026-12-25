@@ -2,8 +2,6 @@
   <img src="assets/brand/slipstream-banner.png" width="400" alt="Slipstream">
 </p>
 
-<h1 align="center">Slipstream</h1>
-
 <p align="center">
   <strong>Your clipboard, collections, and devices — one gesture away.</strong><br>
   A native screen-edge Shelf with local Wi-Fi sync & instant sharing for <strong>Windows, macOS, Linux, Android, and iPhone</strong>.
