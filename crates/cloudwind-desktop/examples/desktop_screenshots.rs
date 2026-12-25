@@ -713,7 +713,13 @@ fn long_text_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     c.set_this_name(GERMAN.into());
     d.set_pc_name(GERMAN.into());
     c.set_devices(ModelRc::new(VecModel::from(vec![
-        computer_device(GERMAN, "Offline", "neutral", "Windows · last seen 5 min ago", "Clipboard off"),
+        computer_device(
+            GERMAN,
+            "Offline",
+            "neutral",
+            "Windows · last seen 5 min ago",
+            "Clipboard off",
+        ),
         phone_device(JAPANESE, "Connected", "green", "iOS", false),
         phone_device(ARABIC, "Pair again", "red", "Android", false),
         phone_device(EMOJI, "Connected", "green", "Android", true),
@@ -770,9 +776,11 @@ fn long_text_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
             if page != "Send" {
                 s.set_category(page.into());
             }
-            for (width, height, name) in
-                [(640.0, 312.0, "low"), (640.0, tall, "w640"), (720.0, tall, "w720")]
-            {
+            for (width, height, name) in [
+                (640.0, 312.0, "low"),
+                (640.0, tall, "w640"),
+                (720.0, tall, "w720"),
+            ] {
                 // One theme is enough for the low window.
                 if dark && name != "w720" {
                     continue;
@@ -788,7 +796,12 @@ fn long_text_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     window.global::<DesktopTheme>().set_dark(false);
     window.set_page("send".into());
     let shot = |name: &str, height: f32| {
-        render_window_to_png(window, 640.0, height, &out.join(format!("{name}_w640_light.png")))
+        render_window_to_png(
+            window,
+            640.0,
+            height,
+            &out.join(format!("{name}_w640_light.png")),
+        )
     };
     c.set_selected_device_id(GERMAN.into());
     c.set_confirm_remove_id(GERMAN.into());

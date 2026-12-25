@@ -61,6 +61,8 @@ export global DesktopTheme {
     // Track and knob both stand out 3:1 from what they lie on.
     out property <color> toggle-off: dark ? #727278 : #8c8c92;
     out property <color> slider-track: dark ? #ffffff24 : #d9d9dd;
+    // The white knob needs an outline on a light page.
+    out property <color> slider-knob-edge: dark ? #00000000 : #00000076;
     out property <color> slider-tick: dark ? #ffffff38 : #bcbcc2;
     out property <color> slider-tick-center: dark ? #ffffff75 : #7d7d84;
 

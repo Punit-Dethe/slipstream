@@ -121,7 +121,7 @@ export component PairingQrCard inherits SurfaceCard {
                 text: DevicesState.pair-display-code;
                 color: DesktopTheme.ink;
                 font-family: Theme.font-mono;
-                font-size: 28px;
+                font-size: root.width < 440px ? 22px : 28px;
                 font-weight: 650;
                 letter-spacing: 3px;
             }
@@ -151,6 +151,7 @@ export component PairingQrCard inherits SurfaceCard {
 // The device name, edited in place.
 component NameField inherits Rectangle {
     height: 34px;
+    min-width: 0px;
     border-radius: 7px;
     background: ti.has-focus ? DesktopTheme.field-bg : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
     border-width: ti.has-focus ? 1.5px : 0px;
@@ -188,7 +189,22 @@ component NameField inherits Rectangle {
             font-weight: 600;
             vertical-alignment: center;
         }
+        // The end of a long name shows as "…" until it is edited.
+        if !ti.has-focus && measure.preferred-width > parent.width - 20px: Text {
+            accessible-role: none;
+            x: 0px;
+            width: parent.width - 18px;
+            height: 100%;
+            text: ti.text;
+            color: ti.color;
+            font-family: ti.font-family;
+            font-size: ti.font-size;
+            font-weight: ti.font-weight;
+            vertical-alignment: center;
+            overflow: elide;
+        }
         ti := TextInput {
+            opacity: !self.has-focus && measure.preferred-width > root.width - 20px ? 0 : 1;
             width: 100%;
             height: 100%;
             text <=> DevicesState.pc-name;

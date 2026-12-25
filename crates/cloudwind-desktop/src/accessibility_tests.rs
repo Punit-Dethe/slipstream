@@ -67,11 +67,15 @@ fn app(size: LogicalSize) -> MainWindow {
     ]));
     let weak = ui.as_weak();
     c.on_select_device(move |id| {
-        weak.unwrap().global::<ComputersState>().set_selected_device_id(id);
+        weak.unwrap()
+            .global::<ComputersState>()
+            .set_selected_device_id(id);
     });
     let weak = ui.as_weak();
     c.on_toggle_add(move || {
-        weak.unwrap().global::<ComputersState>().set_add_mode("show".into());
+        weak.unwrap()
+            .global::<ComputersState>()
+            .set_add_mode("show".into());
     });
     let weak = ui.as_weak();
     c.on_open_code(move || {
@@ -93,16 +97,17 @@ fn app(size: LogicalSize) -> MainWindow {
     d.set_pair_available(true);
     d.set_pair_display_code("K7MP-4XQ2".into());
 
-    ui.global::<SendState>().set_outgoing(list(vec![OutgoingItemView {
-        id: "out".into(),
-        title: "deck.pdf".into(),
-        target_name: "Pixel".into(),
-        size_text: "14 MB".into(),
-        status_text: "Sending".into(),
-        sending: true,
-        progress: 0.64,
-        ..Default::default()
-    }]));
+    ui.global::<SendState>()
+        .set_outgoing(list(vec![OutgoingItemView {
+            id: "out".into(),
+            title: "deck.pdf".into(),
+            target_name: "Pixel".into(),
+            size_text: "14 MB".into(),
+            status_text: "Sending".into(),
+            sending: true,
+            progress: 0.64,
+            ..Default::default()
+        }]));
 
     let s = ui.global::<SettingsState>();
     s.set_supports_install(true);
@@ -158,7 +163,10 @@ fn name(node: &Node) -> String {
 
 /// The control with the keyboard focus.
 fn focused(ui: &MainWindow) -> Option<Node> {
-    let mut item = WindowInner::from_pub(ui.window()).focus_item.borrow().upgrade();
+    let mut item = WindowInner::from_pub(ui.window())
+        .focus_item
+        .borrow()
+        .upgrade();
     while let Some(at) = item {
         let role = at.accessible_role();
         if role != Role::None {
@@ -166,7 +174,11 @@ fn focused(ui: &MainWindow) -> Option<Node> {
                 .accessible_string_property(Prop::Label)
                 .map(|l| l.to_string())
                 .unwrap_or_default();
-            return Some(Node { item: at, role, label });
+            return Some(Node {
+                item: at,
+                role,
+                label,
+            });
         }
         item = at.parent_item(ParentItemTraversalMode::FindAllParents);
     }
@@ -306,7 +318,10 @@ fn every_control_on_every_page_has_a_name_and_a_tab_stop() {
 #[test]
 fn the_smallest_window_scrolls_to_the_focus() {
     // 1280x720 at 200 %, and the usual smallest size.
-    for size in [LogicalSize::new(640.0, 312.0), LogicalSize::new(720.0, 500.0)] {
+    for size in [
+        LogicalSize::new(640.0, 312.0),
+        LogicalSize::new(720.0, 500.0),
+    ] {
         let ui = app(size);
         ui.set_least_width(400.0);
         ui.set_least_height(300.0);
@@ -396,7 +411,9 @@ fn escape_closes_one_layer_and_the_focus_goes_back() {
         let (removed, weak) = (removed.clone(), ui.as_weak());
         move |_, _| {
             removed.set(true);
-            weak.unwrap().global::<ComputersState>().set_confirm_remove_id("".into());
+            weak.unwrap()
+                .global::<ComputersState>()
+                .set_confirm_remove_id("".into());
         }
     });
     key(&ui, Key::Return);
@@ -456,7 +473,11 @@ fn sliders_menus_and_choices_work_with_keys() {
         value().to_string(),
         find(&ui, slider).get(Prop::ValueMaximum)
     );
-    assert_eq!(s.get_hover_open_delay_ms(), value(), "kept as well as shown");
+    assert_eq!(
+        s.get_hover_open_delay_ms(),
+        value(),
+        "kept as well as shown"
+    );
 
     // The side of the screen is a choice of radio buttons.
     let choices: Vec<String> = tree(ui.window())
@@ -464,7 +485,10 @@ fn sliders_menus_and_choices_work_with_keys() {
         .filter(|n| n.role == Role::RadioButton)
         .map(name)
         .collect();
-    assert!(choices.contains(&"RadioButton Top".to_string()), "{choices:?}");
+    assert!(
+        choices.contains(&"RadioButton Top".to_string()),
+        "{choices:?}"
+    );
 
     // A menu takes the keys while it is open and gives the focus back.
     open(&ui, "Send");
@@ -610,39 +634,123 @@ fn text_and_marks_stand_out_from_what_is_behind_them() {
         for (place, ground) in [("page", canvas), ("group", card)] {
             check(&format!("title on {place}"), text, t.get_ink(), &[ground]);
             check(&format!("note on {place}"), text, t.get_ink_2(), &[ground]);
-            check(&format!("faint text on {place}"), text, t.get_ink_3(), &[ground]);
-            check(&format!("error on {place}"), text, t.get_danger_fg(), &[ground]);
-            check(&format!("green dot on {place}"), mark, t.get_green(), &[ground]);
-            check(&format!("focus ring on {place}"), mark, t.get_focus(), &[ground]);
-            check(&format!("switch off on {place}"), mark, t.get_toggle_off(), &[ground]);
-            check(&format!("switch on on {place}"), mark, t.get_accent(), &[ground]);
-            check(&format!("slider mark on {place}"), mark, t.get_slider_tick_center(), &[ground]);
+            check(
+                &format!("faint text on {place}"),
+                text,
+                t.get_ink_3(),
+                &[ground],
+            );
+            check(
+                &format!("error on {place}"),
+                text,
+                t.get_danger_fg(),
+                &[ground],
+            );
+            check(
+                &format!("green dot on {place}"),
+                mark,
+                t.get_green(),
+                &[ground],
+            );
+            check(
+                &format!("focus ring on {place}"),
+                mark,
+                t.get_focus(),
+                &[ground],
+            );
+            check(
+                &format!("switch off on {place}"),
+                mark,
+                t.get_toggle_off(),
+                &[ground],
+            );
+            check(
+                &format!("switch on on {place}"),
+                mark,
+                t.get_accent(),
+                &[ground],
+            );
+            check(
+                &format!("slider mark on {place}"),
+                mark,
+                t.get_slider_tick_center(),
+                &[ground],
+            );
             let hovered = [ground, t.get_nav_hover_bg()];
-            check(&format!("note on hovered {place}"), text, t.get_ink_2(), &hovered);
-            check(&format!("ghost button pressed on {place}"), text, t.get_ink_2(), &[ground, t.get_nav_pressed_bg()]);
+            check(
+                &format!("note on hovered {place}"),
+                text,
+                t.get_ink_2(),
+                &hovered,
+            );
+            check(
+                &format!("ghost button pressed on {place}"),
+                text,
+                t.get_ink_2(),
+                &[ground, t.get_nav_pressed_bg()],
+            );
         }
         check("idle dot in a group", mark, t.get_toggle_off(), &[card]);
-        check("idle dot on a picked tile", mark, t.get_toggle_off(), &[t.get_raised_bg()]);
-        check("green dot on a picked tile", mark, t.get_green(), &[t.get_raised_bg()]);
-        check("note on a picked tile", text, t.get_ink_2(), &[t.get_raised_bg()]);
+        check(
+            "idle dot on a picked tile",
+            mark,
+            t.get_toggle_off(),
+            &[t.get_raised_bg()],
+        );
+        check(
+            "green dot on a picked tile",
+            mark,
+            t.get_green(),
+            &[t.get_raised_bg()],
+        );
+        check(
+            "note on a picked tile",
+            text,
+            t.get_ink_2(),
+            &[t.get_raised_bg()],
+        );
+        // The edge is painted on the white knob; in dark the knob itself stands out.
+        let edge = over([255.0; 3], t.get_slider_knob_edge()).map(|c| c.round() as u8);
+        let edge = Color::from_rgb_u8(edge[0], edge[1], edge[2]);
+        check("slider knob", mark, edge, &[card]);
         check("switch knob, off", mark, white, &[card, t.get_toggle_off()]);
-        check("switch knob, on", mark, t.get_on_accent(), &[t.get_accent()]);
+        check(
+            "switch knob, on",
+            mark,
+            t.get_on_accent(),
+            &[t.get_accent()],
+        );
         for (state, fill) in [
             ("", t.get_btn_bg()),
             (" hovered", t.get_btn_hover()),
             (" pressed", t.get_btn_pressed()),
         ] {
             check(&format!("button{state}"), text, t.get_ink(), &[card, fill]);
-            check(&format!("menu arrows{state}"), mark, t.get_ink_2(), &[card, fill]);
+            check(
+                &format!("menu arrows{state}"),
+                mark,
+                t.get_ink_2(),
+                &[card, fill],
+            );
         }
         check("choice", text, t.get_ink_2(), &[card, t.get_btn_bg()]);
-        check("choice hovered", text, t.get_ink_2(), &[card, t.get_btn_hover()]);
+        check(
+            "choice hovered",
+            text,
+            t.get_ink_2(),
+            &[card, t.get_btn_hover()],
+        );
         for (state, fill) in [
             ("", t.get_accent()),
             (" hovered", t.get_accent_hover()),
             (" pressed", t.get_accent_pressed()),
         ] {
-            check(&format!("main button{state}"), text, t.get_on_accent(), &[fill]);
+            check(
+                &format!("main button{state}"),
+                text,
+                t.get_on_accent(),
+                &[fill],
+            );
         }
         for (state, fill) in [
             ("", t.get_danger_fill()),
@@ -652,32 +760,102 @@ fn text_and_marks_stand_out_from_what_is_behind_them() {
             check(&format!("delete button{state}"), text, white, &[fill]);
         }
         for ground in [canvas, card] {
-            check("error note", text, t.get_danger_fg(), &[ground, t.get_danger_bg()]);
+            check(
+                "error note",
+                text,
+                t.get_danger_fg(),
+                &[ground, t.get_danger_bg()],
+            );
         }
         check("field text", text, t.get_ink(), &[card, t.get_field_bg()]);
         check("field hint", text, t.get_ink_3(), &[card, t.get_field_bg()]);
         check("field with the cursor", mark, t.get_focus(), &[card]);
-        check("choice track, picked", text, t.get_ink(), &[card, t.get_recessed_bg(), t.get_seg_thumb()]);
-        check("choice track, other", text, t.get_ink_2(), &[card, t.get_recessed_bg()]);
-        check("getting code", text, t.get_ink_2(), &[card, t.get_recessed_bg()]);
+        check(
+            "choice track, picked",
+            text,
+            t.get_ink(),
+            &[card, t.get_recessed_bg(), t.get_seg_thumb()],
+        );
+        check(
+            "choice track, other",
+            text,
+            t.get_ink_2(),
+            &[card, t.get_recessed_bg()],
+        );
+        check(
+            "getting code",
+            text,
+            t.get_ink_2(),
+            &[card, t.get_recessed_bg()],
+        );
         check("keys", text, t.get_keycap_ink(), &[card, t.get_keycap_bg()]);
-        check("keys hovered", text, t.get_keycap_ink(), &[card, t.get_keycap_hover()]);
+        check(
+            "keys hovered",
+            text,
+            t.get_keycap_ink(),
+            &[card, t.get_keycap_hover()],
+        );
         check("press keys", text, t.get_focus(), &[card, t.get_field_bg()]);
         check("no keys yet", text, t.get_ink_3(), &[card]);
-        check("no keys yet, hovered", text, t.get_ink_3(), &[card, t.get_keycap_bg()]);
-        check("menu row", text, t.get_ink(), &[t.get_raised_bg(), t.get_nav_hover_bg()]);
+        check(
+            "no keys yet, hovered",
+            text,
+            t.get_ink_3(),
+            &[card, t.get_keycap_bg()],
+        );
+        check(
+            "menu row",
+            text,
+            t.get_ink(),
+            &[t.get_raised_bg(), t.get_nav_hover_bg()],
+        );
         check("message close", mark, t.get_ink_2(), &[t.get_raised_bg()]);
-        check("message close on an error", mark, t.get_ink_2(), &[t.get_danger_bg()]);
+        check(
+            "message close on an error",
+            mark,
+            t.get_ink_2(),
+            &[t.get_danger_bg()],
+        );
 
         check("page name", text, t.get_nav_ink(), &[side]);
         check("page icon", mark, t.get_nav_icon(), &[side]);
-        check("page icon hovered", mark, t.get_nav_icon(), &[side, t.get_nav_hover_bg()]);
-        check("open page", text, t.get_nav_active_fg(), &[side, t.get_nav_active_bg()]);
+        check(
+            "page icon hovered",
+            mark,
+            t.get_nav_icon(),
+            &[side, t.get_nav_hover_bg()],
+        );
+        check(
+            "open page",
+            text,
+            t.get_nav_active_fg(),
+            &[side, t.get_nav_active_bg()],
+        );
         check("focus ring in the sidebar", mark, t.get_focus(), &[side]);
-        check("focus ring on the open page", mark, t.get_focus(), &[side, t.get_nav_active_bg()]);
-        check("light and dark, other", text, t.get_ink_2(), &[side, t.get_recessed_bg()]);
+        check(
+            "focus ring on the open page",
+            mark,
+            t.get_focus(),
+            &[side, t.get_nav_active_bg()],
+        );
+        check(
+            "light and dark, other",
+            text,
+            t.get_ink_2(),
+            &[side, t.get_recessed_bg()],
+        );
         check("window buttons", mark, t.get_caption_glyph(), &[canvas]);
-        check("window close, hovered", mark, white, &[Color::from_rgb_u8(0xc4, 0x2b, 0x1c)]);
+        check(
+            "window close, hovered",
+            mark,
+            white,
+            &[Color::from_rgb_u8(0xc4, 0x2b, 0x1c)],
+        );
     }
-    assert!(short.is_empty(), "{} fall short:\n{}", short.len(), short.join("\n"));
+    assert!(
+        short.is_empty(),
+        "{} fall short:\n{}",
+        short.len(),
+        short.join("\n")
+    );
 }

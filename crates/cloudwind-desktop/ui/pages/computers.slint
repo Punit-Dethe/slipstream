@@ -350,6 +350,8 @@ component ConfirmRow inherits HorizontalLayout {
     spacing: 16px;
     Text {
         horizontal-stretch: 1;
+        // A name longer than the line breaks instead of pushing the buttons out.
+        min-width: 0px;
         accessible-live-region: assertive;
         text: root.text;
         color: DesktopTheme.ink;

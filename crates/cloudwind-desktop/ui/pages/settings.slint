@@ -421,7 +421,7 @@ component AppleSteppedSlider inherits Rectangle {
         border-radius: 8px;
         background: #ffffff;
         border-width: 1px;
-        border-color: DesktopTheme.dark ? #00000000 : (ta.pressed ? #00000050 : #0000001f);
+        border-color: ta.pressed && !DesktopTheme.dark ? #00000098 : DesktopTheme.slider-knob-edge;
         drop-shadow-blur: 4px;
         drop-shadow-offset-y: 1px;
         drop-shadow-color: #00000034;
@@ -503,6 +503,8 @@ component ValueBadge inherits Text {
 }
 
 component ShortcutKey inherits HorizontalLayout {
+    // The narrowest a compact key gets.
+    in property <length> least: 64px;
     // What the shortcut does, for screen readers.
     in property <string> action;
     in property <string> label;
@@ -530,7 +532,7 @@ component ShortcutKey inherits HorizontalLayout {
 
     Rectangle {
         height: root.compact ? 26px : 28px;
-        min-width: root.compact ? 64px : 84px;
+        min-width: root.compact ? root.least : 84px;
         border-radius: 7px;
         background: root.active ? DesktopTheme.field-bg
             : root.has-value
@@ -1153,6 +1155,8 @@ export component SettingsPage inherits Rectangle {
                         spacing: 0px;
 
                         HomeStatTile {
+                            // A long name leaves the others their place.
+                            max-width: 0.44 * (root.width - 56px);
                             label: "This device";
                             value: DevicesState.pc-name != "" ? DevicesState.pc-name : "This device";
                             sub: DevicesState.pc-lan-info != "" ? DevicesState.pc-lan-info : "Ready on local network";
@@ -1750,7 +1754,7 @@ export component SettingsPage inherits Rectangle {
                                     }
                                     HorizontalLayout {
                                         spacing: 6px;
-                                        DarkInput {
+                                        app-name := DarkInput {
                                             label: "App to exclude";
                                             width: 155px;
                                             text <=> SettingsState.new-excluded-app;
@@ -1791,12 +1795,19 @@ export component SettingsPage inherits Rectangle {
                                             Rectangle {
                                                 width: 14px;
                                                 height: 14px;
+                                                y: (parent.height - self.height) / 2;
                                                 border-radius: 7px;
                                                 background: rm-ta.has-hover ? DesktopTheme.danger-bg : transparent;
                                                 accessible-role: button;
                                                 accessible-label: "Stop excluding " + app;
                                                 accessible-action-default => { SettingsState.remove-excluded-app(app); }
-                                                rm-focus := ButtonFocus { activate => { SettingsState.remove-excluded-app(app); } }
+                                                // This button goes away with the app, so the focus moves to the field above.
+                                                rm-focus := ButtonFocus {
+                                                    activate => {
+                                                        app-name.focus();
+                                                        SettingsState.remove-excluded-app(app);
+                                                    }
+                                                }
                                                 if rm-focus.ring: Rectangle {
                                                     x: -2px;
                                                     y: -2px;
@@ -1920,8 +1931,8 @@ export component SettingsPage inherits Rectangle {
                     table := VerticalLayout {
                         // In a narrow window the name stands above its shortcuts.
                         property <bool> wide: root.width >= 596px;
-                        property <length> gap: self.wide ? 10px : 8px;
-                        property <length> cell: self.wide ? 112px : min(112px, (root.width - 170px - 4 * self.gap) / 3);
+                        property <length> gap: self.wide ? 10px : 4px;
+                        property <length> cell: self.wide ? 112px : min(112px, (root.width - 176px - 4 * self.gap) / 3);
                         spacing: 8px;
                         SectionHeader { title: "Collections"; }
                         SurfaceCard {
@@ -2016,6 +2027,7 @@ export component SettingsPage inherits Rectangle {
                                             action: "Open All";
                                             width: 100%;
                                             compact: true;
+                                            least: min(64px, table.cell - 26px);
                                             label: SettingsState.open-all-label;
                                             target: "open_all";
                                         }
@@ -2027,6 +2039,7 @@ export component SettingsPage inherits Rectangle {
                                             action: "Capture to All";
                                             width: 100%;
                                             compact: true;
+                                            least: min(64px, table.cell - 26px);
                                             label: SettingsState.capture-label;
                                             target: "capture";
                                         }
@@ -2038,6 +2051,7 @@ export component SettingsPage inherits Rectangle {
                                             action: "Screenshot to All";
                                             width: 100%;
                                             compact: true;
+                                            least: min(64px, table.cell - 26px);
                                             label: SettingsState.screenshot-label;
                                             target: "screenshot";
                                         }
@@ -2078,6 +2092,7 @@ export component SettingsPage inherits Rectangle {
                                                         action: "Open " + row.name;
                                                         width: 100%;
                                                         compact: true;
+                                                        least: min(64px, table.cell - 26px);
                                                         label: row.open;
                                                         target: "open:" + row.id;
                                                     }
@@ -2089,6 +2104,7 @@ export component SettingsPage inherits Rectangle {
                                                         action: "Capture to " + row.name;
                                                         width: 100%;
                                                         compact: true;
+                                                        least: min(64px, table.cell - 26px);
                                                         label: row.capture;
                                                         target: "capture:" + row.id;
                                                     }
@@ -2100,6 +2116,7 @@ export component SettingsPage inherits Rectangle {
                                                         action: "Screenshot to " + row.name;
                                                         width: 100%;
                                                         compact: true;
+                                                        least: min(64px, table.cell - 26px);
                                                         label: row.screenshot;
                                                         target: "screenshot:" + row.id;
                                                     }

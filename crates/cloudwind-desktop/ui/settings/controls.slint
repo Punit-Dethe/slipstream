@@ -183,7 +183,8 @@ export component SettingRow inherits HorizontalLayout {
             font-size: 13px;
             font-weight: root.title-weight;
         }
-        if root.subtitle != "": RowDetail { text: root.subtitle; }
+        // A path without spaces breaks instead of pushing the control out.
+        if root.subtitle != "": RowDetail { min-width: 0px; text: root.subtitle; }
     }
 
     VerticalLayout {
@@ -295,6 +296,8 @@ export component PillButton inherits Rectangle {
         Text {
             accessible-role: none;
             text: root.label;
+            // Gives way only when it is unusually long.
+            min-width: min(self.preferred-width, 240px);
             overflow: elide;
             color: root.variant == "primary" ? DesktopTheme.on-accent
                 : root.variant == "danger" ? #ffffff
@@ -377,6 +380,7 @@ export component DarkInput inherits Rectangle {
     callback blurred(string);
 
     height: 30px;
+    forward-focus: ti;
     opacity: root.enabled ? 1 : 0.45;
     border-radius: 7px;
     background: DesktopTheme.field-bg;
