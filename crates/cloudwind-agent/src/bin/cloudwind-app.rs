@@ -25,7 +25,7 @@ fn main() {
         {
             use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
             let title: Vec<u16> = "Slipstream\0".encode_utf16().collect();
-            let text: Vec<u16> = format!("Slipstream could not start:\n\n{e:#}\0").encode_utf16().collect();
+            let text: Vec<u16> = format!("Slipstream couldn't start.\n\n{e:#}\0").encode_utf16().collect();
             unsafe {
                 MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
             }

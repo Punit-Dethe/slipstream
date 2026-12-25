@@ -722,23 +722,29 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
     let identity = lan::load_or_create_identity(&state_dir)?;
 
     let port = opts.port.or(cfg.lan_port).unwrap_or(lan::DEFAULT_PORT);
-    let (lan_server, addr) = lan::start(&identity, opts.bind, port).with_context(|| {
-        if cfg!(windows) {
-            format!("Could not start the LAN listener on TCP port {port}. Check whether the port is already in use or blocked by Windows network policy.")
-        } else if cfg!(target_os = "macos") {
-            format!("Could not start the LAN listener on TCP port {port}. Check whether the port is already in use, or allow Slipstream in System Settings → Network → Firewall and Privacy & Security → Local Network.")
-        } else if cfg!(target_os = "linux") {
-            format!("Could not start the LAN listener on TCP port {port}. Check whether the port is already in use or blocked by your firewall (e.g. `sudo ufw allow {port}/tcp`).")
-        } else {
-            format!("Could not start the LAN listener on TCP port {port}. Check whether the port is already in use or blocked by your firewall.")
+    let (lan_server, addr) = match lan::start(&identity, opts.bind, port) {
+        // Another program has the usual port. The devices are told the one it gets.
+        Err(err) if opts.port.is_none() => {
+            eprintln!("warning: {err:#}; using another port");
+            lan::start(&identity, opts.bind, 0)
         }
-    })?;
+        started => started,
+    }
+    .context("Slipstream can't use the network on this computer. Check the firewall or security software and start it again")?;
     println!("listening on {addr} (certificate {})", identity.fingerprint);
 
     let (ui_server, ui_url) = if opts.no_ui {
         (None, String::new())
     } else {
-        match web::start(ui_port, &web::token_file(&opts.config_path)) {
+        let token_file = web::token_file(&opts.config_path);
+        let started = web::start(ui_port, &token_file).or_else(|err| {
+            if opts.ui_port.is_some() {
+                return Err(err);
+            }
+            eprintln!("warning: {err:#}; using another port");
+            web::start(0, &token_file)
+        });
+        match started {
             Ok(srv) => {
                 let url = format!("http://{}", srv.addr());
                 println!("local API at {url}");
