@@ -11,7 +11,7 @@ use std::{
 };
 
 use cloudwind_shelf_core::{
-    detect_kind, secrets::SecretKind, CategoryId, Device, DeviceId, DeviceType, DownloadState,
+    detect_kind, secrets::SecretKind, sqlite::LockedShelf, CategoryId, CollectionLock, Device, DeviceId, DeviceType, DownloadState,
     EventWake, FileDownload, Item, ItemAction, ItemId, ItemStore, Kind, Lane, Payload,
     ProtectedType, Result, SecretSessions, SendHandle, SendProgress, SendState, ShelfApi,
     ShelfError, ShelfSettings, TransformKind,
@@ -26,6 +26,9 @@ use crate::{
     shelf_bridge::ShelfBridge,
     wake::Wake,
 };
+
+mod locked;
+pub(crate) use locked::Tending;
 
 fn file_not_here() -> ShelfError {
     ShelfError::InvalidInput("File is on your other devices".into())
@@ -82,6 +85,9 @@ pub(crate) struct AgentShelfApi {
     io: SecretIo,
     unsealed_cleanup_armed: Arc<Mutex<bool>>,
     shared_thumbnails: Arc<Mutex<HashSet<ItemId>>>,
+    /// What the shelf reads: the store, with locked collections while they are open.
+    locked: Arc<LockedShelf>,
+    locked_copies: Mutex<locked::Copies>,
 }
 
 impl AgentShelfApi {
@@ -90,6 +96,7 @@ impl AgentShelfApi {
         drops: Arc<DropStore>,
         bridge: Arc<ShelfBridge>,
     ) -> Self {
+        let locked = Arc::new(LockedShelf::new(bridge.store().clone()));
         let api = Self {
             runtime,
             drops,
@@ -103,6 +110,8 @@ impl AgentShelfApi {
             io: SecretIo::default(),
             unsealed_cleanup_armed: Arc::default(),
             shared_thumbnails: Arc::default(),
+            locked,
+            locked_copies: Mutex::default(),
         };
         // Plaintext copies left by a crash or a quit inside the TTL: wipe them now.
         cleanup_unsealed_dir(&api.unsealed_dir(), None);
@@ -236,13 +245,18 @@ impl AgentShelfApi {
     /// Decrypt a protected file into the app's `unsealed` folder (caller already authorized)
     /// and arm the TTL cleanup.
     fn unsealed_copy(&self, id: &ItemId) -> Result<PathBuf> {
+        self.arm_unsealed_cleanup();
+        self.store().decrypt_protected_file(id, &self.unsealed_dir())
+    }
+
+    /// Remove old plaintext copies now, and the one about to be made after its time.
+    fn arm_unsealed_cleanup(&self) {
         let dir = self.unsealed_dir();
         let mut cleaning = self
             .unsealed_cleanup_armed
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         cleanup_unsealed_dir(&dir, Some(UNSEALED_TTL));
-        let path = self.store().decrypt_protected_file(id, &dir)?;
         if !*cleaning {
             let armed = Arc::clone(&self.unsealed_cleanup_armed);
             let spawned = std::thread::Builder::new()
@@ -258,12 +272,14 @@ impl AgentShelfApi {
                 });
             *cleaning = spawned.is_ok();
         }
-        Ok(path)
     }
 
     /// Authorize and prepare a clipboard write that can be discarded if the stack changes
     /// while authentication or decryption is in progress.
     pub(crate) fn prepare_concealed_copy(&self, item: &Item) -> Result<SecretClipboardWrite> {
+        if self.is_locked_item(&item.id) {
+            return self.prepare_locked_copy(&item.id);
+        }
         self.authorize_secrets(&[item])?;
         if item.secret_kind == Some(SecretKind::ProtectedFile) {
             let path = self.unsealed_copy(&item.id)?;
@@ -478,6 +494,7 @@ impl AgentShelfApi {
         }
     }
     fn categorize(&self, id: &ItemId, category: Option<CategoryId>) -> Result<()> {
+        self.require_open(id)?;
         let store = self.bridge.store();
         if category.is_some() && self.is_temporary_quick_send(id)? {
             return store.save_quick_send(id, category, cloudwind_shelf_core::now_secs());
@@ -621,10 +638,11 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn store(&self) -> Arc<dyn ItemStore> {
-        self.bridge.store().clone()
+        self.locked.clone()
     }
 
     fn delete(&self, id: &ItemId) -> Result<()> {
+        self.require_open(id)?;
         if let Some(item) = self.store().get(id) {
             self.require_unlocked(&item, ItemAction::Delete)?;
         }
@@ -707,6 +725,7 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn add_category(&self, id: &ItemId, category: &CategoryId) -> Result<()> {
+        self.require_open(id)?;
         let _settings = self.runtime.lock_settings();
         let store = self.bridge.store();
         if self.is_temporary_quick_send(id)? {
@@ -720,6 +739,7 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn remove_category(&self, id: &ItemId, category: &CategoryId) -> Result<()> {
+        self.require_open(id)?;
         let _settings = self.runtime.lock_settings();
         self.bridge.store().remove_category(id, category)
     }
@@ -731,7 +751,7 @@ impl ShelfApi for AgentShelfApi {
         custom_title: Option<Option<String>>,
     ) -> Result<cloudwind_shelf_core::Item> {
         let _settings = self.runtime.lock_settings();
-        self.bridge.store().update_item(id, text, custom_title)
+        self.locked.update_item(id, text, custom_title)
     }
 
     fn create_text_clip(
@@ -789,7 +809,9 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn delete_category(&self, id: &CategoryId) -> Result<()> {
-        let deleted = {
+        let deleted = if self.bridge.store().category_locked(id) {
+            self.delete_locked(id)?
+        } else {
             let _settings = self.runtime.lock_settings();
             self.bridge.store().delete_category(id)?
         };
@@ -882,7 +904,7 @@ impl ShelfApi for AgentShelfApi {
                 let item = store
                     .get(id)
                     .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
-                if item.secret_concealed {
+                if item.secret_concealed || item.lane == Lane::Locked {
                     return Err(ShelfError::InvalidInput(
                         "Concealed secrets stay on this device and cannot be sent".into(),
                     ));
@@ -923,7 +945,8 @@ impl ShelfApi for AgentShelfApi {
             .iter()
             .map(|id| self.live_item(id))
             .collect::<Result<Vec<_>>>()?;
-        if !live_items.iter().any(|item| item.secret_concealed) {
+        let private = |item: &Item| item.secret_concealed || item.lane == Lane::Locked;
+        if !live_items.iter().any(private) {
             return self.send_to_device(dev, items);
         }
         // Reject if ANY concealed item lacks an active unlock grant before unsealing anything.
@@ -978,9 +1001,13 @@ impl ShelfApi for AgentShelfApi {
                     Payload::File {
                         path, name, mime, ..
                     } => {
-                        let path = self
-                            .file_path(&item.id, path)
-                            .ok_or_else(|| ShelfError::ItemNotFound(item.id.0.clone()))?;
+                        let path = if item.lane == Lane::Locked {
+                            self.arm_unsealed_cleanup();
+                            Some(self.locked.file(&item.id, &self.unsealed_dir())?)
+                        } else {
+                            self.file_path(&item.id, path)
+                        }
+                        .ok_or_else(|| ShelfError::ItemNotFound(item.id.0.clone()))?;
                         let mut bytes = Zeroizing::new(Vec::new());
                         std::fs::File::open(path)?
                             .take(remaining + 1)
@@ -1049,6 +1076,10 @@ impl ShelfApi for AgentShelfApi {
                 let _ = self.open_concealed(&item);
                 return;
             }
+            if item.lane == Lane::Locked {
+                let _ = self.open_locked_item(id);
+                return;
+            }
             match item.payload {
                 Payload::File { path, .. } => {
                     if let Some(path) = self.file_path(id, path) {
@@ -1086,7 +1117,7 @@ impl ShelfApi for AgentShelfApi {
         {
             return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
         }
-        if item.secret_concealed {
+        if item.secret_concealed || item.lane == Lane::Locked {
             return self.copy_concealed(&item);
         }
         let result = match item.payload {
@@ -1134,7 +1165,7 @@ impl ShelfApi for AgentShelfApi {
         {
             return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
         }
-        if item.secret_concealed {
+        if item.secret_concealed || item.lane == Lane::Locked {
             return self.copy_concealed(&item);
         }
         let result = match item.payload {
@@ -1216,6 +1247,11 @@ impl ShelfApi for AgentShelfApi {
 
     fn protected_drag_path(&self, id: &ItemId) -> Result<PathBuf> {
         let item = self.live_item(id)?;
+        if item.lane == Lane::Locked {
+            // Not the preview's copy: whoever it is dropped on may read it after the shelf closed.
+            self.arm_unsealed_cleanup();
+            return self.locked.file(id, &self.unsealed_dir());
+        }
         if item.secret_kind != Some(SecretKind::ProtectedFile) {
             return Err(ShelfError::InvalidInput(
                 "Unlock the protected file before dragging it".into(),
@@ -1293,6 +1329,46 @@ impl ShelfApi for AgentShelfApi {
         self.secret_sessions.lock(id);
     }
 
+    fn collection_lock(&self, id: &CategoryId) -> CollectionLock {
+        self.lock_state(id)
+    }
+
+    fn lock_collection(&self, id: &CategoryId) -> Result<Option<String>> {
+        self.lock(id)
+    }
+
+    fn remove_collection_lock(&self, id: &CategoryId) -> Result<()> {
+        self.remove_lock(id)
+    }
+
+    fn open_locked_collections(&self) -> Result<()> {
+        self.open_all_locked()
+    }
+
+    fn close_locked_collections(&self) {
+        self.close_locked();
+    }
+
+    fn devices_waiting_for_keys(&self) -> Vec<(String, String)> {
+        self.waiting_devices()
+    }
+
+    fn allow_devices(&self, ids: &[String]) -> Result<()> {
+        self.allow(ids)
+    }
+
+    fn new_recovery_code(&self) -> Result<String> {
+        self.make_new_code()
+    }
+
+    fn use_recovery_code(&self, code: &str) -> Result<bool> {
+        self.recover(code)
+    }
+
+    fn with_readable_file(&self, item: Item) -> Item {
+        self.preview_copy(item)
+    }
+
     fn end_secret_sessions(&self) {
         self.secret_sessions.end_all();
     }
@@ -1315,7 +1391,10 @@ impl ShelfApi for AgentShelfApi {
         if items.iter().any(|it| it.payload.is_pending()) {
             return Err(file_not_here());
         }
-        if !items.iter().any(|it| it.secret_concealed) {
+        if !items
+            .iter()
+            .any(|it| it.secret_concealed || it.lane == Lane::Locked)
+        {
             let clip = cloudwind_shelf_core::combine_for_clipboard(&items, now, |id, path| {
                 self.file_path(id, path.to_path_buf())
             })?;
@@ -1333,6 +1412,14 @@ impl ShelfApi for AgentShelfApi {
         let mut files = Vec::new();
         let mut result = Ok(());
         for item in &items {
+            if item.lane == Lane::Locked {
+                match self.locked_payload(&item.id) {
+                    Ok(Payload::File { path, .. }) => files.push(path),
+                    Ok(payload) => texts.extend(payload.as_text().map(str::to_owned)),
+                    Err(err) => result = Err(err),
+                }
+                continue;
+            }
             if item.secret_concealed {
                 if item.secret_kind == Some(SecretKind::ProtectedFile) {
                     match self.unsealed_copy(&item.id) {

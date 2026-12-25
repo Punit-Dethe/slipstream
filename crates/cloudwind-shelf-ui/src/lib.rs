@@ -792,7 +792,7 @@ impl ControllerState {
         let dest_tab = match item.lane {
             Lane::QuickSend => ActiveTab::QuickSend,
             Lane::Clipboard if !item.hidden_from_history => ActiveTab::History,
-            Lane::Clipboard => item
+            Lane::Clipboard | Lane::Locked => item
                 .all_categories()
                 .into_iter()
                 .next()
@@ -7955,6 +7955,10 @@ fn discount_pending(counts: &mut Counts, pending: &[Vec<PendingDelete>]) {
             }
             continue;
         }
+        // Never counted.
+        if it.lane == Lane::Locked {
+            continue;
+        }
         counts.all = counts.all.saturating_sub(1);
         match it.lane {
             Lane::QuickSend => counts.quick_send = counts.quick_send.saturating_sub(1),
@@ -7963,6 +7967,7 @@ fn discount_pending(counts: &mut Counts, pending: &[Vec<PendingDelete>]) {
                     counts.clipboard = counts.clipboard.saturating_sub(1);
                 }
             }
+            Lane::Locked => {}
         }
         if it.lane == Lane::Clipboard && it.favorite {
             counts.favorites = counts.favorites.saturating_sub(1);

@@ -482,16 +482,16 @@ fn a_new_device_reads_nothing_until_it_is_allowed() {
     join(&c, 3);
     drive(&a, &c);
     assert!(!c
-        .vault_recover("AAAAA-AAAAA-AAAAA-AAAAA-AAAAA", me(&c))
+        .vault_recover("AAAAA-AAAAA-AAAAA-AAAAA-AAAAA", Some(me(&c)))
         .unwrap());
-    assert!(c.vault_recover(&code.to_lowercase(), me(&c)).unwrap());
+    assert!(c.vault_recover(&code.to_lowercase(), Some(me(&c))).unwrap());
     assert_eq!(inside(&c), ["loose", "marker one"]);
     assert_ne!(*a.vault_new_code().unwrap(), *code);
     let d = make(dir.path(), 4);
     join(&d, 4);
     drive(&a, &d);
     assert!(
-        !d.vault_recover(&code, me(&d)).unwrap(),
+        !d.vault_recover(&code, Some(me(&d))).unwrap(),
         "the old code is void"
     );
 }

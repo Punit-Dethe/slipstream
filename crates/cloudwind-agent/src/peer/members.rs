@@ -1306,6 +1306,11 @@ impl Members {
         self.get(&self.key.id).expect("local membership")
     }
 
+    #[cfg(feature = "shelf")]
+    pub(crate) fn sign_text(&self, text: &str) -> Result<String> {
+        self.key.sign(text.as_bytes())
+    }
+
     pub fn has_live_phone(&self) -> bool {
         self.data
             .lock()

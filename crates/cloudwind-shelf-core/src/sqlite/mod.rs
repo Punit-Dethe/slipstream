@@ -1971,7 +1971,7 @@ impl SqliteStore {
             drop(conn);
             self.emit(stored_events(&stored, inserted, refreshed));
             if stored.category.is_some() {
-                self.settle_item(&stored.id)?;
+                self.settle_added(&stored.id)?;
             }
             Ok((stored, inserted))
         })();
@@ -2700,7 +2700,7 @@ impl ItemStore for SqliteStore {
             }
             tx.commit().db()?;
             drop(conn);
-            self.settle_item(id)?;
+            self.settle_added(id)?;
             self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
             Ok(())
         })();
@@ -2737,7 +2737,7 @@ impl ItemStore for SqliteStore {
             .db()?;
             tx.commit().db()?;
             drop(conn);
-            self.settle_item(id)?;
+            self.settle_added(id)?;
             self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
             Ok(())
         })();

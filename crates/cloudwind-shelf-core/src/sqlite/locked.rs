@@ -293,6 +293,26 @@ impl SqliteStore {
         Ok(changed)
     }
 
+    /// Changes whenever a key of the group does.
+    pub fn vault_version(&self) -> Result<(u64, String)> {
+        self.lock()
+            .query_row(
+                "SELECT count(*), COALESCE(max(stamp), '') FROM library_fields WHERE kind = 0 AND uid = 'vault'",
+                [],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)),
+            )
+            .db()
+    }
+
+    /// The keys with which members receive vaults, as they published them.
+    pub fn vault_boxes(&self) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .vault_fields()?
+            .into_iter()
+            .filter_map(|(name, value)| Some((name.strip_prefix("box:")?.to_owned(), value)))
+            .collect())
+    }
+
     pub fn vault_status(&self) -> Result<VaultStatus> {
         let fields = self.vault_fields()?;
         let here = self.vault_ids()?;
@@ -372,7 +392,7 @@ impl SqliteStore {
     }
 
     /// Get the vaults back with the recovery code. `false` if the code is wrong.
-    pub fn vault_recover(&self, code: &str, me: (String, Vec<u8>)) -> Result<bool> {
+    pub fn vault_recover(&self, code: &str, me: Option<(String, Vec<u8>)>) -> Result<bool> {
         let mut found = false;
         for (name, value) in self.vault_fields()? {
             let Some(id) = name.strip_prefix("code:") else {
@@ -388,7 +408,7 @@ impl SqliteStore {
             }
         }
         if found {
-            self.vault_allow(&[me])?;
+            self.vault_allow(me.as_slice())?;
             self.emit([ShelfEvent::CountsChanged]);
         }
         Ok(found)
@@ -439,6 +459,35 @@ impl SqliteStore {
         drop(conn);
         self.emit([ShelfEvent::CountsChanged]);
         Ok(())
+    }
+
+    /// Delete a locked collection together with everything in it, on every device. What was locked
+    /// never comes back into All by this.
+    pub fn delete_locked_category(&self, id: &CategoryId) -> Result<bool> {
+        if !self.category_locked(id) {
+            return self.delete_category(id);
+        }
+        loop {
+            let items: Vec<String> = {
+                let conn = self.lock();
+                let mut query = conn
+                    .prepare_cached(
+                        "SELECT id FROM items WHERE lane = 'locked' AND id IN
+                             (SELECT item_id FROM item_categories WHERE category_id = ?1) LIMIT 100",
+                    )
+                    .db()?;
+                let rows = query.query_map([&id.0], |r| r.get(0)).db()?;
+                rows.collect::<rusqlite::Result<_>>().db()?
+            };
+            if items.is_empty() {
+                break;
+            }
+            for item in items {
+                ItemStore::delete(self, &ItemId(item))?;
+            }
+        }
+        self.set_category_locked(id, false)?;
+        self.delete_category(id)
     }
 
     /// Bring a collection to its new state after its lock was set or removed here. Items whose
@@ -522,6 +571,25 @@ impl SqliteStore {
             }
             let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
         }
+    }
+
+    /// Seal what was just put into a locked collection here. A big file is hidden now and sealed
+    /// by [`Self::settle_stragglers`], so that nobody waits for it.
+    pub(super) fn settle_added(&self, id: &ItemId) -> Result<()> {
+        let small: bool = self
+            .lock()
+            .query_row(
+                "SELECT COALESCE(file_size, 0) <= 16777216 FROM items WHERE id = ?1",
+                [&id.0],
+                |r| r.get(0),
+            )
+            .optional()
+            .db()?
+            .unwrap_or(false);
+        if small {
+            self.settle_item(id)?;
+        }
+        Ok(())
     }
 
     /// Bring one item to the state its collections ask for. `false` if that has to wait.

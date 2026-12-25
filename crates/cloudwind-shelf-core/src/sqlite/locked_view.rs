@@ -240,17 +240,24 @@ impl LockedShelf {
     pub fn file(&self, id: &ItemId, dir: &Path) -> Result<PathBuf> {
         let envelope = self
             .with(|items| {
-                items.entry(id).and_then(|entry| {
-                    entry
-                        .envelope
-                        .as_ref()
-                        .map(|e| Zeroizing::new(Envelope::clone(e)))
-                })
+                items
+                    .entry(id)
+                    .map(|entry| entry.envelope.as_ref().map(|e| Zeroizing::new(Envelope::clone(e))))
             })
-            .flatten();
+            .flatten()
+            .ok_or_else(|| is_closed(id))?;
+        self.readable_file(id, envelope, dir)
+    }
+
+    fn readable_file(
+        &self,
+        id: &ItemId,
+        envelope: Option<Zeroizing<Envelope>>,
+        dir: &Path,
+    ) -> Result<PathBuf> {
         let Some(envelope) = envelope else {
             // Hidden and not sealed yet: its own file is still a plain one.
-            return match self.try_get(id)?.map(|item| item.payload) {
+            return match self.main.try_get_item(id)?.map(|item| item.payload) {
                 Some(Payload::File { path, .. }) if path.is_file() => Ok(path),
                 _ => Err(is_closed(id)),
             };
@@ -261,6 +268,22 @@ impl LockedShelf {
             out.flush()?;
             Ok(())
         })
+    }
+
+    /// Read one item of a locked collection without opening them all, with a readable copy of its
+    /// file in `dir`. For after an unlock of its own.
+    pub fn read_one(&self, id: &ItemId, dir: &Path) -> Result<Item> {
+        let item = self.main.try_get_item(id)?.ok_or_else(|| is_closed(id))?;
+        let envelope = self.main.open_locked(id)?;
+        let mut item = locked(
+            self.entry(item, envelope, &mut Pictures::new())
+                .item
+                .clone(),
+        );
+        if let Payload::File { path, .. } = &mut item.payload {
+            *path = self.readable_file(id, self.main.open_locked(id)?, dir)?;
+        }
+        Ok(item)
     }
 
     /// Whether the item is in a locked collection, open or not.

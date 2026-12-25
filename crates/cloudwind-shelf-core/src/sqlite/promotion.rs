@@ -62,7 +62,7 @@ impl SqliteStore {
             if let Some(copy) = reuse {
                 let already_in_cat = category.as_ref().is_none_or(|c| copy.has_category(c));
                 if already_permanent && already_in_cat {
-                    return Ok(());
+                    return Ok(None);
                 }
                 if let Some(ref cat) = category {
                     tx.execute(
@@ -78,8 +78,8 @@ impl SqliteStore {
                     params![primary.as_ref().map(CategoryId::as_str), copy.id.0, id.0],
                 ).db()?;
                 tx.commit().db()?;
-                self.emit([ShelfEvent::Changed(copy.id), ShelfEvent::CountsChanged]);
-                return Ok(());
+                self.emit([ShelfEvent::Changed(copy.id.clone()), ShelfEvent::CountsChanged]);
+                return Ok(Some(copy.id));
             }
 
             let mut item = NewItem {
@@ -123,8 +123,8 @@ impl SqliteStore {
                 )
                 .db()?;
                 tx.commit().db()?;
-                self.emit([ShelfEvent::Added(saved.id), ShelfEvent::CountsChanged]);
-                Ok(())
+                self.emit([ShelfEvent::Added(saved.id.clone()), ShelfEvent::CountsChanged]);
+                Ok(Some(saved.id))
             })();
             if result.is_err() {
                 if let Some(path) = owned.as_deref() {
@@ -133,12 +133,16 @@ impl SqliteStore {
             }
             result
         })();
-        self.observe(result, true)
+        let saved = self.observe(result, true)?;
+        if let Some(copy) = saved {
+            self.settle_added(&copy)?;
+        }
+        Ok(())
     }
 }
 
 fn find_copy(conn: &Connection, source: &Item) -> Result<Option<Item>> {
-    if let Some(copy) = query_one(conn, "WHERE saved_from = ?1", &[&source.id.0])? {
+    if let Some(copy) = query_one(conn, "WHERE saved_from = ?1 AND lane != 'locked'", &[&source.id.0])? {
         return Ok(Some(copy));
     }
     find_content(conn, source, &None, true)

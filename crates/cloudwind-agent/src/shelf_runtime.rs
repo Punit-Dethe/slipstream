@@ -322,6 +322,8 @@ impl ShelfRuntime {
                 let _ = store.set_all_retention_age(retention.clipboard_max_age_secs);
                 let mut was_enabled = worker_rt.with_shelf_settings(|s| s.enabled);
                 let mut last_health = store.health();
+                let mut tending = crate::shelf_api::Tending::default();
+                let mut changed = true;
                 while !worker_stop.load(Ordering::Relaxed) && !worker_rt.is_shutdown() {
                     let current_health = store.health();
                     if current_health != last_health {
@@ -355,6 +357,7 @@ impl ShelfRuntime {
 
                     for event in events.try_iter() {
                         idle_dirty = true;
+                        changed = true;
                         // Ensure a pending post-change idle maintenance pass runs promptly instead
                         // of waiting for a long clean-idle deadline.
                         idle_sweep = idle_sweep.min(Instant::now() + RETENTION_INTERVAL);
@@ -382,6 +385,7 @@ impl ShelfRuntime {
                             worker_ui.show(ShowReason::Arrival(id));
                         }
                     }
+                    worker_api.tend_locked(&mut tending, std::mem::take(&mut changed));
                     if worker_rt.incoming_batches.has_active() {
                         let stale = worker_rt.incoming_batches.sweep_stale(
                             Instant::now(),
@@ -491,6 +495,9 @@ impl ShelfRuntime {
                         // listening; when closed, sleep until the next maintenance deadline.
                         if watching_devices && (!has_registry || !phone_presence.is_empty()) {
                             timeout = timeout.min(PHONE_POLL);
+                        }
+                        if let Some(wait) = tending.wait() {
+                            timeout = timeout.min(wait);
                         }
                         if worker_rt.incoming_batches.has_active() {
                             timeout = timeout.min(Duration::from_secs(2));

@@ -46,7 +46,7 @@ pub mod vault;
 pub mod thumbs;
 
 pub use api::{
-    clamp_hover_open_delay_ms, CardSize, CollectionShortcuts, Device, DeviceId, DeviceSyncSettings,
+    clamp_hover_open_delay_ms, CardSize, CollectionLock, CollectionShortcuts, Device, DeviceId, DeviceSyncSettings,
     DeviceType, DownloadState, FileDownload, SendHandle, SendProgress, SendState, ShelfApi,
     ShelfAppearance, ShelfEdge, ShelfSettings, ShelfSize, ShelfStyle, ShortcutAction, ShortcutKind,
     DEFAULT_CAPTURE_HOTKEY, DEFAULT_HOTKEY, DEFAULT_HOVER_OPEN_DELAY_MS,
