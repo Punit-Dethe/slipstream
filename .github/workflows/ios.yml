@@ -98,7 +98,7 @@ jobs:
           xcrun simctl status_bar "$SIMULATOR" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
           app=ios/build/simulator/Build/Products/Debug-iphonesimulator/Slipstream.app
           xcrun simctl install "$SIMULATOR" "$app"
-          for screen in shelf category settings; do
+          for screen in shelf category settings locked locked-closed locked-open protected protected-item; do
             xcrun simctl terminate "$SIMULATOR" app.slipstream.ios || true
             xcrun simctl launch "$SIMULATOR" app.slipstream.ios "--screenshot-$screen"
             sleep 2

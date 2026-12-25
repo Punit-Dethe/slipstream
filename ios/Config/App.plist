@@ -46,6 +46,8 @@
     </dict>
     <key>UIUserInterfaceStyle</key>
     <string>Dark</string>
+    <key>NSFaceIDUsageDescription</key>
+    <string>Open your locked collections and protected items.</string>
     <key>NSCameraUsageDescription</key>
     <string>Scan the pairing QR code shown on another device.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>

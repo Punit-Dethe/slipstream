@@ -97,9 +97,15 @@ private struct ShareScreen: View {
                                         Image(systemName: category.isExcludedFromAll ? "mic.fill" : "folder.fill")
                                             .foregroundStyle(shareSwatch(category.color) ?? .secondary)
                                     }
-                                    if !category.isShared {
+                                    if category.isLocked {
                                         Spacer()
                                         Image(systemName: "lock.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .accessibilityLabel("Locked")
+                                    } else if !category.isShared {
+                                        Spacer()
+                                        Image(systemName: "iphone")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                             .accessibilityLabel("Only on this device")

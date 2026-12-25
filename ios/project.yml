@@ -68,6 +68,8 @@ targets:
         buildPhase: resources
       - path: ../docs/fixtures/add_device.json
         buildPhase: resources
+      - path: ../docs/fixtures/locked_collections.json
+        buildPhase: resources
     dependencies:
       - target: Slipstream
       - sdk: libz.tbd

@@ -20,10 +20,7 @@ struct LockedError: LocalizedError, Equatable {
     static let alwaysSyncs = Self(message: "A locked collection always syncs with your devices.")
     static let alreadyProtected = Self(message: "This item is already protected.")
     static let inLocked = Self(message: "Everything in a locked collection is protected already.")
-    static let notEditable = Self(message: "This item can't be edited. Remove the lock first.")
-    static let fileNotEditable = Self(message: "Protected files can be renamed but not edited.")
-    static let empty = Self(message: "This can't be empty.")
-    static let tooLong = Self(message: "This text is too long.")
+    static let tooLong = Self(message: "This title is too long.")
     static let storage = Self(message: "This phone couldn't keep the key of your locked collections. Try again.")
 }
 

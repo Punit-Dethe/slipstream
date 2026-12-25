@@ -10,8 +10,8 @@ import UniformTypeIdentifiers
 /// What is in locked collections, readable. Only in memory and only until the next lock.
 struct OpenedItems {
     var items: [String: Clip] = [:]
-    /// Items whose key is not on this phone, or that are damaged.
-    var unreadable = 0
+    /// Collections with items whose key is not on this phone, or that are damaged.
+    var unreadable: Set<String> = []
 }
 
 /// An encrypted file that this phone needs and does not have.
@@ -574,22 +574,16 @@ extension LibraryStore {
         }) else { throw LockedError.changed }
     }
 
-    /// Changes the text or the title inside the box.
-    func changeOpened(_ id: String, text: String? = nil, title: String?? = nil) throws {
+    /// The title of an item in a locked collection is in its box too.
+    func hidesTitle(_ id: String) throws -> Bool { try snapshot(id)?.content.isHidden == true }
+
+    /// Changes a title inside the box.
+    func renameLocked(_ id: String, to title: String?) throws {
         guard let now = try snapshot(id) else { throw LockedError.gone }
         guard now.content.isLocked, let publicKey = now.publicKey else { throw LockedError.changed }
         var envelope = try unbox(now.content)
-        if let title {
-            let clean = title?.trimmingCharacters(in: .whitespacesAndNewlines)
-            envelope.title = clean?.isEmpty == false ? clean : nil
-        }
-        if let text {
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LockedError.empty }
-            if envelope.isFile { throw LockedError.fileNotEditable }
-            if envelope.text == nil { throw LockedError.notEditable }
-            envelope.text = envelope.kind == "link" ? text.trimmingCharacters(in: .whitespacesAndNewlines) : text
-            envelope.formats = nil
-        }
+        let clean = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        envelope.title = clean?.isEmpty == false ? clean : nil
         guard try envelope.encoded().count <= Envelope.limit else { throw LockedError.tooLong }
         guard try write(now, rebox(envelope, now.content, secret: now.content.secret, for: publicKey), { _, _, _, _ in })
         else { throw LockedError.changed }
@@ -664,7 +658,7 @@ extension LibraryStore {
                     let envelope = try content.isLocked ? unbox(content) : nil
                     if let clip = opened(item, content, envelope, state: state, categories: categories,
                                          collectionIDs: collectionIDs, itemIDs: itemIDs) { result.items[clip.id] = clip }
-                } catch { result.unreadable += 1 }
+                } catch { result.unreadable.formUnion(state.categories(of: item).map { collectionIDs[$0] ?? $0 }) }
             }
             return result
         }

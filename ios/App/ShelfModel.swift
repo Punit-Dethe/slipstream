@@ -24,6 +24,11 @@ final class ShelfModel: ObservableObject {
     @Published private(set) var accountSwitch: AccountSwitchRequest?
     /// A saved copy waiting for the user to pick where it goes.
     @Published private(set) var copyToSave: URL?
+    /// What is in locked collections, after the unlock and until the app leaves the screen.
+    @Published var opened: OpenedItems?
+    /// The protected item that is shown after its own unlock.
+    @Published var shown: Clip?
+    @Published private(set) var hasLockKey = false
 
     struct AccountSwitchRequest: Identifiable {
         let id = UUID()
@@ -38,7 +43,7 @@ final class ShelfModel: ObservableObject {
     var connected: Bool { connectionState == .connected }
     func deviceOnline(_ id: String) -> Bool { deviceStates[id] == .connected || cloud.hubOnline(id) }
     var usesGroup: Bool { pairing?.group == true }
-    var hasLocalLibrary: Bool { library != nil }
+    var hasLocalLibrary: Bool { library != nil || demoLocks }
     /// True when this iPhone or any other device in the group is signed in to Google.
     var anyDeviceSignedIn: Bool { cloud.signedIn || cloudState.email != nil || devices.groupAccount != nil }
     var computersForSending: [DeviceMember] {
@@ -53,7 +58,20 @@ final class ShelfModel: ObservableObject {
     private lazy var cloud = CloudBackup()
     private var batchProgress = BatchProgress()
     private var disk: Disk?
-    private var library: LibraryStore?
+    private(set) var library: LibraryStore?
+    let phoneUnlock = PhoneUnlock()
+    var unlocking = false
+    /// Goes up with every lock, so that work from before it shows nothing any more.
+    var lockSession = 0
+    var reading: Task<Void, Never>?
+    var settling: Task<Void, Never>?
+    var settlePause: Task<Void, Never>?
+    var settleDue = false
+    var settleFirst = Set<String>()
+    var waitingItems: [String: Date] = [:]
+    /// Readable copies of locked files, by the digest of the encrypted one.
+    var readableFiles: [String: URL] = [:]
+    var cover: UIWindow?
     private var rawShelf = Shelf()
     private var pendingDeleteTask: Task<Void, Never>?
     private var displayedRevision: Int64?
@@ -64,7 +82,7 @@ final class ShelfModel: ObservableObject {
     private var linkWakes: [String: Task<Void, Never>] = [:]
     private var downloadTasks: [String: Task<URL, Error>] = [:]
     private var loop: Task<Void, Never>?
-    private var active = false
+    private(set) var active = false
     private var approved = Set<String>()
     private var wakeWait: (() -> Void)?
     private var resetBackoffOnWake = false
@@ -82,6 +100,7 @@ final class ShelfModel: ObservableObject {
 
     init(demo: String? = nil) {
         self.demo = demo
+        Self.wipeReadableFiles()
         if demo != nil {
             seedDemo()
         } else if let pairing = PairingStore.load() {
@@ -92,12 +111,16 @@ final class ShelfModel: ObservableObject {
                 let local = Pairing(fingerprint: "", port: 0, addresses: [], storageID: storageID)
                 if let disk = try? Disk(pairing: local) {
                     let store = LibraryStore(disk: disk, writer: identity.id)
+                    try? store.checkKeys()
                     self.disk = disk
                     library = store
                     updateShelf((try? store.shelf()) ?? Shelf())
                     inbox = disk.load(Inbox.self, "inbox.json", fallback: Inbox())
                     multiCategory = true
                 }
+            } else if SharedConfig.retainedLibrary == nil {
+                // The Keychain outlives an app that was deleted.
+                try? KeychainVaultKeys.shared.forgetAll()
             }
         }
         if demo == nil {
@@ -124,6 +147,11 @@ final class ShelfModel: ObservableObject {
     private func updateShelf(_ next: Shelf) {
         rawShelf = next
         shelf = next.applying(pendingDeletion)
+        guard let library else { return }
+        let hasKey = (try? library.hasKey()) ?? false
+        if hasKey != hasLockKey { hasLockKey = hasKey }
+        readOpenedAgain()
+        settleSoon()
     }
 
     private func openLocalLibrary() throws -> LibraryStore {
@@ -133,6 +161,7 @@ final class ShelfModel: ObservableObject {
         let disk = try self.disk ?? Disk(pairing: local)
         let store = LibraryStore(disk: disk, writer: try PhoneIdentity.load().id)
         try store.migrate()
+        try? store.checkKeys()
         self.disk = disk
         library = store
         displayedRevision = nil
@@ -173,6 +202,7 @@ final class ShelfModel: ObservableObject {
     }
 
     private func open(_ pairing: Pairing) {
+        lockNow()
         self.pairing = pairing
         library = nil
         displayedRevision = nil
@@ -185,6 +215,7 @@ final class ShelfModel: ObservableObject {
             if pairing.group == true {
                 let store = LibraryStore(disk: disk, writer: try PhoneIdentity.load().id)
                 try store.migrate()
+                try? store.checkKeys()
                 library = store
                 updateShelf(try store.shelf())
                 devices = try GroupStore(disk: disk).load()
@@ -204,6 +235,9 @@ final class ShelfModel: ObservableObject {
             restart()
         } else {
             if demo == nil { cloud.onBackground() }
+            lockNow()
+            settling?.cancel()
+            settling = nil
             stopNetworkMonitor()
             let prior = loop
             prior?.cancel()
@@ -231,6 +265,7 @@ final class ShelfModel: ObservableObject {
             refreshLocalLibrary()
         }
         cloud.onForeground()
+        settleSoon()
         if pairing == nil {
             if let previousRevision, previousRevision != displayedRevision {
                 cloud.localChange(after: previousRevision)
@@ -269,7 +304,7 @@ final class ShelfModel: ObservableObject {
         }
     }
 
-    private func nudgeWork(after revision: Int64? = nil) {
+    func nudgeWork(after revision: Int64? = nil) {
         guard active, demo == nil else { return }
         cloud.localChange(after: revision)
         guard pairing != nil else { return }
@@ -448,6 +483,10 @@ final class ShelfModel: ObservableObject {
         guard demo == nil else { return }
         commitPendingDelete()
         do { try PairingStore.clear() } catch { message = error.localizedDescription; return }
+        if !cloud.signedIn {
+            lockNow()
+            try? KeychainVaultKeys.shared.forgetAll()
+        }
         stopNetworkMonitor()
         let prior = loop
         let oldDisk = disk
@@ -581,6 +620,7 @@ final class ShelfModel: ObservableObject {
         pendingDeleteTask?.cancel()
         pendingDeleteTask = nil
         guard let pending = pendingDeletion else { return }
+        opened?.items = openedShelf.items
         pendingDeletion = nil
         if library == nil { updateShelf(rawShelf.applying(pending)) }
         switch pending.target {
@@ -634,6 +674,7 @@ final class ShelfModel: ObservableObject {
 
     func cachedClipFile(_ clip: Clip) -> URL? {
         guard let library, let hash = clip.blobHash else { return nil }
+        if clip.isOpened, (try? library.sealedFile(clip.id)) != nil { return readableFiles[hash] }
         let files = FileManager.default
         let target = library.blob(hash)
         if files.fileExists(atPath: target.path) { return try? library.namedBlob(target, for: clip, hash: hash) }
@@ -654,26 +695,9 @@ final class ShelfModel: ObservableObject {
 
     func clipFile(_ clip: Clip, thumbnail: Bool = false) async throws -> URL {
         guard let disk else { throw LANError(status: 0, code: "offline") }
+        if clip.isOpened, !thumbnail, let file = try await readableFile(clip) { return file }
         if let library, let hash = clip.blobHash, !thumbnail {
-            let file: URL
-            if let task = downloadTasks[hash] { file = try await task.value }
-            else {
-                let computers = computersForSending.compactMap { groupLAN[$0.id] }
-                let task = Task {
-                    do { return try await GroupSync.download(clip, hash: hash, store: library, computers: computers) }
-                    catch let error as LANError where error.code == "removed" || error.code == "storage" { throw error }
-                    catch {
-                        try Task.checkCancellation()
-                        if !cloud.signedIn { throw error }
-                    }
-                    return try await cloud.fetch(.blob, hash: hash, size: clip.size, target: library.blob(hash))
-                }
-                downloadTasks[hash] = task
-                defer { downloadTasks[hash] = nil }
-                do { file = try await task.value }
-                catch let error as LANError where error.code == "removed" { forgetGroup(error.localizedDescription); throw error }
-            }
-            if cloudState.blobs.contains(hash) { objectWillChange.send() }
+            let file = try await blob(hash, of: clip.syncUID ?? clip.id, size: clip.size, in: library)
             return try library.namedBlob(file, for: clip, hash: hash)
         }
         let legacyID = try library?.legacyID(for: clip.syncUID ?? clip.id) ?? clip.id
@@ -708,6 +732,28 @@ final class ShelfModel: ObservableObject {
             return try await task.value
         }
         throw LANError(status: 0, code: "offline")
+    }
+
+    /// A file as it is stored, from this phone, a computer nearby or Google Drive.
+    func blob(_ hash: String, of uid: String, size: Int64, in library: LibraryStore) async throws -> URL {
+        if let task = downloadTasks[hash] { return try await task.value }
+        let computers = computersForSending.compactMap { groupLAN[$0.id] }
+        let task = Task {
+            do { return try await GroupSync.download(uid, hash: hash, size: size, store: library, computers: computers) }
+            catch let error as LANError where error.code == "removed" || error.code == "storage" { throw error }
+            catch {
+                try Task.checkCancellation()
+                if !cloud.signedIn { throw error }
+            }
+            return try await cloud.fetch(.blob, hash: hash, size: size, target: library.blob(hash))
+        }
+        downloadTasks[hash] = task
+        defer { downloadTasks[hash] = nil }
+        do {
+            let file = try await task.value
+            if cloudState.blobs.contains(hash) { objectWillChange.send() }
+            return file
+        } catch let error as LANError where error.code == "removed" { forgetGroup(error.localizedDescription); throw error }
     }
 
     private func updateQueue() {
@@ -1021,7 +1067,7 @@ final class ShelfModel: ObservableObject {
         } while !Task.isCancelled
     }
 
-    private func refreshLocalLibrary() {
+    func refreshLocalLibrary() {
         guard let library else { return }
         do {
             let revision = try library.revision()
@@ -1413,7 +1459,12 @@ final class ShelfModel: ObservableObject {
                 }
             } catch {}
         }
-        let running = Array(links.values) + [loop].compactMap { $0 }
+        lockNow()
+        settling?.cancel()
+        let running = Array(links.values) + [loop, settling].compactMap { $0 }
+        settling = nil
+        settleFirst = []
+        waitingItems = [:]
         let downloads = Array(downloadTasks.values)
         stopGroupLinks()
         downloadTasks.removeAll()
@@ -1449,6 +1500,8 @@ final class ShelfModel: ObservableObject {
         SharedConfig.clockOffset = 0
         if let oldRoot { try? FileManager.default.removeItem(at: oldRoot) }
         SavedFiles().forgetAll()
+        try? KeychainVaultKeys.shared.forgetAll()
+        hasLockKey = false
     }
 
     /// "Restore from a copy" replaces this device's data, so it is offered only before syncing starts: signed out and
@@ -1492,9 +1545,34 @@ final class ShelfModel: ObservableObject {
                                    size: Int64(sample.1.utf8.count), created: Int64(index), updated: 1,
                                    favorite: index == 0, has_file: false, has_thumb: false)
         }
+        if demoLocks { seedLocks() }
         let sample = OutboxItem(id: String(repeating: "a", count: 32), kind: "text",
                                 text: "Bring the revised notes to the next review.", size: 43, created: 1)
         inbox.received = [Received(item: sample)]
         rawShelf = shelf
+    }
+
+    private func seedLocks() {
+        hasLockKey = true
+        shelf.categories["private"] = Category(id: "private", name: "Private", color: "#B9A06A", order: 3, updated: 1, locked: true)
+        for (index, sample) in [("api_key", "Payment test key", false), ("password", nil, false),
+                                (SecretKind.file, "Rental agreement", true)].enumerated() {
+            let id = "protected-\(index)"
+            shelf.items[id] = Clip(id: id, kind: LibraryContent.lockedKind, category: "ideas",
+                                   title: SecretKind.label(sample.0, isFile: sample.2), custom_title: sample.1,
+                                   source: "Studio PC", size: 0, created: Int64(10 + index), updated: 1,
+                                   favorite: false, has_file: false, has_thumb: false, secret: sample.0)
+        }
+        guard demo == "--screenshot-locked-open" else { return }
+        var items = OpenedItems()
+        for (index, sample) in [("text", "Alarm code for the studio: ask Sam before changing it.", nil, nil),
+                                ("link", "https://example.org/bank", nil, nil),
+                                ("file", nil, "Insurance 2026.pdf", "application/pdf")].enumerated() {
+            let id = "locked-\(index)"
+            items.items[id] = Clip(id: id, kind: sample.0, category: "private", text: sample.1, name: sample.2, mime: sample.3,
+                                   source: "Studio PC", size: 184_320, created: Int64(index), updated: 1, favorite: false,
+                                   has_file: sample.2 != nil, has_thumb: false, opened: true)
+        }
+        opened = items
     }
 }

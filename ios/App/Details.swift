@@ -124,10 +124,10 @@ private enum FileFamily {
 private struct MetallicFileGlyph: View {
     var name: String?
     var mime: String?
+    var symbol: String? = nil
     var size: CGFloat = 34
 
     var body: some View {
-        let family = FileFamily.classify(name: name, mime: mime)
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.34, style: .continuous)
                 .fill(
@@ -141,7 +141,7 @@ private struct MetallicFileGlyph: View {
                     RoundedRectangle(cornerRadius: size * 0.34, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8)
                 )
-            Image(systemName: family.symbol)
+            Image(systemName: symbol ?? FileFamily.classify(name: name, mime: mime).symbol)
                 .font(.system(size: size * 0.56, weight: .light))
                 .foregroundStyle(
                     LinearGradient(
@@ -412,6 +412,8 @@ struct ClipGrid: View {
     @State private var renaming = false
     @State private var syncSettings = false
     @State private var name = ""
+    @State private var locking = false
+    @State private var deletingLocked = false
 
     private var category: Category? {
         guard case .category(let id) = mode else { return nil }
@@ -439,10 +441,17 @@ struct ClipGrid: View {
         }
     }
 
+    /// A locked collection that is not open shows nothing of what is in it.
+    private var closed: Category? {
+        guard let category, category.isLocked, model.opened == nil else { return nil }
+        return category
+    }
+
     private var clips: [Clip] {
         let excluded = excludedCategoryIDs
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return model.shelf.items.values.filter { clip in
+        let items = category?.isLocked == true ? model.openedShelf.items : model.shelf.items
+        return items.values.filter { clip in
             let scopeMatch: Bool
             switch mode {
             case .all:
@@ -461,7 +470,117 @@ struct ClipGrid: View {
     }
 
     var body: some View {
+        Group {
+            if let closed {
+                ClosedCollection(model: model, category: closed)
+            } else {
+                grid
+                    .refreshable { model.syncNow() }
+                    .searchable(text: $search, prompt: "Search items")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle(navigationTitle)
+        .onAppear {
+            if closed != nil { model.attempt { try await model.openLocked() } }
+            if model.demo == "--screenshot-protected-item" { selection = model.shelf.items["protected-0"] }
+        }
+        .onChange(of: closed == nil) { search = "" }
+        .toolbar {
+            if let category {
+                ToolbarItem(placement: .topBarTrailing) {
+                    options(category)
+                }
+            } else if mode == .all && model.hasLocalLibrary {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("Sync & Backup") { syncSettings = true }
+                    } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("All Options") }
+                }
+            }
+        }
+        .sheet(item: $selection, onDismiss: { model.closeItem() }) { ItemDetail(model: model, clip: $0, place: mode) }
+        .sheet(isPresented: $syncSettings) {
+            if mode == .all { CategorySyncSheet(model: model, categoryID: LibraryState.allUID) }
+            else if let category { CategorySyncSheet(model: model, categoryID: category.id) }
+        }
+        .confirmationDialog("Lock “\(category?.name ?? "")”?", isPresented: $locking, titleVisibility: .visible,
+                            presenting: category) { category in
+            Button("Lock") { model.attempt { try await model.lock(category) } }
+        } message: { _ in
+            Text("Its items are encrypted and leave All and search. Open them with \(model.phoneUnlock.method).")
+        }
+        .confirmationDialog("Delete “\(category?.name ?? "")”?", isPresented: $deletingLocked, titleVisibility: .visible,
+                            presenting: category) { category in
+            Button("Delete Collection", role: .destructive) {
+                model.attempt {
+                    try await model.deleteLocked(category)
+                    dismiss()
+                }
+            }
+        } message: { _ in
+            Text("Everything in it is deleted on all your devices.")
+        }
+        .alert("Rename Collection", isPresented: $renaming) {
+            TextField("Name", text: $name)
+            Button("Save") {
+                let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let category, !clean.isEmpty { model.edit(path(category, "update"), ["name": clean]) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private func options(_ category: Category) -> some View {
+        Menu {
+            if category.isLocked {
+                if model.opened != nil {
+                    Button { model.lockNow() } label: { Label("Lock now", systemImage: "lock") }
+                }
+                Button { model.attempt { try await model.removeLock(category) } } label: {
+                    Label("Remove lock", systemImage: "lock.open")
+                }
+            } else if model.hasLocalLibrary {
+                Button { locking = true } label: { Label("Lock…", systemImage: "lock") }
+            }
+            Button("Rename") { name = category.name; renaming = true }
+            Menu("Color") {
+                ForEach([
+                    ("Navy", "#1A2B45"), ("Wine", "#3E1D24"), ("Pine", "#1B3328"),
+                    ("Teal", "#18353B"), ("Slate", "#262F3D"),
+                    ("Indigo", "#282442"), ("Rose", "#3D2433"), ("Terracotta", "#40271E"),
+                    ("Ochre", "#3A2E1B"), ("Olive", "#2B3321"),
+                ], id: \.1) { name, hex in
+                    Button { model.edit(path(category, "update"), ["color": hex]) } label: {
+                        Label(name, systemImage: "circle.fill")
+                    }
+                }
+                Button("Clear Color") { model.edit(path(category, "update"), ["color": NSNull()]) }
+            }
+            if model.hasLocalLibrary {
+                Button("Sync & Backup") { syncSettings = true }
+            }
+            Button("Delete Collection", role: .destructive) {
+                if category.isLocked {
+                    deletingLocked = true
+                } else {
+                    model.scheduleDeleteCategory(category)
+                    dismiss()
+                }
+            }
+        } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("Collection Options") }
+    }
+
+    private var grid: some View {
         ScrollView {
+            if let category, model.opened?.unreadable.contains(category.id) == true {
+                Text("Some items can't be opened yet. Their key is still on the way from your other devices.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding([.horizontal, .top], 16)
+            }
             if clips.isEmpty {
                 ContentUnavailableView(search.isEmpty ? "No Items" : "No Results", systemImage: emptyIcon)
                     .padding(.top, 70)
@@ -474,58 +593,6 @@ struct ClipGrid: View {
                 }
                 .padding(16)
             }
-        }
-        .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle(navigationTitle)
-        .refreshable { model.syncNow() }
-        .searchable(text: $search, prompt: "Search items")
-        .toolbar {
-            if let category {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("Rename") { name = category.name; renaming = true }
-                        Menu("Color") {
-                            ForEach([
-                                ("Navy", "#1A2B45"), ("Wine", "#3E1D24"), ("Pine", "#1B3328"),
-                                ("Teal", "#18353B"), ("Slate", "#262F3D"),
-                                ("Indigo", "#282442"), ("Rose", "#3D2433"), ("Terracotta", "#40271E"),
-                                ("Ochre", "#3A2E1B"), ("Olive", "#2B3321"),
-                            ], id: \.1) { name, hex in
-                                Button { model.edit(path(category, "update"), ["color": hex]) } label: {
-                                    Label(name, systemImage: "circle.fill")
-                                }
-                            }
-                            Button("Clear Color") { model.edit(path(category, "update"), ["color": NSNull()]) }
-                        }
-                        if model.hasLocalLibrary {
-                            Button("Sync & Backup") { syncSettings = true }
-                        }
-                        Button("Delete Collection", role: .destructive) {
-                            model.scheduleDeleteCategory(category)
-                            dismiss()
-                        }
-                    } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("Collection Options") }
-                }
-            } else if mode == .all && model.hasLocalLibrary {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("Sync & Backup") { syncSettings = true }
-                    } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("All Options") }
-                }
-            }
-        }
-        .sheet(item: $selection) { ItemDetail(model: model, clip: $0, place: mode) }
-        .sheet(isPresented: $syncSettings) {
-            if mode == .all { CategorySyncSheet(model: model, categoryID: LibraryState.allUID) }
-            else if let category { CategorySyncSheet(model: model, categoryID: category.id) }
-        }
-        .alert("Rename Collection", isPresented: $renaming) {
-            TextField("Name", text: $name)
-            Button("Save") {
-                let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let category, !clean.isEmpty { model.edit(path(category, "update"), ["name": clean]) }
-            }
-            Button("Cancel", role: .cancel) {}
         }
     }
 
@@ -556,8 +623,11 @@ struct CategorySyncSheet: View {
                             get: { shared },
                             set: { model.setCategoryShared(categoryID, $0) }
                         ))
+                        .disabled(category?.isLocked == true)
                     } footer: {
-                        if !shared {
+                        if category?.isLocked == true {
+                            Text("A locked collection always syncs with your devices.")
+                        } else if !shared {
                             Text("Only on this device. Your other devices keep what they already have.")
                         }
                     }
@@ -618,7 +688,9 @@ private struct ClipTile: View {
 
     var body: some View {
         Group {
-            if thumbnail != nil || isVideoOrImage {
+            if clip.isProtected && !clip.isOpened {
+                protectedTile
+            } else if thumbnail != nil || isVideoOrImage {
                 standardTile
             } else if clip.kind == "file" {
                 fileTile
@@ -651,10 +723,65 @@ private struct ClipTile: View {
             }
         }
         .task(id: "\(clip.updated)-\(model.connected)-\(model.hasThumbnail(clip))") {
+            if let picture = clip.picture { thumbnail = UIImage(data: picture) }
             guard model.hasThumbnail(clip),
                   let url = try? await model.clipFile(clip, thumbnail: true) else { return }
             thumbnail = UIImage(contentsOfFile: url.path)
         }
+    }
+
+    /// A protected item: its title and its kind, and nothing of what is in it.
+    private var protectedTile: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Spacer()
+                if clip.favorite {
+                    Image(systemName: "star.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.yellow)
+                }
+            }
+            .frame(height: 14)
+
+            HStack {
+                Spacer()
+                MetallicFileGlyph(symbol: "lock", size: 32)
+                Spacer()
+            }
+            .padding(.vertical, 10)
+
+            Spacer(minLength: 6)
+
+            Text(clip.label)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+
+            if let detail = clip.custom_title == nil ? clip.source : clip.title {
+                Text(detail)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.top, 3)
+            }
+        }
+        .padding(14)
+        .frame(minHeight: 152, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            LinearGradient(
+                colors: [CardPalette.fileTop, CardPalette.fileMid, CardPalette.fileBottom],
+                startPoint: .top,
+                endPoint: .bottom
+            ),
+            in: .rect(cornerRadius: 14)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(CardPalette.border, lineWidth: 0.8)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Protected")
     }
 
     private var fileTile: some View {
@@ -841,6 +968,8 @@ struct ItemDetail: View {
     @State private var preview: URL?
     @State private var text: String?
     @State private var loading = false
+    /// Waits for the unlock.
+    @State private var asking = false
     @State private var error: String?
     @State private var saving = false
     @State private var saved = false
@@ -852,9 +981,14 @@ struct ItemDetail: View {
 
     private var current: Clip? {
         clip.flatMap { original in
-            model.shelf.items[original.id] ?? (model.hasLocalLibrary ? nil : original)
+            model.visible(original.id) ?? (model.hasLocalLibrary ? nil : original)
         }
     }
+    /// A protected item before its unlock.
+    private var isSealed: Bool { current?.isProtected == true && !isOpened }
+    /// What is shown came out of a locked place. It goes nowhere by itself: not to Files, not to other clipboards.
+    private var isOpened: Bool { current?.isOpened == true }
+    private var inLocked: Bool { current.map(model.isInLocked) == true }
     private var bodyText: String? { text ?? current?.text ?? received?.item.text }
     private var link: URL? {
         if let current, current.kind == "link" { return current.link }
@@ -990,7 +1124,8 @@ struct ItemDetail: View {
                             if model.hasLocalLibrary {
                                 let inAll = places.contains(LibraryState.allUID)
                                 Button {
-                                    model.toggleAll(for: current)
+                                    if inLocked { run { try await model.takeOut(current, to: LibraryState.allUID) } }
+                                    else { model.toggleAll(for: current) }
                                 } label: {
                                     Label("All", systemImage: inAll ? "checkmark" : "square.grid.2x2")
                                 }
@@ -999,11 +1134,13 @@ struct ItemDetail: View {
                             ForEach(model.shelf.ordered) { category in
                                 let isIn = current.isInCategory(category.id)
                                 Button {
-                                    model.toggleCategory(category.id, for: current)
+                                    if inLocked && !category.isLocked { run { try await model.takeOut(current, to: category.id) } }
+                                    else { model.toggleCategory(category.id, for: current) }
                                 } label: {
                                     Label(
                                         category.name,
-                                        systemImage: isIn ? "checkmark" : (category.isExcludedFromAll ? "mic.fill" : "folder.fill")
+                                        systemImage: isIn ? "checkmark" : category.isLocked ? "lock.fill"
+                                            : (category.isExcludedFromAll ? "mic.fill" : "folder.fill")
                                     )
                                 }
                                 .disabled(isIn && (model.hasLocalLibrary ? places.count <= 1 : current.effectiveCategories.count <= 1))
@@ -1031,7 +1168,7 @@ struct ItemDetail: View {
                         } label: {
                             Image(systemName: current.favorite ? "star.fill" : "star")
                                 .foregroundStyle(current.favorite ? Color.yellow : Color.primary)
-                                .accessibilityLabel(current.favorite ? "Remove Favorite" : "Add Favorite")
+                                .accessibilityLabel(current.favorite ? "Unstar" : "Star")
                         }
                         Menu {
                             if isLongText || hasUnloadedText || (current.has_file && bodyText != nil && text == nil) {
@@ -1044,6 +1181,11 @@ struct ItemDetail: View {
                                     draftTitle = current.custom_title ?? ""
                                     editingTitle = true
                                 }
+                                if current.isProtected && !inLocked {
+                                    Button("Unprotect", systemImage: "lock.open") { run { try await model.unprotect(current) } }
+                                } else if !inLocked {
+                                    Button("Protect", systemImage: "lock") { run { try await model.protect(current) } }
+                                }
                             }
                             if current.favorite {
                                 // A starred item is protected from deleting, as on the other devices.
@@ -1051,14 +1193,12 @@ struct ItemDetail: View {
                             } else {
                                 if !model.hasLocalLibrary || deletePlace != nil {
                                     Button("Delete", systemImage: "trash", role: .destructive) {
-                                        model.delete(current, from: deletePlace)
-                                        dismiss()
+                                        delete(current, from: deletePlace)
                                     }
                                 }
                                 if model.hasLocalLibrary && (places.count > 1 || deletePlace == nil) {
                                     Button("Delete Everywhere", systemImage: "trash.slash", role: .destructive) {
-                                        model.delete(current, from: nil)
-                                        dismiss()
+                                        delete(current, from: nil)
                                     }
                                 }
                             }
@@ -1083,9 +1223,19 @@ struct ItemDetail: View {
                 if loadedURL == nil, let current, let cached = model.cachedClipFile(current) {
                     loadedURL = cached
                 }
-                saved = savedID.flatMap { SavedFiles().find($0) } != nil
+                saved = !isSealed && !isOpened && savedID.flatMap { SavedFiles().find($0) } != nil
+            }
+            .onChange(of: isSealed ? 2 : isOpened ? 1 : 0) {
+                // Locked, unlocked or changed over: nothing of the form before stays.
+                text = nil
+                loadedURL = nil
+                preview = nil
+                thumbnail = current?.picture.flatMap(UIImage.init)
+                expandedReading = false
+                saved = false
             }
             .task(id: current.map { "\($0.updated)-\(model.hasThumbnail($0))" }) {
+                if let picture = current?.picture { thumbnail = UIImage(data: picture) }
                 guard let current, model.hasThumbnail(current), isMedia,
                       let url = try? await model.clipFile(current, thumbnail: true) else { return }
                 thumbnail = UIImage(contentsOfFile: url.path)
@@ -1097,9 +1247,8 @@ struct ItemDetail: View {
                 TextField("Title", text: $draftTitle)
                 Button("Save") {
                     guard let current else { return }
-                    let title = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let value: Any = title.isEmpty ? NSNull() : title
-                    model.edit(path(current, "update"), ["title": value])
+                    let title = draftTitle
+                    run { try model.rename(current, to: title) }
                 }
                 Button("Cancel", role: .cancel) {}
             }
@@ -1115,7 +1264,36 @@ struct ItemDetail: View {
 
     @ViewBuilder
     private var heroPreview: some View {
-        if isColor, let color = swatch(current?.color), let hexCode = current?.color {
+        if isSealed, let current {
+            VStack(spacing: 16) {
+                MetallicFileGlyph(symbol: "lock", size: 46)
+                    .padding(.top, 12)
+                VStack(spacing: 5) {
+                    Text(current.label)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                    Text(current.custom_title == nil ? "Protected" : current.title ?? "Protected")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.bottom, 8)
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity)
+            .background(
+                LinearGradient(
+                    colors: [CardPalette.fileTop, CardPalette.fileMid, CardPalette.fileBottom],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                in: .rect(cornerRadius: 18)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(CardPalette.border, lineWidth: 1)
+            )
+        } else if isColor, let color = swatch(current?.color), let hexCode = current?.color {
             VStack(alignment: .leading, spacing: 14) {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(color)
@@ -1127,12 +1305,12 @@ struct ItemDetail: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(hexCode.uppercased())
                         .font(.title3.weight(.semibold).monospaced())
-                        .textSelection(.enabled)
+                        .selectable(!isOpened)
                     if let rgb = hexRGBReadout(hexCode) {
                         Text(rgb)
                             .font(.subheadline.monospaced())
                             .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+                            .selectable(!isOpened)
                     }
                 }
             }
@@ -1234,7 +1412,7 @@ struct ItemDetail: View {
                 Text(link.absoluteString)
                     .font(.footnote.monospaced())
                     .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                    .selectable(!isOpened)
                     .lineLimit(expandedReading ? nil : 4)
             }
             .padding(18)
@@ -1268,7 +1446,7 @@ struct ItemDetail: View {
                     Text(highlightCode(bodyText, maxLines: expandedReading ? 400 : 16))
                         .font(.system(size: 13, design: .monospaced))
                         .lineSpacing(4)
-                        .textSelection(.enabled)
+                        .selectable(!isOpened)
                 }
             }
             .padding(16)
@@ -1295,13 +1473,13 @@ struct ItemDetail: View {
                     Text(parseRichHTML(html, fallback: bodyText, baseSize: 16))
                         .lineSpacing(4)
                         .lineLimit(expandedReading ? nil : 12)
-                        .textSelection(.enabled)
+                        .selectable(!isOpened)
                 } else {
                     Text(bodyText)
                         .font(.body)
                         .lineSpacing(4)
                         .lineLimit(expandedReading ? nil : 12)
-                        .textSelection(.enabled)
+                        .selectable(!isOpened)
                 }
                 if isLongText || (current?.has_file == true && text == nil) {
                     Button {
@@ -1345,12 +1523,22 @@ struct ItemDetail: View {
         .overlay(alignment: .top) {
             Divider().opacity(0.4)
         }
-        .disabled(loading)
+        .disabled(loading || asking)
     }
 
     @ViewBuilder
     private var primaryActionButton: some View {
-        if let link {
+        if isSealed, let current {
+            Button { run { try await model.show(current) } } label: {
+                Label("Unlock", systemImage: "lock.open")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.white)
+            .foregroundStyle(.black)
+        } else if let link {
             Button { openURL(link) } label: {
                 Label("Open Link", systemImage: "arrow.up.right")
                     .font(.headline)
@@ -1408,9 +1596,21 @@ struct ItemDetail: View {
     @ViewBuilder
     private var secondaryActionRow: some View {
         HStack(spacing: 10) {
-            if let link {
+            if isSealed, let current {
+                if current.secret != SecretKind.file {
+                    Button {
+                        run {
+                            if try await model.copyProtected(current) { triggerCopied() }
+                        }
+                    } label: {
+                        Label(copiedFeedback ? "Copied" : "Copy", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            } else if let link {
                 Button {
-                    UIPasteboard.general.string = link.absoluteString
+                    copyText(link.absoluteString, secret: isOpened)
                     triggerCopied()
                 } label: {
                     Label(copiedFeedback ? "Copied" : "Copy URL", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc")
@@ -1424,7 +1624,7 @@ struct ItemDetail: View {
                 }
                 .buttonStyle(.bordered)
             } else if isFileHero || isMedia {
-                if !saved, file != nil || current?.has_file == true {
+                if !saved, !isOpened, file != nil || current?.has_file == true {
                     Button {
                         keep { _, failure in if let failure { throw failure } }
                     } label: {
@@ -1488,7 +1688,7 @@ struct ItemDetail: View {
 
     private func copyPrimaryText() {
         if isColor, let hex = current?.color {
-            UIPasteboard.general.string = hex
+            copyText(hex, secret: isOpened)
             triggerCopied()
             return
         }
@@ -1496,11 +1696,11 @@ struct ItemDetail: View {
             load { url in
                 let full = try String(contentsOf: url, encoding: .utf8)
                 text = full
-                UIPasteboard.general.string = full
+                copyText(full, secret: isOpened)
                 triggerCopied()
             }
         } else if let bodyText {
-            UIPasteboard.general.string = bodyText
+            copyText(bodyText, secret: isOpened)
             triggerCopied()
         }
     }
@@ -1517,6 +1717,24 @@ struct ItemDetail: View {
         "shelf/items/\(wireEncode(clip.id))/\(operation)"
     }
 
+    private func run(_ work: @escaping @MainActor () async throws -> Void) {
+        guard !asking else { return }
+        asking = true
+        Task {
+            defer { asking = false }
+            do { try await work() }
+            catch is CancellationError {}
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func delete(_ clip: Clip, from place: String?) {
+        run {
+            try await model.deleteAsking(clip, from: place)
+            dismiss()
+        }
+    }
+
     private func load(_ completion: @escaping (URL) throws -> Void) {
         guard let current else { return }
         loading = true
@@ -1526,6 +1744,7 @@ struct ItemDetail: View {
                 let url = try await model.clipFile(current)
                 loadedURL = url
                 try completion(url)
+            } catch is CancellationError {
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -1534,7 +1753,7 @@ struct ItemDetail: View {
     private func keep(_ completion: @escaping (URL, Error?) throws -> Void) {
         let save = { (url: URL) throws in
             var failure: Error?
-            if let savedID {
+            if let savedID, !isOpened {
                 do {
                     try SavedFiles().save(url, id: savedID, name: url.lastPathComponent)
                     saved = true

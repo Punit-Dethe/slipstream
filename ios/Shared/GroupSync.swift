@@ -179,10 +179,6 @@ enum GroupSync {
         throw LANError(status: 0, code: "incomplete_upload")
     }
 
-    static func download(_ clip: Clip, hash: String, store: LibraryStore, computers: [LAN]) async throws -> URL {
-        try await download(clip.syncUID ?? clip.id, hash: hash, size: clip.size, store: store, computers: computers)
-    }
-
     static func download(_ uid: String, hash: String, size: Int64, store: LibraryStore, computers: [LAN]) async throws -> URL {
         let target = store.blob(hash)
         let pending = store.awaiting(hash)
