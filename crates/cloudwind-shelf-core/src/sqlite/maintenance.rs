@@ -436,7 +436,7 @@ mod tests {
             serde_json::from_str(r#"{"clipboard_max_items":42}"#).unwrap();
         assert_eq!(policy.clipboard_max_items, 42);
         assert_eq!(policy.clipboard_max_bytes, 512 * 1024 * 1024);
-        assert_eq!(policy.preview_max_bytes, 128 * 1024 * 1024);
+        assert_eq!(policy.preview_max_bytes, 512 * 1024 * 1024);
     }
 
     #[test]

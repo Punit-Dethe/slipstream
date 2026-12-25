@@ -86,7 +86,7 @@ icon. The payload savings depend on the size and mix of real captures.
 | --- | --- |
 | `state/shelf.db` | SQLite WAL with passive checkpoint and bounded incremental vacuum on idle. SQLite defaults for page cache and mmap. |
 | History | Unprotected clipboard rows are limited to 500 items, 15 days, and 512 MiB of payload. Categories, favorites, and kept items are protected. |
-| `state/shelf/thumbs/` | 128 MiB retention budget across generated thumbnails and link images. Link images live per item and can duplicate bytes across rows. Aged orphan PNGs and thumbnail staging files are collected. |
+| `state/shelf/thumbs/` | 512 MiB retention budget across generated thumbnails and link images. Link images live per item and can duplicate bytes across rows. Aged orphan PNGs and thumbnail staging files are collected. |
 | Owned shelf payloads under `state/shelf/` | Published into unique blob directories. Unreferenced directories are collected after a grace period. External file references stay at their original paths. |
 | Source icons | SQLite deduplicates and refcounts shared icons. The shelf card model shares encoded bytes by icon ID. |
 | Quick Send temporary files | Default expiry of 24 hours. |

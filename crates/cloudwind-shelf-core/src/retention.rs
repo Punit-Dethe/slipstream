@@ -19,7 +19,7 @@ pub const DEFAULT_QUICK_SEND_TTL_SECS: u64 = 24 * 3600;
 pub const DEFAULT_CLIPBOARD_MAX_ITEMS: usize = 500;
 pub const DEFAULT_CLIPBOARD_MAX_AGE_SECS: u64 = 15 * 86_400;
 pub const DEFAULT_CLIPBOARD_MAX_BYTES: u64 = 512 * 1024 * 1024;
-pub const DEFAULT_PREVIEW_MAX_BYTES: u64 = 128 * 1024 * 1024;
+pub const DEFAULT_PREVIEW_MAX_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
