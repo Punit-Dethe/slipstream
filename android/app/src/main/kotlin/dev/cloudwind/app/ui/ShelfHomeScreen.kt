@@ -419,7 +419,7 @@ fun ShelfHomeScreen(
                     } else {
                         ui.shelfCategories.forEachIndexed { idx, cat ->
                             if (idx > 0) Hairline(indent = 52.dp)
-                            val folderColor = parseHexColor(cat.color, col.blue)
+                            val folderColor = collectionColor(cat.color, col.blue)
                             val count = countsByCat[cat.id] ?: 0
                             Row(
                                 modifier = Modifier

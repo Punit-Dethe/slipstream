@@ -236,7 +236,7 @@ fun ClipDetailContent(
         !canEditCategories -> kindLabel(kind)
         else -> "Collection"
     }
-    val catColor = parseHexColor(currentCategory?.color, col.blue)
+    val catColor = collectionColor(currentCategory?.color, col.blue)
     val isPending = PendingShelfOp.isPendingId(item.id)
     val openAction = onOpen.takeIf { kind == ShelfSync.KIND_LINK || item.isFileClip }
     val resolvedBody = fullText.orEmpty()
@@ -351,7 +351,7 @@ fun ClipDetailContent(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.alpha(if (isLast) 0.42f else 1f),
                                 ) {
-                                    FolderFilledIcon(parseHexColor(cat.color, col.blue), Modifier.size(16.dp))
+                                    FolderFilledIcon(collectionColor(cat.color, col.blue), Modifier.size(16.dp))
                                     Text(cat.name, fontSize = 15.sp, color = col.ink1)
                                     if (cat.locked) LockIcon(col.ink3, Modifier.size(13.dp).semantics { contentDescription = "Locked" })
                                     if (isMember) {
@@ -1354,7 +1354,7 @@ internal fun CategoryEditorBody(
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(swatch)
+                                    .background(collectionDisplayColor(swatch))
                                     .border(
                                         width = if (active) 2.5.dp else 0.75.dp,
                                         color = if (active) Color.White else Color(0x28FFFFFF),
@@ -1629,7 +1629,7 @@ fun CategoryPickerSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            FolderFilledIcon(parseHexColor(cat.color, col.blue), Modifier.size(20.dp))
+                            FolderFilledIcon(collectionColor(cat.color, col.blue), Modifier.size(20.dp))
                             Text(
                                 text = cat.name,
                                 fontSize = 16.sp,

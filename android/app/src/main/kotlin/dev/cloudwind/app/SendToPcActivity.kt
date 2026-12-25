@@ -72,7 +72,7 @@ import dev.cloudwind.app.ui.PillPrimaryButton
 import dev.cloudwind.app.ui.PillSecondaryButton
 import dev.cloudwind.app.ui.PlusIcon
 import dev.cloudwind.app.ui.SendTargetList
-import dev.cloudwind.app.ui.parseHexColor
+import dev.cloudwind.app.ui.collectionColor
 import dev.cloudwind.core.ShelfCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -342,7 +342,7 @@ private fun AddToCategorySheetHost(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 ) {
-                                    FolderFilledIcon(parseHexColor(cat.color, col.blue), Modifier.size(20.dp))
+                                    FolderFilledIcon(collectionColor(cat.color, col.blue), Modifier.size(20.dp))
                                     Text(
                                         text = cat.name,
                                         fontSize = 16.sp,

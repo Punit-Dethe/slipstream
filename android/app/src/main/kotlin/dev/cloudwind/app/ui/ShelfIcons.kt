@@ -68,6 +68,65 @@ val CollectionPaletteTonal: List<Pair<String, Color>> = listOf(
 /** Full 10-color low-saturation Liquid Glass palette matching desktop Shelf 1:1. */
 val CollectionPalette: List<Pair<String, Color>> = CollectionPaletteMuted + CollectionPaletteTonal
 
+private fun hueToRgb(p: Double, q: Double, tIn: Double): Double {
+    var t = tIn
+    if (t < 0.0) t += 1.0
+    if (t > 1.0) t -= 1.0
+    return when {
+        t < 1.0 / 6.0 -> p + (q - p) * 6.0 * t
+        t < 0.5 -> q
+        t < 2.0 / 3.0 -> p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        else -> p
+    }
+}
+
+/**
+ * Lifts dark collection colors in HSL so folder icons and swatches remain calm and clearly
+ * visible on dark cards while keeping the same hue. Already-bright colors stay unchanged.
+ */
+internal fun liftCollectionRgb(r: Double, g: Double, b: Double): Triple<Double, Double, Double> {
+    val maxC = maxOf(r, g, b)
+    val minC = minOf(r, g, b)
+    val d = maxC - minC
+    val l = (maxC + minC) / 2.0
+    if (l >= 0.45) return Triple(r, g, b)
+
+    var h = 0.0
+    var s = 0.0
+    if (d > 0.0) {
+        s = if (l > 0.5) d / (2.0 - maxC - minC) else d / (maxC + minC)
+        h = when (maxC) {
+            r -> ((g - b) / d + if (g < b) 6.0 else 0.0) / 6.0
+            g -> ((b - r) / d + 2.0) / 6.0
+            else -> ((r - g) / d + 4.0) / 6.0
+        }
+    }
+
+    val newL = 0.62 + (l / 0.45) * 0.06
+    val newS = if (s > 0.05) (s * 1.25).coerceIn(0.35, 0.60) else s
+    if (newS == 0.0) return Triple(newL, newL, newL)
+
+    val q = if (newL < 0.5) newL * (1.0 + newS) else newL + newS - newL * newS
+    val p = 2.0 * newL - q
+    return Triple(
+        hueToRgb(p, q, h + 1.0 / 3.0),
+        hueToRgb(p, q, h),
+        hueToRgb(p, q, h - 1.0 / 3.0),
+    )
+}
+
+fun collectionDisplayColor(color: Color): Color {
+    val (nr, ng, nb) = liftCollectionRgb(color.red.toDouble(), color.green.toDouble(), color.blue.toDouble())
+    return Color(nr.toFloat(), ng.toFloat(), nb.toFloat(), color.alpha)
+}
+
+/** Parses a stored collection color and lifts dark values for folder icons and swatches. */
+fun collectionColor(raw: String?, fallback: Color): Color {
+    val parsed = parseHexColor(raw, Color.Unspecified)
+    if (parsed == Color.Unspecified) return fallback
+    return collectionDisplayColor(parsed)
+}
+
 /** Safely parses `#RGB`, `#RRGGBB`, or `#AARRGGBB` hex colors without throwing. */
 fun parseHexColor(raw: String?, fallback: Color): Color {
     val s = raw?.trim()?.removePrefix("#") ?: return fallback
