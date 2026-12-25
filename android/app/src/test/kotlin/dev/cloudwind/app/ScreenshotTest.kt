@@ -915,57 +915,13 @@ class ScreenshotTest {
 
     @Test
     fun brand_splash_screen() {
-        paparazzi.unsafeUpdateConfig(
-            deviceConfig = DeviceConfig.PIXEL_5.copy(
-                screenWidth = 1080 * 3 + 32 * 4,
-                screenHeight = 2340 + 140,
-                orientation = com.android.resources.ScreenOrientation.LANDSCAPE,
-            ),
-        )
         paparazzi.snapshot {
             val context = androidx.compose.ui.platform.LocalContext.current
             val opts = android.graphics.BitmapFactory.Options().apply { inScaled = false }
-            val plate = android.graphics.BitmapFactory.decodeResource(context.resources, R.drawable.splash_plate, opts)
+            val glow = android.graphics.BitmapFactory.decodeResource(context.resources, R.drawable.splash_glow, opts)
                 .asImageBitmap()
-            val state = sampleShelfState()
-            val frames = listOf(0f to "0%", 0.35f to "35%", 0.70f to "70%")
             CloudwindTheme(dark = true, dynamic = false) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xFF0A0A0C))
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    frames.forEach { (progress, label) ->
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(24.dp)),
-                            ) {
-                                dev.cloudwind.app.ui.ShelfHomeScreen(
-                                    ui = state,
-                                    onOpenClips = {},
-                                    onNewCollection = {},
-                                    onEditCollection = {},
-                                    onOpenSettings = {},
-                                    onSyncNow = {},
-                                )
-                                dev.cloudwind.app.ui.BrandSplashLayer(
-                                    plate = plate,
-                                    progressProvider = { progress },
-                                )
-                            }
-                            Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color(0xFFD0D4DC))
-                        }
-                    }
-                }
+                dev.cloudwind.app.ui.BrandSplashLayer(glow = glow)
             }
         }
     }

@@ -46,7 +46,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -637,48 +639,52 @@ fun ClipGridCard(
                 val displayName = item.custom_title?.takeIf { it.isNotBlank() }
                     ?: item.name?.takeIf { it.isNotBlank() }
                     ?: kindLabel(kind)
-                Column(Modifier.fillMaxSize()) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    ) {
-                        ShelfThumbImage(
-                            path = thumbPath,
-                            mediaUri = mediaUri,
-                            data = picture,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop,
-                            placeholder = {
-                                if (kind == ShelfSync.KIND_IMAGE) {
-                                    ArtworkThumbnail(
-                                        art = thumbArtForItem(item.name.orEmpty(), "", false, item.id.hashCode().toLong()),
-                                        modifier = Modifier.fillMaxSize(),
-                                        cornerRadius = 0.dp,
-                                    )
-                                } else {
-                                    Box(
-                                        Modifier
-                                            .fillMaxSize()
-                                            .background(if (col.isDark) Color(0xFF1D1F24) else Color(0xFFE9ECF2)),
-                                    )
-                                }
-                            },
-                        )
-                        if (kind == CLIP_VIDEO) {
-                            VideoPlayBadge(Modifier.align(Alignment.Center))
-                        }
+                val mediaTextShadow = with(LocalDensity.current) {
+                    Shadow(
+                        color = Color(0x99000000),
+                        offset = Offset(0f, 0.75.dp.toPx()),
+                        blurRadius = 3.5.dp.toPx(),
+                    )
+                }
+                Box(Modifier.fillMaxSize()) {
+                    ShelfThumbImage(
+                        path = thumbPath,
+                        mediaUri = mediaUri,
+                        data = picture,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                        placeholder = {
+                            if (kind == ShelfSync.KIND_IMAGE) {
+                                ArtworkThumbnail(
+                                    art = thumbArtForItem(item.name.orEmpty(), "", false, item.id.hashCode().toLong()),
+                                    modifier = Modifier.fillMaxSize(),
+                                    cornerRadius = 0.dp,
+                                )
+                            } else {
+                                Box(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .background(if (col.isDark) Color(0xFF1D1F24) else Color(0xFFE9ECF2)),
+                                )
+                            }
+                        },
+                    )
+                    if (kind == CLIP_VIDEO) {
+                        VideoPlayBadge(Modifier.align(Alignment.Center))
                     }
                     Text(
                         modifier = Modifier
+                            .align(Alignment.BottomStart)
                             .fillMaxWidth()
-                            .background(col.bgCard)
-                            .padding(start = 12.dp, end = 12.dp + bottomEndPad, top = 8.dp, bottom = 12.dp),
+                            .padding(start = 12.dp, end = 12.dp + bottomEndPad, bottom = 12.dp),
                         text = displayName,
-                        fontSize = 13.sp,
-                        lineHeight = 17.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = col.ink1,
+                        style = TextStyle(
+                            fontSize = 13.sp,
+                            lineHeight = 17.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White,
+                            shadow = mediaTextShadow,
+                        ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -691,25 +697,33 @@ fun ClipGridCard(
                 val title = item.custom_title?.takeIf { it.isNotBlank() } ?: item.title?.takeIf { it.isNotBlank() }
                 val primary = title ?: host
                 if (linkThumb != null && !linkHasFavicon) {
-                    Column(Modifier.fillMaxSize()) {
+                    val mediaTextShadow = with(LocalDensity.current) {
+                        Shadow(
+                            color = Color(0x99000000),
+                            offset = Offset(0f, 0.75.dp.toPx()),
+                            blurRadius = 3.5.dp.toPx(),
+                        )
+                    }
+                    Box(Modifier.fillMaxSize()) {
                         Image(
                             bitmap = linkThumb,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
+                            modifier = Modifier.fillMaxSize(),
                         )
                         Text(
                             modifier = Modifier
+                                .align(Alignment.BottomStart)
                                 .fillMaxWidth()
-                                .background(col.bgCard)
-                                .padding(start = 12.dp, end = 12.dp + bottomEndPad, top = 8.dp, bottom = 12.dp),
+                                .padding(start = 12.dp, end = 12.dp + bottomEndPad, bottom = 12.dp),
                             text = primary,
-                            fontSize = 13.sp,
-                            lineHeight = 17.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = col.ink1,
+                            style = TextStyle(
+                                fontSize = 13.sp,
+                                lineHeight = 17.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White,
+                                shadow = mediaTextShadow,
+                            ),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )

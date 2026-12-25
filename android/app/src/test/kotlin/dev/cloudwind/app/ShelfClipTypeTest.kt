@@ -81,26 +81,6 @@ class ShelfClipTypeTest {
     }
 
     @Test
-    fun splashPlateFrameExpandsAndFadesSmoothly() {
-        val start = dev.cloudwind.app.ui.splashPlateFrame(0f)
-        val mid = dev.cloudwind.app.ui.splashPlateFrame(0.35f)
-        val late = dev.cloudwind.app.ui.splashPlateFrame(0.70f)
-        val end = dev.cloudwind.app.ui.splashPlateFrame(1f)
-
-        assertEquals(1f, start.scale, 1e-4f)
-        assertEquals(1f, start.plateAlpha, 1e-4f)
-        assertEquals(1f, start.backdropAlpha, 1e-4f)
-
-        assertTrue(mid.scale > start.scale && late.scale > mid.scale && end.scale > late.scale)
-        assertTrue(mid.plateAlpha < start.plateAlpha && late.plateAlpha < mid.plateAlpha)
-        assertTrue(mid.backdropAlpha < start.backdropAlpha && late.backdropAlpha < mid.backdropAlpha)
-        assertTrue(mid.maskInnerRadius < start.maskInnerRadius && late.maskInnerRadius < mid.maskInnerRadius)
-
-        assertEquals(0f, end.plateAlpha, 1e-4f)
-        assertEquals(0f, end.backdropAlpha, 1e-4f)
-    }
-
-    @Test
     fun detectsLinkFaviconWithoutAffectingPreviews() {
         assertTrue(dev.cloudwind.app.ui.isLinkFavicon("favicon", 256, 256))
         assertFalse(dev.cloudwind.app.ui.isLinkFavicon("preview", 64, 64))
