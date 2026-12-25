@@ -406,6 +406,7 @@ final class LockedTests: XCTestCase {
         // The other device does not know about the lock yet.
         try lock(a, keys)
         _ = try add(b, marker, to: keys)
+        try send(b, to: a)
         try both(a, b)
         XCTAssertEqual(try shown(a), [])
         XCTAssertEqual(try shown(b), [])
@@ -686,7 +687,7 @@ final class LockedTests: XCTestCase {
         _ = try await first.sync()
         XCTAssertEqual(try inside(a), ["added by b", marker].sorted())
         XCTAssertEqual(try a.store.shelf().items[secret]?.text, "secret " + marker)
-        let live = try await second.liveRecords(after: 0)
+        let live = try await first.liveRecords(after: 0)
         XCTAssertTrue(try live.contains { try JSONDecoder().decode(HubMessage.self, from: $0).collections?.contains { $0.uid == LibraryState.vaultUID } == true })
     }
 

@@ -264,25 +264,25 @@ extension LibraryStore {
         }
     }
 
-    /// Readable files of items that a page brings in encrypted form.
-    static func readableFiles(_ page: LibraryPage, state: LibraryState) -> [String: String] {
-        var result: [String: String] = [:]
+    /// Readable items that a page brings in encrypted form, with their files.
+    static func readableFiles(_ page: LibraryPage, state: LibraryState) -> [String: String?] {
+        var result: [String: String?] = [:]
         for row in page.items where row.content?.v.isLocked == true {
             for uid in [row.uid] + (row.aliases ?? []) {
-                if let content = state.items[state.itemIndex.resolve(uid)]?.content?.v, !content.isLocked, let hash = content.hash {
-                    result[row.uid] = hash
+                if let content = state.items[state.itemIndex.resolve(uid)]?.content?.v, !content.isLocked {
+                    result.updateValue(content.hash, forKey: row.uid)
                 }
             }
         }
         return result
     }
 
-    func keepReadable(_ before: [String: String], state: LibraryState, meta: inout Metadata) {
+    func keepReadable(_ before: [String: String?], state: LibraryState, meta: inout Metadata) {
         for (uid, hash) in before {
             let id = state.itemIndex.resolve(uid)
             guard let content = state.items[id]?.content?.v, content.isLocked else { continue }
             engine.purgeDue = true
-            guard localFile(hash) != nil else { continue }
+            guard let hash, localFile(hash) != nil else { continue }
             if content.isFile, let sealed = content.hash, localFile(sealed) == nil {
                 meta.readable = (meta.readable ?? [:]).merging([id: hash]) { $1 }
             } else { forgetFile(hash, of: id, state: state, meta: meta) }
@@ -294,8 +294,6 @@ extension LibraryStore {
         for id in [uid] + meta.legacyItems.filter({ state.itemIndex.resolve($0.value) == uid }).map(\.key) {
             try? files.removeItem(at: disk.root.appendingPathComponent("cache").appendingPathComponent(wireEncode(id)))
         }
-        // The list of an earlier version of the app also holds texts.
-        try? files.removeItem(at: disk.root.appendingPathComponent("shelf.json"))
         guard !state.items.values.contains(where: { $0.content?.v.hash == hash }) else { return }
         for file in [awaiting(hash), blob(hash), disk.root.appendingPathComponent("partials").appendingPathComponent("blob-" + hash)] {
             try? files.removeItem(at: file)
@@ -306,6 +304,8 @@ extension LibraryStore {
         engine.lock.lock()
         defer { engine.lock.unlock() }
         guard engine.purgeDue, let db = engine.db else { return }
+        // The list of an earlier version of the app also holds texts.
+        try? FileManager.default.removeItem(at: disk.root.appendingPathComponent("shelf.json"))
         engine.purgeDue = !db.purge()
     }
 

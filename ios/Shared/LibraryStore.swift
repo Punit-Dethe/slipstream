@@ -26,6 +26,10 @@ final class LibraryDatabase {
             );
             CREATE INDEX IF NOT EXISTS records_revision ON records(kind, revision);
             """)
+        // The log may still hold the readable form of what was encrypted just before the app was closed.
+        sqlite3_busy_timeout(handle, 0)
+        try? exec("PRAGMA wal_checkpoint(TRUNCATE)")
+        sqlite3_busy_timeout(handle, 5_000)
     }
 
     deinit { sqlite3_close(handle) }
