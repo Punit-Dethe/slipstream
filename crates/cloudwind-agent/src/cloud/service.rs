@@ -580,7 +580,7 @@ impl<A: Login> Service<A> {
         let auth = self
             .auth
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Cloud backup is unavailable"))?;
+            .ok_or_else(|| anyhow::anyhow!("Google backup isn't running. Restart Slipstream and try again"))?;
         let collections = self.collections_enabled();
         {
             let mut state = self.state.lock().unwrap();
@@ -1833,7 +1833,7 @@ fn handle_service<A: Login>(
             .map_err(|_| anyhow::anyhow!("Invalid cloud backup action"))
             .and_then(|action| {
                 service
-                    .ok_or_else(|| anyhow::anyhow!("Cloud backup is unavailable"))?
+                    .ok_or_else(|| anyhow::anyhow!("Google backup isn't running. Restart Slipstream and try again"))?
                     .action(action)
             }),
         _ => {

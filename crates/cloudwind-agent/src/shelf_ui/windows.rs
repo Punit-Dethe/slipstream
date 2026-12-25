@@ -2323,7 +2323,7 @@ impl DesktopWindow {
                 });
             }) {
             Ok(worker) => self.drop_worker.set(Some(worker)),
-            Err(err) => {
+            Err(_) => {
                 self.drop_pending.set(false);
                 self.show_drop_error("Couldn't save this. Try again");
             }
