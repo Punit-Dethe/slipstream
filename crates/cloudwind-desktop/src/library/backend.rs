@@ -216,8 +216,6 @@ pub struct StorageHealthDto {
     pub message: Option<String>,
     #[serde(default)]
     pub recovered_backup: Option<String>,
-    #[serde(default)]
-    pub wal_warning: Option<String>,
 }
 
 impl StorageHealthDto {
@@ -231,24 +229,15 @@ impl StorageHealthDto {
                 self.message
                     .clone()
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| match self.kind.as_str() {
-                        "read_only_or_locked" => "Shelf storage is locked or read-only. Close other apps using shelf.db or check folder permissions; existing items were not deleted.".to_owned(),
-                        "disk_full" => "Disk is full — Shelf cannot save new items or run cleanup. Free up space to resume.".to_owned(),
-                        "corrupt" => "Shelf database is damaged and unreadable. Your files on disk were left untouched.".to_owned(),
-                        "newer_schema" => "Shelf database was created by a newer version of Slipstream. Update Slipstream to read it.".to_owned(),
-                        _ => "Shelf storage is unavailable.".to_owned(),
-                    }),
+                    .unwrap_or_else(|| "Slipstream can't open your library right now.".to_owned()),
             );
         }
         if let Some(backup) = &self.recovered_backup {
             return Some(self.message.clone().unwrap_or_else(|| {
                 format!(
-                    "Shelf database was corrupted and reset. Previous copy saved as {backup}; your files on disk were left untouched."
+                    "Your library was damaged, so Slipstream started a new one. The old one is kept as {backup}, and your own files were not touched."
                 )
             }));
-        }
-        if let Some(wal) = &self.wal_warning {
-            return Some(format!("Shelf WAL warning: {wal}"));
         }
         None
     }
@@ -319,7 +308,7 @@ mod tests {
             ..Default::default()
         };
         assert!(!locked.is_ok());
-        assert!(locked.banner_text().unwrap().contains("locked"));
+        assert!(locked.banner_text().is_some());
 
         let recovered = StorageHealthDto {
             kind: "ok".into(),

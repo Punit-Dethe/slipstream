@@ -626,7 +626,7 @@ pub fn build_send_status(target_alias: &str, progress: &SendProgress) -> SendSta
         if reason.is_empty() {
             head
         } else {
-            format!("{head}: {reason}")
+            format!("{head}. {reason}")
         }
     } else {
         state_label.clone()
@@ -715,42 +715,42 @@ pub fn empty_state_copy(
         if let Some(tf) = type_filter {
             return (
                 format!("No {} matching \"{q}\"", tf.label().to_ascii_lowercase()),
-                "Try clearing the search or picking another type filter.".to_owned(),
+                "Clear the search or choose another type.".to_owned(),
             );
         }
         return (
             format!("No matches for \"{q}\""),
-            "Try searching by filename, URL, text snippet, or source app.".to_owned(),
+            "Search looks at names, links, text and the app it came from.".to_owned(),
         );
     }
     if let Some(tf) = type_filter {
         return (
             format!("No {} items", tf.label().to_ascii_lowercase()),
-            "Select another type filter or press Esc to show everything in this tab.".to_owned(),
+            "Choose another type, or press Esc to see everything.".to_owned(),
         );
     }
     match active {
         ActiveTab::Favorites => (
             "No favorites yet".to_owned(),
-            "Star any card to pin it permanently and exempt it from expiry.".to_owned(),
+            "Star a card to keep it here. Starred cards are never removed.".to_owned(),
         ),
         ActiveTab::QuickSend => (
             "No Quick Send items".to_owned(),
-            "Files and notes sent from your devices appear here with automatic expiry.".to_owned(),
+            "What your devices send you arrives here. Save what you want to keep.".to_owned(),
         ),
         ActiveTab::History => (
             "No items yet".to_owned(),
-            "Copied text, links, colors, images, and files will show up here.".to_owned(),
+            "Copy something and it shows up here.".to_owned(),
         ),
         ActiveTab::Category(cid) => {
             let name = categories
                 .iter()
                 .find(|c| c.id.as_str() == cid)
                 .map(|c| c.name.as_str())
-                .unwrap_or("this category");
+                .unwrap_or("this collection");
             (
                 format!("No items in {name}"),
-                "Move cards here or drop files onto this category in Drag Mode to keep them forever."
+                "Drag cards or files here. They stay until you delete them."
                     .to_owned(),
             )
         }

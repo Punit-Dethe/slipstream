@@ -540,15 +540,15 @@ impl DropStore {
                 let item = items
                     .iter()
                     .find(|item| item.id == id)
-                    .context("Temporary file is unavailable")?;
+                    .context("This file was moved or deleted")?;
                 if item.mode == DropMode::Save {
                     if !item.path.try_exists()? {
-                        bail!("received file no longer exists on disk");
+                        bail!("This file was moved or deleted");
                     }
                     return Ok(item.path.clone());
                 }
                 if now_secs() >= item.received_at.saturating_add(ttl_secs) {
-                    bail!("Temporary file is unavailable");
+                    bail!("This file was moved or deleted");
                 }
             }
             let promoted = self.promote(id, receive_dir)?;
@@ -567,7 +567,7 @@ impl DropStore {
                 let item = items.iter().find(|item| item.id == id
                     && item.mode == DropMode::Quick
                     && now_secs() < item.received_at.saturating_add(ttl_secs))
-                    .context("Temporary file is unavailable")?;
+                    .context("This file was moved or deleted")?;
                 if let Some(path) = &item.exported_to {
                     return Ok(path.clone());
                 }
@@ -633,7 +633,7 @@ impl DropStore {
         let idx = items
             .iter()
             .position(|it| it.id == id)
-            .context("file not found")?;
+            .context("This file was moved or deleted")?;
         self.require_no_pending()?;
         let src = items[idx].path.clone();
         if !src.try_exists()? {
@@ -642,10 +642,10 @@ impl DropStore {
             Self::persist(&self.manifest_path, &next)?;
             *items = next;
             events.push(DropEvent::Removed(id.to_owned()));
-            bail!("received file no longer exists on disk");
+            bail!("This file was moved or deleted");
         }
         if !src.is_file() {
-            bail!("received payload is not a file");
+            bail!("This is a folder, not a file");
         }
         if items[idx].mode == DropMode::Save {
             let mut next = items.clone();
@@ -757,7 +757,7 @@ impl DropStore {
             return Ok(false);
         };
         if !allow_saved && items[idx].mode != DropMode::Quick {
-            bail!("only temporary Quick Send files can be deleted from Slipstream");
+            bail!("Slipstream only deletes files it has not saved yet");
         }
         let path = items[idx].path.clone();
         if items[idx].mode == DropMode::Quick && is_removable_regular_file(&path) {
@@ -785,7 +785,7 @@ impl DropStore {
         let idx = items
             .iter()
             .position(|it| it.id == id)
-            .context("file not found")?;
+            .context("This file was moved or deleted")?;
         let path = items[idx].path.clone();
         if !path.try_exists()? {
             self.require_no_pending()?;
@@ -794,7 +794,7 @@ impl DropStore {
             Self::persist(&self.manifest_path, &next)?;
             *items = next;
             events.push(DropEvent::Removed(id.to_string()));
-            bail!("file no longer exists on disk");
+            bail!("This file was moved or deleted");
         }
         Ok(path)
     }

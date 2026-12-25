@@ -124,7 +124,7 @@ export component DetailPanel inherits Rectangle {
                     border-radius: 15px;
                     background: cat-ta.has-hover || root.menu-open ? Theme.chip-hover : Theme.chip-bg;
                     accessible-role: button;
-                    accessible-label: "Category: " + d.category-name;
+                    accessible-label: "Collection: " + d.category-name;
                     cat-ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.category-menu(cat-btn.absolute-position.x, cat-btn.absolute-position.y + cat-btn.height + 4px); }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::process::{Command, Output, Stdio};
 
-const FAILED: &str = "Could not open a file picker.";
+const FAILED: &str = "Couldn't open the file window. Try again";
 
 /// "Slipstream copy 2026-12-22.tar" for the day `unix_secs` falls on (UTC).
 pub fn default_name(unix_secs: u64) -> String {
@@ -184,7 +184,7 @@ pub fn open() -> anyhow::Result<Option<PathBuf>> {
 
 /// A folder for received files, starting at `start`.
 pub fn folder(start: &str) -> anyhow::Result<Option<PathBuf>> {
-    folder_dialog(start).map_err(|_| anyhow::anyhow!("Could not open a folder picker."))
+    folder_dialog(start).map_err(|_| anyhow::anyhow!("Couldn't open the folder window. Try again"))
 }
 
 #[cfg(test)]

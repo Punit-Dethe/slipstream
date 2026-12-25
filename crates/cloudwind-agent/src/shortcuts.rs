@@ -144,7 +144,7 @@ pub(crate) fn run(
                 target: None,
                 target_name: String::new(),
                 result: crate::shelf_runtime::CaptureResult::Failed(
-                    "That collection was deleted".into(),
+                    "This collection was deleted".into(),
                 ),
             });
         }
@@ -159,21 +159,25 @@ pub(crate) fn run(
             runtime,
             crate::capture_flow::PasteActionKind::PlainText,
             spec.modifiers,
+            ui,
         ),
         Binding::Action(ShortcutAction::PastePrimaryType) => crate::capture_flow::paste_action(
             runtime,
             crate::capture_flow::PasteActionKind::PrimaryType,
             spec.modifiers,
+            ui,
         ),
         Binding::Action(ShortcutAction::PasteLatestLocal) => crate::capture_flow::paste_action(
             runtime,
             crate::capture_flow::PasteActionKind::LatestLocal,
             spec.modifiers,
+            ui,
         ),
         Binding::Action(ShortcutAction::PasteLatestRemote) => crate::capture_flow::paste_action(
             runtime,
             crate::capture_flow::PasteActionKind::LatestRemote,
             spec.modifiers,
+            ui,
         ),
     }
 }
@@ -212,7 +216,7 @@ impl ShelfShortcuts {
             });
             let failures = self.sync(&next, runtime, ui);
             self.requested = Some(next);
-            for failure in failures {
+            for (_, failure) in failures {
                 runtime.record_error(failure);
             }
         }
@@ -237,19 +241,28 @@ impl ShelfShortcuts {
         }
         let failures = self.sync(&next, runtime, ui);
         self.requested = Some(next);
-        for failure in failures {
+        if let Some((spec, _)) = failures.first() {
+            ui.capture_feedback(crate::shelf_runtime::CaptureFeedback {
+                target: None,
+                target_name: String::new(),
+                result: crate::shelf_runtime::CaptureResult::Failed(format!(
+                    "Another app already uses {spec}"
+                )),
+            });
+        }
+        for (_, failure) in failures {
             runtime.record_error(failure);
         }
     }
 
     /// Keep registrations that are still wanted, drop the rest first (freeing their chords),
-    /// then register the new ones. Returns the failures.
+    /// then register the new ones. Returns the taken shortcuts, with a text for the log.
     fn sync(
         &mut self,
         next: &[Wanted],
         runtime: &Arc<Runtime>,
         ui: &Arc<dyn ShelfUiHandle>,
-    ) -> Vec<String> {
+    ) -> Vec<(HotkeySpec, String)> {
         self.active.retain(|(wanted, _)| next.contains(wanted));
         let mut failures = Vec::new();
         for wanted in next {
@@ -258,9 +271,12 @@ impl ShelfShortcuts {
             }
             match register(wanted, runtime, ui) {
                 Ok(guard) => self.active.push((wanted.clone(), guard)),
-                Err(error) => failures.push(format!(
-                    "{} shortcut unavailable: {error}",
-                    describe(&wanted.binding, namer(runtime))
+                Err(error) => failures.push((
+                    wanted.spec.clone(),
+                    format!(
+                        "{} shortcut unavailable: {error}",
+                        describe(&wanted.binding, namer(runtime))
+                    ),
                 )),
             }
         }
@@ -277,7 +293,7 @@ impl ShelfShortcuts {
         let ui = runtime
             .shelf_ui
             .get()
-            .ok_or_else(|| anyhow::anyhow!("Shelf is not ready"))?
+            .ok_or_else(|| anyhow::anyhow!("Slipstream is still starting. Try again in a moment"))?
             .clone();
         let snapshot = runtime.update_settings_checked(patch, |next| {
             let mut probe = next.clone();
@@ -290,7 +306,7 @@ impl ShelfShortcuts {
             for wanted in &wanted {
                 if apple_reserved(&wanted.spec) {
                     anyhow::bail!(
-                        "{} is reserved by macOS ({})",
+                        "macOS keeps {} for itself. Choose another shortcut for {}",
                         wanted.spec,
                         describe(&wanted.binding, namer(runtime))
                     );
@@ -305,7 +321,7 @@ impl ShelfShortcuts {
                 )
                     .map_err(|_| {
                         anyhow::anyhow!(
-                            "{} is already used by another app or is not supported here ({})",
+                            "Another app already uses {}. Choose another shortcut for {}",
                             wanted.spec,
                             describe(&wanted.binding, namer(runtime))
                         )

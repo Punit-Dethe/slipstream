@@ -286,7 +286,7 @@ impl Listing {
 }
 
 /// Desktop-app view without the inline payload.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct Summary {
     id: String,
     device_id: String,
@@ -296,10 +296,16 @@ pub(crate) struct Summary {
     bytes_served: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bytes_staged: Option<u64>,
-    /// `"staging"`, `"queued"`, or `"sending"`.
+    /// `"staging"`, `"queued"`, `"sending"`, or `"failed"`.
     state: &'static str,
+    /// Why a failed one did not arrive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
     created: u64,
 }
+
+/// Failed sends the desktop app keeps showing until they are dismissed or Slipstream restarts.
+const MAX_FAILED: usize = 20;
 
 struct Batch {
     id: String,
@@ -410,6 +416,7 @@ pub(crate) struct EventReply {
 struct State {
     pending: Vec<Pending>,
     staging: Vec<StagingEntry>,
+    failed: VecDeque<Summary>,
     jobs: VecDeque<StagingJob>,
     active_jobs: usize,
     worker_running: bool,
@@ -433,6 +440,13 @@ struct State {
 }
 
 impl State {
+    fn note_failed(&mut self, failed: Summary) {
+        self.failed.push_back(failed);
+        if self.failed.len() > MAX_FAILED {
+            self.failed.pop_front();
+        }
+    }
+
     fn outbox_generation_for(&self, device_id: &str) -> u64 {
         self.device_generations
             .get(device_id)
@@ -669,6 +683,33 @@ impl Inner {
                 .map(|entry| &entry.item),
         )?;
         let mut candidate_stems: Vec<String> = Vec::new();
+        let why = match &delivery {
+            Delivery::Failed(message) => Some(message.clone()),
+            Delivery::Expired => Some("The device didn't connect in time".to_owned()),
+            _ => None,
+        };
+        if let Some(why) = why {
+            let failed: Vec<_> = state
+                .pending
+                .iter()
+                .filter(|entry| matches(&entry.item))
+                .map(|entry| Summary {
+                    id: entry.item.id.clone(),
+                    device_id: entry.item.device_id.clone(),
+                    kind: entry.item.kind,
+                    name: entry.item.name.clone(),
+                    size: entry.item.size,
+                    bytes_served: None,
+                    bytes_staged: None,
+                    state: "failed",
+                    error: Some(why.clone()),
+                    created: entry.item.created,
+                })
+                .collect();
+            for failed in failed {
+                state.note_failed(failed);
+            }
+        }
         state.pending.retain(|entry| {
             if !matches(&entry.item) {
                 return true;
@@ -752,11 +793,11 @@ impl Inner {
                 }
             }
             if total > expected_size {
-                bail!("Source file grew while preparing to send");
+                bail!("The file changed while it was being sent. Send it again");
             }
         }
         if total != expected_size {
-            bail!("Source file shrank while preparing to send");
+            bail!("The file changed while it was being sent. Send it again");
         }
         if let Some(out) = dst {
             out.sync_all()?;
@@ -785,7 +826,7 @@ impl Inner {
                     spec.payload, StagedPayload::FileCopy { .. } | StagedPayload::Bytes(_)
                 )).map(|spec| spec.size).sum();
                 if bytes_to_copy > 0 && available_disk_bytes(&self.dir)? < bytes_to_copy {
-                    bail!("Not enough free disk space to prepare this send");
+                    bail!("The disk is full. Free some space and send it again");
                 }
             }
             for spec in &job.specs {
@@ -866,7 +907,7 @@ impl Inner {
                         };
                         let meta = f.metadata()?;
                         if meta.len() != spec.size || mtime_secs(&meta) != *mtime {
-                            bail!("Source file changed while preparing to send");
+                            bail!("The file changed while it was being sent. Send it again");
                         }
                         for (id, dev_id, ticket, cancelled) in &spec.targets {
                             if cancelled.load(Ordering::Relaxed) {
@@ -1066,8 +1107,28 @@ impl Inner {
         })();
 
         if let Err(err) = outcome {
-            let msg = format!("{err:#}");
+            let msg = cloudwind_shelf_core::plain_message(&err);
             let mut state = self.lock();
+            let failed: Vec<_> = state
+                .staging
+                .iter()
+                .filter(|s| all_staged_ids.contains(&s.id) && !s.cancelled.load(Ordering::Relaxed))
+                .map(|s| Summary {
+                    id: s.id.clone(),
+                    device_id: s.device_id.clone(),
+                    kind: s.kind,
+                    name: s.name.clone(),
+                    size: s.size,
+                    bytes_served: None,
+                    bytes_staged: None,
+                    state: "failed",
+                    error: Some(msg.clone()),
+                    created: s.created,
+                })
+                .collect();
+            for failed in failed {
+                state.note_failed(failed);
+            }
             state.staging.retain(|s| !all_staged_ids.contains(&s.id));
             drop(state);
             for spec in &job.specs {
@@ -1142,6 +1203,7 @@ impl Outbox {
         let state = State {
             pending: items.into_iter().map(Pending::new).collect(),
             staging: Vec::new(),
+            failed: VecDeque::new(),
             jobs: VecDeque::new(),
             active_jobs: 0,
             worker_running: false,
@@ -1765,7 +1827,7 @@ impl Outbox {
             }
         }
         if targets.is_empty() {
-            bail!("No target device selected");
+            bail!("Choose a device first");
         }
 
         // Expire stale items before enforcing per-device caps.
@@ -1817,7 +1879,7 @@ impl Outbox {
                 Outgoing::File { path, name, mime } => {
                     let meta = fs::metadata(&path)?;
                     if !meta.is_file() {
-                        bail!("Selected file is not accessible");
+                        bail!("This file can't be opened. Check that it's still there");
                     }
                     let size = meta.len();
                     let name = crate::files::safe_name(&name);
@@ -1899,7 +1961,7 @@ impl Outbox {
 
         let mut state = self.lock();
         if self.inner.stop.load(Ordering::Acquire) {
-            bail!("Outbox is shutting down");
+            bail!("Slipstream is closing. Send it again after the next start");
         }
         #[cfg(feature = "shelf")]
         if private_bytes > 0 {
@@ -1908,7 +1970,7 @@ impl Outbox {
             if pending_bytes.saturating_add(state.staging_memory).saturating_add(private_bytes)
                 > MAX_PRIVATE_SEND_BYTES
             {
-                bail!("Protected Quick Send is limited to 64 MiB in memory. Wait for pending items to deliver or cancel some first.");
+                bail!("More than 64 MB of protected items are waiting to be sent. Try again when some have arrived");
             }
         }
         let max_items = state.max_items_per_device;
@@ -1917,20 +1979,18 @@ impl Outbox {
             let (cur_items, cur_bytes) = state.device_usage(dev_id);
             if cur_items.saturating_add(added_count) > max_items {
                 bail!(
-                    "Outbox limit reached for this device (max {max_items} pending items). \
-                     Wait for pending items to deliver or cancel some first."
+                    "{max_items} items are already waiting for this device. Try again when some have arrived"
                 );
             }
             if added_bytes > max_bytes {
                 bail!(
-                    "Selection exceeds the {} per-device outbox limit.",
+                    "This is too large. At most {} can be sent at once",
                     format_cap_bytes(max_bytes)
                 );
             }
             if cur_bytes.saturating_add(added_bytes) > max_bytes {
                 bail!(
-                    "Outbox storage limit reached for this device (max {} queued). \
-                     Wait for pending items to deliver or cancel some first.",
+                    "{} are already waiting for this device. Try again when some has arrived",
                     format_cap_bytes(max_bytes)
                 );
             }
@@ -2010,13 +2070,10 @@ impl Outbox {
             .map(|v| v.size)
             .sum::<u64>();
         if state.staging_memory.saturating_add(memory) > MAX_STAGING_MEMORY {
-            bail!("Outbox is busy preparing in-memory content. Wait a moment and try again.");
+            bail!("Slipstream is still preparing other items. Try again in a moment");
         }
         if state.jobs.len() >= MAX_STAGING_JOBS {
-            bail!(
-                "Outbox is busy preparing too many files ({MAX_STAGING_JOBS} queued). \
-                 Wait a moment and try again."
-            );
+            bail!("Slipstream is still preparing other items. Try again in a moment");
         }
 
         let mut all_tickets = Vec::with_capacity(validated.len() * targets.len());
@@ -2070,7 +2127,7 @@ impl Outbox {
                                 .progress
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner());
-                            p.0 = Delivery::Failed(err.to_string());
+                            p.0 = Delivery::Failed(cloudwind_shelf_core::plain_message(&err));
                             state.staging.retain(|entry| entry.id != id);
                         }
                     }
@@ -2102,6 +2159,7 @@ impl Outbox {
     pub(crate) fn cancel_item(&self, id: &str) -> Result<()> {
         self.sweep(now_secs())?;
         let mut state = self.lock();
+        state.failed.retain(|failed| failed.id != id);
         state.staging.retain(|entry| {
             if entry.id != id {
                 return true;
@@ -2243,6 +2301,7 @@ impl Outbox {
                     bytes_served: is_sending.then_some(bytes),
                     bytes_staged: None,
                     state: if is_sending { "sending" } else { "queued" },
+                    error: None,
                     created: entry.item.created,
                 }
             })
@@ -2266,9 +2325,11 @@ impl Outbox {
                 bytes_served: None,
                 bytes_staged: Some(bytes),
                 state: "staging",
+                error: None,
                 created: entry.created,
             });
         }
+        out.extend(state.failed.iter().cloned());
         Ok(out)
     }
 
@@ -2319,7 +2380,7 @@ impl Outbox {
                     if entry.item.source_path.is_some() {
                         let _ = self.inner.remove(
                             &mut state,
-                            Delivery::Failed("Source file is no longer available".into()),
+                            Delivery::Failed("The file was moved or deleted before it could be sent".into()),
                             |item| item.id == id && item.device_id == device_id,
                         );
                     }
@@ -2332,7 +2393,7 @@ impl Outbox {
                 if meta.len() != size || mtime_secs(&meta) != entry.item.source_mtime {
                     let _ = self.inner.remove(
                         &mut state,
-                        Delivery::Failed("Source file changed before delivery".into()),
+                        Delivery::Failed("The file changed while it was being sent. Send it again".into()),
                         |item| item.id == id && item.device_id == device_id,
                     );
                     return Ok(Download::Missing);
@@ -2886,7 +2947,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains("200") && err.contains("Outbox limit"),
+            err.contains("200 items are already waiting"),
             "unexpected cap error: {err}"
         );
         // Independent per-device cap: dev-b can still enqueue.
@@ -2907,7 +2968,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains("storage limit") || err.contains("outbox limit"),
+            err.contains("1024 B are already waiting"),
             "unexpected byte cap error: {err}"
         );
         outbox.wait_staging_idle();
@@ -2971,6 +3032,13 @@ mod tests {
             outbox.progress(&batch).unwrap().state,
             SendState::Failed(_)
         ));
+        // The desktop app still lists it, with the reason, until it is dismissed.
+        let listed = outbox.summaries().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].state, "failed");
+        assert!(listed[0].error.as_ref().unwrap().contains("changed"));
+        outbox.cancel_item(&id).unwrap();
+        assert!(outbox.summaries().unwrap().is_empty());
     }
 
     #[test]

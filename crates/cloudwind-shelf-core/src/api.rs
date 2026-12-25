@@ -842,7 +842,7 @@ pub trait ShelfApi: Send + Sync {
     }
     fn settings(&self) -> ShelfSettings;
     /// Open the item with its default app (files) or browser (links).
-    fn open(&self, id: &ItemId);
+    fn open(&self, id: &ItemId) -> Result<()>;
     /// Show the item's file in Explorer.
     fn reveal(&self, id: &ItemId);
     /// Whether "Show in folder" makes sense for `item`: a plain (not concealed) file with a

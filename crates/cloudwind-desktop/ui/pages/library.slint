@@ -159,7 +159,7 @@ component NameInput inherits Rectangle {
     if input.text == "" : Text {
         x: 13px;
         height: 100%;
-        text: "Category name";
+        text: "Collection name";
         color: Theme.ink-3;
         font-size: 12.5px;
         vertical-alignment: center;
@@ -739,7 +739,7 @@ export component LibraryPage inherits Rectangle {
                         EditIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                     }
                     MenuRow {
-                        text: "Categories";
+                        text: "Collections";
                         submenu: true;
                         clicked => { root.menu-mode = "move"; }
                         FolderIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
@@ -807,7 +807,7 @@ export component LibraryPage inherits Rectangle {
                         StarIcon { y: 7.5px; width: 13px; height: 13px; filled: root.menu-card.favorite; icon-color: Theme.star-gold; }
                     }
                     MenuRow {
-                        text: "Categories";
+                        text: "Collections";
                         submenu: true;
                         clicked => { root.menu-mode = "move"; }
                         FolderIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
@@ -835,7 +835,7 @@ export component LibraryPage inherits Rectangle {
                 }
                 if root.menu-mode == "move" : VerticalLayout {
                     if !root.menu-from-panel : MenuRow {
-                        text: "Categories";
+                        text: "Collections";
                         clicked => { root.menu-mode = "card"; }
                         ChevronLeftIcon { y: 9px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
                     }
@@ -879,7 +879,7 @@ export component LibraryPage inherits Rectangle {
                     }
                     MenuSeparator { }
                     MenuRow {
-                        text: "Delete category";
+                        text: "Delete collection";
                         danger: true;
                         clicked => { root.menu-mode = "confirm-delete-tab"; }
                         TrashIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.red; }
@@ -888,7 +888,7 @@ export component LibraryPage inherits Rectangle {
                 if root.menu-mode == "confirm-delete-tab" : VerticalLayout {
                     Text {
                         height: 30px;
-                        text: "Delete this category?";
+                        text: "Delete this collection?";
                         color: Theme.ink;
                         vertical-alignment: center;
                         horizontal-alignment: center;
@@ -903,7 +903,7 @@ export component LibraryPage inherits Rectangle {
                     MenuSeparator { }
                     MenuRow { text: "Cancel"; clicked => { root.close-menu(); } }
                     MenuRow {
-                        text: "Delete category";
+                        text: "Delete collection";
                         danger: true;
                         clicked => { LibraryState.delete-category(root.menu-tab-id); root.close-menu(); }
                     }

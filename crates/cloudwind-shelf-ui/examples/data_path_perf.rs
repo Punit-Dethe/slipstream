@@ -414,7 +414,7 @@ mod bench {
         fn settings(&self) -> ShelfSettings {
             ShelfSettings::default()
         }
-        fn open(&self, _id: &ItemId) {}
+        fn open(&self, _id: &ItemId) -> cloudwind_shelf_core::Result<()> { Ok(()) }
         fn reveal(&self, _id: &ItemId) {}
         fn copy_to_clipboard(&self, _id: &ItemId) -> ShelfResult<()> {
             Ok(())

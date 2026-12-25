@@ -2540,17 +2540,17 @@ impl ControllerState {
     ) -> String {
         if history_only {
             match (total, skipped_starred) {
-                (1, false) => "Removed from All · kept in category".to_owned(),
-                (n, false) => format!("Removed {n} from All · kept in category"),
+                (1, false) => "Removed from All · kept in its collection".to_owned(),
+                (n, false) => format!("Removed {n} from All · kept in collections"),
                 (1, true) => "Removed from All · starred kept".to_owned(),
                 (n, true) => format!("Removed {n} from All · starred kept"),
             }
         } else if category_only {
             match (total, skipped_starred) {
-                (1, false) => "Removed from category".to_owned(),
-                (n, false) => format!("Removed {n} from category"),
-                (1, true) => "Removed from category · starred kept".to_owned(),
-                (n, true) => format!("Removed {n} from category · starred kept"),
+                (1, false) => "Removed from the collection".to_owned(),
+                (n, false) => format!("Removed {n} from the collection"),
+                (1, true) => "Removed from the collection · starred kept".to_owned(),
+                (n, true) => format!("Removed {n} from the collection · starred kept"),
             }
         } else {
             match (total, skipped_starred) {
@@ -2682,9 +2682,9 @@ impl ControllerState {
                     st.show_toast(window, msg);
                 }
             } else if elsewhere_count > 0 {
-                st.show_toast(window, "In several categories. Delete it from one of them");
+                st.show_toast(window, "This is in several collections. Open one of them to delete it");
             } else {
-                st.show_error(window, "Could not remove the selected items");
+                st.show_error(window, "Couldn't remove these items. Try again");
             }
             return;
         }
@@ -2727,7 +2727,7 @@ impl ControllerState {
         }
         self.reload_all(window);
         if let Some(err) = failed {
-            self.show_error(window, format!("Could not remove item: {}", err.user_message()));
+            self.show_error(window, format!("Couldn't remove this. {}", err.user_message()));
         } else {
             self.finish_undo_toast(window);
         }
@@ -3134,7 +3134,7 @@ impl ControllerState {
             }
         }
         match (done, failed) {
-            (_, Some(err)) => self.show_error(window, format!("Could not protect: {}", err.user_message())),
+            (_, Some(err)) => self.show_error(window, format!("Couldn't protect this. {}", err.user_message())),
             (1, None) => self.toast(window, ToastKind::Success, "Protected"),
             (0, None) => {}
             (n, None) => self.toast(window, ToastKind::Success, format!("Protected {n} items")),
@@ -3216,7 +3216,7 @@ impl ControllerState {
                             state.toast(window, ToastKind::Success, "Saved to All");
                             any_applied = true;
                         }
-                        Err(err) => state.show_error(window, format!("Could not save item: {}", err.user_message())),
+                        Err(err) => state.show_error(window, format!("Couldn't save this. {}", err.user_message())),
                     }
                 }
                 Some(tab_drop::CardDrop::Favorite) => {
@@ -3906,15 +3906,15 @@ fn update_queue_label(status: &mut SendStatusData, completed: usize, pending: us
 
 fn storage_error_copy(health: &StorageHealth, fallback_err: Option<&str>) -> (String, String) {
     let title = match health.kind {
-        StorageHealthKind::ReadOnlyOrLocked => "Shelf storage is locked or read-only",
-        StorageHealthKind::DiskFull => "Disk is full",
-        StorageHealthKind::Corrupt => "Shelf database is unreadable",
+        StorageHealthKind::ReadOnlyOrLocked => "Can't save to your library",
+        StorageHealthKind::DiskFull => "The disk is full",
+        StorageHealthKind::Corrupt => "Your library is damaged",
         StorageHealthKind::NewerSchema => "Update Slipstream",
-        StorageHealthKind::Ok => "Couldn't read Shelf storage",
+        StorageHealthKind::Ok => "Can't open your library",
     };
     let body = health.banner_text().unwrap_or_else(|| {
         fallback_err.map(str::to_owned).unwrap_or_else(|| {
-            "Slipstream couldn't read the shelf database. Your items were not deleted.".to_owned()
+            "Nothing was deleted. Restart Slipstream to try again.".to_owned()
         })
     });
     (title.to_owned(), body)
@@ -4585,7 +4585,7 @@ impl ShelfController {
                         state.toast(&self.window, ToastKind::Success, "Saved to All");
                     }
                     Err(err) => {
-                        state.show_error(&self.window, format!("Could not save item: {}", err.user_message()))
+                        state.show_error(&self.window, format!("Couldn't save this. {}", err.user_message()))
                     }
                 }
             }
@@ -5075,7 +5075,7 @@ impl ShelfController {
                                 true
                             }
                             Err(err) => {
-                                s.show_error(&w, format!("Could not add category: {}", err.user_message()));
+                                s.show_error(&w, format!("Couldn't make this collection. {}", err.user_message()));
                                 false
                             }
                         }
@@ -5115,7 +5115,7 @@ impl ShelfController {
                             }
                         }
                         Err(err) => {
-                            s.show_error(&w, format!("Could not update category colour: {}", err.user_message()));
+                            s.show_error(&w, format!("Couldn't change the color. {}", err.user_message()));
                         }
                     }
                 }
@@ -5148,7 +5148,7 @@ impl ShelfController {
                             );
                         }
                         Err(err) => {
-                            s.show_error(&w, format!("Could not update privacy: {}", err.user_message()));
+                            s.show_error(&w, format!("Couldn't change this. {}", err.user_message()));
                         }
                     }
                 }
@@ -5169,7 +5169,7 @@ impl ShelfController {
                                 w.set_pill_menu_cloud_off(s.api.category_cloud(&id) == Some(false));
                             }
                         }
-                        Err(err) => s.show_error(&w, format!("Could not update backup: {}", err.user_message())),
+                        Err(err) => s.show_error(&w, format!("Couldn't change this. {}", err.user_message())),
                     }
                 }
             });
@@ -5184,7 +5184,7 @@ impl ShelfController {
                     let id = CategoryId(cat_id.to_string());
                     match s.api.turn_off_category_backup(&id, remove_from_drive) {
                         Ok(()) => s.reload_all(&w),
-                        Err(err) => s.show_error(&w, format!("Could not update backup: {}", err.user_message())),
+                        Err(err) => s.show_error(&w, format!("Couldn't change this. {}", err.user_message())),
                     }
                 }
             });
@@ -5205,10 +5205,10 @@ impl ShelfController {
                     match s.api.delete_category(&cid) {
                         Ok(()) => {
                             s.reload_all(&w);
-                            s.show_toast(&w, "Category deleted. Its items are uncategorized.");
+                            s.show_toast(&w, "Collection deleted. Its items are still in All");
                         }
                         Err(err) => {
-                            s.show_error(&w, format!("Could not delete category: {}", err.user_message()));
+                            s.show_error(&w, format!("Couldn't delete this collection. {}", err.user_message()));
                         }
                     }
                 }
@@ -5393,7 +5393,7 @@ impl ShelfController {
                     if let Some(item) = s.api.store().get(&item_id) {
                         if item.payload.is_pending() {
                             s.request_files(&w, std::slice::from_ref(&item_id));
-                            s.show_toast(&w, "File is on your other devices");
+                            s.show_toast(&w, "Getting this file from your other devices");
                             return;
                         }
                         if item.secret_concealed {
@@ -5414,7 +5414,10 @@ impl ShelfController {
                         let external_launch = match item.kind {
                             // The app opening (or the shelf handing focus back) is the feedback.
                             Kind::Image | Kind::Video | Kind::File | Kind::Link => {
-                                s.api.open(&item_id);
+                                if let Err(err) = s.api.open(&item_id) {
+                                    s.show_error(&w, err.user_message());
+                                    return;
+                                }
                                 true
                             }
                             Kind::Text | Kind::Color => {
@@ -5738,7 +5741,7 @@ impl ShelfController {
                         match s.api.set_favorite(&item_id, !item.favorite) {
                             Ok(()) => s.reload_all(&w),
                             Err(err) => {
-                                s.show_error(&w, format!("Could not update favorite: {}", err.user_message()))
+                                s.show_error(&w, format!("Couldn't change the star. {}", err.user_message()))
                             }
                         }
                     }
@@ -5849,7 +5852,7 @@ impl ShelfController {
                         .iter()
                         .find(|c| c.id == cid)
                         .map(|c| c.name.clone())
-                        .unwrap_or_else(|| "category".to_owned());
+                        .unwrap_or_else(|| "the collection".to_owned());
                     let ids = s.menu_ids_for(&ItemId(item_id.to_string()));
                     let saving = ids.iter().any(|id| {
                         s.api.store().get(id).is_some_and(|item| {
@@ -5870,7 +5873,7 @@ impl ShelfController {
                         }
                         Err(err) => {
                             let action = if saving { "save" } else { "add" };
-                            s.show_error(&w, format!("Could not {action} item: {}", err.user_message()));
+                            s.show_error(&w, format!("Couldn't {action} this. {}", err.user_message()));
                         }
                     }
                 }
@@ -5908,7 +5911,7 @@ impl ShelfController {
                                 s.toast(&w, ToastKind::Success, what);
                             }
                             Err(err) => {
-                                s.show_error(&w, format!("Could not update category: {}", err.user_message()));
+                                s.show_error(&w, format!("Couldn't add this to All. {}", err.user_message()));
                             }
                         }
                         return;
@@ -5919,7 +5922,7 @@ impl ShelfController {
                         .iter()
                         .find(|c| c.id == cid)
                         .map(|c| c.name.clone())
-                        .unwrap_or_else(|| "category".to_owned());
+                        .unwrap_or_else(|| "the collection".to_owned());
                     // Single item already in `cid`: toggle membership off without touching other categories.
                     let removing = ids.len() == 1
                         && s.api
@@ -5933,7 +5936,7 @@ impl ShelfController {
                                 s.toast(&w, ToastKind::Success, format!("Removed from {cat_name}"));
                             }
                             Err(err) => {
-                                s.show_error(&w, format!("Could not remove from category: {}", err.user_message()));
+                                s.show_error(&w, format!("Couldn't remove this from the collection. {}", err.user_message()));
                             }
                         }
                         return;
@@ -5957,7 +5960,7 @@ impl ShelfController {
                         }
                         Err(err) => {
                             let action = if saving { "save" } else { "add" };
-                            s.show_error(&w, format!("Could not {action} item: {}", err.user_message()));
+                            s.show_error(&w, format!("Couldn't {action} this. {}", err.user_message()));
                         }
                     }
                 }
@@ -6001,7 +6004,7 @@ impl ShelfController {
                     state.update_save_button(&id, "saved");
                 } else {
                     state.update_save_button(&id, "");
-                    state.show_error(&w, format!("Could not save file: {error}"));
+                    state.show_error(&w, format!("Couldn't save this file. {error}"));
                 }
             });
         }
@@ -6174,7 +6177,7 @@ impl ShelfController {
                                 .iter()
                                 .any(|d| d.id == device_id && d.can_send());
                             if !still_sendable {
-                                s.show_error(&w, "Selected device is no longer available");
+                                s.show_error(&w, "This device is no longer connected to Slipstream");
                                 return;
                             }
                             s.api.send_unlocked_to_device(&device_id, &item_ids)
@@ -6342,7 +6345,7 @@ impl ShelfController {
                                     }
                                 }
                                 Err(_) => {
-                                    state.borrow().show_error(&w, "Native drag-out unavailable")
+                                    state.borrow().show_error(&w, "This can't be dragged right now")
                                 }
                             }
                         }
@@ -6819,7 +6822,7 @@ impl ShelfController {
                         .iter()
                         .find(|c| c.id.as_str() == cid.as_str())
                         .map(|c| c.name.clone())
-                        .unwrap_or_else(|| "category".to_owned());
+                        .unwrap_or_else(|| "the collection".to_owned());
                     w.set_mode(UiShelfMode::Normal);
                     s.toast(&w, ToastKind::Success, format!("Saved to {name}"));
                 }

@@ -330,7 +330,7 @@ fn pills_are_reached_moved_and_opened_from_the_keyboard() {
     assert!(!ui.get_pill_menu_color_expanded());
     assert_eq!(pointed_at(ui), 1000);
     key(ui, Key::UpArrow);
-    assert_eq!(label_at(ui, pointed_at(ui)), "Delete category");
+    assert_eq!(label_at(ui, pointed_at(ui)), "Delete collection");
     key(ui, Key::Return);
     assert_eq!(ui.get_pill_menu_page(), "confirm-delete");
     assert_eq!(

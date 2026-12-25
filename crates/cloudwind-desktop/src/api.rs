@@ -1,13 +1,38 @@
-//! Client for the agent's local JSON API on 127.0.0.1 (this app is the only Cloudwind UI).
+//! Client for the agent's local JSON API on 127.0.0.1 (this app is the only settings window).
 //! The agent stays the single owner of the shelf database and settings; this app only reads
 //! and asks for changes through the API.
 
-use std::{path::PathBuf, sync::OnceLock};
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        OnceLock,
+    },
+};
 
 use anyhow::{Context, Result};
 use serde::{de::DeserializeOwned, Serialize};
 
 static TOKEN_FILE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Requests in a row that got no answer at all.
+static UNANSWERED: AtomicU32 = AtomicU32::new(0);
+
+/// Slipstream may have stopped since this window opened.
+pub fn seems_stopped() -> bool {
+    UNANSWERED.load(Ordering::Relaxed) >= 2
+}
+
+fn no_answer(error: ureq::Transport) -> anyhow::Error {
+    UNANSWERED.fetch_add(1, Ordering::Relaxed);
+    eprintln!("no answer from Slipstream: {error}");
+    anyhow::anyhow!("Slipstream isn't answering. Try again in a moment")
+}
+
+fn answered(response: ureq::Response) -> ureq::Response {
+    UNANSWERED.store(0, Ordering::Relaxed);
+    response
+}
 
 /// Where the agent leaves the token for its API (`--token-file`).
 pub fn set_token_file(path: PathBuf) {
@@ -77,6 +102,8 @@ impl Api {
             .ok()
             .and_then(|response| response.into_json::<serde_json::Value>().ok())
             .is_some_and(|settings| settings["version"].is_string() && settings["ui_port"].is_u64())
+            .then(|| UNANSWERED.store(0, Ordering::Relaxed))
+            .is_some()
     }
 
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
@@ -84,9 +111,9 @@ impl Api {
             .timeout(std::time::Duration::from_secs(5))
             .call();
         match resp {
-            Ok(ok) => ok.into_json().with_context(|| format!("decoding {path}")),
-            Err(ureq::Error::Status(code, resp)) => Err(extract_error(path, code, resp)),
-            Err(e) => Err(anyhow::Error::new(e)).with_context(|| format!("GET {path}")),
+            Ok(ok) => answered(ok).into_json().context(UNREADABLE),
+            Err(ureq::Error::Status(_, resp)) => Err(extract_error(answered(resp))),
+            Err(ureq::Error::Transport(e)) => Err(no_answer(e)),
         }
     }
 
@@ -95,9 +122,9 @@ impl Api {
             .timeout(std::time::Duration::from_secs(10))
             .send_json(body);
         match resp {
-            Ok(ok) => ok.into_json().with_context(|| format!("decoding {path}")),
-            Err(ureq::Error::Status(code, resp)) => Err(extract_error(path, code, resp)),
-            Err(e) => Err(anyhow::Error::new(e)).with_context(|| format!("POST {path}")),
+            Ok(ok) => answered(ok).into_json().context(UNREADABLE),
+            Err(ureq::Error::Status(_, resp)) => Err(extract_error(answered(resp))),
+            Err(ureq::Error::Transport(e)) => Err(no_answer(e)),
         }
     }
 
@@ -158,25 +185,55 @@ impl Api {
             .timeout(std::time::Duration::from_secs(10))
             .call();
         match resp {
-            Ok(_) => Ok(()),
-            Err(ureq::Error::Status(code, resp)) => Err(extract_error(path, code, resp)),
-            Err(e) => Err(anyhow::Error::new(e)).with_context(|| format!("POST {path}")),
+            Ok(ok) => {
+                answered(ok);
+                Ok(())
+            }
+            Err(ureq::Error::Status(_, resp)) => Err(extract_error(answered(resp))),
+            Err(ureq::Error::Transport(e)) => Err(no_answer(e)),
         }
     }
 }
 
-fn extract_error(path: &str, code: u16, resp: ureq::Response) -> anyhow::Error {
-    if let Ok(val) = resp.into_json::<serde_json::Value>() {
-        if let Some(msg) = val.get("error").and_then(|v| v.as_str()) {
-            return anyhow::anyhow!("{msg}");
+const UNREADABLE: &str = "This window and Slipstream are different versions. Restart Slipstream";
+
+fn extract_error(resp: ureq::Response) -> anyhow::Error {
+    let body: serde_json::Value = resp.into_json().unwrap_or_default();
+    anyhow::anyhow!(sentence(body["error"].as_str().unwrap_or_default()))
+}
+
+/// Slipstream answers with a sentence for people or with a code such as `not_found`.
+fn sentence(error: &str) -> String {
+    match error {
+        "not_found" => "This is no longer there".to_owned(),
+        "device_not_found" => "This device is no longer connected to Slipstream".to_owned(),
+        "forbidden_origin" | "token_required" => {
+            "Slipstream was restarted. Close this window and open it again".to_owned()
         }
+        "payload_too_large" => "This is too large".to_owned(),
+        text if text.contains(' ') => {
+            let mut chars = text.chars();
+            chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+        }
+        _ => "Something went wrong. Try again".to_owned(),
     }
-    anyhow::anyhow!("{path} failed (HTTP {code})")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codes_and_technical_errors_become_sentences() {
+        assert_eq!(sentence("The disk is full"), "The disk is full");
+        assert_eq!(sentence("choose a device first"), "Choose a device first");
+        assert_eq!(sentence("device_not_found"), "This device is no longer connected to Slipstream");
+        for unknown in ["invalid_json", "", "outbox_unavailable"] {
+            assert_eq!(sentence(unknown), "Something went wrong. Try again");
+        }
+        let error = Api::new("http://127.0.0.1:1").get::<serde_json::Value>("/api/settings").unwrap_err();
+        assert_eq!(error.to_string(), "Slipstream isn't answering. Try again in a moment");
+    }
 
     #[test]
     fn requests_carry_the_token_the_agent_wrote_last() {

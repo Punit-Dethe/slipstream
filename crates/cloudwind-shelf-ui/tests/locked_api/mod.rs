@@ -115,7 +115,9 @@ impl ShelfApi for LockedApi {
     fn turn_on_clipboard_history(&self) -> Result<()> {
         self.rest.turn_on_clipboard_history()
     }
-    fn open(&self, _: &ItemId) {}
+    fn open(&self, _: &ItemId) -> cloudwind_shelf_core::Result<()> {
+        Ok(())
+    }
     fn reveal(&self, _: &ItemId) {}
     fn copy_to_clipboard(&self, _: &ItemId) -> Result<()> {
         Ok(())

@@ -72,7 +72,7 @@ impl StorageHealth {
     pub fn recovered(backup_name: impl Into<String>, wal_warning: Option<String>) -> Self {
         let backup = backup_name.into();
         let message = format!(
-            "Shelf database was corrupted and reset. Previous copy saved as {backup}; your files on disk were left untouched."
+            "Your library was damaged, so Slipstream started a new one. The old one is kept as {backup}, and your own files were not touched."
         );
         Self {
             kind: StorageHealthKind::Ok,
@@ -93,10 +93,6 @@ impl StorageHealth {
         self.kind.is_ok()
     }
 
-    pub fn has_notice(&self) -> bool {
-        !self.is_ok() || self.recovered_backup.is_some() || self.wal_warning.is_some()
-    }
-
     /// Short, actionable banner text for UI surfaces, or `None` when completely healthy.
     pub fn banner_text(&self) -> Option<String> {
         if !self.is_ok() {
@@ -109,12 +105,9 @@ impl StorageHealth {
         if let Some(backup) = &self.recovered_backup {
             return Some(self.message.clone().unwrap_or_else(|| {
                 format!(
-                    "Shelf database was corrupted and reset. Previous copy saved as {backup}; your files on disk were left untouched."
+                    "Your library was damaged, so Slipstream started a new one. The old one is kept as {backup}, and your own files were not touched."
                 )
             }));
-        }
-        if let Some(wal) = &self.wal_warning {
-            return Some(format!("Shelf WAL warning: {wal}"));
         }
         None
     }
@@ -125,18 +118,18 @@ pub fn default_message(kind: StorageHealthKind) -> String {
     match kind {
         StorageHealthKind::Ok => String::new(),
         StorageHealthKind::ReadOnlyOrLocked => {
-            "Shelf storage is locked or read-only. Close other apps using shelf.db or check folder permissions; existing items were not deleted.".to_owned()
+            "Another program is using Slipstream's library, so nothing new can be saved. Close it or restart the computer. Nothing was deleted.".to_owned()
         }
         StorageHealthKind::DiskFull => {
-            "Disk is full — Shelf cannot save new items or run cleanup. Free up space to resume."
+            "The disk is full, so nothing new can be saved. Free some space to continue."
                 .to_owned()
         }
         StorageHealthKind::Corrupt => {
-            "Shelf database is damaged and unreadable. Your files on disk were left untouched."
+            "Slipstream's library is damaged and can't be read. Your own files were not touched."
                 .to_owned()
         }
         StorageHealthKind::NewerSchema => {
-            "Shelf database was created by a newer version of Cloudwind. Update Cloudwind to read it."
+            "Your library was changed by a newer version of Slipstream. Update Slipstream to use it."
                 .to_owned()
         }
     }

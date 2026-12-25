@@ -707,7 +707,7 @@ component CloudRestoreConfirm inherits VerticalLayout {
     in property <bool> busy;
     spacing: 10px;
     CloudNote {
-        text: "Restoring replaces everything on this computer with the copy: All, every category and their files.";
+        text: "Restoring replaces everything on this computer with the copy: All, every collection and their files.";
     }
     HorizontalLayout {
         spacing: 8px;
@@ -903,7 +903,7 @@ component CloudBackupSection inherits VerticalLayout {
                                 font-size: 13px;
                             }
                             CloudNote {
-                                text: "One file with All, every category and their files, saved to a folder you pick. Restore it later from Settings.";
+                                text: "One file with All, every collection and their files, saved to a folder you pick. Restore it later from Settings.";
                             }
                         }
                         VerticalLayout {
@@ -1652,7 +1652,7 @@ export component SettingsPage inherits Rectangle {
                         VerticalLayout {
                             SettingRow {
                                 title: "Retention limit";
-                                subtitle: "Pinned items and collections are never removed";
+                                subtitle: "Starred items and collections are never removed";
                                 HorizontalLayout {
                                     spacing: 8px;
                                     alignment: end;

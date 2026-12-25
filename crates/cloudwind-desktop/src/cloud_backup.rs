@@ -273,7 +273,7 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
         (_, "restoring") => "Restoring this computer from the copy…".into(),
         ("signed_in", _) if snapshot.switch.is_some() => "Waiting for your answer below.".into(),
         (_, "deleting") => "Deleting the backup from Google Drive…".into(),
-        (_, "delete_failed") => "Could not finish deleting the backup. You can retry.".into(),
+        (_, "delete_failed") => "The backup isn't deleted yet. Try again.".into(),
         ("signed_in", "paused") if snapshot.enabled => {
             "Paused while collection syncing is off.".into()
         }

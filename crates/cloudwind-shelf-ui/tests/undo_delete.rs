@@ -200,7 +200,7 @@ fn delete_undo_and_card_size() {
 
     w.invoke_card_delete(cat_item.clone().into());
     assert!(ctrl.undo_pending());
-    assert_eq!(w.get_toast_text().as_str(), "Removed from All · kept in category");
+    assert_eq!(w.get_toast_text().as_str(), "Removed from All · kept in its collection");
     assert_eq!(w.get_history_count(), hist_before - 1);
     // Even during Undo window, switching to the category still shows the item.
     ctrl.select_tab(&cat_tab);

@@ -209,7 +209,7 @@ impl ShelfApi for SessionFakeApi {
         self.inner.settings()
     }
 
-    fn open(&self, id: &ItemId) {
+    fn open(&self, id: &ItemId) -> cloudwind_shelf_core::Result<()> {
         self.inner.open(id)
     }
 

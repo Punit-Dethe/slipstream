@@ -179,6 +179,14 @@ struct DevicesResponse {
     shelf_available: bool,
 }
 
+/// What the desktop app shows for `err`.
+fn plain(err: &anyhow::Error) -> String {
+    #[cfg(feature = "shelf")]
+    return cloudwind_shelf_core::plain_message(err);
+    #[cfg(not(feature = "shelf"))]
+    err.to_string()
+}
+
 #[cfg(feature = "shelf")]
 #[derive(serde::Deserialize)]
 struct SendReq {
@@ -508,7 +516,7 @@ fn handle_conn(
                         );
                     }
                     Err(e) => {
-                        let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
+                        let err = serde_json::json!({ "error": plain(&e) }).to_string();
                         write_response(
                             &mut stream,
                             "400 Bad Request",
@@ -542,7 +550,7 @@ fn handle_conn(
                     );
                 }
                 Err(e) => {
-                    let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
+                    let err = serde_json::json!({ "error": plain(&e) }).to_string();
                     write_response(
                         &mut stream,
                         "400 Bad Request",
@@ -573,7 +581,7 @@ fn handle_conn(
                     );
                 }
                 Err(e) => {
-                    let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
+                    let err = serde_json::json!({ "error": plain(&e) }).to_string();
                     write_response(
                         &mut stream,
                         "404 Not Found",
@@ -604,7 +612,7 @@ fn handle_conn(
                     );
                 }
                 Err(e) => {
-                    let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
+                    let err = serde_json::json!({ "error": plain(&e) }).to_string();
                     write_response(
                         &mut stream,
                         "404 Not Found",
@@ -683,7 +691,7 @@ fn handle_conn(
                     );
                 }
                 Err(e) => {
-                    let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
+                    let err = serde_json::json!({ "error": plain(&e) }).to_string();
                     write_response(
                         &mut stream,
                         "400 Bad Request",
@@ -859,7 +867,7 @@ fn handle_conn(
                     );
                 }
                 Err(e) => {
-                    let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
+                    let err = serde_json::json!({ "error": plain(&e) }).to_string();
                     write_response(
                         &mut stream,
                         "500 Internal Server Error",
@@ -897,7 +905,7 @@ fn handle_conn(
             for raw_path in &req.files {
                 let path = std::path::PathBuf::from(raw_path.trim());
                 if !path.is_file() {
-                    let err = serde_json::json!({ "error": "Selected file is not accessible" })
+                    let err = serde_json::json!({ "error": "This file can't be opened. Check that it's still there" })
                         .to_string();
                     write_response(
                         &mut stream,
@@ -935,7 +943,7 @@ fn handle_conn(
             let send_result = if let Some(api) = runtime.shelf_api() {
                 api.send_items(&DeviceId(req.device_id.clone()), outgoing)
                     .map(|h| h.0)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.user_message())
             } else if let Some(outbox) = runtime.outbox.get() {
                 let targets: Result<Vec<String>, String> = if req.device_id.starts_with("peer:") {
                     runtime
@@ -943,11 +951,11 @@ fn handle_conn(
                         .get()
                         .filter(|peers| peers.quick_target(&req.device_id))
                         .map(|_| vec![req.device_id.clone()])
-                        .ok_or_else(|| "Target computer not found".into())
+                        .ok_or_else(|| "This device is no longer connected to Slipstream".into())
                 } else if runtime.paired_devices().is_some() || runtime.peers.get().is_some() {
                     let records = runtime.paired_phone_ids();
                     if records.is_empty() {
-                        Err("No paired phone".into())
+                        Err("Add a device first".into())
                     } else if req.device_id == ALL_PHONES_ID {
                         Ok(records)
                     } else if req.device_id == LEGACY_TARGET_ID && records.len() == 1 {
@@ -955,7 +963,7 @@ fn handle_conn(
                     } else if records.contains(&req.device_id) {
                         Ok(vec![req.device_id.clone()])
                     } else {
-                        Err("Target phone not found".into())
+                        Err("This device is no longer connected to Slipstream".into())
                     }
                 } else if outbox.phone_at(crate::outbox::now_secs()).is_some()
                     && (req.device_id == LEGACY_DEVICE_ID
@@ -964,16 +972,16 @@ fn handle_conn(
                 {
                     Ok(vec![LEGACY_DEVICE_ID.to_string()])
                 } else {
-                    Err("Phone has not checked in yet".into())
+                    Err("Open Slipstream on the phone once, then send again".into())
                 };
                 targets.and_then(|ids| {
                     outbox
                         .enqueue_for(&ids, outgoing)
                         .map(|id| format!("outbox:{id}"))
-                        .map_err(|e| format!("{e:#}"))
+                        .map_err(|e| plain(&e))
                 })
             } else {
-                Err("Sending is unavailable".into())
+                Err("Slipstream is still starting. Try again in a moment".into())
             };
             match send_result {
                 Ok(handle) => {
@@ -1010,9 +1018,9 @@ fn handle_conn(
             };
             let res = if let Some(api) = runtime.shelf_api() {
                 api.cancel_send(&SendHandle(req.handle))
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.user_message())
             } else {
-                Err("Sending is unavailable".into())
+                Err("Slipstream is still starting. Try again in a moment".into())
             };
             match res {
                 Ok(()) => write_response(
@@ -1048,7 +1056,7 @@ fn handle_conn(
                 );
             }
             Err(e) => {
-                let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
+                let err = serde_json::json!({ "error": plain(&e) }).to_string();
                 write_response(
                     &mut stream,
                     "500 Internal Server Error",

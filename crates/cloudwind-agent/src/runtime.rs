@@ -989,7 +989,7 @@ impl Runtime {
         if let Some(ref recv) = patch.receive_dir {
             let trimmed = recv.trim();
             if trimmed.is_empty() {
-                bail!("received files folder path cannot be empty");
+                bail!("Choose a folder for received files");
             }
             let p = PathBuf::from(trimmed);
             std::fs::create_dir_all(&p)?;
@@ -1009,7 +1009,7 @@ impl Runtime {
 
         if let Some(port) = patch.ui_port {
             if port < 1024 {
-                bail!("local API port must be between 1024 and 65535");
+                bail!("Enter a port between 1024 and 65535");
             }
             new_ui_port = Some(port);
             persist_cfg = true;
@@ -1018,7 +1018,7 @@ impl Runtime {
         if let Some(ref name) = patch.device_name {
             let trimmed = name.trim();
             if trimmed.len() > 64 || trimmed.chars().any(char::is_control) {
-                bail!("device name must be at most 64 bytes with no control characters");
+                bail!("This name is too long. Choose a shorter one");
             }
             new_device_name = Some(if trimmed.is_empty() {
                 None

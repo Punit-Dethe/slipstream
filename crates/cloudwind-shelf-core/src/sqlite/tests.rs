@@ -1860,17 +1860,14 @@ fn wal_maintenance_failure_is_recorded_in_health() {
         crate::StorageHealthKind::ReadOnlyOrLocked
     );
 
-    // Releasing the writer lock lets writes and WAL checkpoint recover; explicit WAL warnings
-    // surface through banner_text and clear after a clean checkpoint.
+    // Releasing the writer lock lets writes and WAL checkpoint recover; a WAL warning is
+    // kept for the log, says nothing to people and clears after a clean checkpoint.
     drop(locker);
     store.set_meta("unlock", "1").unwrap();
     assert!(store.health().is_ok());
     store.record_wal_warning(Some("WAL checkpoint failed: simulated".into()));
-    assert!(store
-        .health()
-        .banner_text()
-        .unwrap()
-        .contains("WAL checkpoint failed"));
+    assert!(store.health().wal_warning.is_some());
+    assert_eq!(store.health().banner_text(), None);
     store.maintain_idle(u64::MAX).unwrap();
     assert!(store.health().wal_warning.is_none());
 }

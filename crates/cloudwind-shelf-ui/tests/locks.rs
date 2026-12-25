@@ -198,7 +198,7 @@ fn lock_open_and_close() {
     ui.invoke_open_card_menu(card, 200.0, 120.0, false);
     shelf.fit();
     let rows = tree(ui.window());
-    assert!(rows.iter().any(|node| node.label == "Categories"));
+    assert!(rows.iter().any(|node| node.label == "Collections"));
     assert!(rows.iter().all(|node| node.label != "Protect"));
     assert!(problems(ui.window()).is_empty());
     ui.set_category_menu_open(false);
@@ -226,7 +226,7 @@ fn lock_open_and_close() {
     assert_eq!(ui.get_empty_action(), "");
     shelf.menu("Keys", &[]);
     let rows = tree(ui.window());
-    assert!(rows.iter().any(|node| node.label == "Delete category"));
+    assert!(rows.iter().any(|node| node.label == "Delete collection"));
     let gone = ["Lock…", "Unlock", "Lock now", "Remove lock"];
     assert!(rows.iter().all(|node| !gone.contains(&node.label.as_str())));
     ui.set_pill_menu_open(false);
@@ -242,7 +242,7 @@ fn lock_open_and_close() {
     shelf.menu("Keys", &["Lock…", "Lock"]);
     shelf.answer();
     let left = api.store.counts().clipboard;
-    shelf.menu("Keys", &["Delete category", "Delete category"]);
+    shelf.menu("Keys", &["Delete collection", "Delete collection"]);
     shelf.answer();
     assert!(ui.get_tabs().iter().all(|tab| tab.label != "Keys"));
     assert!(api.store.categories().iter().all(|c| c.id != keys));

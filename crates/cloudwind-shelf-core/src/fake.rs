@@ -1103,8 +1103,9 @@ impl ShelfApi for FakeShelfApi {
         Ok(())
     }
 
-    fn open(&self, id: &ItemId) {
+    fn open(&self, id: &ItemId) -> Result<()> {
         self.record(FakeCall::Open(id.clone()));
+        Ok(())
     }
 
     fn reveal(&self, id: &ItemId) {

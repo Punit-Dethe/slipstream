@@ -184,9 +184,9 @@ pub fn attach(window: &MainWindow, api: Api) {
                 return;
             }
             if copy_text(&code) {
-                crate::notifications::show(&weak, "Pairing code copied to clipboard", false);
+                crate::notifications::show(&weak, "Code copied", false);
             } else {
-                crate::notifications::show(&weak, "Could not access clipboard", true);
+                crate::notifications::show(&weak, "Couldn't copy the code. Another app is using the clipboard", true);
             }
         });
     }
@@ -218,7 +218,7 @@ fn fetch_devices(weak: Weak<MainWindow>, api: Api) {
                     apply_devices(&w, data);
                 }
                 Err(err) => {
-                    state.set_load_error(format!("Could not reach Slipstream: {err}").into())
+                    state.set_load_error(err.to_string().into())
                 }
             }
         });
@@ -234,9 +234,9 @@ fn apply_devices(w: &MainWindow, data: DevicesPayload) {
 
     let lan_info = if data.this_pc.lan_ips.is_empty() {
         if cfg!(target_os = "macos") {
-            "No suitable LAN address. Connect this Mac to Wi-Fi or Ethernet.".into()
+            "Not on a network. Connect this Mac to Wi-Fi.".into()
         } else {
-            "No suitable LAN address. Connect this device to Wi-Fi or Ethernet.".into()
+            "Not on a network. Connect this computer to Wi-Fi.".into()
         }
     } else {
         format!(
@@ -264,11 +264,11 @@ fn apply_devices(w: &MainWindow, data: DevicesPayload) {
     s.set_phone_online(data.phone.online);
     s.set_phone_last_seen(fmt_ago(data.phone.last_seen, now).into());
     let channel_note = if data.phone.online {
-        "Direct Wi-Fi ready"
+        "Connected"
     } else if data.phone.can_send {
-        "Items queue for pickup"
+        "Gets things once it connects"
     } else if data.phone.paired {
-        "Open Slipstream on Wi-Fi once"
+        "Open Slipstream on the phone once"
     } else {
         "Add a phone to connect"
     };

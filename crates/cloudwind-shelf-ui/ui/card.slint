@@ -1513,7 +1513,7 @@ export component ShelfCard inherits Rectangle {
                 on-light-surface: root.effective-light-surface;
                 on-light-swatch: root.light-swatch;
                 opacity: root.star-op;
-                label: data.favorite ? "Remove from favorites" : "Add to favorites";
+                label: data.favorite ? "Unstar" : "Star";
                 clicked => { root.favorite-clicked(data.id); }
                 right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
 

@@ -2317,7 +2317,7 @@ impl DesktopWindow {
                                 );
                                 window.controller.show_toast("Saved to Shelf");
                             }
-                            Err(err) => window.show_drop_error(format!("Drop failed: {err}")),
+                            Err(err) => window.show_drop_error(cloudwind_shelf_core::plain_message(&err)),
                         }
                     });
                 });
@@ -2325,7 +2325,7 @@ impl DesktopWindow {
             Ok(worker) => self.drop_worker.set(Some(worker)),
             Err(err) => {
                 self.drop_pending.set(false);
-                self.show_drop_error(format!("Could not process the drop: {err}"));
+                self.show_drop_error("Couldn't save this. Try again");
             }
         }
     }

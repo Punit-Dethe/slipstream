@@ -191,7 +191,7 @@ impl ControllerState {
             if items.is_empty() {
                 announce(
                     StatusNotice::FileReady,
-                    "File unavailable. Check your other devices.".into(),
+                    "This file isn't here yet. Open Slipstream on the device that has it.".into(),
                 );
             } else if matches!(intent.action, Action::Stack) {
                 let mut stack = stack.lock().unwrap_or_else(|e| e.into_inner());
@@ -262,11 +262,11 @@ impl ControllerState {
             let (progress, hint) = match self.downloads.states.get(id) {
                 Some(DownloadState::Waiting) => (0.0, "Waiting to download"),
                 Some(DownloadState::Transferring(n)) => (*n as f32 / 1000.0, "Downloading"),
-                Some(DownloadState::Error) => (-1.0, "Download failed. Select to retry."),
+                Some(DownloadState::Error) => (-1.0, "Couldn't get this file. Select to try again."),
                 Some(DownloadState::Unavailable) => {
-                    (-1.0, "On your other devices. Select to retry.")
+                    (-1.0, "On another device. Select to try again.")
                 }
-                _ => (-1.0, "Select to download"),
+                _ => (-1.0, "Select to get this file"),
             };
             if card.download_progress != progress || card.download_hint.as_str() != hint {
                 card.download_progress = progress;
@@ -321,7 +321,7 @@ impl ControllerState {
             Some(DownloadState::Waiting) => ("Waiting to download", 0.0),
             Some(DownloadState::Transferring(n)) => ("Downloading", f32::from(*n) / 1000.0),
             Some(DownloadState::Error | DownloadState::Unavailable) => {
-                ("On your other devices. Select to retry.", -1.0)
+                ("On another device. Select to try again.", -1.0)
             }
             _ => ("On your other devices", -1.0),
         };
@@ -400,7 +400,7 @@ impl ControllerState {
         self.downloads.retry_stack = matches!(intent.action, Action::Stack);
         window.set_download_can_retry(!self.downloads.retry.is_empty());
         if ready.is_empty() {
-            self.announce_download(window, "File unavailable. Check your other devices.", None);
+            self.announce_download(window, "This file isn't here yet. Open Slipstream on the device that has it.", None);
             return None;
         }
         if matches!(intent.action, Action::Stack) {

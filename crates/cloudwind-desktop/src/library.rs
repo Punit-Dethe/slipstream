@@ -479,12 +479,12 @@ impl Library {
             match health.banner_text() {
                 Some(text) => (text, !health.is_ok()),
                 None => match &st.storage_error {
-                    Some(err) => (format!("Couldn't read Shelf storage: {err}"), true),
+                    Some(err) => (format!("Couldn't open your library. {err}"), true),
                     None => (String::new(), false),
                 },
             }
         } else if let Some(err) = &st.storage_error {
-            (format!("Couldn't read Shelf storage: {err}"), true)
+            (format!("Couldn't open your library. {err}"), true)
         } else {
             (String::new(), false)
         };
@@ -860,19 +860,19 @@ impl Library {
             ("Slipstream isn't running", "Start Slipstream. This window reconnects on its own.".to_owned())
         } else if let Some(health) = unhealthy {
             let title = match health.kind.as_str() {
-                "read_only_or_locked" => "Shelf storage is locked or read-only",
-                "disk_full" => "Disk is full",
-                "corrupt" => "Shelf database is unreadable",
+                "read_only_or_locked" => "Can't save to your library",
+                "disk_full" => "The disk is full",
+                "corrupt" => "Your library is damaged",
                 "newer_schema" => "Update Slipstream",
-                _ => "Shelf storage unavailable",
+                _ => "Can't open your library",
             };
             (title, health.banner_text().unwrap_or_default())
         } else if !st.overview.available || st.storage_error.is_some() {
             (
-                "Couldn't read Shelf storage",
+                "Can't open your library",
                 st.storage_error
                     .clone()
-                    .unwrap_or_else(|| "Slipstream couldn't read the shelf database. Your items were not deleted.".to_owned()),
+                    .unwrap_or_else(|| "Nothing was deleted. Restart Slipstream to try again.".to_owned()),
             )
         } else if !st.search.trim().is_empty() {
             ("No matches", format!("Nothing you copied matches \u{201c}{}\u{201d}.", st.search.trim()))
@@ -897,8 +897,8 @@ impl Library {
                     "Items sent from your devices land here.".to_owned(),
                 ),
                 _ => (
-                    "This category is empty",
-                    "Right-click an item and choose Categories.".to_owned(),
+                    "This collection is empty",
+                    "Right-click an item and choose Collections.".to_owned(),
                 ),
             }
         };
@@ -943,7 +943,7 @@ impl Library {
                             l.toast("File ready. Paste it");
                         }
                     }
-                    Err(_) if copy || open => l.error_toast("File unavailable. Check your other devices."),
+                    Err(_) if copy || open => l.error_toast("This file isn't here yet. Open Slipstream on the device that has it."),
                     _ => {}
                 }
                 if open {
@@ -1065,7 +1065,7 @@ impl Library {
                 })
                 .unwrap_or_default();
             let name = if names.is_empty() {
-                "No category".into()
+                "No collection".into()
             } else {
                 names.join(", ")
             };
@@ -1685,7 +1685,7 @@ impl Library {
                         id,
                         "category",
                         json!({ "category": Value::Null }),
-                        Some("Removed from categories".into()),
+                        Some("Removed from collections".into()),
                         true,
                     );
                     return;
@@ -1810,7 +1810,7 @@ impl Library {
             move |b| b.post(&format!("/api/shelf/categories/{}/delete", backend::encode(&id)), &json!({})),
             |l, res| match res {
                 Ok(_) => {
-                    l.toast("Category deleted. Its items are uncategorized.");
+                    l.toast("Collection deleted. Its items are still in All");
                     l.load_overview();
                     l.reload(false);
                 }
@@ -1897,7 +1897,7 @@ impl Library {
             match ShelfWindowHandle::from_window(&handle) {
                 Ok(h) => {
                     if let Err(err) = start_drag(&h, payload, None) {
-                        with_lib(|l| l.error_toast(format!("Drag failed: {err}")));
+                        with_lib(|l| l.error_toast("This can't be dragged right now"));
                     }
                 }
                 Err(_) => with_lib(|l| l.error_toast("Drag-out is unavailable")),
@@ -2123,7 +2123,7 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
         .category
         .as_ref()
         .and_then(|c| st.overview.categories.iter().find(|x| &x.id == c))
-        .map_or_else(|| "No category".to_owned(), |c| c.name.clone());
+        .map_or_else(|| "No collection".to_owned(), |c| c.name.clone());
     let full = d.map_or(s.text.as_str(), |d| d.full_text.as_str());
     let file_like = !s.secret_concealed && matches!(s.kind.as_str(), "image" | "video" | "file");
     let mut out = LibDetail {

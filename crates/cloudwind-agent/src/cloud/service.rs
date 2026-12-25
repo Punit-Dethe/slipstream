@@ -755,7 +755,7 @@ impl<A: Login> Service<A> {
                 state.fast_on_start = true;
             }
             Err(err) if err.kind() != io::ErrorKind::Interrupted => {
-                state.snapshot.message = Some("Could not sign in to Google. Try again.");
+                state.snapshot.message = Some("Couldn't sign in to Google. Try again.");
             }
             _ => {}
         }
@@ -1277,9 +1277,9 @@ impl<A: Login> Service<A> {
         self.stop_job(state);
         state.snapshot = Snapshot::default();
         state.snapshot.message = if !cleared {
-            Some("Could not clear the saved Google sign-in.")
+            Some("The Google sign-in couldn't be removed from this computer. Sign out again.")
         } else if !removed {
-            Some("Could not remove this device from Google Drive.")
+            Some("Signed out. Your other devices may still list this one for a while.")
         } else {
             None
         };

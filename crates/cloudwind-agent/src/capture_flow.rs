@@ -151,15 +151,15 @@ pub(crate) fn result_of(outcome: anyhow::Result<CaptureOutcome>, screenshot: boo
             }
         }
         Ok(CaptureOutcome::Stored(_)) | Ok(CaptureOutcome::Partial { .. }) => {
-            CaptureResult::Failed("Couldn't save it".into())
+            CaptureResult::Failed("Couldn't save this. Try again".into())
         }
         Ok(CaptureOutcome::Skipped(reason)) => match reason {
             SkipReason::ExcludedByFormat | SkipReason::BlocklistedApp(_) => CaptureResult::Private,
             SkipReason::Empty | SkipReason::DuplicateGrainDictation => CaptureResult::Nothing,
-            SkipReason::TextTooLarge { .. } => CaptureResult::Failed("Text is too large".into()),
-            _ => CaptureResult::Failed("Couldn't save it".into()),
+            SkipReason::TextTooLarge { .. } => CaptureResult::Failed("This text is too long to save".into()),
+            _ => CaptureResult::Failed("Couldn't save this. Try again".into()),
         },
-        Err(_) => CaptureResult::Failed("Couldn't save it".into()),
+        Err(error) => CaptureResult::Failed(cloudwind_shelf_core::plain_message(&error)),
     }
 }
 
@@ -183,7 +183,7 @@ fn missing_collection(ui: &Arc<dyn ShelfUiHandle>, target: Option<CategoryId>) {
     ui.capture_feedback(CaptureFeedback {
         target,
         target_name: String::new(),
-        result: CaptureResult::Failed("That collection no longer exists".into()),
+        result: CaptureResult::Failed("This collection was deleted".into()),
     });
 }
 
@@ -207,7 +207,7 @@ pub(crate) fn capture_selection(
         let grabbed = grab(&OsSelection, hotkey);
         let result = match grabbed.snapshot {
             Some(snapshot) => result_of(gate.capture(capture_input(snapshot), target.clone()), false),
-            None => CaptureResult::Failed("Couldn't read the clipboard".into()),
+            None => CaptureResult::Failed("Another app is using the clipboard. Try again".into()),
         };
         drop(gate);
         ui.capture_feedback(CaptureFeedback {
@@ -369,8 +369,10 @@ pub(crate) fn paste_action(
     runtime: &Arc<Runtime>,
     kind: PasteActionKind,
     hotkey: Modifiers,
+    ui: &Arc<dyn ShelfUiHandle>,
 ) {
     let runtime = runtime.clone();
+    let ui = ui.clone();
     spawn("shelf-paste-action", move || {
         use cloudwind_platform::selection as sel;
         use cloudwind_shelf_core::{Query, ShelfApi};
@@ -420,7 +422,29 @@ pub(crate) fn paste_action(
                 found.is_some_and(|id| api.copy_to_clipboard(&id).is_ok())
             }
         };
-        if !ready || !sel::can_inject_input() {
+        let problem = if !ready {
+            match kind {
+                PasteActionKind::PlainText => "No text to paste",
+                PasteActionKind::PrimaryType => "Nothing to paste",
+                PasteActionKind::LatestLocal => "Nothing copied on this computer yet",
+                PasteActionKind::LatestRemote => "Nothing from your other devices yet",
+            }
+        } else if !sel::can_inject_input() {
+            // It is on the clipboard, only this app does not take keys from Slipstream.
+            if cfg!(target_os = "macos") {
+                "Copied. Press ⌘V to paste"
+            } else {
+                "Copied. Press Ctrl+V to paste"
+            }
+        } else {
+            ""
+        };
+        if !problem.is_empty() {
+            ui.capture_feedback(CaptureFeedback {
+                target: None,
+                target_name: String::new(),
+                result: CaptureResult::Failed(problem.into()),
+            });
             return;
         }
         sel::wait_modifiers_released(
@@ -529,7 +553,10 @@ fn macos_screenshot(runtime: &Arc<Runtime>, ui: &Arc<dyn ShelfUiHandle>, target:
         Err(error) => ui.capture_feedback(CaptureFeedback {
             target,
             target_name: String::new(),
-            result: CaptureResult::Failed(format!("Screenshot failed: {error}")),
+            result: CaptureResult::Failed({
+                runtime.record_error(format!("Screenshot failed: {error}"));
+                "Couldn't take a screenshot. Try again".into()
+            }),
         }),
     }
 }
@@ -545,7 +572,10 @@ fn linux_screenshot(runtime: &Arc<Runtime>, ui: &Arc<dyn ShelfUiHandle>, target:
         Err(error) => ui.capture_feedback(CaptureFeedback {
             target,
             target_name: String::new(),
-            result: CaptureResult::Failed(format!("Screenshot unavailable: {error:#}")),
+            result: CaptureResult::Failed({
+                runtime.record_error(format!("Screenshot unavailable: {error:#}"));
+                "Couldn't take a screenshot. Try again".into()
+            }),
         }),
     }
 }
@@ -608,7 +638,10 @@ mod windows_snip {
             ui.capture_feedback(CaptureFeedback {
                 target,
                 target_name: String::new(),
-                result: CaptureResult::Failed(format!("Snipping Tool unavailable: {error}")),
+                result: CaptureResult::Failed({
+                    runtime.record_error(format!("Snipping Tool unavailable: {error}"));
+                    "Couldn't open the Snipping Tool".into()
+                }),
             });
             return;
         }

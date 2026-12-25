@@ -593,7 +593,7 @@ impl ShelfApi for SqliteTestApi {
         self.plain_copies.lock().unwrap().push(id.clone());
         Ok(())
     }
-    fn open(&self, id: &cloudwind_shelf_core::ItemId) {
+    fn open(&self, id: &cloudwind_shelf_core::ItemId) -> cloudwind_shelf_core::Result<()> {
         self.inner.open(id)
     }
     fn reveal(&self, id: &cloudwind_shelf_core::ItemId) {

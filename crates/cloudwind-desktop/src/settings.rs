@@ -192,8 +192,6 @@ struct ShelfHealthPayload {
     message: Option<String>,
     #[serde(default)]
     recovered_backup: Option<String>,
-    #[serde(default)]
-    wal_warning: Option<String>,
 }
 
 impl ShelfHealthPayload {
@@ -207,18 +205,15 @@ impl ShelfHealthPayload {
                 self.message
                     .clone()
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "Shelf storage is unavailable.".to_owned()),
+                    .unwrap_or_else(|| "Slipstream can't open your library right now.".to_owned()),
             );
         }
         if let Some(backup) = &self.recovered_backup {
             return Some(self.message.clone().unwrap_or_else(|| {
                 format!(
-                    "Shelf database was corrupted and reset. Previous copy saved as {backup}; your files on disk were left untouched."
+                    "Your library was damaged, so Slipstream started a new one. The old one is kept as {backup}, and your own files were not touched."
                 )
             }));
-        }
-        if let Some(wal) = &self.wal_warning {
-            return Some(format!("Shelf WAL warning: {wal}"));
         }
         None
     }
@@ -323,7 +318,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                 weak.clone(),
                 api.clone(),
                 serde_json::json!({ "shelf": { "hot_zone_enabled": v } }),
-                "Drag hot zone updated",
+                "Saved",
             );
         });
     }
@@ -389,7 +384,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                 weak.clone(),
                 api.clone(),
                 serde_json::json!({ "shelf": { "shelf_size": size } }),
-                "Shelf breadth updated",
+                "Shelf size updated",
             );
         });
     }
@@ -405,7 +400,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                 weak.clone(),
                 api.clone(),
                 serde_json::json!({ "shelf": { "shelf_breadth": clamped } }),
-                "Shelf breadth updated",
+                "Shelf size updated",
             );
         });
     }
@@ -630,7 +625,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                         }
                     }
                 }),
-                "Clipboard retention saved",
+                "History limits saved",
             );
         });
     }
@@ -642,7 +637,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                 weak.clone(),
                 api.clone(),
                 serde_json::json!({ "shelf": { "detect_secrets": v } }),
-                "Secret detection updated",
+                "Saved",
             );
         });
     }
@@ -653,7 +648,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                 weak.clone(),
                 api.clone(),
                 serde_json::json!({ "shelf": { "require_auth_for_secrets": v } }),
-                "Secret authentication updated",
+                "Saved",
             );
         });
     }
@@ -781,7 +776,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                 weak.clone(),
                 api.clone(),
                 serde_json::json!({ "shelf": { "portal_capture_slots": slots } }),
-                "Capture slot updated",
+                "Saved",
             );
         });
     }
@@ -874,13 +869,13 @@ pub fn attach(window: &MainWindow, api: Api) {
                             Some(message) => crate::notifications::show(&weak2, &message, true),
                             None => crate::notifications::show(
                                 &weak2,
-                                "Installed Slipstream to Windows Apps",
+                                "Slipstream is installed",
                                 false,
                             ),
                         }
                     }
                     Err(err) => {
-                        crate::notifications::show(&weak2, &format!("Install failed: {err}"), true)
+                        crate::notifications::show(&weak2, &format!("Couldn't install Slipstream. {err}"), true)
                     }
                 });
             });
@@ -893,7 +888,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                 weak.clone(),
                 api.clone(),
                 serde_json::json!({ "ui_port": port }),
-                "Local API port saved (applies next restart)",
+                "Saved. It applies after the next start",
             ),
             Err(_) => {
                 crate::notifications::show(&weak, "Enter a port between 1024 and 65535", true)
@@ -1079,7 +1074,7 @@ fn fetch_all(weak: Weak<MainWindow>, api: Api) {
                     state.set_load_error("".into());
                     apply_settings(&w, snap);
                 }
-                Err(err) => state.set_load_error(format!("Could not load settings: {err}").into()),
+                Err(err) => state.set_load_error(err.to_string().into()),
             }
             if let Ok(st) = status {
                 apply_status(&w, st);
@@ -1131,7 +1126,7 @@ fn post_open(
         };
         if let Err(err) = res {
             let _ = slint::invoke_from_event_loop(move || {
-                crate::notifications::show(&weak, &format!("Could not open folder: {err}"), true);
+                crate::notifications::show(&weak, &format!("Couldn't open the folder. {err}"), true);
             });
         }
     });

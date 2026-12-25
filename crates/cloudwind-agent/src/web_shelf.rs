@@ -627,7 +627,7 @@ pub(crate) fn handle(
                         return send_error(
                             &mut stream,
                             "409 Conflict",
-                            "File unavailable. Check your other devices.",
+                            "This file isn't here yet. Open Slipstream on the device that has it.",
                         );
                     };
                     let copied = token.is_some_and(|token| {
@@ -664,7 +664,7 @@ pub(crate) fn handle(
                     send_error(
                         &mut stream,
                         "409 Conflict",
-                        "File unavailable. Check your other devices.",
+                        "This file isn't here yet. Open Slipstream on the device that has it.",
                     );
                 }
             });
@@ -805,10 +805,10 @@ fn item_route(
             Ok(()) => ok(stream),
             Err(err) => send_shelf_error(stream, err),
         },
-        ("POST", ["open"]) => {
-            api.open(&id);
-            ok(stream);
-        }
+        ("POST", ["open"]) => match api.open(&id) {
+            Ok(()) => ok(stream),
+            Err(err) => send_shelf_error(stream, err),
+        },
         ("POST", ["reveal"]) => {
             api.reveal(&id);
             ok(stream);
@@ -1263,7 +1263,7 @@ mod tests {
             .any(|ev| ev["kind"] == "error"
                 && ev["message"]
                     .as_str()
-                    .is_some_and(|m| m.contains("corrupted and reset"))));
+                    .is_some_and(|m| m.contains("started a new one"))));
 
         runtime2.request_shutdown();
         server2.unblock();

@@ -64,6 +64,8 @@ struct OutboxSummary {
     bytes_staged: Option<u64>,
     #[serde(default)]
     state: String,
+    #[serde(default)]
+    error: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -200,7 +202,7 @@ pub fn attach(window: &MainWindow, api: Api) {
             let target_id = w.global::<SendState>().get_selected_target_id().to_string();
             let target_name = w.global::<SendState>().get_selected_target_name().to_string();
             if target_id.is_empty() {
-                crate::notifications::show(&weak, "Select a device first", true);
+                crate::notifications::show(&weak, "Add a device first", true);
                 return;
             }
             let api2 = api.clone();
@@ -233,7 +235,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                         crate::notifications::show(&weak2, &format!("Sending to {target_name}…"), false);
                         refresh_with_cache(weak2.clone(), api2.clone(), drops_cache_ref);
                     }
-                    Err(err) => crate::notifications::show(&weak2, &format!("Send failed: {err}"), true),
+                    Err(err) => crate::notifications::show(&weak2, &format!("Couldn't send this. {err}"), true),
                 });
             });
         });
@@ -249,15 +251,15 @@ pub fn attach(window: &MainWindow, api: Api) {
             let target_id = w.global::<SendState>().get_selected_target_id().to_string();
             let target_name = w.global::<SendState>().get_selected_target_name().to_string();
             if target_id.is_empty() {
-                crate::notifications::show(&weak, "Select a device first", true);
+                crate::notifications::show(&weak, "Add a device first", true);
                 return;
             }
             let Some(text) = read_clipboard_text() else {
-                crate::notifications::show(&weak, "Clipboard has no text to send", true);
+                crate::notifications::show(&weak, "Copy a text or link first", true);
                 return;
             };
             if text.is_empty() {
-                crate::notifications::show(&weak, "Clipboard is empty", true);
+                crate::notifications::show(&weak, "Copy a text or link first", true);
                 return;
             }
             send_payload_async(
@@ -287,7 +289,7 @@ pub fn attach(window: &MainWindow, api: Api) {
             let target_id = w.global::<SendState>().get_selected_target_id().to_string();
             let target_name = w.global::<SendState>().get_selected_target_name().to_string();
             if target_id.is_empty() {
-                crate::notifications::show(&weak, "Select a device first", true);
+                crate::notifications::show(&weak, "Add a device first", true);
                 return;
             }
             let state = w.global::<SendState>();
@@ -322,10 +324,10 @@ pub fn attach(window: &MainWindow, api: Api) {
                 let res = api2.post_empty(&format!("/api/outbox/{id}/cancel"));
                 let _ = slint::invoke_from_event_loop(move || match res {
                     Ok(()) => {
-                        crate::notifications::show(&weak2, "Transfer cancelled", false);
+                        crate::notifications::show(&weak2, "Sending cancelled", false);
                         refresh_with_cache(weak2.clone(), api2.clone(), drops_cache2);
                     }
-                    Err(err) => crate::notifications::show(&weak2, &format!("Cancel failed: {err}"), true),
+                    Err(err) => crate::notifications::show(&weak2, &format!("Couldn't cancel this. {err}"), true),
                 });
             });
         });
@@ -372,7 +374,7 @@ pub fn attach(window: &MainWindow, api: Api) {
         let api = api.clone();
         let drops_cache = cached_drops.clone();
         state.on_delete_drop(move |id| {
-            drop_action(weak.clone(), api.clone(), drops_cache.clone(), "/api/drops/delete", id.to_string(), "Deleted temporary item");
+            drop_action(weak.clone(), api.clone(), drops_cache.clone(), "/api/drops/delete", id.to_string(), "Deleted");
         });
     }
     {
@@ -386,7 +388,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                     api2.post("/api/open-received", &serde_json::json!({ "temp": false }));
                 if let Err(err) = res {
                     let _ = slint::invoke_from_event_loop(move || {
-                        crate::notifications::show(&weak2, &format!("Could not open folder: {err}"), true);
+                        crate::notifications::show(&weak2, &format!("Couldn't open the folder. {err}"), true);
                     });
                 }
             });
@@ -459,7 +461,7 @@ impl cloudwind_platform::DropSink for DesktopDropSink {
             let target_id = s.get_selected_target_id().to_string();
             let target_name = s.get_selected_target_name().to_string();
             if target_id.is_empty() {
-                crate::notifications::show(&weak, "Select a device before dropping", true);
+                crate::notifications::show(&weak, "Add a device first", true);
                 return;
             }
 
@@ -481,7 +483,7 @@ impl cloudwind_platform::DropSink for DesktopDropSink {
             }
 
             if files.is_empty() && text.as_deref().unwrap_or("").is_empty() {
-                crate::notifications::show(&weak, "Nothing sendable in that drop", true);
+                crate::notifications::show(&weak, "Slipstream can't send this. Try a file, image, link or text", true);
                 return;
             }
 
@@ -521,7 +523,7 @@ impl cloudwind_platform::DropSink for DesktopDropSink {
                             w.global::<SendState>().invoke_refresh();
                         }
                     }
-                    Err(err) => crate::notifications::show(&weak2, &format!("Send failed: {err}"), true),
+                    Err(err) => crate::notifications::show(&weak2, &format!("Couldn't send this. {err}"), true),
                 });
             });
         });
@@ -588,7 +590,7 @@ fn send_payload_async(
                     crate::notifications::show(&weak, &format!("Sending to {target_name}…"), false);
                     refresh_with_cache(weak.clone(), api.clone(), drops_cache);
                 }
-                Err(err) => crate::notifications::show(&weak, &format!("Send failed: {err}"), true),
+                Err(err) => crate::notifications::show(&weak, &format!("Couldn't send this. {err}"), true),
             }
         });
     });
@@ -634,7 +636,7 @@ fn save_received(weak: Weak<MainWindow>, api: Api, cache: Arc<Mutex<CachedDrops>
                         entry.item.exported = true;
                     }
                 }
-                Err(err) => crate::notifications::show(&weak, &format!("Could not save file: {err}"), true),
+                Err(err) => crate::notifications::show(&weak, &format!("Couldn't save this file. {err}"), true),
             }
             apply_received_filter(&w, &cache);
         });
@@ -665,7 +667,7 @@ fn drop_action(
                 }
                 refresh_with_cache(weak.clone(), api.clone(), drops_cache);
             }
-            Err(err) => crate::notifications::show(&weak, &format!("Action failed: {err}"), true),
+            Err(err) => crate::notifications::show(&weak, &format!("That didn't work. {err}"), true),
         });
     });
 }
@@ -719,7 +721,7 @@ fn refresh_with_cache(weak: Weak<MainWindow>, api: Api, drops_cache: Arc<Mutex<C
                         state.set_load_error("".into());
                         apply_snapshot(&w, snap, &drops_cache);
                     }
-                    Err(err) => state.set_load_error(format!("Could not refresh transfers: {err}").into()),
+                    Err(err) => state.set_load_error(err.to_string().into()),
                 }
             }
         });
@@ -736,7 +738,7 @@ fn build_send_targets(devices: &DevicesPayload, peers: &[PeerRecord]) -> Vec<Sen
             continue;
         }
         let online = p.state == "connected";
-        let subtitle = if online { "Online" } else { "Queues offline" };
+        let subtitle = if online { "Online" } else { "Not connected" };
         let name = if p.name.trim().is_empty() {
             "Computer"
         } else {
@@ -756,7 +758,7 @@ fn build_send_targets(devices: &DevicesPayload, peers: &[PeerRecord]) -> Vec<Sen
             let subtitle = if p.online {
                 "Online".to_string()
             } else {
-                "Queues offline".to_string()
+                "Not connected".to_string()
             };
             targets.push(SendTarget {
                 id: p.id.clone().into(),
@@ -780,7 +782,7 @@ fn build_send_targets(devices: &DevicesPayload, peers: &[PeerRecord]) -> Vec<Sen
         let subtitle = if phone.online {
             "Online".to_string()
         } else {
-            "Queues offline".to_string()
+            "Not connected".to_string()
         };
         targets.push(SendTarget {
             id: phone.id.clone().into(),
@@ -811,6 +813,15 @@ fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<Ca
             .unwrap_or_default()
     };
 
+    // Only devices that can get something, so the picker is there when there is a choice.
+    let (names, ids): (Vec<SharedString>, Vec<SharedString>) = targets
+        .iter()
+        .filter(|t| t.can_send)
+        .map(|t| (t.name.clone(), t.id.clone()))
+        .unzip();
+    s.set_target_at(ids.iter().position(|id| id.as_str() == chosen_id).map_or(-1, |at| at as i32));
+    s.set_target_names(crate::computers::rows_in_place(s.get_target_names(), names));
+    s.set_target_ids(crate::computers::rows_in_place(s.get_target_ids(), ids));
     s.set_targets(ModelRc::new(VecModel::from(targets)));
     select_target_ui(w, &chosen_id);
 
@@ -863,7 +874,10 @@ fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<Ca
                 "link" => "Link".into(),
                 _ => "Text message".into(),
             });
-        let (status_text, sending, progress) = if item.state == "staging" {
+        let failed = item.state == "failed";
+        let (status_text, sending, progress) = if failed {
+            (item.error.clone().unwrap_or_else(|| "Couldn't send this".into()), false, 0.0)
+        } else if item.state == "staging" {
             let frac = item
                 .bytes_staged
                 .filter(|_| item.size > 0)
@@ -884,8 +898,8 @@ fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<Ca
                         frac,
                     )
                 }
-                Some(_) => ("Delivering…".into(), true, 0.5),
-                None => (format!("Queued · waiting for {target_name}"), false, 0.08),
+                Some(_) => ("Sending…".into(), true, 0.5),
+                None => (format!("Waiting for {target_name}"), false, 0.08),
             }
         };
         outgoing.push(OutgoingItemView {
@@ -896,6 +910,7 @@ fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<Ca
             size_text: fmt_bytes(item.size).into(),
             status_text: status_text.into(),
             sending,
+            failed,
             progress,
         });
     }
@@ -1137,12 +1152,12 @@ fn pick_files_dialog() -> anyhow::Result<Vec<PathBuf>> {
 fn picker_output(
     output: std::io::Result<std::process::Output>, cancel_code: i32, separator: char,
 ) -> anyhow::Result<Vec<PathBuf>> {
-    let output = output.map_err(|_| anyhow::anyhow!("Could not open a file picker. You can drop files into Send."))?;
+    let output = output.map_err(|_| anyhow::anyhow!("Couldn't open the file window. Drop the files here instead"))?;
     if !output.status.success() {
         if output.status.code() == Some(cancel_code) {
             return Ok(Vec::new());
         }
-        anyhow::bail!("Could not open a file picker. You can drop files into Send.");
+        anyhow::bail!("Couldn't open the file window. Drop the files here instead");
     }
     parse_picker_stdout(&output.stdout, separator)
 }
@@ -1337,7 +1352,7 @@ mod tests {
         assert_eq!(targets[1].id.as_str(), format!("peer:{}", "b".repeat(64)));
         assert_eq!(targets[1].name.as_str(), "Work Laptop");
         assert!(!targets[1].online);
-        assert_eq!(targets[1].subtitle.as_str(), "Queues offline");
+        assert_eq!(targets[1].subtitle.as_str(), "Not connected");
         assert_eq!(targets[2].id.as_str(), "dev-phone-1");
         assert_eq!(targets[2].name.as_str(), "Pixel 9");
     }

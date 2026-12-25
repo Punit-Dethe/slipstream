@@ -121,11 +121,19 @@ fn main() -> anyhow::Result<()> {
         let weak = window.as_weak();
         window.on_start_agent(move || {
             if let Some(window) = weak.upgrade() {
-                let message = match start_agent() {
-                    Ok(()) => "Waiting for Slipstream to start…".into(),
-                    Err(err) => format!("Could not start Slipstream. {err}"),
-                };
-                window.set_agent_message(message.into());
+                let started = start_agent();
+                if let Err(err) = &started {
+                    eprintln!("could not start Slipstream: {err:#}");
+                }
+                window.set_agent_message(
+                    if started.is_ok() { "Starting…" } else { AGENT_NOT_STARTED }.into(),
+                );
+                let weak = window.as_weak();
+                Timer::single_shot(Duration::from_secs(20), move || {
+                    if let Some(window) = weak.upgrade().filter(|w| w.get_agent_offline()) {
+                        window.set_agent_message(AGENT_NOT_STARTED.into());
+                    }
+                });
             }
         });
     }
@@ -222,6 +230,19 @@ fn main() -> anyhow::Result<()> {
                             w.set_agent_offline(false);
                             library::refresh_after_reconnect();
                             w.invoke_page_changed(w.get_page());
+                        });
+                    }
+                });
+                return;
+            }
+            if api::seems_stopped() {
+                let api = api.clone();
+                let weak = weak.clone();
+                std::thread::spawn(move || {
+                    if !api.is_agent_reachable() {
+                        let _ = weak.upgrade_in_event_loop(|w| {
+                            w.set_agent_message("Start it again to manage your devices and settings.".into());
+                            w.set_agent_offline(true);
                         });
                     }
                 });
@@ -394,6 +415,9 @@ fn apply_motion_preference(window: &MainWindow) {
         });
     }
 }
+
+const AGENT_NOT_STARTED: &str =
+    "Slipstream didn't start. Try again, or restart the computer if it happens again.";
 
 fn start_agent() -> anyhow::Result<()> {
     let mut exe = std::env::current_exe()?;

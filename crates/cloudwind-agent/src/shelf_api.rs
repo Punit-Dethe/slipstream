@@ -30,6 +30,10 @@ use crate::{
 mod locked;
 pub(crate) use locked::Tending;
 
+fn file_gone() -> ShelfError {
+    ShelfError::InvalidInput("This file was moved or deleted".into())
+}
+
 fn file_not_here() -> ShelfError {
     ShelfError::InvalidInput("File is on your other devices".into())
 }
@@ -237,7 +241,7 @@ impl AgentShelfApi {
             .effective_expires_at()
             .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
         {
-            return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
+            return Err(ShelfError::Other(anyhow::anyhow!("This item has expired")));
         }
         Ok(item)
     }
@@ -543,7 +547,8 @@ impl AgentShelfApi {
             CaptureOutcome::Stored(_) => {}
             CaptureOutcome::Partial { failed_files, .. } => {
                 return Err(ShelfError::Other(anyhow::anyhow!(
-                    "Could not save {failed_files} file(s)"
+                    "{failed_files} {} couldn't be saved",
+                    if failed_files == 1 { "file" } else { "files" }
                 )));
             }
             CaptureOutcome::Skipped(_) => {
@@ -690,7 +695,7 @@ impl ShelfApi for AgentShelfApi {
                 .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
         {
             return Err(ShelfError::InvalidInput(
-                "Temporary file is unavailable".into(),
+                "This file was moved or deleted".into(),
             ));
         }
         let receive_dir = self.runtime.receive_dir();
@@ -1064,32 +1069,24 @@ impl ShelfApi for AgentShelfApi {
             .map_err(ShelfError::Other)
     }
 
-    fn open(&self, id: &ItemId) {
-        if let Some(item) = self.store().get(id) {
-            if item
-                .effective_expires_at()
-                .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
-            {
-                return;
-            }
-            if item.secret_concealed {
-                let _ = self.open_concealed(&item);
-                return;
-            }
-            if item.lane == Lane::Locked {
-                let _ = self.open_locked_item(id);
-                return;
-            }
-            match item.payload {
-                Payload::File { path, .. } => {
-                    if let Some(path) = self.file_path(id, path) {
-                        (self.io.open)(&path.to_string_lossy());
-                    }
-                }
-                Payload::Url(url) if detect_kind(&url) == Kind::Link => (self.io.open)(url.trim()),
-                _ => {}
-            }
+    fn open(&self, id: &ItemId) -> Result<()> {
+        let item = self.live_item(id)?;
+        if item.secret_concealed {
+            return self.open_concealed(&item);
         }
+        if item.lane == Lane::Locked {
+            return self.open_locked_item(id).map(|_| ());
+        }
+        match item.payload {
+            Payload::PendingFile { .. } => return Err(file_not_here()),
+            Payload::File { path, .. } => {
+                let path = self.file_path(id, path).ok_or_else(file_gone)?;
+                (self.io.open)(&path.to_string_lossy());
+            }
+            Payload::Url(url) if detect_kind(&url) == Kind::Link => (self.io.open)(url.trim()),
+            _ => {}
+        }
+        Ok(())
     }
 
     fn reveal(&self, id: &ItemId) {
@@ -1115,7 +1112,7 @@ impl ShelfApi for AgentShelfApi {
             .effective_expires_at()
             .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
         {
-            return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
+            return Err(ShelfError::Other(anyhow::anyhow!("This item has expired")));
         }
         if item.is_private() {
             return self.copy_concealed(&item);
@@ -1125,7 +1122,7 @@ impl ShelfApi for AgentShelfApi {
             Payload::File { path, .. } => {
                 let path = self
                     .file_path(id, path)
-                    .ok_or_else(|| ShelfError::Other(anyhow::anyhow!("File is unavailable")))?;
+                    .ok_or_else(file_gone)?;
                 cloudwind_platform::set_clipboard_files(&[path])
             }
             Payload::Text(text) => {
@@ -1163,7 +1160,7 @@ impl ShelfApi for AgentShelfApi {
             .effective_expires_at()
             .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
         {
-            return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
+            return Err(ShelfError::Other(anyhow::anyhow!("This item has expired")));
         }
         if item.is_private() {
             return self.copy_concealed(&item);
@@ -1173,7 +1170,7 @@ impl ShelfApi for AgentShelfApi {
             Payload::File { path, .. } => {
                 let path = self
                     .file_path(id, path)
-                    .ok_or_else(|| ShelfError::Other(anyhow::anyhow!("File is unavailable")))?;
+                    .ok_or_else(file_gone)?;
                 cloudwind_platform::set_clipboard_files(&[path])
             }
             Payload::Text(text) | Payload::Url(text) | Payload::Hex(text) => {
@@ -1196,20 +1193,20 @@ impl ShelfApi for AgentShelfApi {
             .effective_expires_at()
             .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
         {
-            return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
+            return Err(ShelfError::Other(anyhow::anyhow!("This item has expired")));
         }
         if item.secret_concealed {
             return Err(ShelfError::InvalidInput(
-                "Secret items cannot be transformed".into(),
+                "Reveal this item before changing its text".into(),
             ));
         }
         let text = item
             .payload
             .as_text()
-            .ok_or_else(|| ShelfError::InvalidInput("Item cannot be transformed".into()))?;
+            .ok_or_else(|| ShelfError::InvalidInput("Only text can be changed this way".into()))?;
         let transformed = transform
             .apply(text)
-            .ok_or_else(|| ShelfError::InvalidInput("Transform not applicable".into()))?;
+            .ok_or_else(|| ShelfError::InvalidInput("This doesn't work on this text".into()))?;
         cloudwind_platform::set_clipboard_text(&transformed).map_err(clipboard_error)
     }
 
@@ -1510,8 +1507,8 @@ fn clipboard_error(err: cloudwind_platform::PlatformError) -> ShelfError {
         cloudwind_platform::PlatformError::Os {
             op: "OpenClipboard",
             ..
-        } => "Clipboard is busy",
-        _ => "Could not copy to clipboard",
+        } => "Another app is using the clipboard. Try again",
+        _ => "Couldn't copy this. Try again",
     };
     ShelfError::Other(anyhow::anyhow!(message))
 }
@@ -1805,8 +1802,12 @@ mod tests {
             .unwrap();
         assert!(api.item_file_path(&missing.id).is_none());
         assert_eq!(
-            api.copy_to_clipboard(&missing.id).unwrap_err().to_string(),
-            "File is unavailable"
+            api.copy_to_clipboard(&missing.id).unwrap_err().user_message(),
+            "This file was moved or deleted"
+        );
+        assert_eq!(
+            api.open(&missing.id).unwrap_err().user_message(),
+            "This file was moved or deleted"
         );
         let expired = api
             .store()
@@ -1817,17 +1818,17 @@ mod tests {
             .unwrap();
         assert_eq!(
             api.copy_to_clipboard(&expired.id).unwrap_err().to_string(),
-            "Item has expired"
+            "This item has expired"
         );
         assert_eq!(
             api.copy_as_plain_text(&expired.id).unwrap_err().to_string(),
-            "Item has expired"
+            "This item has expired"
         );
         assert_eq!(
             api.copy_transformed(&expired.id, TransformKind::Uppercase)
                 .unwrap_err()
                 .to_string(),
-            "Item has expired"
+            "This item has expired"
         );
         assert!(matches!(
             api.copy_transformed(&missing.id, TransformKind::Uppercase),

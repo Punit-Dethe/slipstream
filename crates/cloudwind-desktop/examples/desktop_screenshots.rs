@@ -177,6 +177,9 @@ fn populate_send_fake(w: &MainWindow) {
             can_send: true,
         },
     ])));
+    s.set_target_names(ModelRc::new(VecModel::from(vec!["Pixel 9 Pro".into(), "Work Phone".into()])));
+    s.set_target_ids(ModelRc::new(VecModel::from(vec!["dev-pixel-9".into(), "dev-galaxy".into()])));
+    s.set_target_at(0);
     s.set_selected_target_id("dev-pixel-9".into());
     s.set_selected_target_name("Pixel 9 Pro".into());
     s.set_selected_target_hint("Online on Wi-Fi".into());
@@ -193,6 +196,7 @@ fn populate_send_fake(w: &MainWindow) {
             size_text: "14.2 MB".into(),
             status_text: "Sending · 64%".into(),
             sending: true,
+            failed: false,
             progress: 0.64,
         },
         OutgoingItemView {
@@ -201,9 +205,21 @@ fn populate_send_fake(w: &MainWindow) {
             title: "https://slint.dev/releases/1.19".into(),
             target_name: "Work Laptop".into(),
             size_text: "32 B".into(),
-            status_text: "Queued · waiting for Work Laptop".into(),
+            status_text: "Waiting for Work Laptop".into(),
             sending: false,
+            failed: false,
             progress: 0.08,
+        },
+        OutgoingItemView {
+            id: "out-3".into(),
+            kind_label: "FILE".into(),
+            title: "holiday-video.mp4".into(),
+            target_name: "Work Phone".into(),
+            size_text: "1.4 GB".into(),
+            status_text: "The file was moved or deleted before it could be sent".into(),
+            sending: false,
+            failed: true,
+            progress: 0.0,
         },
     ])));
 

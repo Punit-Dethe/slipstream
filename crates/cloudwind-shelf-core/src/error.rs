@@ -65,17 +65,7 @@ impl ShelfError {
                 }
             }
             .into(),
-            Self::Other(err) => {
-                // A bare error of the system or a library says nothing useful to a person; what
-                // Slipstream wrote itself does.
-                let ours = err.chain().count() > 1
-                    || (err.downcast_ref::<std::io::Error>().is_none() && !is_library_error(err));
-                if ours {
-                    sentence(&err.to_string())
-                } else {
-                    "Something went wrong. Try again".into()
-                }
-            }
+            Self::Other(err) => plain_message(err),
         }
     }
 
@@ -85,6 +75,27 @@ impl ShelfError {
             _ => None,
         }
     }
+}
+
+/// What to tell the user about `err`. A bare error of the system or a library says nothing useful to
+/// a person; what Slipstream wrote itself does.
+pub fn plain_message(err: &anyhow::Error) -> String {
+    if let Some(err) = err.downcast_ref::<ShelfError>() {
+        return err.user_message();
+    }
+    let system = err.downcast_ref::<std::io::Error>();
+    if err.chain().count() > 1 || (system.is_none() && !is_library_error(err)) {
+        return sentence(&err.to_string());
+    }
+    if let Some(system) = system {
+        if system.kind() == std::io::ErrorKind::NotFound {
+            return "This file is no longer there".into();
+        }
+        if let Some(kind) = classify_io_error(system) {
+            return ShelfError::storage(kind, "").user_message();
+        }
+    }
+    "Something went wrong. Try again".into()
 }
 
 #[cfg(feature = "sqlite")]
@@ -151,6 +162,12 @@ mod tests {
         assert_eq!(told(ShelfError::from(raw())), "Something went wrong. Try again");
         let explained = anyhow::Error::from(raw()).context("The copy could not be saved");
         assert_eq!(told(ShelfError::Other(explained)), "The copy could not be saved");
+        let gone = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert_eq!(plain_message(&gone), "This file is no longer there");
+        let full = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::StorageFull));
+        assert_eq!(plain_message(&full), "The disk is full. Free some space and try again");
+        let nested = anyhow::Error::from(ShelfError::ItemNotFound("0197".into()));
+        assert_eq!(plain_message(&nested), "This item is no longer there");
     }
 }
 

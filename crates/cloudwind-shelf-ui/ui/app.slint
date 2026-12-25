@@ -3608,7 +3608,7 @@ export component ShelfWindow inherits Window {
                                         accessible-role: none;
                                         width: 100%;
                                         height: 100%;
-                                        text: "Category name";
+                                        text: "Collection name";
                                         overflow: elide;
                                         color: Theme.search-placeholder;
                                         font-family: Theme.font-sans;
@@ -3621,7 +3621,7 @@ export component ShelfWindow inherits Window {
                                         height: 100%;
                                         text <=> root.new-category-name;
                                         accessible-role: text-input;
-                                        accessible-label: "Category name";
+                                        accessible-label: "Collection name";
                                         accessible-value: self.text;
                                         color: Theme.ink;
                                         selection-foreground-color: Theme.ink;
@@ -3655,7 +3655,7 @@ export component ShelfWindow inherits Window {
                                     border-radius: 10px;
                                     background: confirm-cat-ta.has-hover ? Theme.tab-active-bg : Theme.tab-drop-bg;
                                     accessible-role: button;
-                                    accessible-label: "Add category";
+                                    accessible-label: "Add collection";
                                     accessible-action-default => { confirm-cat-ta.clicked(); }
 
                                     confirm-cat-ta := TouchArea {
@@ -4465,7 +4465,7 @@ export component ShelfWindow inherits Window {
 
                             if root.pill-menu-cat-id != "all" : MenuRow {
                                 row-id: 6;
-                                text: "Delete category";
+                                text: "Delete collection";
                                 danger: true;
                                 clicked => { root.open-pill-menu-page("confirm-delete"); }
                                 TrashIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.red; }
@@ -4495,7 +4495,7 @@ export component ShelfWindow inherits Window {
                             }
 
                             Text {
-                                text: root.pill-menu-lock == 0 ? "Items stay in All, uncategorized."
+                                text: root.pill-menu-lock == 0 ? "Its items stay in All."
                                     : "Everything in it is deleted on all your devices.";
                                 color: Theme.ink-2;
                                 font-family: Theme.font-sans;
@@ -4514,7 +4514,7 @@ export component ShelfWindow inherits Window {
 
                         MenuRow {
                             row-id: 8;
-                            text: "Delete category";
+                            text: "Delete collection";
                             danger: true;
                             clicked => {
                                 root.category-delete(root.pill-menu-cat-id);
@@ -5245,8 +5245,8 @@ export component ShelfWindow inherits Window {
 
                         MenuRow {
                             row-id: 12;
-                            text: root.menu-sel-n > 0 ? "Add " + root.menu-sel-n + " to category"
-                                : root.menu-card.ttl-text == "" ? "Categories" : "Save to category";
+                            text: root.menu-sel-n > 0 ? "Add " + root.menu-sel-n + " to a collection"
+                                : root.menu-card.ttl-text == "" ? "Collections" : "Save to a collection";
                             submenu: true;
                             clicked => { root.open-card-menu-page("categories"); }
                             FolderIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
@@ -5424,7 +5424,7 @@ export component ShelfWindow inherits Window {
 
                         MenuRow {
                             row-id: 0;
-                            text: root.menu-card.ttl-text == "" ? "Categories" : "Save to category";
+                            text: root.menu-card.ttl-text == "" ? "Collections" : "Save to a collection";
                             clicked => { root.open-card-menu-page("main"); }
                             ChevronLeftIcon { y: 8px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
                         }

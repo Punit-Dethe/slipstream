@@ -40,6 +40,8 @@ export struct OutgoingItemView {
     size-text: string,
     status-text: string,
     sending: bool,
+    // It did not arrive; status-text says why.
+    failed: bool,
     progress: float,
 }
 
@@ -51,6 +53,10 @@ export struct ReceivedItemView {
 export global SendState {
     in property <bool> is-macos: false;
     in-out property <[SendTarget]> targets: [];
+    // The devices that can get something, for the picker.
+    in-out property <[string]> target-names: [];
+    in-out property <[string]> target-ids: [];
+    in-out property <int> target-at: -1;
     in-out property <string> selected-target-id: "";
     in-out property <string> selected-target-name: "";
     in-out property <string> selected-target-hint: "";
@@ -156,6 +162,104 @@ export component SendPage inherits Rectangle {
                 sign-in => { SettingsState.cloud-action("sign_in"); }
             }
 
+            if SendState.target-names.length > 0: SurfaceCard {
+                background: SendState.drag-active ? DesktopTheme.btn-pressed : DesktopTheme.card-bg;
+                animate background { duration: Theme.reduced-motion ? 0ms : 120ms; }
+                SettingRow {
+                    title: SendState.drag-active && SendState.drag-label != "" ? SendState.drag-label : "Send files";
+                    subtitle: "Drop them anywhere in this window, or choose them";
+                    HorizontalLayout {
+                        spacing: 6px;
+                        if SendState.target-names.length > 1: MenuSelect {
+                            label: "Send to";
+                            options: SendState.target-names;
+                            current: SendState.target-at;
+                            picked(i) => { SendState.target-at = i; SendState.select-target(SendState.target-ids[i]); }
+                        }
+                        PillButton {
+                            label: "Choose files…";
+                            focus-id: "choose-files";
+                            btn-height: 28px;
+                            clicked => { SendState.choose-files(); }
+                        }
+                    }
+                }
+            }
+
+            // Transfers, only while there are any
+            if SendState.outgoing.length > 0: VerticalLayout {
+                spacing: 8px;
+
+                SectionHeader { title: "Sending"; }
+
+                SurfaceCard {
+                    VerticalLayout {
+                        for item[idx] in SendState.outgoing: VerticalLayout {
+                            if idx > 0: Hairline { }
+
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                padding-top: 12px;
+                                padding-bottom: 12px;
+                                spacing: 16px;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 3px;
+                                    alignment: center;
+                                    Text {
+                                        text: item.title;
+                                        color: DesktopTheme.ink;
+                                        font-family: Theme.font-sans;
+                                        font-size: 13px;
+                                        font-weight: 500;
+                                        overflow: elide;
+                                    }
+                                    RowDetail {
+                                        text: item.failed ? "Couldn't send to " + item.target-name + ". " + item.status-text
+                                            : "To " + item.target-name + " · " + item.size-text + " · " + item.status-text;
+                                        color: item.failed ? DesktopTheme.danger-fg : DesktopTheme.ink-2;
+                                        wrap: item.failed ? word-wrap : no-wrap;
+                                        overflow: elide;
+                                    }
+                                    if item.sending: VerticalLayout {
+                                        padding-top: 6px;
+                                        Rectangle {
+                                            height: 3px;
+                                            border-radius: 1.5px;
+                                            background: DesktopTheme.recessed-bg;
+                                            accessible-role: progress-indicator;
+                                            accessible-label: "Sending " + item.title;
+                                            accessible-value: round(100 * clamp(item.progress, 0, 1));
+                                            accessible-value-minimum: 0;
+                                            accessible-value-maximum: 100;
+                                            Rectangle {
+                                                x: 0px;
+                                                width: parent.width * max(0.03, min(1.0, item.progress));
+                                                height: 3px;
+                                                border-radius: 1.5px;
+                                                background: DesktopTheme.accent;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        label: item.failed ? "Dismiss" : "Cancel";
+                                        accessible-label: (item.failed ? "Dismiss " : "Cancel sending ") + item.title;
+                                        btn-height: 28px;
+                                        clicked => { SendState.cancel-outgoing(item.id); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             YourDevicesSection { }
 
             // Quick Send
@@ -200,78 +304,6 @@ export component SendPage inherits Rectangle {
                                     : SettingsState.quick-send-ttl-secs == 604800 ? 5 : -1;
                                 unlisted: round(SettingsState.quick-send-ttl-secs / 3600) + " hours";
                                 picked(i) => { SettingsState.set-quick-send-ttl(ttls[i]); }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Transfers, only while there are any
-            if SendState.outgoing.length > 0: VerticalLayout {
-                spacing: 8px;
-
-                SectionHeader { title: "Sending"; }
-
-                SurfaceCard {
-                    VerticalLayout {
-                        for item[idx] in SendState.outgoing: VerticalLayout {
-                            if idx > 0: Hairline { }
-
-                            HorizontalLayout {
-                                padding-left: 16px;
-                                padding-right: 16px;
-                                padding-top: 12px;
-                                padding-bottom: 12px;
-                                spacing: 16px;
-
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    spacing: 3px;
-                                    alignment: center;
-                                    Text {
-                                        text: item.title;
-                                        color: DesktopTheme.ink;
-                                        font-family: Theme.font-sans;
-                                        font-size: 13px;
-                                        font-weight: 500;
-                                        overflow: elide;
-                                    }
-                                    RowDetail {
-                                        text: "To " + item.target-name + " · " + item.size-text + " · " + item.status-text;
-                                        wrap: no-wrap;
-                                        overflow: elide;
-                                    }
-                                    if item.sending: VerticalLayout {
-                                        padding-top: 6px;
-                                        Rectangle {
-                                            height: 3px;
-                                            border-radius: 1.5px;
-                                            background: DesktopTheme.recessed-bg;
-                                            accessible-role: progress-indicator;
-                                            accessible-label: "Sending " + item.title;
-                                            accessible-value: round(100 * clamp(item.progress, 0, 1));
-                                            accessible-value-minimum: 0;
-                                            accessible-value-maximum: 100;
-                                            Rectangle {
-                                                x: 0px;
-                                                width: parent.width * max(0.03, min(1.0, item.progress));
-                                                height: 3px;
-                                                border-radius: 1.5px;
-                                                background: DesktopTheme.accent;
-                                            }
-                                        }
-                                    }
-                                }
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    PillButton {
-                                        label: "Cancel";
-                                        accessible-label: "Cancel sending " + item.title;
-                                        btn-height: 28px;
-                                        clicked => { SendState.cancel-outgoing(item.id); }
-                                    }
-                                }
                             }
                         }
                     }
