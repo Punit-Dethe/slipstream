@@ -26,7 +26,11 @@ use crate::{ItemId, Kind};
 pub use image::RgbaImage as Thumbnail;
 
 /// Fits the shelf's roughly 130×100 logical-pixel cards at up to 200% scaling.
-pub const MAX_THUMBNAIL_DIMENSION: u32 = 256;
+pub const MAX_THUMBNAIL_DIMENSION: u32 = 512;
+/// What thumbnails had until 0.1.7: too small for wide pictures and high-DPI screens.
+const OLD_THUMBNAIL_DIMENSION: u32 = 256;
+/// Where the small copies for the backup and for locked collections start.
+const COMPACT_DIMENSION: u32 = 384;
 const QUEUE_CAPACITY: usize = 32;
 const MAX_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
@@ -58,6 +62,12 @@ pub fn decode_preview_image_box(
     max_height: u32,
 ) -> io::Result<Thumbnail> {
     decode_image(path, max_width, max_height, DecodeMode::Preview)
+}
+
+/// Whether `thumb` was made at the old size although `source` has more to show. Reads only headers.
+pub fn is_old_thumbnail(thumb: &Path, source: &Path) -> bool {
+    let side = |path| image::image_dimensions(path).map_or(0, |(width, height)| width.max(height));
+    side(thumb) == OLD_THUMBNAIL_DIMENSION && side(source) > OLD_THUMBNAIL_DIMENSION
 }
 
 /// Decode a small PNG or JPEG that is only in memory, at most `max` pixels per side.
@@ -1164,7 +1174,7 @@ pub fn compact_thumbnail(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
             return Ok(data);
         }
     }
-    let image = decode_thumbnail(path, MAX_THUMBNAIL_DIMENSION)?;
+    let image = decode_thumbnail(path, COMPACT_DIMENSION)?;
     let mut rgb = image::RgbImage::new(image.width(), image.height());
     for (out, px) in rgb.pixels_mut().zip(image.pixels()) {
         let alpha = u16::from(px[3]);
@@ -1472,7 +1482,7 @@ mod tests {
                     started_tx.send(()).unwrap();
                     release_rx.recv_timeout(TIMEOUT).unwrap();
                 }
-                Ok(Thumbnail::new(512, 256))
+                Ok(Thumbnail::new(1024, 512))
             },
             move |id, path| {
                 ready_tx.send((id.0.clone(), path.to_owned())).unwrap();
@@ -1512,7 +1522,7 @@ mod tests {
             assert_eq!(path, dir.path().join(format!("{id}.png")));
             assert_eq!(
                 image::open(path).unwrap().into_rgba8().dimensions(),
-                (256, 128)
+                (512, 256)
             );
         }
         drop(cache);

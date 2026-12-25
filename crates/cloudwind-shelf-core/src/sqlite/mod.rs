@@ -997,7 +997,13 @@ impl SqliteStore {
         let next = page.last().filter(|_| page.len() == limit).map(|row| row.0);
         let jobs = page
             .into_iter()
-            .filter(|(_, _, _, _, thumb)| !thumb.as_ref().is_some_and(|path| path.is_file()))
+            .filter(|(_, _, source, _, thumb)| match thumb {
+                #[cfg(feature = "thumbnails")]
+                Some(thumb) if thumb.is_file() => crate::thumbs::is_old_thumbnail(thumb, source),
+                #[cfg(not(feature = "thumbnails"))]
+                Some(thumb) if thumb.is_file() => false,
+                _ => true,
+            })
             .map(|(_, id, path, kind, _)| (id, path, kind))
             .collect();
         Ok((next, jobs))

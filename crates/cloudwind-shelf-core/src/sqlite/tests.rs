@@ -833,6 +833,35 @@ fn pending_thumbnail_jobs_find_old_files_past_recent_text() {
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].0, file.id);
     assert!(next.is_none());
+
+    #[cfg(feature = "thumbnails")]
+    {
+        // Thumbnails of the old size are made again, unless the picture itself is that small.
+        let picture = |name: &str, width: u32, height: u32| {
+            let path = dir.path().join(name);
+            image::RgbImage::new(width, height).save(&path).unwrap();
+            path
+        };
+        let old_thumb = picture("old-thumb.png", 256, 144);
+        let large = store
+            .insert(file_item(&picture("large.png", 640, 360), None, 100))
+            .unwrap();
+        let small = store
+            .insert(file_item(&picture("small.png", 256, 145), None, 100))
+            .unwrap();
+        for item in [&large, &small] {
+            store.set_thumb(&item.id, Some(&old_thumb)).unwrap();
+        }
+        let due = |store: &SqliteStore| -> Vec<ItemId> {
+            let (_, jobs) = store.pending_thumbnail_jobs(0).unwrap();
+            jobs.into_iter().map(|job| job.0).filter(|id| *id != file.id).collect()
+        };
+        assert_eq!(due(&store), [large.id.clone()]);
+        store
+            .set_thumb(&large.id, Some(&picture("new-thumb.png", 512, 288)))
+            .unwrap();
+        assert!(due(&store).is_empty());
+    }
 }
 
 #[test]

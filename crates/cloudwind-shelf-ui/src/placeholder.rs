@@ -25,9 +25,10 @@ const DEFAULT_FAVICON_PX: u32 = 36;
 const DEFAULT_SOURCE_ICON_PX: u32 = 16;
 const MAX_FAVICON_SOURCE_DIM: u32 = 256;
 const MAX_CACHED_THUMBS: usize = 32;
-const MAX_CACHED_THUMB_BYTES: usize = 4 * 1024 * 1024;
+/// Room for a full window of Large cards at 200 % (about 330 KB each).
+const MAX_CACHED_THUMB_BYTES: usize = 6 * 1024 * 1024;
 const MAX_CACHED_ICONS: usize = 64;
-const MAX_PREVIEW_PNG_BYTES: usize = 512 * 1024;
+const MAX_PREVIEW_PNG_BYTES: usize = 1280 * 1024;
 
 /// Whether `item` is an SVG file or copied `<svg>` markup eligible for the SVG card treatment.
 pub fn is_svg_item(item: &Item) -> bool {
@@ -52,12 +53,70 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     h
 }
 
+/// The physical size of the artwork on a card. Slint's software renderer scales pictures without
+/// smoothing, so thumbnails are resampled to it in advance and drawn 1:1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ArtSize {
+    width: u32,
+    height: u32,
+    /// Pictures fill the card. Link previews keep their shape up to this height and are cut by
+    /// the card.
+    max_height: u32,
+}
+
+impl ArtSize {
+    pub(crate) fn new(width: f32, height: f32, max_height: f32) -> Self {
+        let px = |side: f32| (side.round() as u32).clamp(16, 1024);
+        let height = px(height);
+        Self {
+            width: px(width),
+            height,
+            max_height: px(max_height).max(height),
+        }
+    }
+
+    fn fit(self, pixels: image::RgbaImage) -> image::RgbaImage {
+        let (w, h) = pixels.dimensions();
+        if w == 0 || h == 0 {
+            return pixels;
+        }
+        let natural = (f64::from(self.width) * f64::from(h) / f64::from(w)).round() as u32;
+        let (width, height) = (self.width, natural.clamp(self.height, self.max_height));
+        // The centre of the source in the shape of the target.
+        let scale = (f64::from(width) / f64::from(w)).max(f64::from(height) / f64::from(h));
+        let side = |target: u32, source: u32| {
+            ((f64::from(target) / scale).round() as u32).clamp(1, source)
+        };
+        let (cut_w, cut_h) = (side(width, w), side(height, h));
+        let cut = if (cut_w, cut_h) == (w, h) {
+            pixels
+        } else {
+            image::imageops::crop_imm(&pixels, (w - cut_w) / 2, (h - cut_h) / 2, cut_w, cut_h)
+                .to_image()
+        };
+        if cut.dimensions() == (width, height) {
+            cut
+        } else {
+            resize_premultiplied_rgba(&cut, width, height)
+        }
+    }
+}
+
+/// The physical sizes artwork is prepared for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ArtSizes {
+    favicon: u32,
+    picture: ArtSize,
+    link: ArtSize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum DecodeKey {
     Thumb {
         id: ItemId,
         preview: Option<PathBuf>,
         fallback: Option<PathBuf>,
+        size: ArtSize,
     },
     LinkFavicon {
         id: ItemId,
@@ -146,16 +205,18 @@ pub(crate) fn pick_link_favicon_path(meta: &LinkMeta, is_light: bool) -> Option<
 
 impl DecodeKey {
     /// The artwork key for `item`, or `None` for kinds that never show artwork.
-    fn artwork(item: &Item, is_light: bool, favicon_px: u32) -> Option<Self> {
+    fn artwork(item: &Item, is_light: bool, sizes: ArtSizes) -> Option<Self> {
         if let Some(svg_key) = Self::svg(item) {
             return Some(svg_key);
         }
         match item.kind {
-            Kind::Image | Kind::Video => Some(Self::thumb(item)),
+            Kind::Image | Kind::Video => Some(Self::thumb(item, sizes.picture)),
             Kind::Link => {
                 let meta = item.link_meta.as_ref()?;
                 match meta.image_kind {
-                    LinkImageKind::Preview if meta.image.is_some() => Some(Self::thumb(item)),
+                    LinkImageKind::Preview if meta.image.is_some() => {
+                        Some(Self::thumb(item, sizes.link))
+                    }
                     LinkImageKind::Favicon => {
                         let (path, fallback, explicit_theme_variant) =
                             pick_link_favicon_paths(meta, is_light)?;
@@ -163,7 +224,7 @@ impl DecodeKey {
                             id: item.id.clone(),
                             path: path.to_path_buf(),
                             fallback: fallback.map(Path::to_path_buf),
-                            target_px: favicon_px.clamp(16, 128),
+                            target_px: sizes.favicon.clamp(16, 128),
                             is_light,
                             explicit_theme_variant,
                         })
@@ -198,7 +259,7 @@ impl DecodeKey {
         }
     }
 
-    fn thumb(item: &Item) -> Self {
+    fn thumb(item: &Item, size: ArtSize) -> Self {
         Self::Thumb {
             id: item.id.clone(),
             preview: preview_path(item).map(Path::to_path_buf),
@@ -206,12 +267,13 @@ impl DecodeKey {
                 (Kind::Image, Payload::File { path, .. }) => Some(path.clone()),
                 _ => None,
             },
+            size,
         }
     }
 
     pub(crate) fn matches(&self, item: &Item) -> bool {
         match self {
-            Self::Thumb { id, .. } => *id == item.id && *self == Self::thumb(item),
+            Self::Thumb { id, size, .. } => *id == item.id && *self == Self::thumb(item, *size),
             Self::LinkFavicon {
                 id,
                 path,
@@ -248,9 +310,18 @@ impl DecodeKey {
             Self::Thumb {
                 preview,
                 fallback,
+                size,
                 ..
             } => (
                 decode_thumb_buffer(preview.as_deref(), fallback.as_deref())
+                    .and_then(|pixels| {
+                        let (width, height) = (pixels.width(), pixels.height());
+                        image::RgbaImage::from_raw(width, height, pixels.as_bytes().to_vec())
+                    })
+                    .map(|pixels| {
+                        let art = size.fit(pixels);
+                        SharedPixelBuffer::clone_from_slice(art.as_raw(), art.width(), art.height())
+                    })
                     .map(Pixels::opaque_as_rgb),
                 false,
             ),
@@ -435,7 +506,7 @@ pub struct ThumbnailCache {
     thumb_bytes: usize,
     use_seq: u64,
     is_light: bool,
-    favicon_px: u32,
+    sizes: ArtSizes,
     source_icon_px: u32,
     icons: HashMap<Arc<[u8]>, Option<Image>>,
     async_decoder: Option<AsyncThumbDecoder>,
@@ -455,7 +526,11 @@ impl ThumbnailCache {
             thumb_bytes: 0,
             use_seq: 0,
             is_light: false,
-            favicon_px: DEFAULT_FAVICON_PX,
+            sizes: ArtSizes {
+                favicon: DEFAULT_FAVICON_PX,
+                picture: ArtSize::new(172.0, 134.0, 134.0),
+                link: ArtSize::new(172.0, 75.0, 402.0),
+            },
             source_icon_px: DEFAULT_SOURCE_ICON_PX,
             icons: HashMap::new(),
             async_decoder: None,
@@ -467,12 +542,24 @@ impl ThumbnailCache {
     /// so Slint's software renderer blits 1:1 without nearest-neighbor stair-stepping.
     pub(crate) fn set_favicon_px(&mut self, px: u32) -> bool {
         let clamped = px.clamp(16, 128);
-        if self.favicon_px == clamped {
+        if self.sizes.favicon == clamped {
             return false;
         }
-        self.favicon_px = clamped;
+        self.sizes.favicon = clamped;
         self.thumbs
             .retain(|key, _| !matches!(key, DecodeKey::LinkFavicon { .. }));
+        self.thumb_bytes = self.thumbs.values().map(|entry| entry.bytes).sum();
+        true
+    }
+
+    /// Update the exact physical size of pictures and link previews on cards.
+    pub(crate) fn set_art_sizes(&mut self, picture: ArtSize, link: ArtSize) -> bool {
+        if (self.sizes.picture, self.sizes.link) == (picture, link) {
+            return false;
+        }
+        (self.sizes.picture, self.sizes.link) = (picture, link);
+        self.thumbs
+            .retain(|key, _| !matches!(key, DecodeKey::Thumb { .. }));
         self.thumb_bytes = self.thumbs.values().map(|entry| entry.bytes).sum();
         true
     }
@@ -564,10 +651,10 @@ impl ThumbnailCache {
     pub(crate) fn retain_window(&mut self, items: &[Item]) {
         if !self.thumbs.is_empty() {
             let is_light = self.is_light;
-            let favicon_px = self.favicon_px;
+            let sizes = self.sizes;
             let keys: HashSet<DecodeKey> = items
                 .iter()
-                .filter_map(|item| DecodeKey::artwork(item, is_light, favicon_px))
+                .filter_map(|item| DecodeKey::artwork(item, is_light, sizes))
                 .collect();
             self.thumbs.retain(|key, _| keys.contains(key));
             self.thumb_bytes = self.thumbs.values().map(|entry| entry.bytes).sum();
@@ -592,9 +679,9 @@ impl ThumbnailCache {
             return;
         }
         let is_light = self.is_light;
-        let favicon_px = self.favicon_px;
+        let sizes = self.sizes;
         for item in items {
-            if let Some(key) = DecodeKey::artwork(item, is_light, favicon_px) {
+            if let Some(key) = DecodeKey::artwork(item, is_light, sizes) {
                 let decodable = !matches!(
                     &key,
                     DecodeKey::Thumb {
@@ -648,7 +735,7 @@ impl ThumbnailCache {
 
     /// Return cached artwork plus whether an SVG item prefers a dark preview canvas.
     pub fn get_or_load_with_canvas(&mut self, item: &Item) -> (Option<Image>, bool) {
-        let Some(key) = DecodeKey::artwork(item, self.is_light, self.favicon_px) else {
+        let Some(key) = DecodeKey::artwork(item, self.is_light, self.sizes) else {
             return (None, false);
         };
         if let Some(entry) = self.thumbs.get_mut(&key) {
@@ -1497,14 +1584,38 @@ mod tests {
         );
         let mut cache = ThumbnailCache::new();
         let fallback = cache.get_or_load(&item).unwrap().to_rgba8().unwrap();
-        assert_eq!((fallback.width(), fallback.height()), (256, 144));
-        assert_eq!(fallback.as_bytes().len(), 256 * 144 * 4);
+        assert_eq!((fallback.width(), fallback.height()), (172, 134));
 
         let generated = dir.path().join("screenshot.png");
         write_png(&generated, 16, 9);
         item.thumb = Some(generated);
         let refreshed = cache.get_or_load(&item).unwrap().to_rgba8().unwrap();
-        assert_eq!((refreshed.width(), refreshed.height()), (16, 9));
+        assert_eq!((refreshed.width(), refreshed.height()), (172, 134));
+
+        // Another card size or screen scale needs other pixels.
+        let size = ArtSize::new(258.0, 201.0, 201.0);
+        assert!(cache.set_art_sizes(size, size));
+        assert!(!cache.set_art_sizes(size, size));
+        assert_eq!(cache.cached_thumb_bytes(), 0);
+        let larger = cache.get_or_load(&item).unwrap().to_rgba8().unwrap();
+        assert_eq!((larger.width(), larger.height()), (258, 201));
+    }
+
+    #[test]
+    fn artwork_is_cut_to_the_card_and_links_keep_their_shape() {
+        let picture = ArtSize::new(172.0, 134.0, 134.0);
+        // Left and right sixths are red; the card shows the green middle only.
+        let wide = image::RgbaImage::from_fn(600, 134, |x, _| {
+            if (100..500).contains(&x) { image::Rgba([0, 200, 0, 255]) } else { image::Rgba([200, 0, 0, 255]) }
+        });
+        let art = picture.fit(wide);
+        assert_eq!(art.dimensions(), (172, 134));
+        assert!(art.pixels().all(|p| p.0 == [0, 200, 0, 255]));
+
+        let link = ArtSize::new(172.0, 75.0, 402.0);
+        for (source, shown) in [((512, 268), (172, 90)), ((512, 64), (172, 75)), ((100, 900), (172, 402))] {
+            assert_eq!(link.fit(image::RgbaImage::new(source.0, source.1)).dimensions(), shown);
+        }
     }
 
     #[test]
@@ -1528,8 +1639,8 @@ mod tests {
         );
         item.thumb = Some(png_path);
         let img = cache.get_or_load(&item).unwrap().to_rgba8().unwrap();
-        assert_eq!((img.width(), img.height()), (256, 256));
-        assert_eq!(cache.cached_thumb_bytes(), 256 * 256 * 4);
+        assert_eq!((img.width(), img.height()), (172, 134));
+        assert_eq!(cache.cached_thumb_bytes(), 172 * 134 * 4);
     }
 
     fn opaque_png(path: &Path, width: u32, height: u32) {
@@ -1568,9 +1679,9 @@ mod tests {
             let pixels = cache.get_or_load(item).unwrap().to_rgba8().unwrap();
             assert!(pixels.as_slice().iter().all(|p| p.a == 255 && p.r == 7));
         }
-        assert_eq!(cache.cached_thumb_bytes(), 6 * 64 * 40 * 3);
+        assert_eq!(cache.cached_thumb_bytes(), 6 * 172 * 134 * 3);
         cache.retain_window(&items[2..4]);
-        assert_eq!(cache.cached_thumb_bytes(), 2 * 64 * 40 * 3);
+        assert_eq!(cache.cached_thumb_bytes(), 2 * 172 * 134 * 3);
         assert_eq!(cache.len(), 2);
     }
 

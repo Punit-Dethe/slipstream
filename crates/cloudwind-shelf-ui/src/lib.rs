@@ -59,7 +59,7 @@ use adapter::{
     ActiveTab, SelectionState, SEND_SUCCESS_LINGER,
 };
 use format::{drag_payload_for_items, make_category_id};
-use placeholder::ThumbnailCache;
+use placeholder::{ArtSize, ThumbnailCache};
 
 slint::include_modules!();
 
@@ -2223,12 +2223,23 @@ impl ControllerState {
         }
         let metrics = window.global::<CardMetrics>();
         let scale = window.window().scale_factor().max(1.0);
+        let (card_w, card_h) = (window.get_card_width() * scale, window.get_card_height() * scale);
+        // As in card.slint: above the footer, the title line and its gap.
+        let link_art_h = window.get_card_height()
+            - metrics.get_footer_bottom()
+            - metrics.get_footer_h()
+            - metrics.get_body_line()
+            - 10.0;
         if self
             .thumbs
             .set_favicon_px((metrics.get_center_icon() * scale).round() as u32)
             | self
                 .thumbs
                 .set_source_icon_px((metrics.get_icon() * scale).round() as u32)
+            | self.thumbs.set_art_sizes(
+                ArtSize::new(card_w, card_h, card_h),
+                ArtSize::new(card_w, link_art_h * scale, card_h * 3.0),
+            )
         {
             self.visible_dirty = true;
         }
