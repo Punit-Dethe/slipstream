@@ -25,23 +25,25 @@ Save anything you copy, find it in a second, and have it on all your devices. **
 
 ## Built to Be Tiny
 
-Most modern clipboard apps eat huge amounts of RAM just sitting quietly in your tray — and grow heavier the more you copy. Slipstream is built natively in Rust + Slint so it stays as light as, or lighter than, your OS's built-in clipboard, even when you save thousands of clips.
+Most modern clipboard apps eat huge amounts of RAM just sitting quietly in your tray — and grow heavier the more you copy. Slipstream is built natively in Rust + Slint so it stays light, even when you save thousands of clips.
 
-On Windows with every feature enabled (tested with ~2,000 items): **~1 MB** when closed, **~5–6 MB** during normal use, and **under 10 MB** even at peak during rapid scrolling.
+On Windows with 2,000 saved items, 800 of them pictures: **about 1 MB** while the Shelf is closed and **about 9 MB** while it is open.
 
 <details>
   <summary>See the 2,000-item Windows memory breakdown</summary>
 
-Measured on **Windows x64** with every feature enabled on a **2,000-item library** *(40% images — 20% 2K/4K, 50% ~1080p, 30% ≤720p — plus 60% links, files, and text)*:
+Measured on **Windows 11 x64** on a **2,000-item library** *(40% images — 20% 2K/4K, 50% ~1080p, 30% ≤720p — plus 60% links, files, and text)*. This is the private working set, the number Task Manager shows:
 
-| State | Memory (Private Working Set) |
+| State | Memory |
 | --- | --- |
-| **Idle (Shelf closed)** | **~1 MB** (~700 KB) |
-| **Shelf open** | **4–5 MB** |
-| **Normal scrolling** | **5–6 MB** |
-| **Extreme fast scrolling (2,000 items)** | **< 10 MB** *(peaks ~9–9.6 MB)* |
+| **Shelf closed** | **about 1 MB** |
+| **Shelf open** | **about 9 MB** |
+| **Scrolling** | **9–11 MB** |
+| **Large image preview** | **about 11 MB** |
 
-Heavy tasks like file thumbnails and inline video playback run in short-lived helper processes that exit as soon as you're done, so the tray agent stays flat all day.
+With a small library of about 60 items the open Shelf takes about 8 MB. Loading several new pictures at once can add up to about 15 MB for a moment.
+
+File thumbnails and video playback run in separate helper processes that exit as soon as you're done; their memory is not included here.
 
 </details>
 

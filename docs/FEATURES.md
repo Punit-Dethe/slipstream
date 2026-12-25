@@ -8,19 +8,20 @@ For a quick overview and downloads, see the main **[README](../README.md)**.
 
 ## Performance & Footprint (Windows)
 
-Slipstream is built in Rust with native OS hooks and Slint — no Electron, no bundled browser engine, and no background polling loops.
+Slipstream is built in Rust with native OS hooks and Slint — no Electron, and no bundled browser engine.
 
-Measured on **Windows x64** with every feature enabled on a **2,000-item library** *(40% images — 20% 2K/4K, 50% ~1080p, 30% ≤720p — plus 60% links, files, and text)*:
+Measured on **Windows 11 x64** on a **2,000-item library** *(40% images — 20% 2K/4K, 50% ~1080p, 30% ≤720p — plus 60% links, files, and text)*:
 
 | State | Private Working Set |
 | --- | --- |
-| **Idle (Shelf closed)** | **~0.7 MB** (~700 KB) |
-| **Shelf open** | **4–5 MB** |
-| **Normal scrolling** | **5–6 MB** |
-| **Extreme fast scrolling (2,000 items)** | **< 10 MB** *(peaks ~9–9.6 MB)* |
+| **Shelf closed** | **about 1 MB** |
+| **Shelf open** | **about 9 MB** |
+| **Scrolling** | **9–11 MB** |
+| **Large image preview** | **about 11 MB** |
 | **Desktop window (Library / Send / Settings) when closed** | **0 MB** *(exits completely; tray agent stays ready)* |
 
-- **On-demand helpers:** Windows Shell file thumbnails and inline video playback run in short-lived helper processes that exit when done, keeping the resident tray agent flat.
+- **On-demand helpers:** Windows Shell file thumbnails and inline video playback run in short-lived helper processes that exit when done. Their memory is not included in the table.
+- **Short peaks:** Loading several new pictures at once can add up to about 15 MB for a moment.
 - **Smart idle trimming:** Memory is released automatically after the Shelf settles and after push-wake requests.
 - **Zero idle hooks for Paste Stack:** Keyboard/foreground hooks for Paste Stack exist only while a stack is actively armed and tear down immediately when finished.
 
