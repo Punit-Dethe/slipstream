@@ -1528,15 +1528,15 @@ final class ShelfModel: ObservableObject {
         phoneName = "iPhone"
         lastSync = Date()
         let categories = [
-            Category(id: "ideas", name: "Ideas", color: "#91A5B9", order: 0, updated: 1),
-            Category(id: "references", name: "References", color: "#8A9E90", order: 1, updated: 1),
-            Category(id: "projects", name: "Projects", color: "#A297AF", order: 2, updated: 1)
+            Category(id: "ideas", name: "Ideas", color: nil, order: 0, updated: 1),
+            Category(id: "references", name: "References", color: "#1B3328", order: 1, updated: 1),
+            Category(id: "projects", name: "Projects", color: "#3E1D24", order: 2, updated: 1)
         ]
         shelf.categories = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
         for (index, sample) in [
             ("text", "Use the quieter layout with a single header and more space around the content."),
             ("link", "https://example.org/design"),
-            ("color", "#91A5B9"),
+            ("color", "#0A84FF"),
             ("text", "Sketch the shelf layout before Friday.")
         ].enumerated() {
             let id = "sample-\(index)"
@@ -1554,7 +1554,7 @@ final class ShelfModel: ObservableObject {
 
     private func seedLocks() {
         hasLockKey = true
-        shelf.categories["private"] = Category(id: "private", name: "Private", color: "#B9A06A", order: 3, updated: 1, locked: true)
+        shelf.categories["private"] = Category(id: "private", name: "Private", color: "#3A2E1B", order: 3, updated: 1, locked: true)
         let protected: [(String, String?, Bool)] = [("api_key", "Payment test key", false), ("password", nil, false),
                                                     (SecretKind.file, "Rental agreement", true)]
         for (index, sample) in protected.enumerated() {

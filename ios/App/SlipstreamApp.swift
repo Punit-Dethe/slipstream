@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 struct SlipstreamApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model: ShelfModel
+    @State private var showSplash: Bool
 
     init() {
         #if DEBUG
@@ -17,21 +18,37 @@ struct SlipstreamApp: App {
         let demo: String? = nil
         #endif
         _model = StateObject(wrappedValue: ShelfModel(demo: demo))
+        _showSplash = State(initialValue: demo == nil || demo == "--screenshot-splash" || demo == "--screenshot-splash-mid")
+    }
+
+    private var frozenSplashProgress: CGFloat? {
+        switch model.demo {
+        case "--screenshot-splash": return 0
+        case "--screenshot-splash-mid": return 0.5
+        default: return nil
+        }
     }
 
     var body: some Scene {
         WindowGroup {
-            ShelfHome(model: model)
-                .preferredColorScheme(.dark)
-                .tint(.primary)
-                .onChange(of: scenePhase, initial: true) { _, phase in
-                    model.coverScreen(phase)
-                    model.setActive(phase != .background)
-                    if phase == .active { model.onForegroundActive() }
+            ZStack {
+                ShelfHome(model: model)
+                if showSplash {
+                    BrandSplashOverlay(frozenProgress: frozenSplashProgress) {
+                        showSplash = false
+                    }
                 }
-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
-                    model.commitPendingDelete()
-                }
+            }
+            .preferredColorScheme(.dark)
+            .tint(.primary)
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                model.coverScreen(phase)
+                model.setActive(phase != .background)
+                if phase == .active { model.onForegroundActive() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+                model.commitPendingDelete()
+            }
         }
     }
 }
@@ -91,40 +108,34 @@ struct ShelfHome: View {
                                     Spacer()
                                     Text(model.connected ? "Online" : model.connectionState.label)
                                         .font(.subheadline)
-                                        .foregroundStyle(model.connected ? Color.green : Color.secondary)
+                                        .foregroundStyle(model.connected ? BrandColor.green : Color.secondary)
                                 }
                             }
                             if model.queued > 0 {
                                 Label("Waiting to send", systemImage: "clock").foregroundStyle(.secondary)
                             }
                         }
-                        Section(model.usesGroup ? "From Your Devices" : "From Computer") {
-                            if model.inbox.pending.isEmpty && model.inbox.received.isEmpty {
-                                Text("Things you send from your computer appear here.").foregroundStyle(.secondary)
-                            }
-                            ForEach(model.inbox.pending.prefix(2)) { pending in
-                                pendingRow(pending)
-                            }
-                            ForEach(model.inbox.received.prefix(3)) { entry in
-                                receivedRow(entry)
-                            }
-                            if model.inbox.received.count > 3 || model.inbox.pending.count > 2 {
-                                NavigationLink("See all", value: Route.inbox)
-                            }
-                        }
                     }
-                    Section("Shelf") {
-                        let counts = model.shelf.counts()
+                    let counts = model.shelf.counts()
+                    let inboxCount = model.inbox.pending.count + model.inbox.received.count
+                    Section {
                         NavigationLink(value: Route.all) {
                             HStack {
-                                Label("All", systemImage: "square.grid.2x2")
+                                Label {
+                                    Text("All")
+                                } icon: {
+                                    Image(systemName: "square.grid.2x2")
+                                        .foregroundStyle(.secondary)
+                                }
                                 Spacer()
                                 if model.hasLocalLibrary {
                                     SyncBadge(shared: model.shelf.isAllShared, backedUp: model.shelf.isAllCloudBackedUp)
                                 }
-                                Text("\(counts.all)")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                if counts.all > 0 {
+                                    Text("\(counts.all)")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                         .contextMenu {
@@ -138,28 +149,57 @@ struct ShelfHome: View {
                         }
                         NavigationLink(value: Route.favorites) {
                             HStack {
-                                Label("Favorites", systemImage: "star")
+                                Label {
+                                    Text("Favorites")
+                                } icon: {
+                                    Image(systemName: "star")
+                                        .foregroundStyle(BrandColor.amber)
+                                }
                                 Spacer()
-                                Text("\(counts.favorites)")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                if counts.favorites > 0 {
+                                    Text("\(counts.favorites)")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
+                        if model.pairing != nil {
+                            NavigationLink(value: Route.inbox) {
+                                HStack {
+                                    Label {
+                                        Text(model.usesGroup ? "From Your Devices" : model.pairing?.pcName.map { "From \($0)" } ?? "From Computer")
+                                            .lineLimit(1)
+                                    } icon: {
+                                        Image(systemName: "tray.and.arrow.down")
+                                            .foregroundStyle(BrandColor.blue)
+                                    }
+                                    Spacer()
+                                    if inboxCount > 0 {
+                                        Text("\(inboxCount)")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Section("Collections") {
                         ForEach(model.shelf.ordered) { category in
+                            let count = counts.byCategory[category.id] ?? 0
                             NavigationLink(value: Route.category(category.id)) {
                                 HStack {
                                     Label {
                                         Text(category.name)
                                     } icon: {
                                         Image(systemName: category.isExcludedFromAll ? "mic.fill" : "folder.fill")
-                                            .foregroundStyle(swatch(category.color) ?? .secondary)
+                                            .foregroundStyle(collectionDisplayColor(category.color) ?? BrandColor.blue)
                                     }
                                     Spacer()
                                     SyncBadge(shared: category.isShared, backedUp: category.isCloudBackedUp)
                                     if category.isLocked {
                                         LockBadge(open: model.opened != nil)
-                                    } else {
-                                        Text("\(counts.byCategory[category.id] ?? 0)")
+                                    } else if count > 0 {
+                                        Text("\(count)")
                                             .font(.subheadline)
                                             .foregroundStyle(.secondary)
                                     }
@@ -180,7 +220,7 @@ struct ShelfHome: View {
                         }
                         Button { newCategory = true } label: {
                             Label("New Collection", systemImage: "plus")
-                                .foregroundStyle(Color.blue)
+                                .foregroundStyle(BrandColor.blue)
                         }
                     }
                 }
@@ -201,10 +241,13 @@ struct ShelfHome: View {
                     SettingsView(model: model, scan: { scanning = true })
                 case .inbox:
                     List {
+                        if model.inbox.pending.isEmpty && model.inbox.received.isEmpty {
+                            Text("Things you send from your computer appear here.").foregroundStyle(.secondary)
+                        }
                         ForEach(model.inbox.pending) { pendingRow($0) }
                         ForEach(model.inbox.received) { receivedRow($0) }
                     }
-                    .navigationTitle(model.usesGroup ? "From Your Devices" : "From Computer")
+                    .navigationTitle(model.usesGroup ? "From Your Devices" : model.pairing?.pcName.map { "From \($0)" } ?? "From Computer")
                 case .all:
                     ClipGrid(model: model, mode: .all)
                 case .favorites:

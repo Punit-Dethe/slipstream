@@ -1,6 +1,16 @@
 import Photos
 import QuickLook
 import SwiftUI
+import UIKit
+
+private func menuSwatchImage(_ hex: String) -> UIImage {
+    let color = collectionSwatchUIColor(hex) ?? UIColor(BrandColor.blue)
+    let size = CGSize(width: 14, height: 14)
+    return UIGraphicsImageRenderer(size: size).image { ctx in
+        color.setFill()
+        ctx.cgContext.fillEllipse(in: CGRect(origin: .zero, size: size))
+    }.withRenderingMode(.alwaysOriginal)
+}
 
 func swatch(_ value: String?) -> Color? {
     guard let value, matches(value, #"^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"#),
@@ -553,7 +563,11 @@ struct ClipGrid: View {
                     ("Ochre", "#3A2E1B"), ("Olive", "#2B3321"),
                 ], id: \.1) { name, hex in
                     Button { model.edit(path(category, "update"), ["color": hex]) } label: {
-                        Label(name, systemImage: "circle.fill")
+                        Label {
+                            Text(name)
+                        } icon: {
+                            Image(uiImage: menuSwatchImage(hex))
+                        }
                     }
                 }
                 Button("Clear Color") { model.edit(path(category, "update"), ["color": NSNull()]) }
@@ -1149,7 +1163,9 @@ struct ItemDetail: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Circle()
-                                    .fill(swatch(currentCategory?.color) ?? Color.secondary)
+                                    .fill(currentCategory != nil
+                                          ? (collectionDisplayColor(currentCategory?.color) ?? BrandColor.blue)
+                                          : Color.secondary)
                                     .frame(width: 8, height: 8)
                                 Text(currentCategoriesLabel)
                                     .font(.subheadline.weight(.medium))
@@ -1168,7 +1184,7 @@ struct ItemDetail: View {
                             model.edit(path(current, "update"), ["favorite": !current.favorite])
                         } label: {
                             Image(systemName: current.favorite ? "star.fill" : "star")
-                                .foregroundStyle(current.favorite ? Color.yellow : Color.primary)
+                                .foregroundStyle(current.favorite ? BrandColor.amber : Color.primary)
                                 .accessibilityLabel(current.favorite ? "Unstar" : "Star")
                         }
                         Menu {
