@@ -8,7 +8,7 @@ The gradient is the logo. It has no shape inside, so it is used in two ways:
 
 Where a system allows one colour only (Android status bar and themed icons), the gradient becomes a fade from faint to solid in the same shape.
 
-This logo is not final (December 2026). To change it, replace the source and run, from anywhere, without installing anything:
+To change the logo, replace the source and run, from anywhere, without installing anything:
 
 ```bash
 node assets/brand/generate-icons.mjs
@@ -16,7 +16,7 @@ node assets/brand/generate-icons.mjs
 
 | File | What it is |
 | --- | --- |
-| `slipstream-logo-source.png` | The original picture. The script trims the dark edge the background remover left. |
+| `slipstream-logo-source.png` | The gradient the owner chose on 2026-12-25: night, blue, a soft blush, orange. The script trims its outermost pixels. |
 | `slipstream-wordmark.svg` | "Slipstream" in Instrument Sans SemiBold (SIL Open Font License 1.1), -3 % spacing, as outlines |
 | `logo.mjs`, `generate-icons.mjs` | Draw everything below |
 | `slipstream-icon-{1024,192,64}.png` | Linux packages, desktop app, Shelf, macOS menu bar |
