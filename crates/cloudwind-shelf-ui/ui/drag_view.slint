@@ -69,7 +69,7 @@ component DeviceDot inherits Rectangle {
         border-radius: 3.5px;
         border-width: 1.5px;
         border-color: Theme.card-bg;
-        background: device.online ? Theme.green : Theme.ink-3;
+        background: device.online ? Theme.green : Theme.ink-detail;
     }
 }
 
@@ -189,7 +189,7 @@ export component QuickSendBox inherits Rectangle {
                     root.selected-device-alias == "" ? "waiting to connect" : "waiting for " + root.selected-device-alias
                 ) :
                 "to " + root.selected-device-alias;
-            color: root.qs-hot ? Theme.accent : Theme.ink-2;
+            color: root.qs-hot ? Theme.quick-send-hot-ink : Theme.ink-2;
             font-family: Theme.font-sans;
             font-size: 10px;
             font-weight: root.qs-hot ? 600 : 400;
@@ -356,7 +356,7 @@ component DropZone inherits Rectangle {
             }
             if !root.collection-hot : Text {
                 text: "Or drop onto a collection above";
-                color: Theme.ink-3;
+                color: Theme.ink-detail;
                 font-family: Theme.font-sans;
                 font-size: 10.5px;
                 horizontal-alignment: center;

@@ -63,15 +63,26 @@ fn shelf(edge: ShelfEdge) -> ShelfController {
             })
             .unwrap();
     }
-    let text = |body: &str, age| NewItem::from_text(Lane::Clipboard, body, Origin::pc(None), now - age);
+    let text =
+        |body: &str, age| NewItem::from_text(Lane::Clipboard, body, Origin::pc(None), now - age);
     let file = |name: &str, mime: &str, age| {
-        NewItem::from_file(Lane::Clipboard, name, 2048, mime, None, Origin::device("Pixel 8"), now - age)
+        NewItem::from_file(
+            Lane::Clipboard,
+            name,
+            2048,
+            mime,
+            None,
+            Origin::device("Pixel 8"),
+            now - age,
+        )
     };
     store.insert(text("a plain note", 60)).unwrap();
     store.insert(text("https://example.com/page", 120)).unwrap();
     store.insert(text("#3366ff", 180)).unwrap();
     store.insert(file("photo.png", "image/png", 240)).unwrap();
-    store.insert(file("report.pdf", "application/pdf", 300)).unwrap();
+    store
+        .insert(file("report.pdf", "application/pdf", 300))
+        .unwrap();
     let mut secret = text(SECRET, 90);
     secret.secret_concealed = true;
     secret.secret_kind = Some(SecretKind::ApiKey);
@@ -137,8 +148,15 @@ fn check_menu_page(ui: &ShelfWindow, what: &str) {
         key(ui, Key::DownArrow);
         seen.insert(pointed_at(ui));
     }
-    assert_eq!(seen, rows, "{what}: Down must reach every enabled row and no other");
-    assert!(problems(ui.window()).is_empty(), "{what}: {:?}", problems(ui.window()));
+    assert_eq!(
+        seen, rows,
+        "{what}: Down must reach every enabled row and no other"
+    );
+    assert!(
+        problems(ui.window()).is_empty(),
+        "{what}: {:?}",
+        problems(ui.window())
+    );
 }
 
 fn focus_card(ui: &ShelfWindow, kind: CardKind, secret: bool) -> i32 {
@@ -171,11 +189,18 @@ fn card_menu_works_from_the_keyboard_for_every_kind() {
         let what = format!("{kind:?} secret={secret}");
         focus_card(ui, kind, secret);
         key(ui, Key::Menu);
-        assert!(ui.get_category_menu_open(), "{what}: Menu key opens the menu");
+        assert!(
+            ui.get_category_menu_open(),
+            "{what}: Menu key opens the menu"
+        );
         assert!(pointed_at(ui) >= 1000, "{what}: starts on a row");
         check_menu_page(ui, &what);
 
-        for (row, page) in [(1012, "categories"), (1007, "transforms"), (1008, "send-devices")] {
+        for (row, page) in [
+            (1012, "categories"),
+            (1007, "transforms"),
+            (1008, "send-devices"),
+        ] {
             let there = tree(ui.window()).iter().any(|n| n.index() == row);
             if !there {
                 continue;
@@ -193,11 +218,18 @@ fn card_menu_works_from_the_keyboard_for_every_kind() {
             // Esc: one step back, onto the row it came from.
             key(ui, Key::Escape);
             assert_eq!(ui.get_category_menu_page(), "main");
-            assert_eq!(pointed_at(ui), row, "{what}: back on the row that opened {page}");
+            assert_eq!(
+                pointed_at(ui),
+                row,
+                "{what}: back on the row that opened {page}"
+            );
         }
         key(ui, Key::Escape);
         assert!(!ui.get_category_menu_open(), "{what}");
-        assert!(pointed_at(ui) >= 100_000, "{what}: focus is back on the card");
+        assert!(
+            pointed_at(ui) >= 100_000,
+            "{what}: focus is back on the card"
+        );
     }
 }
 
@@ -239,7 +271,11 @@ fn pills_are_reached_moved_and_opened_from_the_keyboard() {
     let ui = ctrl.window();
     key(ui, Key::UpArrow);
     assert_eq!(ui.get_nav_region(), 1);
-    assert_eq!(label_at(ui, pointed_at(ui)), "All", "starts on the open tab");
+    assert_eq!(
+        label_at(ui, pointed_at(ui)),
+        "All",
+        "starts on the open tab"
+    );
     key(ui, Key::Home);
     let mut names = Vec::new();
     for _ in 0..8 {
@@ -248,7 +284,16 @@ fn pills_are_reached_moved_and_opened_from_the_keyboard() {
     }
     assert_eq!(
         names,
-        ["Drop", "Favorites", "Filter by type", "All", "Work", "Ideas", "Home", "Add collection"]
+        [
+            "Drop",
+            "Favorites",
+            "Filter by type",
+            "All",
+            "Work",
+            "Ideas",
+            "Home",
+            "Add collection"
+        ]
     );
     assert_eq!(pointed_at(ui), 0, "wraps around");
 
@@ -288,7 +333,11 @@ fn pills_are_reached_moved_and_opened_from_the_keyboard() {
     assert_eq!(label_at(ui, pointed_at(ui)), "Delete category");
     key(ui, Key::Return);
     assert_eq!(ui.get_pill_menu_page(), "confirm-delete");
-    assert_eq!(label_at(ui, pointed_at(ui)), "Cancel", "the safe answer comes first");
+    assert_eq!(
+        label_at(ui, pointed_at(ui)),
+        "Cancel",
+        "the safe answer comes first"
+    );
     check_menu_page(ui, "delete question");
     key(ui, Key::Escape);
     assert!(ui.get_pill_menu_open());
@@ -313,12 +362,20 @@ fn adding_a_collection_from_the_keyboard() {
     assert_eq!(label_at(ui, pointed_at(ui)), "Add collection");
     key(ui, Key::Return);
     assert!(ui.get_adding_category());
-    assert!(problems(ui.window()).is_empty(), "{:?}", problems(ui.window()));
+    assert!(
+        problems(ui.window()).is_empty(),
+        "{:?}",
+        problems(ui.window())
+    );
     for c in ["R", "e", "i"] {
         key(ui, c);
     }
     key(ui, Key::Tab);
-    assert_eq!(ui.get_new_category_name(), "Rei", "Tab must not throw the name away");
+    assert_eq!(
+        ui.get_new_category_name(),
+        "Rei",
+        "Tab must not throw the name away"
+    );
     key(ui, Key::Return);
     assert_eq!(*added.borrow(), ["Rei"]);
     assert!(!ui.get_adding_category());
@@ -338,8 +395,15 @@ fn every_screen_has_names_and_a_secret_stays_secret() {
         let ui = ctrl.window();
         let check = |what: &str| {
             fit(ui);
-            assert!(problems(ui.window()).is_empty(), "{edge:?} {what}: {:?}", problems(ui.window()));
-            assert!(!everything_spoken(ui.window()).contains("NEVER"), "{edge:?} {what}: secret spoken");
+            assert!(
+                problems(ui.window()).is_empty(),
+                "{edge:?} {what}: {:?}",
+                problems(ui.window())
+            );
+            assert!(
+                !everything_spoken(ui.window()).contains("NEVER"),
+                "{edge:?} {what}: secret spoken"
+            );
         };
         check("cards");
         let cards: Vec<_> = tree(ui.window())
@@ -347,9 +411,20 @@ fn every_screen_has_names_and_a_secret_stays_secret() {
             .filter(|n| n.index() >= 100_000)
             .map(|n| (n.label.clone(), n.get(Prop::Description)))
             .collect();
-        assert!(cards.iter().any(|(l, d)| l == "a plain note, Text" && d.starts_with("1m")), "{cards:?}");
-        assert!(cards.iter().any(|(l, _)| l == "API key, protected"), "{cards:?}");
-        assert!(cards.iter().any(|(l, _)| l == "photo.png, Image"), "{cards:?}");
+        assert!(
+            cards
+                .iter()
+                .any(|(l, d)| l == "a plain note, Text" && d.starts_with("1m")),
+            "{cards:?}"
+        );
+        assert!(
+            cards.iter().any(|(l, _)| l == "API key, protected"),
+            "{cards:?}"
+        );
+        assert!(
+            cards.iter().any(|(l, _)| l == "photo.png, Image"),
+            "{cards:?}"
+        );
 
         ui.set_force_hover_card_id(ui.get_visible_cards().row_data(0).unwrap().id);
         check("hover buttons");
@@ -367,11 +442,21 @@ fn every_screen_has_names_and_a_secret_stays_secret() {
         for index in 0..ui.get_total_card_count() {
             key(ui, Key::Home);
             for _ in 0..index {
-                key(ui, if edge == ShelfEdge::Top { Key::RightArrow } else { Key::DownArrow });
+                key(
+                    ui,
+                    if edge == ShelfEdge::Top {
+                        Key::RightArrow
+                    } else {
+                        Key::DownArrow
+                    },
+                );
             }
             key(ui, " ");
             assert!(ui.get_preview().active, "card {index}");
-            check(&format!("preview of card {index} ({})", ui.get_preview().kind));
+            check(&format!(
+                "preview of card {index} ({})",
+                ui.get_preview().kind
+            ));
             key(ui, " ");
             assert!(!ui.get_preview().active);
         }
@@ -392,12 +477,19 @@ fn preview_buttons_take_the_keyboard_and_give_it_back() {
     key(ui, Key::Tab);
     assert_eq!(ui.get_active_tab_id(), tab, "Tab stays in the preview");
     key(ui, Key::Return);
-    assert!(ui.get_preview().editing, "second button is Edit ({})", edits.borrow());
+    assert!(
+        ui.get_preview().editing,
+        "second button is Edit ({})",
+        edits.borrow()
+    );
     *edits.borrow_mut() += 1;
 
     // Unsaved text: Esc asks, Esc again goes back to the text, and only the button discards.
     key(ui, "x");
-    assert_ne!(ui.get_preview_edit_body(), ui.get_preview_edit_initial_body());
+    assert_ne!(
+        ui.get_preview_edit_body(),
+        ui.get_preview_edit_initial_body()
+    );
     key(ui, Key::Escape);
     assert!(ui.get_preview_edit_confirm_discard());
     key(ui, Key::Escape);
@@ -405,9 +497,17 @@ fn preview_buttons_take_the_keyboard_and_give_it_back() {
     assert!(ui.get_preview().editing);
     let body = ui.get_preview_edit_body();
     key(ui, "y");
-    assert_ne!(ui.get_preview_edit_body(), body, "typing goes on in the text");
+    assert_ne!(
+        ui.get_preview_edit_body(),
+        body,
+        "typing goes on in the text"
+    );
     key(ui, Key::Escape);
-    assert!(problems(ui.window()).is_empty(), "{:?}", problems(ui.window()));
+    assert!(
+        problems(ui.window()).is_empty(),
+        "{:?}",
+        problems(ui.window())
+    );
     key(ui, Key::Tab);
     key(ui, Key::Return);
     assert!(!ui.get_preview().editing, "Discard changes");
@@ -419,7 +519,10 @@ fn preview_buttons_take_the_keyboard_and_give_it_back() {
     if ui.get_preview().active {
         key(ui, Key::Tab);
         key(ui, Key::Escape);
-        assert!(!ui.get_preview().active, "Esc from a preview button closes the preview");
+        assert!(
+            !ui.get_preview().active,
+            "Esc from a preview button closes the preview"
+        );
     }
     key(ui, Key::LeftArrow);
     assert_eq!(ui.get_focused_card_index(), before);
@@ -443,7 +546,10 @@ fn an_opened_preview_leaves_the_keyboard_on_the_cards() {
         assert!(!ui.get_preview().active);
         key(ui, Key::Return);
     }
-    assert_eq!(*log.borrow(), ["card", "button", "card", "card", "button", "card"]);
+    assert_eq!(
+        *log.borrow(),
+        ["card", "button", "card", "card", "button", "card"]
+    );
 }
 
 #[test]
@@ -477,7 +583,10 @@ fn f6_walks_through_the_parts_and_shift_arrows_select() {
     let id = Rc::clone(&starred);
     ui.on_card_favorite(move |card| *id.borrow_mut() = Some(card));
     chord(ui, Key::Control, "d");
-    assert_eq!(*starred.borrow(), Some(ui.get_visible_cards().row_data(3).unwrap().id));
+    assert_eq!(
+        *starred.borrow(),
+        Some(ui.get_visible_cards().row_data(3).unwrap().id)
+    );
 }
 
 #[test]

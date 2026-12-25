@@ -26,7 +26,9 @@ impl Node {
             .unwrap_or_default()
     }
     pub fn index(&self) -> i32 {
-        self.get(AccessibleStringProperty::ItemIndex).parse().unwrap_or(-1)
+        self.get(AccessibleStringProperty::ItemIndex)
+            .parse()
+            .unwrap_or(-1)
     }
     pub fn is(&self, what: AccessibleStringProperty) -> bool {
         self.get(what) == "true"
@@ -47,7 +49,11 @@ fn walk(item: ItemRc, out: &mut Vec<Node>) {
             .accessible_string_property(AccessibleStringProperty::Label)
             .map(|s| s.to_string())
             .unwrap_or_default();
-        out.push(Node { item: item.clone(), role, label });
+        out.push(Node {
+            item: item.clone(),
+            role,
+            label,
+        });
     }
     let mut child = item.first_child();
     while let Some(next) = child {
@@ -60,7 +66,10 @@ fn walk(item: ItemRc, out: &mut Vec<Node>) {
 pub fn tree(window: &slint::Window) -> Vec<Node> {
     slint::platform::update_timers_and_animations();
     let mut out = Vec::new();
-    walk(ItemRc::new_root(WindowInner::from_pub(window).component()), &mut out);
+    walk(
+        ItemRc::new_root(WindowInner::from_pub(window).component()),
+        &mut out,
+    );
     out
 }
 
@@ -101,7 +110,10 @@ pub fn problems(window: &slint::Window) -> Vec<String> {
                 .supported_accessibility_actions()
                 .contains(i_slint_core::accessibility::SupportedAccessibilityAction::Default)
         {
-            bad.push(format!("{:?} \"{}\" can't be pressed", node.role, node.label));
+            bad.push(format!(
+                "{:?} \"{}\" can't be pressed",
+                node.role, node.label
+            ));
         }
         if !node.get(AccessibleStringProperty::Checked).is_empty()
             && node.is(AccessibleStringProperty::Checked)
@@ -110,7 +122,10 @@ pub fn problems(window: &slint::Window) -> Vec<String> {
             bad.push(format!("\"{}\" hides that it is checked", node.label));
         }
         if node.role == AccessibleRole::Slider
-            && node.get(AccessibleStringProperty::Value).parse::<f32>().is_err()
+            && node
+                .get(AccessibleStringProperty::Value)
+                .parse::<f32>()
+                .is_err()
         {
             bad.push(format!("slider \"{}\" has no number", node.label));
         }
@@ -123,23 +138,37 @@ pub fn everything_spoken(window: &slint::Window) -> String {
     use AccessibleStringProperty as P;
     tree(window)
         .iter()
-        .flat_map(|n| [P::Label, P::Value, P::Description, P::PlaceholderText, P::Id].map(|p| n.get(p)))
+        .flat_map(|n| {
+            [
+                P::Label,
+                P::Value,
+                P::Description,
+                P::PlaceholderText,
+                P::Id,
+            ]
+            .map(|p| n.get(p))
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
 pub fn key<C: ComponentHandle>(ui: &C, key: impl Into<SharedString>) {
     let text: SharedString = key.into();
-    ui.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-    ui.window().dispatch_event(WindowEvent::KeyReleased { text });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
     slint::platform::update_timers_and_animations();
 }
 
 #[allow(dead_code)]
 pub fn chord<C: ComponentHandle>(ui: &C, modifier: Key, with: impl Into<SharedString>) {
     let modifier: SharedString = modifier.into();
-    ui.window().dispatch_event(WindowEvent::KeyPressed { text: modifier.clone() });
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: modifier.clone(),
+    });
     key(ui, with);
-    ui.window().dispatch_event(WindowEvent::KeyReleased { text: modifier });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: modifier });
     slint::platform::update_timers_and_animations();
 }
