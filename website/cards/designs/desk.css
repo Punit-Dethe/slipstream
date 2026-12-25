@@ -1,0 +1,28 @@
+/* Desk: seven papers. The paper says what kind it is, the words always start at the same place,
+   and the one drawing always sits in the bottom right corner. */
+:is(.d-desk,.d-night){border-radius:11px;--ink:#1c1b19;color:var(--ink);transition:transform .18s cubic-bezier(.2,.8,.3,1)}
+:is(.d-desk,.d-night):hover{transform:translateY(-2px)}
+:is(.d-desk,.d-night)>svg{position:absolute;inset:0;width:100%;height:100%;border-radius:11px;overflow:hidden;display:block}
+:is(.d-desk,.d-night) .w{position:absolute;left:14px;top:12px;width:146px;font:560 17.5px/19px Newsreader,serif;letter-spacing:-.012em;overflow-wrap:break-word;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;text-wrap:pretty}
+:is(.d-desk,.d-night) .w.long{font:500 13.5px/15.5px Newsreader,serif;letter-spacing:-.006em;-webkit-line-clamp:6}
+:is(.d-desk,.d-night) .w.say{font-size:21px;line-height:22.500px;font-weight:530;letter-spacing:-.018em;-webkit-line-clamp:4}
+:is(.d-desk,.d-night) .w.items{-webkit-line-clamp:5}
+:is(.d-desk,.d-night) .w.code{font:500 13px/16px Cascadia,monospace;letter-spacing:-.02em;white-space:pre;display:block;height:80px;width:142px}
+:is(.d-desk,.d-night) .w.cmd{font-weight:600;font-size:15px;white-space:pre-wrap}
+:is(.d-desk,.d-night) .w.big{font:660 23px/24px Hanken,sans-serif;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+:is(.d-desk,.d-night) .w.hex{font:660 17px/19px Hanken,sans-serif;letter-spacing:.01em}
+:is(.d-desk,.d-night) .w em{font-style:normal;color:#b3311f}
+:is(.d-desk,.d-night) .f{position:absolute;left:14px;bottom:10px;width:106px;display:flex;gap:6px;align-items:center;font:600 11.5px/13px Hanken,sans-serif;white-space:nowrap}
+:is(.d-desk,.d-night).k-link .f{width:98px}
+:is(.d-desk,.d-night) .f b{font-weight:600;overflow:hidden;text-overflow:ellipsis}
+:is(.d-desk,.d-night) .f i{font-style:normal;font-weight:480;opacity:.75}
+:is(.d-desk,.d-night) .f svg{width:12px;height:12px;flex:none;fill:currentColor}
+:is(.d-desk,.d-night).k-audio .f,:is(.d-desk,.d-night).k-secret{--ink:#fbeee2;color:var(--ink)}
+:is(.d-desk,.d-night).k-image .f{color:#fff;text-shadow:0 0 3px #000c,0 0 8px #0008}
+:is(.d-desk,.d-night) .dim{fill:#000;opacity:.05}.light :is(.d-desk,.d-night) .dim{opacity:0}
+:is(.d-desk,.d-night) .edge{fill:none;stroke:#000;stroke-width:1;opacity:0}.light :is(.d-desk,.d-night) .edge{opacity:.13}
+:is(.d-desk,.d-night) .mv{transition:transform .25s cubic-bezier(.2,.8,.3,1);transform-box:fill-box;transform-origin:center}
+:is(.d-desk,.d-night):hover .mv{transform:rotate(-7deg)}
+
+/* the same desk with the lamp off: dark papers, the drawings keep their colour */
+.d-night{--ink:#f3f0e8}.d-night .w em{color:#ff8f75}.d-night .edge{opacity:0!important}.d-night .dim{opacity:0!important}

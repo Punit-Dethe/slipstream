@@ -1,0 +1,38 @@
+@font-face{font-family:Hanken;src:url(fonts/hanken-grotesk-latin.woff2) format("woff2");font-weight:100 900}
+@font-face{font-family:Newsreader;src:url(fonts/newsreader-latin-opsz-normal.woff2) format("woff2");font-weight:200 800}
+@font-face{font-family:Newsreader;src:url(fonts/newsreader-latin-opsz-italic.woff2) format("woff2");font-weight:200 800;font-style:italic}
+@font-face{font-family:Cascadia;src:url(fonts/cascadia-mono-latin.woff2) format("woff2");font-weight:200 700}
+@font-face{font-family:Selawik;src:url(fonts/selawik-regular.woff2) format("woff2");font-weight:400}
+@font-face{font-family:Selawik;src:url(fonts/selawik-semibold.woff2) format("woff2");font-weight:600}
+*{box-sizing:border-box}
+html{--panel:#000;--ui:#f2f2f4;--ui2:#9a9ea7;--pill:#1c1d21;--wall:#17181a;background:var(--wall)}
+html.light{--panel:#f4f5f7;--ui:#1a1c20;--ui2:#5f646f;--pill:#e3e6eb;--wall:#e4e5e8}
+body{margin:0;font:400 12px/16px Hanken,sans-serif;color:var(--ui);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+button{font:inherit;color:inherit}
+.desk{position:relative;height:min(100vh,760px);background:#2c3a44 url(img/ridge.webp) center/cover;overflow:hidden}
+.shelf{position:relative;width:min(1130px,100% - 48px);margin:0 auto;background:var(--panel);border-radius:0 0 24px 24px;padding:11px 0 10px;box-shadow:0 10px 40px #0005}
+.find{display:flex;align-items:center;gap:8px;padding:0 17px;color:var(--ui2);font-size:12.5px}
+.find svg{width:14px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
+.tabs{display:flex;gap:6px;padding:10px 12px 0;white-space:nowrap;overflow:hidden}
+.tabs>*{font-weight:500;padding:5px 12px;border-radius:14px;background:var(--pill)}
+.tabs b{background:#fff;color:#17191d;font-weight:650}
+.row{display:flex;gap:12px;padding:12px 14px 9px;overflow-x:auto;scrollbar-width:none;outline:0}
+.row::-webkit-scrollbar{display:none}
+.wall{padding:72px 0 120px}
+.grid{--panel:var(--wall);zoom:1.6;display:grid;grid-template-columns:repeat(auto-fill,172px);gap:14px;justify-content:center;width:min(100%,760px);margin:0 auto}
+.pick{position:fixed;z-index:9;left:50%;bottom:22px;transform:translateX(-50%);display:flex;gap:4px;padding:4px;border-radius:24px;background:#0b0c0ef2;color:#fff;box-shadow:0 4px 20px #0006}
+.pick button{border:0;background:none;color:#c9ccd3;font-weight:550;font-size:13px;padding:9px 16px;border-radius:20px;cursor:pointer;white-space:nowrap}
+.pick button[aria-pressed=true]{background:#fff;color:#111}
+.pick i{width:1px;background:#ffffff30;margin:8px 4px}
+.pick button:focus-visible{outline:2px solid #fff;outline-offset:1px}
+
+/* every card is exactly this box, in every design */
+.card{position:relative;flex:none;width:172px;height:134px;padding:0;border:0;border-radius:15px;background:none;text-align:left;cursor:pointer;outline:0;color:#17181a}
+.card.on,.card:focus-visible{box-shadow:0 0 0 2px var(--panel),0 0 0 4.500px #0a84ff}
+.grid .card.on,.grid .card:focus-visible{box-shadow:0 0 0 2px var(--wall),0 0 0 4.500px #0a84ff}
+.act{position:absolute;z-index:5;right:8px;top:8px;display:flex;gap:4px;opacity:0;transition:opacity .12s}
+.act span{width:23px;height:23px;border-radius:50%;background:#141518;display:grid;place-items:center}
+.act svg{width:12px;height:12px;fill:none;stroke:#fff;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.card:hover .act{opacity:1}
+@media (max-width:700px){.shelf{width:calc(100% - 20px)}.desk{height:60vh}.grid{zoom:1}.pick button{padding:9px 12px}.wall{padding-top:32px}}
+@media (prefers-reduced-motion:reduce){.card,.card *{transition:none!important;animation:none!important}}
