@@ -4,6 +4,8 @@
 // desktop appearance freely.
 
 export global DesktopTheme {
+    // The logo in that many physical pixels (src/brand.rs).
+    pure callback logo(pixels: float) -> image;
     // Independent desktop theme mode (false = light, true = dark).
     in-out property <bool> dark: false;
 

@@ -13,6 +13,9 @@ mod library;
 #[path = "../src/notifications.rs"]
 mod notifications;
 
+#[path = "../src/brand.rs"]
+mod brand;
+
 slint::include_modules!();
 
 use std::{
@@ -274,6 +277,7 @@ fn main() -> Result<()> {
     std::fs::create_dir_all(&out)?;
 
     let window = MainWindow::new()?;
+    brand::attach(&window);
     notifications::attach(&window);
     window.window().set_size(LogicalSize::new(1180.0, 760.0));
     let (tx, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();

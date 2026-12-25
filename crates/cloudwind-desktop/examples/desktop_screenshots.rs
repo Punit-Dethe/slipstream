@@ -25,6 +25,9 @@ use slint::{
     ComponentHandle, Image, LogicalSize, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel,
 };
 
+#[path = "../src/brand.rs"]
+mod brand;
+
 slint::include_modules!();
 
 const SCALE: f32 = 2.0;
@@ -838,6 +841,7 @@ fn main() -> anyhow::Result<()> {
     fs::create_dir_all(&out)?;
 
     let window = MainWindow::new()?;
+    brand::attach(&window);
     populate_send_fake(&window);
     populate_devices_fake(&window);
     populate_settings_fake(&window);

@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod brand;
 mod computers;
 mod devices;
 mod library;
@@ -114,6 +115,7 @@ fn main() -> anyhow::Result<()> {
 
     let library_backend = std::sync::Arc::new(library::HttpBackend::new(&api_base));
     let window = MainWindow::new()?;
+    brand::attach(&window);
     window.set_agent_offline(!api.is_agent_reachable());
     {
         let weak = window.as_weak();
