@@ -1,0 +1,97 @@
+{
+  "about": "Shared cases for docs/LOCKED_COLLECTIONS.md. A key's private part is 32 times its seed byte. Regenerate with SLIPSTREAM_WRITE_LOCKED_FIXTURES=1.",
+  "box": {
+    "plain": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+    "purpose": "slipstream-vault/1\nc8f193e678e762f9\nabababababababababababababababababababababababababababababababab",
+    "recipient_public": "BHE1+k/ZOgnc6Yu/aBtL/PUOfA1jVOYq+wv/KjQpYXhl7UwfAt25Aj7lalV+UV1qncZsEfIglg3llDNN9Yh3ZyQ=",
+    "recipient_seed": 9,
+    "sealed": "AQSdNGqr4UZttQBnSa5SUfdZEqIza1AiVA8p8dvcmOoyNiwSlrcCe7WSFNWXF3t8yQ7Mcq6+onKbFhgLuonIfIdXyZfEQWM6wtBil9+yfiY1nRB+nYzXXFZ/rs9U8ww2QLWifuw6NM1nDBjNwgc7Vka0"
+  },
+  "code": {
+    "code": "K7MPQ-4XQ2R-0A1B2-C3D4E-ZYXWV",
+    "sealed": "piU14ds+iYKdQ89JNmnSYA5zWySPw4okLRUx4iz7lOR07crD+ooKw5N7En4TkLlR",
+    "typed_bad": [
+      "",
+      "K7MPQ",
+      "K7MPQ-4XQ2R-0A1B2-C3D4E-ZYXWU",
+      "K7MPQ-4XQ2R-0A1B2-C3D4E-ZYXWVV"
+    ],
+    "typed_ok": [
+      "k7mpq4xq2r0a1b2c3d4ezyxwv",
+      " K7MPQ 4XQ2R OAIB2 C3D4E ZYXWV "
+    ],
+    "typed_wrong": [
+      "K7MPQ-4XQ2R-0A1B2-C3D4E-ZYXWT"
+    ]
+  },
+  "file": {
+    "cases": [
+      {
+        "sealed": "4VpGDQ06cQ8NsP+VGJrGGw==",
+        "sealed_size": 16,
+        "sha256": "2e01f7c3bfe50d711b0de8dd7a16b466133a52a4002433b7fcb31df3c6bb6e65",
+        "size": 0
+      },
+      {
+        "sealed": "MlDq606gOxTE1qWZub2h80I=",
+        "sealed_size": 17,
+        "sha256": "ef2150a98ba6f97d535a194514afd890527b019c644a02fad50150d20a735590",
+        "size": 1
+      },
+      {
+        "sealed": null,
+        "sealed_size": 262159,
+        "sha256": "abaaffc44408ba9c307440c15f84f17289273d39119842bdc7ebdaea5cb24e02",
+        "size": 262143
+      },
+      {
+        "sealed": null,
+        "sealed_size": 262160,
+        "sha256": "7d4b03765566a3a461ae217cff1148abcf69ddc90ed9528cb56ec437fc4305e5",
+        "size": 262144
+      },
+      {
+        "sealed": null,
+        "sealed_size": 262177,
+        "sha256": "387ba274a698cdaecdc241a216287285c2c6b95cb0b9c4054b588cb053445d86",
+        "size": 262145
+      },
+      {
+        "sealed": null,
+        "sealed_size": 786480,
+        "sha256": "906a8c5afd55d9e0aa36bbeddb8503707bbab4de8a739dfba0f556f1cd71df67",
+        "size": 786432
+      }
+    ],
+    "key": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+    "piece": 262144,
+    "plain": "byte i is (i * 7 + i / 256) mod 256"
+  },
+  "item": {
+    "envelope": {
+      "app": "Notes",
+      "formats": {
+        "html": "PGI+c2s8L2I+"
+      },
+      "in": [
+        "all",
+        "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      ],
+      "kind": "text",
+      "text": "sk-test-1234 grüße 👋",
+      "title": "My key",
+      "v": 1
+    },
+    "sealed": "yPGT5njnYvkBBCCcMXtjeTXdPaHFT2NJXfsx+X0pPfCFcQMgWVyarLg/3eTGn8F6DHTCDMaSZi8EmJK6N6S6R9LHDNipmYY5H5vKsDHLK8wms7J1UWZUu9E8wY6IqLT8zko3ICOoTCOiIvnr+7/xjnAPLKEIN0zMHLN2KNiW00t8y+qRpkDft1EQihnS7yIC3oFu5rXIQmj42j5bdTPw/5eyb57B/BY19zfSViXYxWhVnOKrG83sr2BIfGngOfQFaJkkcL4CgTA9pUQrwEfvKvIRpTCEXDiTcq/tvBg9P81Silre9vvwOwrcN4a5D9XjyfoWP5ozmyhhuok+DQAzjJmoow=="
+  },
+  "member_signature": {
+    "member": "abababababababababababababababababababababababababababababababab",
+    "public": "BHE1+k/ZOgnc6Yu/aBtL/PUOfA1jVOYq+wv/KjQpYXhl7UwfAt25Aj7lalV+UV1qncZsEfIglg3llDNN9Yh3ZyQ=",
+    "text": "slipstream-box-key/1\nabababababababababababababababababababababababababababababababab\nBHE1+k/ZOgnc6Yu/aBtL/PUOfA1jVOYq+wv/KjQpYXhl7UwfAt25Aj7lalV+UV1qncZsEfIglg3llDNN9Yh3ZyQ="
+  },
+  "vault": {
+    "id": "c8f193e678e762f9",
+    "public": "BB4YUy/UdUwC8wQdnHXOszuD/9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt/khuztdcepDGoYiBwKM=",
+    "seed": 7
+  }
+}

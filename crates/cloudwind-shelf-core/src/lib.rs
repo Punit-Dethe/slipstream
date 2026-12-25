@@ -38,6 +38,8 @@ pub mod fake;
 pub mod linkmeta;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
+#[cfg(feature = "sqlite")]
+pub mod vault;
 #[cfg(feature = "thumbnails")]
 pub mod thumbs;
 

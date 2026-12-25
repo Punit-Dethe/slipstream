@@ -10,7 +10,7 @@ license.workspace = true
 fake = []
 # `sqlite::SqliteStore`: the persistent `ItemStore` (bundled SQLite with FTS5). The agent's
 # `shelf` feature enables this.
-sqlite = ["dep:rusqlite", "dep:tempfile", "dep:cloudwind-core", "dep:serde_json", "dep:base64"]
+sqlite = ["dep:rusqlite", "dep:tempfile", "dep:cloudwind-core", "dep:serde_json", "dep:base64", "dep:p256", "dep:aes-gcm", "dep:hkdf"]
 # `linkmeta::LinkPreviewer`: opt-in link previews (page title + og:image) fetched over HTTP(S)
 # with `ureq`. Nothing is fetched unless the user enabled link previews.
 linkmeta = ["dep:serde_json", "dep:ureq", "dep:url"]
@@ -34,6 +34,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 jpeg-decoder = { version = "0.3", default-features = false, optional = true }
 moxcms = { version = "0.8", optional = true }
 tempfile = { version = "3", optional = true }
+# Locked collections (docs/LOCKED_COLLECTIONS.md): the same primitives the phones have built in.
+p256 = { version = "0.13", default-features = false, features = ["ecdh", "arithmetic", "std"], optional = true }
+aes-gcm = { version = "0.10", optional = true }
+hkdf = { version = "0.12", optional = true }
 # `bundled` compiles SQLite (FTS5 included) into the binary; no default features (no extra
 # crates). The bounded prepared-statement cache is always built in.
 rusqlite = { version = "0.37", default-features = false, features = ["bundled"], optional = true }
