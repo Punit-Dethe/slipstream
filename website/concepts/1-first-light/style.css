@@ -85,7 +85,7 @@ html:not(.js) :is(.cursor,.blind){display:none}
 .chips{display:flex;gap:7px;margin-left:2px}.chips:empty{display:none}.chips b{display:flex;align-items:center;gap:8px;height:38px;padding:0 12px 0 15px;border-radius:99px;background:#2b2d33;box-shadow:inset 0 0 0 1px #ffffff24;font-size:19px;font-weight:500;animation:chip .32s var(--ease)}.chips b svg{width:11px;height:11px;stroke:#a3a8b2;stroke-width:3}@keyframes chip{from{transform:scale(.86);opacity:.3}}
 .found{position:absolute;inset:0 0 auto;z-index:8;overflow:hidden;transform-origin:0 0;visibility:hidden}.found img{width:100%;height:100%;object-fit:cover;display:block}
 .heap{--u:clamp(.78px,(100vh - 440px)/446,var(--su)*1.16);display:grid;gap:calc(14*var(--u))}.heap>div{display:flex;gap:calc(14*var(--u));width:max-content;will-change:transform}.heap .card{text-align:left;transition:opacity .4s,transform .5s var(--ease)}.heap .no{opacity:.1;transform:scale(.94)}.heap .yes{transform:scale(1.07)}
-html:not(.js) .tells>div:nth-child(n+2){display:none}html:not(.on) :is(.field,.heap){display:none}html:not(.on) .find{padding-top:14vh}html:not(.on) .found{visibility:visible;inset:auto 0 0;height:56vh}
+html:not(.js) .tells>div:first-child{opacity:1!important;transform:none!important}html:not(.js) .tells>div:nth-child(n+2){display:none}html:not(.on) :is(.field,.heap){display:none}html:not(.on) .find{padding-top:14vh}html:not(.on) .found{visibility:visible;inset:auto 0 0;height:56vh}
 
 /* 3. this window is the screen */
 .edges{position:relative;background:#b4c3d3;z-index:0}
