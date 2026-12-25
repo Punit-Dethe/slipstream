@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -34,6 +35,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -109,6 +111,7 @@ internal fun LockedCollectionNotice(name: String, hasKey: Boolean, onUnlock: () 
                 lineHeight = 20.sp,
                 color = col.ink2,
                 textAlign = TextAlign.Center,
+                style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading),
             )
             if (hasKey) {
                 Spacer(Modifier.height(22.dp))
@@ -241,6 +244,7 @@ private fun LockSheetBody(title: String, text: String, action: String, onAction:
             lineHeight = 20.sp,
             color = col.ink2,
             textAlign = TextAlign.Center,
+            style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading),
             modifier = Modifier.padding(horizontal = 6.dp),
         )
     }

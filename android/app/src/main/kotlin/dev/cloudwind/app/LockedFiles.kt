@@ -189,7 +189,7 @@ internal object LockedContent {
         KeptFile.Failed(explain(e, "Couldn't open this file. Try again."))
     }
 
-    private fun decrypt(ctx: Context, id: String, name: String): File {
+    internal fun decrypt(ctx: Context, id: String, name: String): File {
         val file = OpenedFiles.create(ctx, name)
         try {
             bringing(ctx, id) { file.outputStream().use { locked(ctx).readFile(id, it) } }

@@ -806,7 +806,7 @@ fun ClipDetailContent(
         val metaLine = listOfNotNull(
             item.source?.takeIf { it.isNotBlank() },
             createdMs.takeIf { it > 0L }?.let(::formatClipDate),
-            item.size.takeIf { it > 0L && kind != ShelfSync.KIND_FILE }?.let(::formatBytes),
+            item.size.takeIf { it > 0L && kind != ShelfSync.KIND_FILE && item.secret == null }?.let(::formatBytes),
             if (savedHere) "On this phone" else "In Google Drive".takeIf { inCloud },
         ).joinToString(" · ")
         if (metaLine.isNotEmpty() || isPending) {
