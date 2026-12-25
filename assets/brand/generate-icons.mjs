@@ -117,43 +117,33 @@ const fade = low => [[0, low], [0.3, low + 0.06], [0.52, 0.62], [0.72, 0.9], [1,
 save(`${res}drawable/ic_launcher_monochrome.xml`, vector(108, 108, shape(outline(54, 23), 31, 77, fade(0.22))));
 save(`${res}drawable/ic_stat.xml`, vector(24, 24, shape(outline(12, 10), 2, 22, fade(0.28))));
 
-// The start screen: Android gives a circle of 192 in 288 dp for it. Nested slices, each with the
-// colours of its column, draw the plate without a picture.
+// Full-screen portrait splash gradient (340x736, matching 1170x2532) with light ±1 triangular
+// dither so scaled gradients show no banding.
 {
-  const W = 180, H = 72, R = 26, left = 144 - W / 2, top = 144 - H / 2, color = plate(logo, W, H, R);
-  const slices = [0, 0.5, 1, 1.5, 2, 2.6, 3.2, 3.9, 4.6, 5.4, 6.2, 7, 8, 9, 10, 11.2, 12.5, 14, 15.5, 17, 19, 21, 23.5, 26.5, 30, 35].map((x, i) => {
-    const drop = x < R ? R - Math.sqrt(R * R - (R - x) ** 2) : 0;
-    const a = [n(left + x), n(left + W - x)], y = [n(top + drop), n(top + H - drop)];
-    const d = x < R
-      ? `M${a[0]},${y[0]}A${R},${R} 0 0 1 ${left + R},${top}H${left + W - R}A${R},${R} 0 0 1 ${a[1]},${y[0]}V${y[1]}A${R},${R} 0 0 1 ${left + W - R},${top + H}H${left + R}A${R},${R} 0 0 1 ${a[0]},${y[1]}Z`
-      : `M${a[0]},${y[0]}H${a[1]}V${y[1]}H${a[0]}Z`;
-    const stops = Array.from({ length: 13 }, (_, k) => {
-      const at = k / 12, sample = Math.max(drop + 0.4, Math.min(H - drop - 0.4, at * H));
-      return [n(at), hex(color(Math.max(x + 0.35, 0.35), sample).slice(0, 3))];
-    });
-    return shape(d, top, top + H, stops);
-  });
-  const width = 132, scale = width / word.width, x = 144 - width / 2, y = top + H * 0.45 - word.height * 0.42 * scale;
-  const place = d => d.replace(/([MLQ])([^MLQZ]*)/g, (_, letter, v) => letter + v.trim().split(' ').map((p, i) => n((i % 2 ? y : x) + p * scale)).join(' '));
-  // S l i p s t r e a m, by the number of outlines of each letter.
-  const parts = word.d.match(/M[^Z]*Z/g), letters = [1, 1, 2, 2, 1, 2, 2, 1, 2, 3].map(count => parts.splice(0, count).join(''));
-  save(`${res}drawable/ic_splash_mark.xml`, vector(288, 288, slices.join('') + letters.map((d, i) => `    <group android:name="slip${i}">
-        <path android:name="letter${i}" android:fillColor="#FFFFFFFF" android:pathData="${place(d)}" />
-    </group>
-`).join('')));
-  // The letters slip in one after the other. Whoever starts faster than that never waits for them.
-  const move = (target, property, from, to, delay) => `    <target android:name="${target}">
-        <aapt:attr name="android:animation">
-            <objectAnimator android:propertyName="${property}" android:valueFrom="${from}" android:valueTo="${to}" android:valueType="floatType"
-                android:startOffset="${delay}" android:duration="220" android:interpolator="@android:interpolator/linear_out_slow_in" />
-        </aapt:attr>
-    </target>
-`;
-  save(`${res}drawable/avd_splash_mark.xml`, `${xml}<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
-    android:drawable="@drawable/ic_splash_mark">
-${letters.map((_, i) => move(`slip${i}`, 'translateX', 14, 0, i * 16) + move(`letter${i}`, 'fillAlpha', 0, 1, i * 16)).join('')}</animated-vector>
-`);
+  const full = (l, w, h) => (x, y) => {
+    const u = x / w * 2 - 1, v = -1 + 2 * y / h;
+    return [...l.color(u * Math.sqrt(1 - 0.36 * v * v) * 0.97, v * Math.sqrt(1 - 0.36 * u * u) * 0.97), 1];
+  };
+  const W = 340, H = 736, shade = full(logo, W, H), px = Buffer.alloc(W * H * 4);
+  let seed = 0x51195723;
+  const rand = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const s = shade(x + 0.5, y + 0.5), d = rand() + rand() - 1, o = (y * W + x) * 4;
+    px[o] = Math.max(0, Math.min(255, Math.round(s[0] + d)));
+    px[o + 1] = Math.max(0, Math.min(255, Math.round(s[1] + d)));
+    px[o + 2] = Math.max(0, Math.min(255, Math.round(s[2] + d)));
+    px[o + 3] = 255;
+  }
+  const gradientPng = encodePng({ width: W, height: H, px });
+
+  save(`${res}drawable-nodpi/splash_gradient.png`, gradientPng);
+
+  const imageset = filename => JSON.stringify({
+    images: [{ filename, idiom: 'universal' }],
+    info: { author: 'xcode', version: 1 },
+  }, null, 2) + '\n';
+  save('ios/Assets.xcassets/SplashGradient.imageset/SplashGradient.png', gradientPng);
+  save('ios/Assets.xcassets/SplashGradient.imageset/Contents.json', imageset('SplashGradient.png'));
 }
 
 // ---- One look at everything

@@ -3,8 +3,9 @@
 The gradient is the logo. It has no shape inside, so it is used in two ways:
 
 - **The icon**: the gradient in its rounded square. App icons, taskbar, tray, small places. No text on it.
-- **The plate**: the gradient in a wide rounded rectangle with the name on it. Wherever the square alone would look odd: start screen, README, banners.
+- **The plate**: the gradient in a wide rounded rectangle with the name on it. Wherever the square alone would look odd: README, banners.
   The name sits on the dark upper part, in white.
+- **The phone splash**: the full-screen portrait gradient with light ±1 noise dithering (`splash_gradient.png` on Android, `SplashGradient` in `ios/Assets.xcassets`). No wordmark or icon.
 
 Where a system allows one colour only (Android status bar and themed icons), the gradient becomes a fade from faint to solid in the same shape.
 
@@ -25,5 +26,5 @@ node assets/brand/generate-icons.mjs
 | `slipstream-banner.png` | The plate |
 | `slipstream-icon-contact-sheet.png` | All small sizes on dark, light and white, to check by eye |
 
-It also writes the iPhone icon, and for Android the launcher icons, the status bar icon and the animated start screen. Record the pictures of the Android
+It also writes the iPhone icon and splash gradient, and for Android the launcher icons, the status bar icon and the full-screen splash gradient. Record the pictures of the Android
 tests again afterwards: `./gradlew :app:recordPaparazziDebug --tests '*ScreenshotTest.brand*'`.

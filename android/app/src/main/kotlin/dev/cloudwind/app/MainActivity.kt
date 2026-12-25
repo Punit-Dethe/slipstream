@@ -94,6 +94,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import dev.cloudwind.app.ui.AccountSwitchSheet
 import dev.cloudwind.app.ui.AllSwitchesSheet
 import dev.cloudwind.app.ui.BackupOffChoiceSheet
+import dev.cloudwind.app.ui.BrandSplashOverlay
 import dev.cloudwind.app.ui.CategoryEditorSheet
 import dev.cloudwind.app.ui.CategoryFileTooLargeSheet
 import dev.cloudwind.app.ui.CategoryPickerSheet
@@ -132,7 +133,20 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal fun isColdLauncherStart(savedInstanceState: Bundle?, intent: Intent?): Boolean {
+    if (savedInstanceState != null || intent == null) return false
+    if (intent.action != Intent.ACTION_MAIN) return false
+    if (!intent.hasCategory(Intent.CATEGORY_LAUNCHER)) return false
+    if (intent.data != null) return false
+    if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return false
+    return true
+}
+
 class MainActivity : ComponentActivity() {
+    companion object {
+        private var coldSplashShown = false
+    }
+
     private val vm: MainViewModel by viewModels()
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -172,18 +186,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
-        // Keep the dark launch splash up for the ~20-40ms initial DB/pairing check so
-        // the Pairing screen never flashes before Home appears.
-        val launchStart = SystemClock.elapsedRealtime()
-        splash.setKeepOnScreenCondition {
-            !vm.state.value.loaded && (SystemClock.elapsedRealtime() - launchStart) <= 1500L
-        }
-        splash.setOnExitAnimationListener { splashView ->
-            splashView.view.animate()
-                .alpha(0f)
-                .setDuration(150L)
-                .withEndAction { splashView.remove() }
-                .start()
+        val showBrandSplash = !coldSplashShown && isColdLauncherStart(savedInstanceState, intent)
+        if (showBrandSplash) {
+            coldSplashShown = true
+            // Let the first Compose frame take over immediately with the full-screen gradient.
+            splash.setOnExitAnimationListener { it.remove() }
+        } else {
+            // Keep the dark launch splash up for the ~20-40ms initial DB/pairing check so
+            // the Pairing screen never flashes before Home appears.
+            val launchStart = SystemClock.elapsedRealtime()
+            splash.setKeepOnScreenCondition {
+                !vm.state.value.loaded && (SystemClock.elapsedRealtime() - launchStart) <= 1500L
+            }
+            splash.setOnExitAnimationListener { it.remove() }
         }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -192,7 +207,17 @@ class MainActivity : ComponentActivity() {
         setContent {
             CloudwindTheme(dark = true, dynamic = false) {
                 Surface(Modifier.fillMaxSize(), color = CwTheme.colors.bgApp) {
-                    Root(vm, onRequestNotificationsIfNeeded = ::requestReceiveNotificationsIfNeeded)
+                    val ui by vm.state.collectAsState()
+                    var splashVisible by remember { mutableStateOf(showBrandSplash) }
+                    Box(Modifier.fillMaxSize()) {
+                        Root(vm, onRequestNotificationsIfNeeded = ::requestReceiveNotificationsIfNeeded)
+                        if (splashVisible) {
+                            BrandSplashOverlay(
+                                loaded = ui.loaded,
+                                onFinished = { splashVisible = false },
+                            )
+                        }
+                    }
                 }
             }
         }

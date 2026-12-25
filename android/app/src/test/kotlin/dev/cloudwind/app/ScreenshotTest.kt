@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -764,18 +765,59 @@ class ScreenshotTest {
     }
 
     @Test
-    fun brand_splash_screen() = paparazzi.snapshot {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xFF000000)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(
-                painter = painterResource(R.drawable.ic_splash_mark),
-                contentDescription = "Slipstream splash icon",
-                modifier = Modifier.size(288.dp),
-            )
+    fun brand_splash_screen() {
+        paparazzi.unsafeUpdateConfig(
+            deviceConfig = DeviceConfig.PIXEL_5.copy(
+                screenWidth = 1080 * 4 + 32 * 5,
+                screenHeight = 2340 + 140,
+                orientation = com.android.resources.ScreenOrientation.LANDSCAPE,
+            ),
+        )
+        paparazzi.snapshot {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val opts = android.graphics.BitmapFactory.Options().apply { inScaled = false }
+            val gradient = android.graphics.BitmapFactory.decodeResource(context.resources, R.drawable.splash_gradient, opts)
+                .asImageBitmap()
+            val state = sampleShelfState()
+            val frames = listOf(0f to "0%", 0.25f to "25%", 0.50f to "50%", 0.75f to "75%")
+            CloudwindTheme(dark = true, dynamic = false) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF0A0A0C))
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    frames.forEach { (progress, label) ->
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(24.dp)),
+                            ) {
+                                dev.cloudwind.app.ui.ShelfHomeScreen(
+                                    ui = state,
+                                    onOpenClips = {},
+                                    onNewCollection = {},
+                                    onEditCollection = {},
+                                    onOpenSettings = {},
+                                    onSyncNow = {},
+                                )
+                                dev.cloudwind.app.ui.BrandSplashLayer(
+                                    gradient = gradient,
+                                    progressProvider = { progress },
+                                )
+                            }
+                            Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color(0xFFD0D4DC))
+                        }
+                    }
+                }
+            }
         }
     }
 }
