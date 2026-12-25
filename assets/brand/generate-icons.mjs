@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { draw, encodePng, icon, loadLogo, loadOutline, overlay, plate } from './logo.mjs';
+import { draw, encodePng, icon, loadLogo, loadOutline, overlay, plate, softPlate } from './logo.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url)), root = path.join(here, '../..');
 const logo = loadLogo(path.join(here, 'slipstream-logo-source.png'));
@@ -117,33 +117,23 @@ const fade = low => [[0, low], [0.3, low + 0.06], [0.52, 0.62], [0.72, 0.9], [1,
 save(`${res}drawable/ic_launcher_monochrome.xml`, vector(108, 108, shape(outline(54, 23), 31, 77, fade(0.22))));
 save(`${res}drawable/ic_stat.xml`, vector(24, 24, shape(outline(12, 10), 2, 22, fade(0.28))));
 
-// Full-screen portrait splash gradient (340x736, matching 1170x2532) with light ±1 triangular
-// dither so scaled gradients show no banding.
+// Soft-edged phone splash plate (580x310, true alpha + ±1 dithering against banding).
+// Displayed centred on the home screen's plain background; smaller in memory and on disk
+// than the old full-screen gradient while keeping the white wordmark crisp inside the solid core.
 {
-  const full = (l, w, h) => (x, y) => {
-    const u = x / w * 2 - 1, v = -1 + 2 * y / h;
-    return [...l.color(u * Math.sqrt(1 - 0.36 * v * v) * 0.97, v * Math.sqrt(1 - 0.36 * u * u) * 0.97), 1];
-  };
-  const W = 340, H = 736, shade = full(logo, W, H), px = Buffer.alloc(W * H * 4);
-  let seed = 0x51195723;
-  const rand = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const s = shade(x + 0.5, y + 0.5), d = rand() + rand() - 1, o = (y * W + x) * 4;
-    px[o] = Math.max(0, Math.min(255, Math.round(s[0] + d)));
-    px[o + 1] = Math.max(0, Math.min(255, Math.round(s[1] + d)));
-    px[o + 2] = Math.max(0, Math.min(255, Math.round(s[2] + d)));
-    px[o + 3] = 255;
-  }
-  const gradientPng = encodePng({ width: W, height: H, px });
+  const W = 580, H = 310, wordWidth = 280, scale = wordWidth / word.width;
+  const plateImage = softPlate(logo, W, H, { margin: 10, feather: 84, coreRadius: 52 });
+  overlay(plateImage, word, scale, (W - wordWidth) / 2, H * 0.48 - word.height * 0.42 * scale);
+  const platePng = encodePng(plateImage);
 
-  save(`${res}drawable-nodpi/splash_gradient.png`, gradientPng);
+  save(`${res}drawable-nodpi/splash_plate.png`, platePng);
 
   const imageset = filename => JSON.stringify({
     images: [{ filename, idiom: 'universal' }],
     info: { author: 'xcode', version: 1 },
   }, null, 2) + '\n';
-  save('ios/Assets.xcassets/SplashGradient.imageset/SplashGradient.png', gradientPng);
-  save('ios/Assets.xcassets/SplashGradient.imageset/Contents.json', imageset('SplashGradient.png'));
+  save('ios/Assets.xcassets/SplashPlate.imageset/SplashPlate.png', platePng);
+  save('ios/Assets.xcassets/SplashPlate.imageset/Contents.json', imageset('SplashPlate.png'));
 }
 
 // ---- One look at everything

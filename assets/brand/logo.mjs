@@ -173,6 +173,76 @@ export function plate(logo, width, height, radius) {
   };
 }
 
+/**
+ * The plate with soft feathered edges on all four sides and light ±1 triangular dithering on both
+ * colour and alpha. Reaches zero alpha strictly inside the canvas so scaled GPU draws never show a
+ * hard edge, border or crease.
+ */
+export function softPlate(logo, width, height, { margin = 10, feather = 84, coreRadius = 52 } = {}) {
+  const cx = width / 2, cy = height / 2;
+  const rx = cx - margin - feather, ry = cy - margin - feather;
+  const bx = Math.max(0, rx - coreRadius), by = Math.max(0, ry - coreRadius);
+  // Map the gradient colour field smoothly across the core + inner feather using a C-infinity
+  // soft clamp so the blue/blush/orange glow shines outward with zero rim shelf or crease.
+  const colorHalf = ry + feather * 0.58, colorW = (rx + feather * 0.58) * 2;
+  const colorR = Math.min(colorHalf, coreRadius + feather * 0.58);
+  const colorLeft = cx - colorW / 2, colorTop = cy - colorHalf, night = 1.5;
+  const edgeOf = (dx, dy) => {
+    const c = Math.abs(dx), s = Math.abs(dy), flat = colorHalf - colorR;
+    let r = Math.min(c ? colorHalf / c : Infinity, s ? colorHalf / s : Infinity);
+    if (c * r > flat && s * r > flat) {
+      const b = flat * (c + s);
+      r = b + Math.sqrt(Math.max(0, b * b - 2 * flat * flat + colorR * colorR));
+    }
+    return r;
+  };
+  const colorAt = (x, y) => {
+    const px = x - colorLeft, py = y - colorTop;
+    const dx = px < colorHalf ? px - colorHalf : px > colorW - colorHalf ? px - (colorW - colorHalf) : 0;
+    const dy = py - colorHalf, r = Math.hypot(dx, dy);
+    if (r < 1e-6) return logo.color(0, Math.pow(0.5, night) * 2 - 1);
+    const rawNear = r / edgeOf(dx / r, dy / r);
+    const near = rawNear / Math.pow(1 + Math.pow(rawNear, 6), 1 / 6);
+    const a = Math.atan2(dy, dx), out = near * logo.edge(a);
+    const u = Math.cos(a) * out, v = Math.sin(a) * out, dark = Math.pow((v + 1) / 2, night) * 2 - 1;
+    return logo.color(u, v + (dark - v) * (1 - near ** 4));
+  };
+
+  const px = Buffer.alloc(width * height * 4);
+  let seed = 0x51195723;
+  const dither = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const a = seed / 4294967296;
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return a + seed / 4294967296 - 1;
+  };
+  const clampByte = v => Math.max(0, Math.min(255, Math.round(v)));
+
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const qx = Math.max(0, Math.abs(x + 0.5 - cx) - bx);
+    const qy = Math.max(0, Math.abs(y + 0.5 - cy) - by);
+    const d = Math.hypot(qx, qy) - coreRadius;
+    if (d >= feather) continue;
+    let alpha = 1;
+    if (d > 0) {
+      const t = d / feather;
+      // Quintic smootherstep has zero 1st and 2nd derivatives at both ends (no Mach-band crease).
+      const s = 1 - t * t * t * (t * (6 * t - 15) + 10);
+      alpha = Math.pow(Math.max(0, s), 1.35);
+    }
+    const [r, g, b] = colorAt(x + 0.5, y + 0.5);
+    const o = (y * width + x) * 4;
+    const dc = dither();
+    const aByte = alpha >= 1 ? 255 : clampByte(alpha * 255 + dither() * 0.75);
+    if (aByte === 0) continue;
+    px[o] = clampByte(r + dc);
+    px[o + 1] = clampByte(g + dc);
+    px[o + 2] = clampByte(b + dc);
+    px[o + 3] = aByte;
+  }
+  return { width, height, px };
+}
+
 /** The outlines of an SVG file with one path of M, L, Q and Z. */
 export function loadOutline(file) {
   const svg = fs.readFileSync(file, 'utf8'), [, , width, height] = svg.match(/viewBox="([^"]+)"/)[1].split(' ').map(Number);
