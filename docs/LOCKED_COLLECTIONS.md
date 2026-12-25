@@ -13,7 +13,7 @@ Google Drive, and is only shown after the person unlocks it with Windows Hello, 
 - **Open** asks for Windows Hello or the phone's unlock. One unlock opens all locked collections. Inside, everything works as usual, and search
   looks only in there. They lock again when the Shelf closes, when the phone app leaves the screen, and with "Lock now".
 - **Adding never asks.** Anything can be dropped, moved or saved into a locked collection; it disappears into it.
-- Moving an item out, removing the lock and deleting the collection need the unlock. After removing the lock, items are back in All if they were there
+- Moving an item out, removing the lock and deleting the collection or a protected item need the unlock. After removing the lock, items are back in All if they were there
   before. Deleting the collection deletes what is in it, on every device.
 
 **Protected item** (passwords, API keys and similar that Slipstream notices by itself, and anything a person protects: text, links, pictures, files)

@@ -750,7 +750,7 @@ fun ClipboardFirstHost(
     }
 
     /** Protected items ask every time, until they are shown. */
-    suspend fun mayRead(item: ShelfItem): Boolean = item.secret == null || unlocked("Unlock this secret first")
+    suspend fun mayRead(item: ShelfItem, reason: String = "Unlock this secret first"): Boolean = item.secret == null || unlocked(reason)
 
     val alone = ui.devices.isNotEmpty() && ui.devices.none { it.computer }
 
@@ -920,6 +920,12 @@ fun ClipboardFirstHost(
                 }
                 return true
             }
+            fun deleteClip(place: String?) {
+                scope.launch {
+                    if (!mayRead(selectedClip, "Confirm it's you to delete this protected item")) return@launch
+                    if (vm.scheduleDeleteItems(listOf(selectedClip), place)) selectedClipId = null
+                }
+            }
             fun outOfLocked(id: String) {
                 val name = if (id == SharedLibrary.ALL_UID) "All" else ui.shelfCategories.firstOrNull { it.id == id }?.name ?: "collection"
                 vm.moveOutOfLocked(selectedClip, id) {
@@ -989,20 +995,14 @@ fun ClipboardFirstHost(
                 currentPlace = activePlace,
                 onDeleteFromPlace = if (ui.sharedCollections && activePlace != null) {
                     {
-                        if (vm.scheduleDeleteItems(listOf(selectedClip), activePlace)) {
-                            selectedClipId = null
-                        }
+                        deleteClip(activePlace)
                     }
                 } else null,
                 onDeleteEverywhere = {
-                    if (vm.scheduleDeleteItems(listOf(selectedClip), null)) {
-                        selectedClipId = null
-                    }
+                    deleteClip(null)
                 },
                 onDelete = {
-                    if (vm.scheduleDeleteItems(listOf(selectedClip), null)) {
-                        selectedClipId = null
-                    }
+                    deleteClip(null)
                 },
                 onCopy = { resolvedText ->
                     scope.launch {
