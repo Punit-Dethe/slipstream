@@ -67,7 +67,7 @@ fn protect_text_removes_plaintext_from_db_fts_and_formats_and_round_trips() {
         let (text, body, dedupe, has_rich, formats): (String, String, Option<String>, i64, i64) =
             conn.query_row(
                 "SELECT text, search_body, dedupe_key, has_rich,
-                        (SELECT count(*) FROM item_formats WHERE item_id = items.id)
+                        (SELECT count(*) FROM item_formats WHERE item_id = items.id AND format != 'sealed')
                    FROM items WHERE id = ?1",
                 [&item.id.0],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
@@ -80,6 +80,8 @@ fn protect_text_removes_plaintext_from_db_fts_and_formats_and_round_trips() {
     assert_eq!(fts_hits(&store, "qzvmarker"), 0, "gone from the FTS index");
     assert!(store.list(&Query::Search("qzvmarker".into()), 10, 0).is_empty());
     assert_eq!(store.list(&Query::Search("protected".into()), 10, 0).len(), 1);
+    // The shelf's worker does this right after every change.
+    store.settle_stragglers(&mut Default::default(), 0, 0).unwrap();
     let bytes = db_bytes(d.path());
     assert!(!bytes.is_empty());
     assert!(!contains(&bytes, "qzvmarker"), "no plaintext left anywhere in the db files");
@@ -163,18 +165,26 @@ fn protect_owned_file_seals_bytes_and_shreds_original_and_thumbnail() {
     assert_eq!(protected.secret_kind, Some(SecretKind::ProtectedFile));
     assert!(!path.exists(), "owned original is deleted");
     assert!(!thumb.exists(), "thumbnail is deleted");
-    let blob = store.sealed_blob_path(&item.id);
-    let sealed = fs::read(&blob).unwrap();
+    let blob = || -> std::path::PathBuf {
+        store
+            .lock()
+            .query_row("SELECT file_path FROM items WHERE id = ?1", [&item.id.0], |r| r.get::<_, String>(0))
+            .unwrap()
+            .into()
+    };
+    let sealed_file = blob();
+    let sealed = fs::read(&sealed_file).unwrap();
     assert!(!contains(&sealed, "pdfsecretmarker"), "blob is ciphertext");
-    let (file_name, file_path): (Option<String>, Option<String>) = store
+    let (file_name, mime): (Option<String>, Option<String>) = store
         .lock()
         .query_row(
-            "SELECT file_name, file_path FROM items WHERE id = ?1",
+            "SELECT file_name, mime FROM items WHERE id = ?1",
             [&item.id.0],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!((file_name, file_path), (None, None));
+    assert_eq!(file_name.as_deref(), Some("Locked file"));
+    assert_eq!(mime.as_deref(), Some("application/octet-stream"));
     assert!(!contains(&db_bytes(d.path()), "report.pdf"), "file name sealed too");
     assert!(store.unseal_secret(&item.id).is_err(), "no text value for files");
 
@@ -192,13 +202,14 @@ fn protect_owned_file_seals_bytes_and_shreds_original_and_thumbnail() {
     };
     assert_eq!((name.as_str(), *size), ("report.pdf", content.len() as u64));
     assert_eq!(fs::read(restored).unwrap(), content);
-    assert!(!blob.exists());
+    assert!(!sealed_file.exists());
 
     // Deleting a protected file removes its sealed blob.
     store.protect_item(&item.id).unwrap();
-    assert!(blob.exists());
+    let sealed_file = blob();
+    assert!(sealed_file.exists());
     store.delete(&item.id).unwrap();
-    assert!(!blob.exists());
+    assert!(!sealed_file.exists());
 }
 
 #[test]

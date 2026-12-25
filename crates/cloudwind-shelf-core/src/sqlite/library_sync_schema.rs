@@ -133,6 +133,11 @@ fn field(kind: i64, uid: &str, name: &str, value: &str, when: &str) -> String {
 
 const CAT_UID: &str = "(SELECT sync_uid FROM categories WHERE id = new.id)";
 const ITEM_UID: &str = "(SELECT sync_uid FROM items WHERE id = new.item_id)";
+/// A secret that is still in the form only this computer can read, and so never leaves it.
+fn unsynced(row: &str) -> String {
+    format!("({row}.secret_concealed != 0 AND {row}.sealed = 0)")
+}
+
 /// Items that are or were in a shared collection. Edits of the latter are recorded with their
 /// time, but the values stay on this device until the item is in a shared collection again.
 const KNOWN: &str = "EXISTS (SELECT 1 FROM library_objects WHERE kind = 1 AND uid = new.sync_uid)";
@@ -170,7 +175,8 @@ fn content(row: &str, formats: &str) -> String {
     format!(
         "json_object('kind', CASE WHEN {row}.sealed THEN 'locked' WHEN {row}.kind = 'video' THEN 'file' ELSE {row}.kind END,
              'text', {row}.text, 'name', iif({row}.sealed, NULL, {row}.file_name), 'size', {row}.file_size,
-             'mime', iif({row}.sealed, NULL, {row}.mime), 'sha256', {row}.sha256, 'formats', json({formats}))"
+             'mime', iif({row}.sealed, NULL, {row}.mime), 'sha256', {row}.sha256,
+             'secret', iif({row}.sealed, {row}.secret_kind, NULL), 'formats', json({formats}))"
     )
 }
 
@@ -228,45 +234,51 @@ fn triggers() -> String {
     let new_cat = "(SELECT sync_uid FROM categories WHERE id = new.category_id)";
     let make_member = capture_member(ITEM_UID, "new.item_id", new_cat, "1");
     let new_content = content("new", &formats("new.id"));
-    let content_columns = "kind, ptype, text, file_name, file_size, mime, sha256, sealed";
+    let content_columns = "kind, ptype, text, file_name, file_size, mime, sha256, sealed, secret_kind";
+    let (old_unsynced, new_unsynced) = (unsynced("old"), unsynced("new"));
     let content_changed = content_columns
         .split(", ")
         .map(|col| format!("old.{col} IS NOT new.{col}"))
         .collect::<Vec<_>>()
         .join(" OR ");
+    let (items_unsynced, item_unsynced) = (unsynced("items"), unsynced("i"));
     let item_touch = touch(ITEM, "new.sync_uid");
     let all_member = capture_member("new.sync_uid", "new.id", "'all'", "0");
     let all_remove = field(ITEM, "new.sync_uid", "'all'", "'false'", "1");
     let local_capture = "EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = new.sync_uid AND field = 'local:private')";
-    let eligible = "new.lane = 'clipboard' AND new.secret_kind IS NULL AND new.secret_concealed = 0 AND new.grain_dictation_id IS NULL AND new.desktop_peer = 0 AND new.sync_uid IS NOT NULL";
+    let sendable = |row: &str| {
+        format!("({row}.sealed != 0 OR ({row}.secret_kind IS NULL AND {row}.secret_concealed = 0))")
+    };
+    let (old_sendable, new_sendable) = (sendable("old"), sendable("new"));
+    let eligible = format!("new.lane = 'clipboard' AND {new_sendable} AND new.grain_dictation_id IS NULL AND new.desktop_peer = 0 AND new.sync_uid IS NOT NULL");
     let all_init = format!("{item_tick} {item_touch} {all_member}");
     let item_content = field(
         ITEM,
         "new.sync_uid",
         "'content'",
         &new_content,
-        &format!("old.secret_concealed != 0 OR {content_changed}"),
+        &format!("{old_unsynced} OR {content_changed}"),
     );
     let title = field(
         ITEM,
         "new.sync_uid",
         "'title'",
         "json_quote(new.custom_title)",
-        "old.secret_concealed != 0 OR old.custom_title IS NOT new.custom_title",
+        &format!("{old_unsynced} OR old.custom_title IS NOT new.custom_title"),
     );
     let favorite = field(
         ITEM,
         "new.sync_uid",
         "'favorite'",
         "CASE new.favorite WHEN 1 THEN 'true' ELSE 'false' END",
-        "old.secret_concealed != 0 OR old.favorite IS NOT new.favorite",
+        &format!("{old_unsynced} OR old.favorite IS NOT new.favorite"),
     );
     let unprotect = field(
         ITEM,
         "new.sync_uid",
         "'withdrawn'",
         "'false'",
-        "old.secret_concealed != 0",
+        &old_unsynced,
     );
     let withdraw = field(ITEM, "new.sync_uid", "'withdrawn'", "'true'", "1");
     let remove_member = field(
@@ -283,21 +295,21 @@ fn triggers() -> String {
         "new.sync_uid",
         "'origin'",
         "json_quote(new.origin_device)",
-        "old.secret_concealed != 0",
+        &old_unsynced,
     );
     let restore_app = field(
         ITEM,
         "new.sync_uid",
         "'app'",
         "json_quote(new.app_name)",
-        "old.secret_concealed != 0 OR (old.sealed != 0 AND new.sealed = 0)",
+        &format!("{old_unsynced} OR (old.sealed != 0 AND (new.sealed = 0 OR old.app_name IS NOT new.app_name))"),
     );
     let restore_created = field(
         ITEM,
         "new.sync_uid",
         "'created'",
         "json_quote(new.created_at * 1000)",
-        "old.secret_concealed != 0",
+        &old_unsynced,
     );
     let mut sql = format!("
 CREATE TRIGGER library_cat_ai AFTER INSERT ON categories WHEN {LOCAL} BEGIN
@@ -324,7 +336,7 @@ WHEN {LOCAL} AND old.shared = 1 BEGIN
     UPDATE library_objects SET rev = {REV}, removed_at = {NOW} WHERE kind = 0 AND uid = old.sync_uid;
 END;
 CREATE TRIGGER library_item_bd BEFORE DELETE ON items
-WHEN {LOCAL} AND old.secret_concealed = 0
+WHEN {LOCAL} AND NOT {old_unsynced}
 AND (old.lane = 'clipboard' OR EXISTS (SELECT 1 FROM item_categories WHERE item_id = old.id))
 AND EXISTS (SELECT 1 FROM library_objects WHERE kind = 1 AND uid = old.sync_uid)
 BEGIN
@@ -341,9 +353,9 @@ WHEN {LOCAL} AND {eligible} AND new.hidden_from_history = 0
 BEGIN
     {all_init}
 END;
-CREATE TRIGGER library_item_all_add AFTER UPDATE OF hidden_from_history, secret_kind, secret_concealed ON items
+CREATE TRIGGER library_item_all_add AFTER UPDATE OF hidden_from_history, secret_kind, secret_concealed, sealed ON items
 WHEN {LOCAL} AND {eligible} AND new.hidden_from_history = 0 AND NOT {local_capture}
-AND (old.hidden_from_history != 0 OR old.secret_kind IS NOT NULL OR old.secret_concealed != 0
+AND (old.hidden_from_history != 0 OR NOT {old_sendable}
      OR NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = new.sync_uid AND field = 'all'))
 BEGIN
     {all_init}
@@ -357,15 +369,15 @@ BEGIN
     {item_tick} {item_touch} {all_remove}
 END;
 CREATE TRIGGER library_item_au AFTER UPDATE OF {content_columns}, custom_title, favorite, secret_concealed ON items
-WHEN {LOCAL} AND new.secret_concealed = 0 AND {KNOWN} AND NOT {local_capture} AND
-    (old.secret_concealed != 0 OR old.custom_title IS NOT new.custom_title
+WHEN {LOCAL} AND NOT {new_unsynced} AND {KNOWN} AND NOT {local_capture} AND
+    ({old_unsynced} OR old.custom_title IS NOT new.custom_title
      OR old.favorite IS NOT new.favorite OR {content_changed})
 BEGIN
     {item_tick} {item_touch} {item_content} {title} {favorite} {unprotect} {restore_origin} {restore_app} {restore_created}
     UPDATE library_objects SET removed_at = NULL WHERE kind = 1 AND uid = new.sync_uid;
 END;
 CREATE TRIGGER library_item_withdraw AFTER UPDATE OF secret_concealed ON items
-WHEN {LOCAL} AND new.secret_concealed = 1 AND old.secret_concealed = 0
+WHEN {LOCAL} AND {new_unsynced} AND old.secret_concealed = 0
 AND EXISTS (SELECT 1 FROM library_objects WHERE kind = 1 AND uid = new.sync_uid)
 BEGIN
     {item_tick} {item_touch} {withdraw}
@@ -375,7 +387,7 @@ END;
 CREATE TRIGGER library_member_ad AFTER DELETE ON item_categories
 WHEN {LOCAL} AND EXISTS (SELECT 1 FROM categories WHERE id = old.category_id)
 AND EXISTS (SELECT 1 FROM items JOIN library_objects o ON o.uid = items.sync_uid AND o.kind = 1
-            WHERE items.id = old.item_id AND o.removed_at IS NULL AND items.secret_concealed = 0)
+            WHERE items.id = old.item_id AND o.removed_at IS NULL AND NOT {items_unsynced})
 BEGIN
     {member_gone}
     UPDATE library_objects SET rev = {REV} WHERE kind = 1 AND uid = (SELECT sync_uid FROM items WHERE id = old.item_id);
@@ -386,7 +398,7 @@ END;");
             "
 CREATE TRIGGER library_member_{suffix} AFTER {operation} ON item_categories
 WHEN {LOCAL} AND EXISTS (SELECT 1 FROM categories WHERE id = new.category_id AND shared = 1)
-AND EXISTS (SELECT 1 FROM items i WHERE i.id = new.item_id AND i.secret_concealed = 0
+AND EXISTS (SELECT 1 FROM items i WHERE i.id = new.item_id AND NOT {item_unsynced}
     AND NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = i.sync_uid AND field = 'local:private'))
 BEGIN
     {}
@@ -410,7 +422,7 @@ END;",
 CREATE TRIGGER library_format_{suffix} AFTER {operation} ON item_formats
 WHEN {LOCAL} AND EXISTS (
     SELECT 1 FROM items i JOIN library_objects o ON o.kind = 1 AND o.uid = i.sync_uid
-    WHERE i.id = {id} AND i.secret_concealed = 0)
+    WHERE i.id = {id} AND NOT {item_unsynced})
 BEGIN
     {}
     {}

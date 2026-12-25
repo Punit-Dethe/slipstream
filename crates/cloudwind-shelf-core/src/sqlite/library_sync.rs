@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use super::library_sync_schema::{CATEGORY, ITEM};
 use super::*;
-use crate::SourceApp;
+use crate::{secrets::SecretKind, SourceApp};
 
 pub const LIBRARY_PAGE_LIMIT: usize = 500;
 pub const LIBRARY_INLINE_LIMIT: usize = 64 * 1024;
@@ -42,6 +42,9 @@ pub struct LibraryContent {
     pub size: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// Kind of secret of a sealed item that is protected by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub formats: BTreeMap<String, String>,
 }
@@ -586,7 +589,7 @@ pub(super) fn materialize_all(
         .query_row(
             "SELECT sync_uid FROM items
              WHERE id = ?1 AND lane = 'clipboard' AND hidden_from_history = 0
-               AND secret_kind IS NULL AND secret_concealed = 0
+               AND (sealed != 0 OR (secret_kind IS NULL AND secret_concealed = 0))
                AND grain_dictation_id IS NULL AND desktop_peer = 0 AND sync_uid IS NOT NULL",
             [id],
             |r| r.get(0),
@@ -1177,6 +1180,9 @@ fn validate_content(c: &LibraryContent, cloud: bool) -> Result<()> {
             "html" | "rtf" => c.kind == LOCKED,
             _ => k != locked::SEALED || c.kind != LOCKED,
         })
+        || c.secret
+            .as_ref()
+            .is_some_and(|secret| c.kind != LOCKED || secret.len() > 64)
         || (c.kind == LOCKED
             && (c.formats.is_empty()
                 || c.text.as_ref().is_some_and(|text| !text.is_empty())
@@ -1410,7 +1416,7 @@ fn available_payload(
             let mut q = conn
                 .prepare_cached(
                     "SELECT file_path FROM items WHERE sha256 = ?1 AND file_size = ?2
-                 AND secret_concealed = 0 AND file_path IS NOT NULL LIMIT 16",
+                 AND (secret_concealed = 0 OR sealed != 0) AND file_path IS NOT NULL LIMIT 16",
                 )
                 .db()?;
             let mut rows = q.query(params![hash, to_db(size)]).db()?;
@@ -1470,10 +1476,14 @@ fn project_item(
     let old = conn
         .prepare_cached(&format!("SELECT {COLS} FROM items WHERE sync_uid = ?1"))
         .db()?
-        .query_row([uid], row_to_item)
+        .query_row([uid], super::row_to_item_raw)
         .optional()
         .db()?;
-    if old.as_ref().is_some_and(|i| i.secret_concealed) {
+    let was_sealed = match &old {
+        Some(item) => locked::is_sealed(conn, &item.id.0)?,
+        None => false,
+    };
+    if old.as_ref().is_some_and(|i| i.secret_concealed && !was_sealed) {
         return Ok(false);
     }
     let mut cats = match &old {
@@ -1561,10 +1571,14 @@ fn project_item(
         let retained_out = fields.get("local:all_retained").is_some_and(|retained| {
             all_membership.is_some_and(|member| member.t.as_str() <= retained.v.as_str())
         });
+        let aged = local_cutoff
+            .zip(created)
+            .is_some_and(|(cutoff, created)| created.v <= cutoff);
+        // Like here, a protected item stays until somebody deletes it.
         in_all &= !retained_out
-            && !local_cutoff
-                .zip(created)
-                .is_some_and(|(cutoff, created)| created.v <= cutoff);
+            && !(aged
+                && get::<LibraryContent>(fields, "content")?
+                    .is_none_or(|content| content.v.secret.is_none()));
     }
     let in_no_place = !in_all && cats.is_empty();
     if in_no_place && (all_membership.is_some() || all_private) && !waiting_category {
@@ -1598,6 +1612,13 @@ fn project_item(
     };
     let c = content.v;
     let sealed = c.kind == LOCKED;
+    let secret = c.secret.as_deref().filter(|_| sealed).map(|name| {
+        SecretKind::parse(name).unwrap_or(if is_file(&c) {
+            SecretKind::ProtectedFile
+        } else {
+            SecretKind::ProtectedNote
+        })
+    });
     let payload = match available_payload(conn, old.as_ref(), &c, completed)? {
         Some(payload) => payload,
         None => match (&c.sha256, c.size) {
@@ -1629,19 +1650,15 @@ fn project_item(
     let pending = payload.is_pending();
     let title = get::<Option<String>>(fields, "title")?
         .and_then(|s| s.v)
-        .filter(|_| !sealed);
+        .filter(|_| !sealed || secret.is_some());
     let favorite = get::<bool>(fields, "favorite")?.is_some_and(|s| s.v);
     let kind = match (c.kind.as_str(), c.mime.as_deref()) {
         ("file", Some(mime)) if mime.starts_with("video/") => Kind::Video,
-        (LOCKED, _) if is_file(&c) => Kind::File,
+        (LOCKED, _) if is_file(&c) && secret.is_none() => Kind::File,
         (LOCKED, _) => Kind::Text,
         _ => kind_from_str(&c.kind).ok_or_else(bad_page)?,
     };
     let existed = old.is_some();
-    let was_sealed = match &old {
-        Some(item) => locked::is_sealed(conn, &item.id.0)?,
-        None => false,
-    };
     if let Some(item) = old.as_ref().filter(|_| sealed != was_sealed) {
         if let Payload::File { path, .. } = &item.payload {
             removed.push(path.clone());
@@ -1652,7 +1669,9 @@ fn project_item(
         }
     }
     let (item, mut changed) = if let Some(mut item) = old {
-        let content_changed = item.payload != payload || item.kind != kind;
+        let content_changed = item.payload != payload
+            || item.kind != kind
+            || ((sealed || was_sealed) && item.secret_kind != secret);
         let keep_thumb = item.payload == payload
             || matches!(
                 (&item.payload, &payload),
@@ -1670,6 +1689,8 @@ fn project_item(
             item.kind = kind;
             item.custom_title = title;
             item.favorite = favorite;
+            item.secret_kind = secret;
+            item.secret_concealed = secret.is_some();
             let col = Cols::of(&item)?;
             conn.execute(
                 "UPDATE items SET kind = ?2, ptype = ?3, text = ?4, file_path = ?5, file_name = ?6,
@@ -1723,7 +1744,11 @@ fn project_item(
             conn,
             NewItem {
                 kind,
-                lane: if sealed { Lane::Locked } else { Lane::Clipboard },
+                lane: if sealed && secret.is_none() {
+                    Lane::Locked
+                } else {
+                    Lane::Clipboard
+                },
                 payload,
                 origin,
                 created_at: get::<u64>(fields, "created")?
@@ -1753,7 +1778,10 @@ fn project_item(
     };
     if sealed != was_sealed || (sealed && changed) {
         let app = get::<Option<String>>(fields, "app")?.and_then(|s| s.v);
-        locked::mark_sealed(conn, &item.id.0, sealed, app.as_deref())?;
+        match secret {
+            Some(secret) => locked::mark_secret(conn, &item, secret, app.as_deref())?,
+            None => locked::mark_sealed(conn, &item.id.0, sealed, app.as_deref())?,
+        }
         changed = true;
     }
     let mut add = conn.prepare_cached(
@@ -1841,6 +1869,15 @@ fn backup_membership(uid: &str, category: &Fields) -> bool {
     }
 }
 
+/// Whether Drive may still have a member of a collection from before its backup was turned off. If
+/// that was readable, the encrypted form has to replace it.
+fn kept_in_drive(member: &Stamped<String>, category: &Fields) -> bool {
+    !removed_from_drive(category)
+        && category
+            .get("cloud")
+            .is_some_and(|switched| member.t < switched.t)
+}
+
 #[derive(Clone, Copy)]
 enum Route {
     Lan,
@@ -1869,7 +1906,7 @@ fn read_item(
         && !withdrawn(&f)
         && conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM items WHERE sync_uid = ?1 AND secret_concealed = 1)",
+                "SELECT EXISTS(SELECT 1 FROM items WHERE sync_uid = ?1 AND secret_concealed = 1 AND sealed = 0)",
                 [&uid],
                 |row| row.get::<_, bool>(0),
             )
@@ -1884,6 +1921,7 @@ fn read_item(
     let mut any_non_private = false;
     let mut withheld = false;
     let mut only_all = f.contains_key("all");
+    let encrypted = matches!(route, Route::Drive) && locked_content(&f)?;
     for (field, s) in &f {
         if is_member(field) {
             only_all &= field == "all";
@@ -1898,7 +1936,10 @@ fn read_item(
                 any_non_private = true;
             }
             if is_private
-                || (outbound && route.follows_backup() && !backup_membership(field, &category))
+                || (outbound
+                    && route.follows_backup()
+                    && !backup_membership(field, &category)
+                    && !(encrypted && kept_in_drive(s, &category)))
             {
                 withheld |= present;
                 continue;
@@ -1946,7 +1987,7 @@ fn read_item(
     let mut content = None;
     if !hidden {
         if let Some(mut s) = get::<LibraryContent>(&f, "content")? {
-            if s.v.kind != LOCKED && locked::withheld(conn, &uid)? {
+            if (s.v.kind != LOCKED || s.v.secret.is_some()) && locked::withheld(conn, &uid)? {
                 // This device is about to encrypt it.
                 return Ok(None);
             }
@@ -2750,7 +2791,7 @@ impl SqliteStore {
             return conn
                 .query_row(
                     "SELECT kind, sha256, file_size, file_name FROM items
-                 WHERE sync_uid = ?1 AND ptype = 'pending_file' AND secret_concealed = 0",
+                 WHERE sync_uid = ?1 AND ptype = 'pending_file' AND (secret_concealed = 0 OR sealed != 0)",
                     [&uid],
                     |r| {
                         Ok(LibraryPending {
@@ -2785,7 +2826,7 @@ impl SqliteStore {
         let uid = canonical(&conn, ITEM, &pending.uid)?;
         let path: Option<String> = conn.query_row(
             "SELECT file_path FROM items WHERE sync_uid = ?1 AND (sha256 = ?2 OR sha256 IS NULL)
-               AND secret_concealed = 0", params![uid, pending.sha256], |r| r.get(0),
+               AND (secret_concealed = 0 OR sealed != 0)", params![uid, pending.sha256], |r| r.get(0),
         ).optional().db()?.flatten();
         Ok(path.is_some_and(|path| {
             std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == pending.size)
@@ -2941,9 +2982,11 @@ impl SqliteStore {
                 let projected = events.len();
                 project_category(&tx, &uid, &merged, !by_uid, &mut events)?;
                 if events.len() == projected
-                    && (c.cloud.is_some() || c.locked.is_some())
-                    && local_id(&tx, CATEGORY, &uid)?.is_some()
+                    && (uid == locked::VAULT
+                        || (c.cloud.is_some() || c.locked.is_some())
+                            && local_id(&tx, CATEGORY, &uid)?.is_some())
                 {
+                    // With a key, what is locked can be opened from now on.
                     events.push(ShelfEvent::CountsChanged);
                 }
                 mark_revision(&tx, CATEGORY, &uid, deleted_collection(&merged))?;
@@ -3017,7 +3060,12 @@ impl SqliteStore {
                     let _ = tx.pragma_update(None, "secure_delete", true);
                 }
                 replaced |= previous.contains_key("content") && !locked_content(&previous)?;
-                locked::forget_plain(&tx, &uid)?;
+                if get::<LibraryContent>(&merged, "content")?.is_some_and(|c| c.v.secret.is_some())
+                {
+                    locked::forget_keys(&tx, &uid)?;
+                } else {
+                    locked::forget_plain(&tx, &uid)?;
+                }
                 merged = fields(&tx, ITEM, &uid)?;
             }
             if withdrawn(&merged) {
@@ -3301,9 +3349,9 @@ impl SqliteStore {
         }
         let conn = self.lock();
         let uid = canonical(&conn, ITEM, uid)?;
-        let Some(item) = query_one(
+        let Some(item) = super::query_raw(
             &conn,
-            "WHERE sync_uid = ?1 AND secret_concealed = 0 AND secret_kind IS NULL
+            "WHERE sync_uid = ?1 AND (sealed != 0 OR (secret_concealed = 0 AND secret_kind IS NULL))
              AND NOT EXISTS (SELECT 1 FROM library_fields
                              WHERE kind = 1 AND uid = items.sync_uid AND field = 'local:private')
              AND (

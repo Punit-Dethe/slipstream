@@ -68,7 +68,8 @@ If your build still uses the logging stand-in for the Shelf window, the window i
 show / toggle / enter drag mode** entries in the desktop app's **Settings → Recent activity** instead.
 
 ### Desktop settings
-- [ ] Open the desktop app's **Settings → Shelf & clipboard** → **Clipboard capture** and **Link previews** are off.
+- [ ] Open the desktop app's **Settings → Shelf & clipboard** → on a new install **Clipboard capture** is on and
+  **Link previews** are off. An existing config keeps its value.
 - [ ] Enter an invalid hotkey → the desktop app shows an error. Save a valid one, change the hot-zone edge and the clipboard
   retention, restart with the same config → all settings persisted.
 

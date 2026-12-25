@@ -122,7 +122,10 @@ impl LockedShelf {
             };
         };
         item.kind = super::kind_from_str(&envelope.kind).unwrap_or(Kind::File);
-        item.custom_title = envelope.title.clone();
+        // One that was protected before it came in here keeps its title until it is sealed again.
+        item.custom_title = envelope.title.clone().or(item.custom_title);
+        item.secret_kind = None;
+        item.secret_concealed = false;
         item.origin.app = envelope.app.clone().map(|name| SourceApp {
             name,
             key: None,

@@ -2533,7 +2533,7 @@ fn concealed_secret_is_encrypted_redacted_unsearchable_and_excluded_from_sync() 
     let fetched = store.get(&item.id).unwrap();
     assert_eq!(fetched.payload, Payload::Text(String::new()));
 
-    // 2. Raw SQLite columns contain ZERO plaintext (items.text, search_body, dedupe_key, item_secrets.sealed).
+    // 2. Raw SQLite columns contain ZERO plaintext (items.text, search_body, dedupe_key, the box).
     {
         let conn = store.lock();
         let (text, search_body, dedupe_key): (String, String, Option<String>) = conn
@@ -2549,7 +2549,7 @@ fn concealed_secret_is_encrypted_redacted_unsearchable_and_excluded_from_sync() 
 
         let sealed: Vec<u8> = conn
             .query_row(
-                "SELECT sealed FROM item_secrets WHERE item_id = ?1",
+                "SELECT data FROM item_formats WHERE item_id = ?1 AND format = 'sealed'",
                 rusqlite::params![item.id.0],
                 |r| r.get(0),
             )
@@ -2645,13 +2645,13 @@ fn concealed_secret_never_sweeps_and_manual_delete_cascades() {
     assert_eq!(store.sweep(10_000_000, &RetentionPolicy::default()), 0);
     assert!(store.get(&item.id).is_some());
 
-    // Explicit manual delete removes the item and cascades to item_secrets.
+    // Explicit manual delete removes the item and its box.
     store.delete(&item.id).unwrap();
     assert!(store.get(&item.id).is_none());
     let secret_rows: i64 = store
         .lock()
         .query_row(
-            "SELECT COUNT(*) FROM item_secrets WHERE item_id = ?1",
+            "SELECT COUNT(*) FROM item_formats WHERE item_id = ?1",
             rusqlite::params![item.id.0],
             |r| r.get(0),
         )

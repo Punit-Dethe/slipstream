@@ -35,16 +35,35 @@ fn fixtures() -> Value {
         places: vec!["all".into(), "cd".repeat(16)],
         ..Envelope::default()
     };
-    let mut item = vault.id_bytes().to_vec();
-    item.extend(
-        seal_with(
-            &pair(11),
-            vault.public(),
-            ITEM_PURPOSE,
-            &envelope.encode().unwrap(),
-        )
-        .unwrap(),
-    );
+    let secret = Envelope {
+        v: 1,
+        kind: "file".into(),
+        name: Some("passport.pdf".into()),
+        mime: Some("application/pdf".into()),
+        size: Some(1),
+        key: Some(b64(&[5; 32])),
+        secret: Some("protected_file".into()),
+        ..Envelope::default()
+    };
+    let sealed = |envelope: &Envelope, once: u8| {
+        let mut item = vault.id_bytes().to_vec();
+        item.extend(
+            seal_with(
+                &pair(once),
+                vault.public(),
+                ITEM_PURPOSE,
+                &envelope.encode().unwrap(),
+            )
+            .unwrap(),
+        );
+        b64(&item)
+    };
+    let secret_file = {
+        let mut out = Vec::new();
+        FileKey(Zeroizing::new([5; 32]))
+            .encrypt(content(1).as_slice(), &mut out)
+            .unwrap()
+    };
     let files: Vec<Value> = [0, 1, PIECE - 1, PIECE, PIECE + 1, 3 * PIECE]
         .into_iter()
         .map(|size| {
@@ -63,7 +82,12 @@ fn fixtures() -> Value {
         },
         "vault": {"seed": 7, "public": b64(vault.public()), "id": vault.id(),
                   "record": {"uid": "vault", "vault": {format!("key:{}", vault.id()): {"v": b64(&vault.secret()), "t": format!("019438f2b400-0000-{}", "a".repeat(16))}}}},
-        "item": {"sealed": b64(&item), "envelope": envelope},
+        "item": {"sealed": sealed(&envelope, 11), "envelope": envelope},
+        "secret": {
+            "content": {"kind": "locked", "secret": "protected_file", "size": secret_file.1, "sha256": secret_file.2,
+                        "formats": {"sealed": sealed(&secret, 12)}},
+            "envelope": secret,
+        },
         "file": {"key": b64(&[5; 32]), "piece": PIECE,
                  "plain": "byte i is (i * 7 + i / 256) mod 256", "cases": files},
     })
@@ -86,13 +110,18 @@ fn shared_fixtures_match() {
         )
         .unwrap();
     assert_eq!(*opened, from_b64(&stored["box"]["plain"]));
-    let envelope = Envelope::open(&from_b64(&stored["item"]["sealed"]), [&pair(7)])
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        serde_json::to_value(&*envelope).unwrap(),
-        stored["item"]["envelope"]
-    );
+    for (sealed, envelope) in [
+        (&stored["item"]["sealed"], &stored["item"]["envelope"]),
+        (
+            &stored["secret"]["content"]["formats"]["sealed"],
+            &stored["secret"]["envelope"],
+        ),
+    ] {
+        let opened = Envelope::open(&from_b64(sealed), [&pair(7)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(&serde_json::to_value(&*opened).unwrap(), envelope);
+    }
 }
 
 #[test]

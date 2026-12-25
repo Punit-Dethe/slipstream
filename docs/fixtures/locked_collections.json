@@ -66,6 +66,26 @@
     },
     "sealed": "yPGT5njnYvkBBCCcMXtjeTXdPaHFT2NJXfsx+X0pPfCFcQMgWVyarLg/3eTGn8F6DHTCDMaSZi8EmJK6N6S6R9LHDNipmYY5H5vKsDHLK8wms7J1UWZUu9E8wY6IqLT8zko3ICOoTCOiIvnr+7/xjnAPLKEIN0zMHLN2KNiW00t8y+qRpkDft1EQihnS7yIC3oFu5rXIQmj42j5bdTPw/5eyb57B/BY19zfSViXYxWhVnOKrG83sr2BIfGngOfQFaJkkcL4CgTA9pUQrwEfvKvIRpTCEXDiTcq/tvBg9P81Silre9vvwOwrcN4a5D9XjyfoWP5ozmyhhuok+DQAzjJmoow=="
   },
+  "secret": {
+    "content": {
+      "formats": {
+        "sealed": "yPGT5njnYvkBBEKtlx0DfRqyvt/OPxf5fbrRIF6nzHWgT/WC3cpWoL84H9ul5SQtUc52DyfAPhI3nYNy2cHJz5uqsdVYsRfHuQH7JwoMfcnwkRA23ymrD6c5KUaED69Q7h06CS35mZgUwg7vqLzfGZ0MN4wObw7paLiIAHjC4Yjfwa3PHP80NkeCuNNM+isfHafMWIzyon56aKSVOfOhg1bNrTo35m1NG8B7/ApjY50dUob9vLmaFFPtnW9Z+VSsUgzWgvH4AEQQYFVIWSwUwn4co+PYfzlVLTrkkL5Ay/ReQYKy25pSzZIhLzNRm2BFmOxchZ0v"
+      },
+      "kind": "locked",
+      "secret": "protected_file",
+      "sha256": "ef2150a98ba6f97d535a194514afd890527b019c644a02fad50150d20a735590",
+      "size": 17
+    },
+    "envelope": {
+      "key": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+      "kind": "file",
+      "mime": "application/pdf",
+      "name": "passport.pdf",
+      "secret": "protected_file",
+      "size": 1,
+      "v": 1
+    }
+  },
   "vault": {
     "id": "c8f193e678e762f9",
     "public": "BB4YUy/UdUwC8wQdnHXOszuD/9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt/khuztdcepDGoYiBwKM=",

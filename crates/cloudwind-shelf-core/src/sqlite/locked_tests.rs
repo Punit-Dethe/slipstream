@@ -30,8 +30,12 @@ fn pair(dir: &Path) -> (SqliteStore, SqliteStore) {
 fn trusted(dir: &Path) -> (SqliteStore, SqliteStore) {
     let (a, b) = pair(dir);
     a.make_vault().unwrap();
+    let events = b.subscribe();
     both(&a, &b);
     assert!(b.has_vault().unwrap());
+    assert!(events
+        .try_iter()
+        .any(|event| event == ShelfEvent::CountsChanged));
     (a, b)
 }
 
@@ -420,7 +424,11 @@ fn a_new_device_opens_them_with_what_it_syncs() {
 
     // Everything but the key: hidden, and nothing readable to see or to change.
     let mut page = a.library_changes(None, 500).unwrap();
-    let key = page.collections.iter().position(|c| c.uid == VAULT).unwrap();
+    let key = page
+        .collections
+        .iter()
+        .position(|c| c.uid == VAULT)
+        .unwrap();
     let key = page.collections.remove(key);
     b.apply_library_page("early", &page).unwrap();
     let b_keys = cat(&b, "Keys");
@@ -434,10 +442,14 @@ fn a_new_device_opens_them_with_what_it_syncs() {
     // The key alone is enough, with no other device around. Damaged ones do no harm.
     let mut damaged = key.clone();
     damaged.vault.values_mut().next().unwrap().v = "AAAA".into();
-    damaged.vault.insert("later:x".into(), key.vault.values().next().unwrap().clone());
-    b.cloud_apply([CloudRecord::Collection(Box::new(damaged))], false).unwrap();
+    damaged
+        .vault
+        .insert("later:x".into(), key.vault.values().next().unwrap().clone());
+    b.cloud_apply([CloudRecord::Collection(Box::new(damaged))], false)
+        .unwrap();
     assert!(!b.has_vault().unwrap());
-    b.cloud_apply([CloudRecord::Collection(Box::new(key))], false).unwrap();
+    b.cloud_apply([CloudRecord::Collection(Box::new(key))], false)
+        .unwrap();
     assert_eq!(inside(&b), ["marker one"]);
     b.add_category(&loose, &b_keys).unwrap();
     both(&a, &b);
@@ -452,7 +464,11 @@ fn a_new_device_opens_them_with_what_it_syncs() {
     let before = b.library_tip().unwrap();
     let again = c.cloud_record(0, VAULT).unwrap();
     b.cloud_apply(again, false).unwrap();
-    assert_eq!(b.library_tip().unwrap(), before, "the same key changes nothing");
+    assert_eq!(
+        b.library_tip().unwrap(),
+        before,
+        "the same key changes nothing"
+    );
 }
 
 #[test]
@@ -591,10 +607,7 @@ fn protected_items_join_the_locked_collection_and_leave_it_protected() {
     a.protect_item(&text).unwrap();
     a.protect_item(&file).unwrap();
     both(&a, &b);
-    assert!(
-        shown(&b).is_empty(),
-        "protected items stay on their computer"
-    );
+    assert_eq!(shown(&b), [""], "shown there without what is in them");
     lock(&a, &keys);
     assert!(!wire(&a).contains("qzx"));
     both(&a, &b);
@@ -764,4 +777,351 @@ fn the_shelf_shows_locked_items_only_while_open() {
     assert!(names(&filter(&keys, "")).is_empty());
     assert!(shelf.get(&file).is_none());
     assert!(locked_picture(&PathBuf::from("locked-picture").join(&file.0)).is_none());
+}
+
+/// The protected items of a device by their title or kind, with what the unlock shows.
+fn secrets(store: &SqliteStore) -> Vec<(String, String)> {
+    let mut all: Vec<_> = store
+        .library_items(&LibraryFilter::default(), 500, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|item| item.secret_concealed)
+        .map(|item| {
+            assert_eq!(item.payload, Payload::Text(String::new()));
+            assert!(item.thumb.is_none() && item.secret_kind.is_some());
+            let open = store.unseal_protected(&item.id).unwrap().unwrap();
+            let title = item.custom_title.clone();
+            (
+                title.unwrap_or_else(|| item.secret_kind.unwrap().as_str().into()),
+                if open.is_file() {
+                    open.file_name.clone()
+                } else {
+                    open.text.clone()
+                },
+            )
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+        .collect()
+}
+
+/// A secret that was found by itself while copying.
+fn detected(store: &SqliteStore, text: &str) -> ItemId {
+    let mut item = NewItem::from_text(Lane::Clipboard, text, Origin::pc(None), crate::now_secs());
+    item.secret_kind = Some(SecretKind::ApiKey);
+    item.secret_concealed = true;
+    store.insert(item).unwrap().id
+}
+
+fn first_secret(store: &SqliteStore) -> ItemId {
+    store
+        .library_items(&LibraryFilter::default(), 500, 0)
+        .unwrap()
+        .into_iter()
+        .find(|item| item.secret_concealed)
+        .unwrap()
+        .id
+}
+
+#[test]
+fn secrets_reach_other_devices_encrypted_and_open_there() {
+    for over_drive in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = pair(dir.path());
+        let sync = |from: &SqliteStore, to: &SqliteStore| {
+            if over_drive {
+                drive(from, to);
+                let uid: String = to
+                    .lock()
+                    .query_row(
+                        "SELECT sync_uid FROM items WHERE ptype = 'pending_file'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let pending = to.cloud_pending_item(&uid).unwrap().unwrap();
+                let mut blob = from
+                    .library_blob(&pending.uid, &pending.sha256, u64::MAX)
+                    .unwrap()
+                    .unwrap();
+                assert!(to.library_complete(&pending, &mut blob.body).unwrap());
+            } else {
+                both(from, to);
+            }
+        };
+        let keys = cat(&a, "Keys");
+        detected(&a, "sk-qzx-detected");
+        let text = note(&a, "qzx note", Some(&keys));
+        let link = note(&a, "https://qzx.example/reset", None);
+        let file = attach(&a, "qzx plan.pdf", b"qzx bytes of the plan", &keys);
+        if !over_drive {
+            // Protecting something the other device has already must not delete it there.
+            both(&a, &b);
+            assert!(shown(&b).contains(&"qzx note".to_owned()));
+        }
+        for id in [&text, &link, &file] {
+            a.protect_item(id).unwrap();
+        }
+        a.update_item(&text, None, Some(Some("Door".into())))
+            .unwrap();
+        assert!(!wire(&a).contains("qzx"), "{}", wire(&a));
+        sync(&a, &b);
+        let all = pairs(&[
+            ("Door", "qzx note"),
+            ("api_key", "sk-qzx-detected"),
+            ("protected_file", "qzx plan.pdf"),
+            ("protected_link", "https://qzx.example/reset"),
+        ]);
+        assert_eq!((secrets(&a), secrets(&b)), (all.clone(), all));
+        assert_eq!(
+            (shown(&a), shown(&b)),
+            (vec![String::new()], vec![String::new()])
+        );
+        assert_eq!((found(&b, "qzx"), found(&b, "locked file")), (0, 0));
+        assert!(found(&b, "door") > 0);
+        assert_eq!(
+            b.try_list_items(&Query::Category(cat(&b, "Keys")), 9, 0)
+                .unwrap()
+                .len(),
+            2,
+            "in the same collection"
+        );
+        b.settle_stragglers(&mut BTreeMap::new(), 0, 0).unwrap();
+        a.settle_stragglers(&mut BTreeMap::new(), 0, 0).unwrap();
+        assert_eq!(on_disk(dir.path(), "qzx"), Vec::<PathBuf>::new());
+
+        let there = b
+            .library_items(&LibraryFilter::default(), 9, 0)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.secret_kind == Some(SecretKind::ProtectedFile))
+            .unwrap();
+        let copy = b.decrypt_protected_file(&there.id, dir.path()).unwrap();
+        assert_eq!(fs::read(copy).unwrap(), b"qzx bytes of the plan");
+    }
+}
+
+#[test]
+fn what_happens_to_a_secret_on_one_device_happens_on_the_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = pair(dir.path());
+    let id = detected(&a, "sk-one");
+    both(&a, &b);
+    let there = first_secret(&b);
+    b.update_secret_value(&there, "sk-two".into()).unwrap();
+    b.update_item(&there, None, Some(Some("Bank".into())))
+        .unwrap();
+    b.set_favorite(&there, true).unwrap();
+    both(&a, &b);
+    assert_eq!(secrets(&a), pairs(&[("Bank", "sk-two")]));
+    assert!(a.try_get_item(&id).unwrap().unwrap().favorite);
+
+    // Without the protection it is ordinary everywhere, and can be protected again.
+    b.unprotect_item(&there).unwrap();
+    both(&a, &b);
+    assert_eq!(
+        (shown(&a), shown(&b)),
+        (vec!["sk-two".to_owned()], vec!["sk-two".to_owned()])
+    );
+    assert!(found(&a, "sk-two") > 0);
+    let plain = a.try_get_item(&id).unwrap().unwrap();
+    assert_eq!(plain.custom_title.as_deref(), Some("Bank"));
+    assert!(!plain.secret_concealed && plain.secret_kind.is_none());
+    a.protect_item(&id).unwrap();
+    both(&a, &b);
+    assert_eq!(secrets(&b), pairs(&[("Bank", "sk-two")]));
+    assert_eq!(shown(&b), [""]);
+
+    a.delete(&id).unwrap();
+    both(&a, &b);
+    assert!(shown(&b).is_empty());
+}
+
+#[test]
+fn a_secret_goes_into_a_locked_collection_and_back_on_every_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = pair(dir.path());
+    let keys = cat(&a, "Keys");
+    let id = detected(&a, "sk-inside");
+    a.update_item(&id, None, Some(Some("Bank qzx".into())))
+        .unwrap();
+    both(&a, &b);
+    lock(&a, &keys);
+    a.set_category(&id, Some(keys.clone())).unwrap();
+    assert!(!wire(&a).contains("qzx"), "the title is hidden too");
+    both(&a, &b);
+    for store in [&a, &b] {
+        assert!(shown(store).is_empty());
+        assert_eq!(inside(store), ["sk-inside"]);
+        assert_eq!(found(store, "qzx"), 0);
+    }
+    let there = b.open_locked_items().unwrap().0.remove(0).item.id;
+    b.set_category(&there, None).unwrap();
+    both(&a, &b);
+    for store in [&a, &b] {
+        assert_eq!(secrets(store), pairs(&[("Bank qzx", "sk-inside")]));
+        assert!(inside(store).is_empty());
+    }
+}
+
+#[test]
+fn a_secret_follows_the_switches_of_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = pair(dir.path());
+    a.set_category_shared(&CategoryId("all".into()), false)
+        .unwrap();
+    let (private, work) = (cat(&a, "Private"), cat(&a, "Work"));
+    a.set_category_shared(&private, false).unwrap();
+    detected(&a, "sk-all");
+    let kept = note(&a, "kept", Some(&private));
+    a.protect_item(&kept).unwrap();
+    let sent = note(&a, "sent", Some(&work));
+    a.protect_item(&sent).unwrap();
+    both(&a, &b);
+    let there = b
+        .try_list_items(&Query::Category(cat(&b, "Work")), 9, 0)
+        .unwrap();
+    assert_eq!(there.len(), 1);
+    assert_eq!(
+        b.unseal_secret(&there[0].id).unwrap().as_deref(),
+        Some("sent")
+    );
+    assert_eq!(
+        b.lock()
+            .query_row("SELECT count(*) FROM items", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn a_protected_file_that_is_late_waits_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = pair(dir.path());
+    let keys = cat(&a, "Keys");
+    let file = attach(&a, "late.pdf", b"some bytes", &keys);
+    a.protect_item(&file).unwrap();
+    pages(&a, &b, &device(&a));
+    let there = first_secret(&b);
+    assert_eq!(secrets(&b), pairs(&[("protected_file", "late.pdf")]));
+    for err in [
+        b.decrypt_protected_file(&there, dir.path()).map(drop),
+        b.unprotect_item(&there).map(drop),
+    ] {
+        assert_eq!(
+            err.unwrap_err().to_string(),
+            elsewhere().to_string(),
+            "says where the file is"
+        );
+    }
+    files(&a, &b, &device(&a));
+    assert!(b.decrypt_protected_file(&there, dir.path()).is_ok());
+    b.unprotect_item(&there).unwrap();
+    both(&a, &b);
+    assert_eq!(
+        (shown(&a), shown(&b)),
+        (vec!["late.pdf".to_owned()], vec!["late.pdf".to_owned()])
+    );
+}
+
+/// Write a secret the way versions before 0.2 did: sealed by the system alone.
+fn old_secret(store: &SqliteStore, id: &ItemId, kind: SecretKind, payload: &ProtectedPayload) {
+    let sealed = store
+        .current_sealer()
+        .unwrap()
+        .seal(&payload.encode().0)
+        .unwrap();
+    let conn = store.lock();
+    conn.execute(
+        "UPDATE items SET kind = 'text', ptype = 'text', text = '', file_path = NULL, file_name = NULL,
+             file_size = NULL, mime = NULL, sha256 = NULL, dedupe_key = NULL, secret_kind = ?2, secret_concealed = 1
+         WHERE id = ?1",
+        params![id.0, kind.as_str()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO item_secrets(item_id, sealed) VALUES (?1, ?2)",
+        params![id.0, sealed],
+    )
+    .unwrap();
+}
+
+#[test]
+fn secrets_from_before_they_synced_sync_after_the_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = pair(dir.path());
+    let keys = cat(&a, "Keys");
+    let text = note(&a, "placeholder one", None);
+    let mut plain = ProtectedPayload::text(ProtectedType::Text, Kind::Text, "sk-old-qzx".into());
+    plain.enveloped = false;
+    old_secret(&a, &text, SecretKind::ApiKey, &plain);
+    let file = attach(&a, "placeholder.pdf", b"placeholder", &keys);
+    let key = cloudwind_core::LibraryKey::generate();
+    fs::create_dir_all(a.sealed_dir()).unwrap();
+    cloudwind_core::encrypt(
+        &key,
+        "old qzx.pdf",
+        None,
+        || Ok(&b"old file qzx"[..]),
+        fs::File::create(a.sealed_blob_path(&file)).unwrap(),
+    )
+    .unwrap();
+    let mut payload = ProtectedPayload::text(ProtectedType::File, Kind::File, String::new());
+    payload.file_name = "old qzx.pdf".into();
+    payload.mime = "application/pdf".into();
+    payload.size = 12;
+    payload.file_key = Some(key.to_base64());
+    old_secret(&a, &file, SecretKind::ProtectedFile, &payload);
+
+    // They still open before anything was converted, and never leave in the old form.
+    let all = pairs(&[("api_key", "sk-old-qzx"), ("protected_file", "old qzx.pdf")]);
+    assert_eq!(secrets(&a), all);
+    both(&a, &b);
+    assert!(secrets(&b).is_empty());
+
+    a.old_secrets.store(true, Ordering::Relaxed);
+    a.settle_stragglers(&mut BTreeMap::new(), 0, 0).unwrap();
+    assert!(!a.sealed_blob_path(&file).exists());
+    assert_eq!(secrets(&a), all);
+    assert!(!wire(&a).contains("qzx"));
+    both(&a, &b);
+    assert_eq!(secrets(&b), all);
+    assert_eq!(on_disk(dir.path(), "qzx"), Vec::<PathBuf>::new());
+    let there = b.library_items(&LibraryFilter::default(), 9, 0).unwrap();
+    let there = there
+        .iter()
+        .find(|item| item.secret_kind == Some(SecretKind::ProtectedFile))
+        .unwrap();
+    let copy = b.decrypt_protected_file(&there.id, dir.path()).unwrap();
+    assert_eq!(fs::read(copy).unwrap(), b"old file qzx");
+}
+
+#[test]
+fn a_copy_brings_secrets_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, _) = pair(dir.path());
+    let keys = cat(&a, "Keys");
+    detected(&a, "sk-copied");
+    let file = attach(&a, "kept.pdf", b"kept bytes", &keys);
+    a.protect_item(&file).unwrap();
+    let copy = dir.path().join("copy.tar");
+    a.write_copy(&copy, "PC").unwrap();
+    let before = secrets(&a);
+    a.clear_for_new_account(&[]).unwrap();
+    assert!(secrets(&a).is_empty());
+    a.restore_copy(&copy, &[]).unwrap();
+    assert_eq!(secrets(&a), before);
+    let file = a.library_items(&LibraryFilter::default(), 9, 0).unwrap();
+    let file = file
+        .iter()
+        .find(|item| item.secret_kind == Some(SecretKind::ProtectedFile))
+        .unwrap();
+    let out = a.decrypt_protected_file(&file.id, dir.path()).unwrap();
+    assert_eq!(fs::read(out).unwrap(), b"kept bytes");
 }

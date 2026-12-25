@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::HashSet,
-    io::{Cursor, Read},
+    io::Read,
     path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant, SystemTime},
@@ -969,17 +969,10 @@ impl ShelfApi for AgentShelfApi {
                     if payload.size > remaining {
                         return Err(too_large());
                     }
-                    let key = cloudwind_core::LibraryKey::from_base64(
-                        payload.file_key.as_deref().unwrap_or_default(),
-                    )
-                    .map_err(|err| ShelfError::Other(err.into()))?;
-                    let sealed =
-                        std::fs::File::open(self.bridge.store().sealed_blob_path(&item.id))?;
+                    let (_, size, mut from) = self.bridge.store().open_protected_file(&item.id)?;
                     let mut bytes = Zeroizing::new(vec![0; payload.size as usize]);
-                    let mut output = Cursor::new(bytes.as_mut_slice());
-                    cloudwind_core::decrypt(&key, sealed, &mut output)
-                        .map_err(|err| ShelfError::Other(err.into()))?;
-                    if output.position() != payload.size {
+                    from.read_exact(&mut bytes)?;
+                    if size != payload.size {
                         return Err(ShelfError::InvalidInput(
                             "Protected file size changed".into(),
                         ));

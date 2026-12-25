@@ -2266,22 +2266,77 @@ fn send_a_deletes_and_protections_in_a_collection_backed_up_nowhere_reach_drive_
 
     a.delete(&deleted.id).unwrap();
     a.protect_existing_item(&protected.id).unwrap();
+    let later = note(&a, &recipes, "added later");
+    a.protect_existing_item(&later.id).unwrap();
     let hub = hub_sent(&a);
     assert!(bare(&hub[&deleted.id.0]) && hub[&deleted.id.0].deleted.as_ref().unwrap().v);
-    assert!(bare(&hub[&protected.id.0]) && hub[&protected.id.0].withdrawn.as_ref().unwrap().v);
+    assert!(!hub.contains_key(&protected.id.0));
 
     flush(&mut ca);
     cloud.advance(31 * 24 * 60 * 60);
     flush(&mut ca);
     let rows = drive_items(&cloud);
     assert!(bare(&rows[&deleted.id.0]) && rows[&deleted.id.0].deleted.as_ref().unwrap().v);
-    assert!(bare(&rows[&protected.id.0]) && rows[&protected.id.0].withdrawn.as_ref().unwrap().v);
+    // It was backed up before, so the encrypted form replaces what Drive has of it.
+    let there = rows[&protected.id.0].content.as_ref().unwrap();
+    assert_eq!(there.v.kind, "locked");
+    assert!(!rows.contains_key(&later.id.0));
     let dump = cloud_text(&cloud);
     assert!(!dump.contains("delete marker") && !dump.contains("protect marker"));
     assert_eq!(one_file_per_shard(&cloud), Ok(()));
     flush(&mut cb);
     assert!(!remote_texts(&b).contains("delete marker"));
     assert!(!remote_texts(&b).contains("protect marker"));
+    let there = b
+        .list(&cloudwind_shelf_core::Query::All, 100, 0)
+        .into_iter()
+        .find(|item| item.secret_concealed)
+        .unwrap();
+    assert_eq!(b.unseal_secret(&there.id).unwrap().as_deref(), Some("protect marker"));
+}
+
+#[test]
+fn secrets_and_locked_collections_open_on_a_device_that_only_has_drive() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let (work, keys) = (cat(&a, "Work"), cat(&a, "Keys"));
+    let secret = note(&a, &work, "secret marker");
+    let file = pdf(&a, &work, b"file marker");
+    for id in [&secret.id, &file.id] {
+        a.protect_existing_item(id).unwrap();
+    }
+    note(&a, &keys, "locked marker");
+    a.set_category_locked(&keys, true).unwrap();
+    a.settle_collection(&keys).unwrap();
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    flush(&mut ca);
+    flush(&mut cb);
+    flush(&mut cb);
+    assert!(!cloud_text(&cloud).contains("marker"));
+    let items = b.list(&cloudwind_shelf_core::Query::All, 100, 0);
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|item| item.secret_concealed));
+    let mut open: Vec<_> = items
+        .iter()
+        .map(|item| {
+            let open = b.unseal_protected_payload(&item.id).unwrap().unwrap();
+            if open.is_file() {
+                let copy = b.decrypt_protected_file(&item.id, dir.path()).unwrap();
+                std::fs::read_to_string(copy).unwrap()
+            } else {
+                open.text.clone()
+            }
+        })
+        .collect();
+    open.sort();
+    assert_eq!(open, ["file marker", "secret marker"]);
+    let (locked, unreadable) = b.open_locked_items().unwrap();
+    assert_eq!((locked.len(), unreadable), (1, 0));
+    let envelope = locked[0].envelope.as_ref().unwrap();
+    assert_eq!(envelope.text.as_deref(), Some("locked marker"));
 }
 
 #[test]

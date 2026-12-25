@@ -766,6 +766,8 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         let stage = tempfile::tempdir_in(self.cache.path())?;
         let aggregate =
             SqliteStore::open(&stage.path().join("merge.db"), &stage.path().join("shelf"))?;
+        // Keys of locked collections pass through it.
+        aggregate.use_sealer_of(&self.shelf);
         let collections_changed = buckets.contains(&COLLECTIONS);
         let mut collection_alias_digest = None;
         if collections_changed {

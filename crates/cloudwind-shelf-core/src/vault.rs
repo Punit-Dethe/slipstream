@@ -196,9 +196,9 @@ pub struct Envelope {
     /// Where it was before it was sealed: `all` and collection uids.
     #[serde(default, rename = "in", skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<String>,
-    /// It was protected by itself.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub secret: bool,
+    /// It was protected by itself: the kind of secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
 }
 
 impl fmt::Debug for Envelope {

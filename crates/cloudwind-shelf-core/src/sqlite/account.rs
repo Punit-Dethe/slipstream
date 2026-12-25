@@ -194,7 +194,7 @@ impl SqliteStore {
                 }
             }
             let mut sealed = snap
-                .prepare("SELECT id FROM items WHERE secret_kind = 'protected_file' ORDER BY id")
+                .prepare("SELECT id FROM items WHERE secret_kind = 'protected_file' AND sealed = 0 ORDER BY id")
                 .db()?;
             let mut rows = sealed.query([]).db()?;
             while let Some(row) = rows.next().db()? {
@@ -351,6 +351,7 @@ impl SqliteStore {
             fs::rename(staged, target)?;
         }
         *self.gc_scan.lock().unwrap_or_else(|err| err.into_inner()) = None;
+        self.old_secrets.store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(CopySummary { files, ..summary })
     }
 
@@ -494,7 +495,7 @@ fn copy_library(tx: &Transaction<'_>, moved: &[(String, String)]) -> Result<Copy
     // digest can be fetched on the next sync, even if the old path now holds another file.
     tx.execute_batch(
         "UPDATE main.items SET
-             ptype = CASE WHEN ptype = 'file' AND secret_concealed = 0
+             ptype = CASE WHEN ptype = 'file' AND (secret_concealed = 0 OR sealed != 0)
                                AND sha256 IS NOT NULL AND file_size IS NOT NULL
                                AND mime IS NOT NULL AND file_name IS NOT NULL
                                AND NOT EXISTS (SELECT 1 FROM temp.restore_paths WHERE original = file_path)

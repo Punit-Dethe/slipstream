@@ -66,14 +66,14 @@ Mount the Shelf to the **top, bottom, left, or right** edge of any monitor, swit
 </p>
 
 ### Automatic Secrets Protection
-Copy an API key, password, auth token, private key, or credit card and Slipstream automatically masks it behind dots, encrypts it with your OS, keeps it out of phone sync, and auto-expires it on schedule — with optional **Windows Hello / Touch ID** unlock.
+Copy an API key, password, auth token, private key, or credit card and Slipstream automatically hides it behind its name and encrypts it. Protect any other note, picture or file the same way, or lock a whole collection. They sync encrypted, and every device opens them with its own unlock: **Windows Hello**, **Touch ID**, or the phone's fingerprint, face or code.
 
 <p align="center">
-  <img src="docs/screenshots/readme/04_secrets.png" width="820" alt="Slipstream top-docked Shelf showing masked API key, password, and auth token cards with expiry timers and Kept badges">
+  <img src="docs/screenshots/readme/04_secrets.png" width="820" alt="Slipstream top-docked Shelf showing masked API key, password, and auth token cards">
 </p>
 
 ### Synced Across Your Devices & Quick Send (Android & iPhone)
-Pair once with a QR scan to keep your clipboard, saved clips, and collections synced across your desktop, Android, and iPhone on the local network. To back up and sync your shared library between networks, you can sign in and use your own Google Drive. **Private** collections and masked secrets stay on your device.
+Pair once with a QR scan to keep your clipboard, saved clips, and collections synced across your desktop, Android, and iPhone on the local network. To back up and sync your shared library between networks, you can sign in and use your own Google Drive. **Private** collections stay on your device.
 
 <p align="center">
   <img src="docs/screenshots/readme/05_phone_companion.png" width="820" alt="Slipstream Phone Companion showing Home and All Clips synced with the exact same collections and cards from the desktop Shelf">

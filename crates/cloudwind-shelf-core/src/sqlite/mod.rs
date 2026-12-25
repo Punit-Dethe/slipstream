@@ -194,6 +194,8 @@ pub struct SqliteStore {
     /// Something readable was replaced by its encrypted form, and older versions of its row may
     /// still be in unused parts of the database file.
     purge_due: AtomicBool,
+    /// Secrets from before they synced may still wait for [`SqliteStore::share_secrets`].
+    old_secrets: AtomicBool,
     sealer: Mutex<Option<Arc<dyn crate::secrets::SecretSealer>>>,
 }
 
@@ -303,7 +305,30 @@ fn row_to_item_at(r: &Row<'_>, o: usize) -> rusqlite::Result<Item> {
     })
 }
 
+/// With the encrypted file of a protected item, for sync and for deleting it.
+fn row_to_item_raw(r: &Row<'_>) -> rusqlite::Result<Item> {
+    decode_row(r, 0, r.get(4)?, || {
+        Ok(r.get::<_, Option<Vec<u8>>>(12)?.map(Into::into))
+    })
+}
+
 fn decode_item(
+    r: &Row<'_>,
+    o: usize,
+    text: Option<String>,
+    icon: impl FnOnce() -> rusqlite::Result<Option<Arc<[u8]>>>,
+) -> rusqlite::Result<Item> {
+    let mut item = decode_row(r, o, text, icon)?;
+    if item.secret_concealed {
+        // Only the title and the kind of secret are for showing.
+        item.kind = Kind::Text;
+        item.payload = Payload::Text(String::new());
+        item.thumb = None;
+    }
+    Ok(item)
+}
+
+fn decode_row(
     r: &Row<'_>,
     o: usize,
     text: Option<String>,
@@ -592,6 +617,7 @@ impl SqliteStore {
                     peer_feed_wake: Default::default(),
                     gc_scan: Mutex::new(None),
             purge_due: AtomicBool::new(false),
+            old_secrets: AtomicBool::new(true),
                     sealer: Mutex::new(None),
                 };
                 if let Err(err) = store.collect_orphan_blobs(GC_GRACE) {
@@ -661,6 +687,7 @@ impl SqliteStore {
                     peer_feed_wake: Default::default(),
                     gc_scan: Mutex::new(None),
             purge_due: AtomicBool::new(false),
+            old_secrets: AtomicBool::new(true),
                     sealer: Mutex::new(None),
                 })
             }
@@ -697,6 +724,7 @@ impl SqliteStore {
                     peer_feed_wake: Default::default(),
             gc_scan: Mutex::new(None),
             purge_due: AtomicBool::new(false),
+            old_secrets: AtomicBool::new(true),
             sealer: Mutex::new(None),
         };
         if let Err(err) = store.collect_orphan_blobs(GC_GRACE) {
@@ -725,6 +753,13 @@ impl SqliteStore {
         self
     }
 
+    /// Keep secrets the same way as another store, for a store that stands in for it for a while.
+    pub fn use_sealer_of(&self, other: &Self) {
+        if let Ok(sealer) = other.current_sealer() {
+            self.set_sealer(sealer);
+        }
+    }
+
     fn current_sealer(&self) -> Result<Arc<dyn crate::secrets::SecretSealer>> {
         self.sealer
             .lock()
@@ -746,7 +781,7 @@ impl SqliteStore {
     }
 
     /// Decrypt and return the plaintext of a concealed secret on demand (never cached in memory).
-    /// Returns `Ok(None)` if the item does not exist or has no sealed secret entry.
+    /// Returns `Ok(None)` if the item does not exist or is not a secret.
     /// Protected files have no text value and return an error.
     pub fn unseal_secret(&self, id: &ItemId) -> Result<Option<String>> {
         let Some(mut payload) = self.unseal_protected_payload(id)? else {
@@ -1926,9 +1961,7 @@ impl SqliteStore {
             }
             // Seal outside the SQLite connection lock so OS keychain / DPAPI calls never block DB readers.
             let sealed = if item.secret_concealed {
-                let sealer = self.current_sealer()?;
-                let plaintext = item.payload.as_text().unwrap_or_default();
-                Some(sealer.seal(plaintext.as_bytes())?)
+                Some(self.seal_new_secret(&item)?)
             } else {
                 None
             };
@@ -2017,6 +2050,16 @@ fn query_many(conn: &Connection, filter_and_order: &str, args: &[&dyn ToSql]) ->
     collect_decoded(rows).db()
 }
 
+/// [`query_one`] with [`row_to_item_raw`].
+fn query_raw(conn: &Connection, filter: &str, args: &[&dyn ToSql]) -> Result<Option<Item>> {
+    let sql = format!("SELECT {COLS} FROM items {filter} LIMIT 1");
+    conn.prepare_cached(&sql)
+        .db()?
+        .query_row(args, row_to_item_raw)
+        .optional()
+        .db()
+}
+
 fn query_one(conn: &Connection, filter: &str, args: &[&dyn ToSql]) -> Result<Option<Item>> {
     Ok(query_many(conn, &format!("{filter} LIMIT 1"), args)?
         .into_iter()
@@ -2068,16 +2111,7 @@ fn source_icon_id(conn: &Connection, app: Option<&SourceApp>) -> Result<Option<i
 }
 
 fn insert_row(conn: &Connection, n: NewItem, external_id: Option<&str>) -> Result<Item> {
-    insert_row_with_sealed(conn, n, external_id, None)
-}
-
-fn insert_row_with_sealed(
-    conn: &Connection,
-    n: NewItem,
-    external_id: Option<&str>,
-    sealed_secret: Option<&[u8]>,
-) -> Result<Item> {
-    insert_row_with_uid(conn, n, external_id, sealed_secret, None, false)
+    insert_row_with_uid(conn, n, external_id, None, None, false)
 }
 
 fn insert_row_with_uid(
@@ -2112,9 +2146,9 @@ fn insert_row_with_uid(
         "INSERT INTO items (seq, id, kind, lane, ptype, text, file_path, file_name, file_size, mime,
             sha256, origin_device, app_name, source_icon_id, created_at, expires_at, favorite, category,
             thumb, link_present, link_title, link_image, link_fetched_at, dedupe_key, search_body,
-            external_id, is_code, app_key, grain_dictation_id, custom_title, secret_kind, secret_concealed, sync_uid, desktop_peer, hidden_from_history)
+            external_id, is_code, app_key, grain_dictation_id, custom_title, secret_kind, secret_concealed, sync_uid, desktop_peer, hidden_from_history, sealed)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, 0, NULL, NULL, NULL, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, coalesce(?29, ?2), ?30, ?31)",
+            ?19, 0, NULL, NULL, NULL, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, coalesce(?29, ?2), ?30, ?31, ?32)",
     )
     .db()?;
     insert
@@ -2150,6 +2184,7 @@ fn insert_row_with_uid(
             uid,
             item.origin.desktop_peer,
             item.hidden_from_history,
+            sealed_secret.is_some(),
         ])
         .db()?;
     if let Some(cat) = &item.category {
@@ -2170,8 +2205,8 @@ fn insert_row_with_uid(
     }
     if let Some(sealed) = sealed_secret {
         conn.execute(
-            "INSERT INTO item_secrets (item_id, sealed) VALUES (?1, ?2)",
-            params![item.id.0, sealed],
+            "INSERT INTO item_formats (item_id, format, data) VALUES (?1, ?2, ?3)",
+            params![item.id.0, locked::SEALED, sealed],
         )
         .db()?;
     }
@@ -2756,7 +2791,7 @@ impl ItemStore for SqliteStore {
             if !exists {
                 return Err(ShelfError::ItemNotFound(id.0.clone()));
             }
-            let item = query_one(&tx, "WHERE id = ?1", &[&id.0])?
+            let item = query_raw(&tx, "WHERE id = ?1", &[&id.0])?
                 .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
             if item.lane != Lane::QuickSend
                 && item.hidden_from_history
@@ -2884,7 +2919,7 @@ impl ItemStore for SqliteStore {
         custom_title: Option<Option<String>>,
     ) -> Result<Item> {
         let res = (|| {
-            if self.sealed_box(id)?.is_some() {
+            if self.locked_box(id)?.is_some() {
                 self.update_locked(id, text, custom_title)?;
                 return self
                     .try_get_item(id)?
@@ -2936,7 +2971,7 @@ impl ItemStore for SqliteStore {
             let c = Cols::of(&item)?;
             tx.execute(
                 "UPDATE items
-                    SET text = ?2,
+                    SET text = iif(sealed, text, ?2),
                         custom_title = ?3,
                         dedupe_key = ?4,
                         search_body = ?5,
@@ -3002,6 +3037,10 @@ impl ItemStore for SqliteStore {
             let Some(prev_has_rich) = prev else {
                 return Err(ShelfError::ItemNotFound(id.0.clone()));
             };
+            if locked::is_sealed(&tx, &id.0)? {
+                // They would lie next to the encrypted content, readable.
+                return Ok(());
+            }
             let mut changed = false;
             for (format, new) in [("html", html), ("rtf", rtf)] {
                 let current: Option<Vec<u8>> = tx
@@ -3108,7 +3147,7 @@ impl ItemStore for SqliteStore {
     fn delete(&self, id: &ItemId) -> Result<()> {
         let res = (|| {
             let conn = self.lock();
-            let item = query_one(&conn, "WHERE id = ?1", &[&id.0])?
+            let item = query_raw(&conn, "WHERE id = ?1", &[&id.0])?
                 .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
             conn.execute("DELETE FROM items WHERE id = ?1", [&id.0])
                 .db()?;
