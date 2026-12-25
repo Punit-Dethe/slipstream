@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Type</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<section class="desk">
+  <div class="shelf" id="shelf">
+    <div class="bar"><input id="find" type="search" placeholder="Search" aria-label="Search the Shelf" autocomplete="off" spellcheck="false"></div>
+    <ul class="lane" id="lane" role="listbox" aria-label="Shelf"></ul>
+  </div>
+  <div class="switch" role="group" aria-label="Theme"><button data-t="dark">Dark</button><button data-t="light">Light</button></div>
+</section>
+<main class="wall" id="wall" role="listbox" aria-label="All cards"></main>
+<dialog id="view" aria-label="Preview"></dialog>
+<script src="cards.js"></script>
+<script src="page.js"></script>
+</body>
+</html>
