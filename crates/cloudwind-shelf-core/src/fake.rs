@@ -1098,6 +1098,11 @@ impl ShelfApi for FakeShelfApi {
         lock(&self.settings).clone()
     }
 
+    fn turn_on_clipboard_history(&self) -> Result<()> {
+        lock(&self.settings).clipboard_capture = true;
+        Ok(())
+    }
+
     fn open(&self, id: &ItemId) {
         self.record(FakeCall::Open(id.clone()));
     }

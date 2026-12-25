@@ -616,6 +616,7 @@ export component CloudOffIcon inherits Path {
 
 export component LockIcon inherits Rectangle {
     in property <color> icon-color: Theme.ink;
+    in property <bool> open: false;
     width: 12px;
     height: 12px;
 
@@ -631,7 +632,9 @@ export component LockIcon inherits Rectangle {
         stroke-width: 1.55px;
         stroke-line-cap: round;
         stroke-line-join: round;
-        commands: "M 6.5 11 H 17.5 A 1.5 1.5 0 0 1 19 12.5 V 19 A 1.5 1.5 0 0 1 17.5 20.5 H 6.5 A 1.5 1.5 0 0 1 5 19 V 12.5 A 1.5 1.5 0 0 1 6.5 11 Z M 8.5 11 V 8 A 3.5 3.5 0 0 1 15.5 8 V 11";
+        commands: root.open
+            ? "M 6.5 11 H 17.5 A 1.5 1.5 0 0 1 19 12.5 V 19 A 1.5 1.5 0 0 1 17.5 20.5 H 6.5 A 1.5 1.5 0 0 1 5 19 V 12.5 A 1.5 1.5 0 0 1 6.5 11 Z M 8.5 11 V 7 A 3.5 3.5 0 0 1 15.3 5.8"
+            : "M 6.5 11 H 17.5 A 1.5 1.5 0 0 1 19 12.5 V 19 A 1.5 1.5 0 0 1 17.5 20.5 H 6.5 A 1.5 1.5 0 0 1 5 19 V 12.5 A 1.5 1.5 0 0 1 6.5 11 Z M 8.5 11 V 8 A 3.5 3.5 0 0 1 15.5 8 V 11";
     }
 }
 

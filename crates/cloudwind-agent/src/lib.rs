@@ -157,6 +157,12 @@ impl Config {
             device_name: None,
             slipstream_wake_relay_url: None,
             slipstream_hub_url: None,
+            #[cfg(feature = "shelf")]
+            shelf: cloudwind_shelf_core::ShelfSettings {
+                clipboard_capture: true,
+                ..Default::default()
+            },
+            #[cfg(not(feature = "shelf"))]
             shelf: Default::default(),
         }
     }
@@ -1385,7 +1391,7 @@ mod tests {
         let (cfg, _key) = load(&path).unwrap();
         assert_eq!(cfg.receive_dir, None, "defaults to Downloads");
         #[cfg(feature = "shelf")]
-        assert!(cfg.shelf.enabled);
+        assert!(cfg.shelf.enabled && cfg.shelf.clipboard_capture);
         // A second start keeps the key it made the first time.
         let first = fs::read(&path).unwrap();
         assert!(!ensure_default_config(&path).unwrap());

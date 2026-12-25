@@ -20,7 +20,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::{
     dedupe_key, library, library_sync_schema as schema, query_one, search_body, Cols, DbResult,
-    SqliteStore, COLS,
+    LibraryCollection, SqliteStore, COLS,
 };
 use crate::{
     error::{Result, ShelfError},
@@ -29,8 +29,7 @@ use crate::{
     secrets::SecretKind,
     store::{ItemStore, ShelfEvent},
     vault::{
-        self, seal_for, vault_purpose, Envelope, EnvelopeLink, FileKey, FileReader, KeyPair,
-        MAX_ENVELOPE,
+        self, Envelope, EnvelopeLink, FileKey, FileReader, KeyPair, MAX_ENVELOPE,
     },
 };
 
@@ -40,7 +39,9 @@ pub(super) const FIELD: &str = "vault:";
 /// Format name of the box in `item_formats`.
 pub(super) const SEALED: &str = "sealed";
 const KEY_META: &str = "vault.key:";
-const BOX_META: &str = "vault.box";
+/// What `library_fields` holds for a key: only that it exists. The key itself is in `meta`,
+/// encrypted by the system.
+pub(super) const HERE: &str = "\"\"";
 const MAX_THUMB: usize = 32 * 1024;
 
 pub(super) const LOCKED_CATEGORY: &str = "EXISTS (SELECT 1 FROM library_fields lf
@@ -92,28 +93,15 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     schema::migrate_clock(tx)
 }
 
-/// What a device may still do with the keys of locked collections.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct VaultStatus {
-    /// This device can open locked collections.
-    pub has_key: bool,
-    /// Some device made a vault, so locked collections may exist.
-    pub exists: bool,
-    /// A recovery code exists.
-    pub has_code: bool,
-    /// Devices with a published key that cannot open them yet: id and `<key>.<signature>`.
-    pub waiting: Vec<(String, String)>,
-}
-
 /// An item in a locked collection. Without an envelope it is not sealed yet.
 pub struct LockedItem {
     pub item: Item,
     pub envelope: Option<zeroize::Zeroizing<Envelope>>,
 }
 
-fn not_allowed() -> ShelfError {
+fn no_key() -> ShelfError {
     ShelfError::InvalidInput(
-        "This device can't open locked collections yet. Open one on your other device and allow this one."
+        "The key of your locked collections isn't on this device yet. It comes with the next sync."
             .into(),
     )
 }
@@ -156,79 +144,107 @@ pub(super) fn withheld(conn: &Connection, uid: &str) -> Result<bool> {
 }
 
 impl SqliteStore {
-    fn vault_fields(&self) -> Result<BTreeMap<String, String>> {
-        let conn = self.lock();
-        let mut query = conn
-            .prepare_cached(
-                "SELECT substr(field, 7), json_extract(value, '$') FROM library_fields
-                 WHERE kind = 0 AND uid = 'vault'",
-            )
-            .db()?;
-        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).db()?;
-        rows.collect::<rusqlite::Result<_>>().db()
-    }
-
-    fn put_vault_fields(&self, fields: &[(String, String)]) -> Result<()> {
-        let mut conn = self.lock();
-        let tx = conn.transaction().db()?;
-        for (name, value) in fields {
-            let value = serde_json::Value::from(value.as_str()).to_string();
-            schema::stamp_category_field(&tx, VAULT, &format!("{FIELD}{name}"), &value)?;
-        }
-        tx.commit().db()?;
-        drop(conn);
-        self.emit([ShelfEvent::CountsChanged]);
-        Ok(())
-    }
-
-    fn keep_key(&self, meta: &str, key: &KeyPair) -> Result<()> {
-        let sealed = STANDARD.encode(self.current_sealer()?.seal(&key.secret())?);
-        super::schema::set_meta(&self.lock(), meta, &sealed).db()
-    }
-
-    fn kept_keys(&self, prefix: &str) -> Result<Vec<KeyPair>> {
+    /// The keys of locked collections this device has, smallest id first.
+    pub fn vaults(&self) -> Result<Vec<KeyPair>> {
         let stored: Vec<String> = {
             let conn = self.lock();
             let mut query = conn
                 .prepare_cached(
-                    "SELECT value FROM meta WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key",
+                    "SELECT value FROM meta WHERE substr(key, 1, 10) = 'vault.key:' ORDER BY key",
                 )
                 .db()?;
-            let rows = query.query_map([prefix], |r| r.get(0)).db()?;
+            let rows = query.query_map([], |r| r.get(0)).db()?;
             rows.collect::<rusqlite::Result<_>>().db()?
         };
-        if stored.is_empty() {
-            return Ok(Vec::new());
+        stored.iter().map(|sealed| self.unwrap_key(sealed)).collect()
+    }
+
+    fn unwrap_key(&self, sealed: &str) -> Result<KeyPair> {
+        let sealed = STANDARD
+            .decode(sealed)
+            .map_err(|err| ShelfError::Other(err.into()))?;
+        KeyPair::from_secret(&zeroize::Zeroizing::new(
+            self.current_sealer()?.unseal(&sealed)?,
+        ))
+    }
+
+    fn keep_key(&self, conn: &Connection, key: &KeyPair) -> Result<()> {
+        let sealed = STANDARD.encode(self.current_sealer()?.seal(&key.secret())?);
+        super::schema::set_meta(conn, &format!("{KEY_META}{}", key.id()), &sealed).db()
+    }
+
+    /// Before the first lock: make the key if this device has none.
+    pub fn make_vault(&self) -> Result<()> {
+        if self.has_vault()? {
+            return Ok(());
         }
-        let sealer = self.current_sealer()?;
-        stored
-            .iter()
-            .map(|sealed| {
-                let sealed = STANDARD
-                    .decode(sealed)
-                    .map_err(|err| ShelfError::Other(err.into()))?;
-                KeyPair::from_secret(&zeroize::Zeroizing::new(sealer.unseal(&sealed)?))
-            })
-            .collect()
+        let vault = KeyPair::generate();
+        let mut conn = self.lock();
+        let tx = conn.transaction().db()?;
+        self.keep_key(&tx, &vault)?;
+        schema::stamp_category_field(&tx, VAULT, &format!("{FIELD}key:{}", vault.id()), HERE)?;
+        tx.commit().db()
     }
 
-    /// The vaults this device can open, smallest id first.
-    pub fn vaults(&self) -> Result<Vec<KeyPair>> {
-        self.kept_keys(KEY_META)
+    /// Put the keys into a record that leaves for the other devices.
+    pub(super) fn add_keys(&self, conn: &Connection, record: &mut LibraryCollection) {
+        if record.uid != VAULT {
+            return;
+        }
+        record.vault.retain(|name, value| {
+            let stored = name.strip_prefix("key:").and_then(|id| {
+                conn.query_row(
+                    "SELECT value FROM meta WHERE key = ?1",
+                    [format!("{KEY_META}{id}")],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+            });
+            match stored.map(|sealed| self.unwrap_key(&sealed)) {
+                Some(Ok(key)) => {
+                    value.v = STANDARD.encode(key.secret());
+                    true
+                }
+                Some(Err(err)) => {
+                    eprintln!("warning: key of locked collections not readable: {err}");
+                    false
+                }
+                None => false,
+            }
+        });
     }
 
-    fn vault_ids(&self) -> Result<Vec<String>> {
-        let conn = self.lock();
-        let mut query = conn
-            .prepare_cached(
-                "SELECT substr(key, 11) FROM meta WHERE substr(key, 1, 10) = 'vault.key:' ORDER BY key",
-            )
-            .db()?;
-        let rows = query.query_map([], |r| r.get(0)).db()?;
-        rows.collect::<rusqlite::Result<_>>().db()
+    /// Keep the keys that came with a record. Returns the fields to forget again, because their key
+    /// could not be stored.
+    pub(super) fn take_keys(
+        &self,
+        conn: &Connection,
+        record: &LibraryCollection,
+    ) -> Result<Vec<String>> {
+        let mut failed = Vec::new();
+        for (name, value) in &record.vault {
+            let Some(key) = vault_key(name, &value.v) else {
+                continue;
+            };
+            let here: bool = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1)",
+                    [format!("{KEY_META}{}", key.id())],
+                    |r| r.get(0),
+                )
+                .db()?;
+            if !here {
+                if let Err(err) = self.keep_key(conn, &key) {
+                    eprintln!("warning: key of locked collections not stored: {err}");
+                    failed.push(format!("{FIELD}{name}"));
+                }
+            }
+        }
+        Ok(failed)
     }
 
-    fn has_vault(&self) -> Result<bool> {
+    /// This device has a key, so it can lock and open collections.
+    pub fn has_vault(&self) -> Result<bool> {
         self.lock()
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM meta WHERE substr(key, 1, 10) = 'vault.key:')",
@@ -236,182 +252,6 @@ impl SqliteStore {
                 |r| r.get(0),
             )
             .db()
-    }
-
-    /// Publish the key with which this device receives vaults, and take the ones already sent.
-    /// `sign` signs the text of the contract with the device's own key. Returns whether anything
-    /// changed. Cheap when nothing did, so it can run after every sync.
-    pub fn vault_join(&self, me: &str, sign: impl FnOnce(&str) -> Result<String>) -> Result<bool> {
-        let fields = self.vault_fields()?;
-        let kept = self.kept_keys(BOX_META)?;
-        let mut changed = false;
-        let key = match kept.into_iter().next() {
-            Some(key) => key,
-            None => {
-                let key = KeyPair::generate();
-                self.keep_key(BOX_META, &key)?;
-                key
-            }
-        };
-        let public = STANDARD.encode(key.public());
-        let field = format!("box:{me}");
-        if !fields
-            .get(&field)
-            .is_some_and(|value| value.split('.').next() == Some(&public))
-        {
-            let signature = sign(&format!("slipstream-box-key/1\n{me}\n{public}"))?;
-            self.put_vault_fields(&[(field, format!("{public}.{signature}"))])?;
-            changed = true;
-        }
-        let here = self.vault_ids()?;
-        for (name, value) in &fields {
-            let Some(vault) = name
-                .strip_prefix("wrap:")
-                .and_then(|rest| rest.split_once(':'))
-                .filter(|(_, member)| *member == me)
-                .map(|(vault, _)| vault)
-            else {
-                continue;
-            };
-            if here.iter().any(|id| id == vault) {
-                continue;
-            }
-            let opened = STANDARD
-                .decode(value)
-                .ok()
-                .and_then(|sealed| key.open(&vault_purpose(vault, me), &sealed).ok())
-                .and_then(|secret| KeyPair::from_secret(&secret).ok())
-                .filter(|pair| pair.id() == vault);
-            if let Some(pair) = opened {
-                self.keep_key(&format!("{KEY_META}{vault}"), &pair)?;
-                changed = true;
-            }
-        }
-        if changed {
-            self.emit([ShelfEvent::CountsChanged]);
-        }
-        Ok(changed)
-    }
-
-    /// Changes whenever a key of the group does.
-    pub fn vault_version(&self) -> Result<(u64, String)> {
-        self.lock()
-            .query_row(
-                "SELECT count(*), COALESCE(max(stamp), '') FROM library_fields WHERE kind = 0 AND uid = 'vault'",
-                [],
-                |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)),
-            )
-            .db()
-    }
-
-    /// The keys with which members receive vaults, as they published them.
-    pub fn vault_boxes(&self) -> Result<Vec<(String, String)>> {
-        Ok(self
-            .vault_fields()?
-            .into_iter()
-            .filter_map(|(name, value)| Some((name.strip_prefix("box:")?.to_owned(), value)))
-            .collect())
-    }
-
-    pub fn vault_status(&self) -> Result<VaultStatus> {
-        let fields = self.vault_fields()?;
-        let here = self.vault_ids()?;
-        let waiting = fields
-            .iter()
-            .filter(|(_, value)| !value.is_empty())
-            .filter_map(|(name, value)| Some((name.strip_prefix("box:")?, value)))
-            .filter(|(member, _)| {
-                here.iter()
-                    .any(|vault| !fields.contains_key(&format!("wrap:{vault}:{member}")))
-            })
-            .map(|(member, value)| (member.to_owned(), value.clone()))
-            .collect();
-        Ok(VaultStatus {
-            has_key: !here.is_empty(),
-            exists: !here.is_empty() || fields.keys().any(|name| name.starts_with("wrap:")),
-            has_code: fields.keys().any(|name| name.starts_with("code:")),
-            waiting,
-        })
-    }
-
-    /// Give members the vaults of this device. `members` are ids with their verified public keys.
-    pub fn vault_allow(&self, members: &[(String, Vec<u8>)]) -> Result<()> {
-        let fields = self.vault_fields()?;
-        let mut added = Vec::new();
-        for vault in self.vaults()? {
-            let id = vault.id();
-            for (member, public) in members {
-                let field = format!("wrap:{id}:{member}");
-                if !fields.contains_key(&field) {
-                    let sealed = seal_for(public, &vault_purpose(&id, member), &vault.secret())?;
-                    added.push((field, STANDARD.encode(sealed)));
-                }
-            }
-        }
-        if !added.is_empty() {
-            self.put_vault_fields(&added)?;
-        }
-        Ok(())
-    }
-
-    /// Make the vault if this device has none. `members` as in [`Self::vault_allow`], this device
-    /// included. Returns the recovery code when it made one.
-    pub fn vault_create(
-        &self,
-        members: &[(String, Vec<u8>)],
-    ) -> Result<Option<zeroize::Zeroizing<String>>> {
-        let status = self.vault_status()?;
-        if status.has_key {
-            return Ok(None);
-        }
-        if status.exists {
-            return Err(not_allowed());
-        }
-        let vault = KeyPair::generate();
-        self.keep_key(&format!("{KEY_META}{}", vault.id()), &vault)?;
-        self.vault_allow(members)?;
-        self.vault_new_code().map(Some)
-    }
-
-    /// Replace the recovery code. The old one stops working.
-    pub fn vault_new_code(&self) -> Result<zeroize::Zeroizing<String>> {
-        let code = vault::new_code();
-        let fields = self
-            .vaults()?
-            .iter()
-            .map(|vault| {
-                let sealed = vault::seal_with_code(vault, &code)?;
-                Ok((format!("code:{}", vault.id()), STANDARD.encode(sealed)))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if fields.is_empty() {
-            return Err(not_allowed());
-        }
-        self.put_vault_fields(&fields)?;
-        Ok(code)
-    }
-
-    /// Get the vaults back with the recovery code. `false` if the code is wrong.
-    pub fn vault_recover(&self, code: &str, me: Option<(String, Vec<u8>)>) -> Result<bool> {
-        let mut found = false;
-        for (name, value) in self.vault_fields()? {
-            let Some(id) = name.strip_prefix("code:") else {
-                continue;
-            };
-            let opened = STANDARD
-                .decode(value)
-                .ok()
-                .and_then(|sealed| vault::open_with_code(id, &sealed, code));
-            if let Some(vault) = opened {
-                self.keep_key(&format!("{KEY_META}{id}"), &vault)?;
-                found = true;
-            }
-        }
-        if found {
-            self.vault_allow(me.as_slice())?;
-            self.emit([ShelfEvent::CountsChanged]);
-        }
-        Ok(found)
     }
 
     pub fn category_locked(&self, id: &CategoryId) -> bool {
@@ -433,8 +273,12 @@ impl SqliteStore {
     /// it is hidden at once and sealed there.
     pub fn set_category_locked(&self, id: &CategoryId, locked: bool) -> Result<()> {
         if !self.has_vault()? {
-            return Err(not_allowed());
+            return Err(no_key());
         }
+        self.write_lock(id, locked)
+    }
+
+    fn write_lock(&self, id: &CategoryId, locked: bool) -> Result<()> {
         let mut conn = self.lock();
         let tx = conn.transaction().db()?;
         let uid = collection_uid(&tx, id)?;
@@ -462,7 +306,8 @@ impl SqliteStore {
     }
 
     /// Delete a locked collection together with everything in it, on every device. What was locked
-    /// never comes back into All by this.
+    /// never comes back into All by this. Works without the keys, so that a collection nobody can open
+    /// any more does not stay forever.
     pub fn delete_locked_category(&self, id: &CategoryId) -> Result<bool> {
         if !self.category_locked(id) {
             return self.delete_category(id);
@@ -486,7 +331,7 @@ impl SqliteStore {
                 ItemStore::delete(self, &ItemId(item))?;
             }
         }
-        self.set_category_locked(id, false)?;
+        self.write_lock(id, false)?;
         self.delete_category(id)
     }
 
@@ -657,14 +502,14 @@ impl SqliteStore {
     /// Fail before anything is put into a locked collection that this device cannot encrypt for.
     pub(super) fn check_can_lock(&self, category: &CategoryId) -> Result<()> {
         if self.category_locked(category) && !self.has_vault()? {
-            return Err(not_allowed());
+            return Err(no_key());
         }
         Ok(())
     }
 
     fn seal_item(&self, id: &ItemId) -> Result<bool> {
         let vaults = self.vaults()?;
-        let vault = vaults.first().ok_or_else(not_allowed)?;
+        let vault = vaults.first().ok_or_else(no_key)?;
         let Some(item) = self.try_get_item(id)? else {
             return Ok(true);
         };
@@ -915,7 +760,7 @@ impl SqliteStore {
         };
         Envelope::open(&sealed, vaults)?
             .map(Some)
-            .ok_or_else(not_allowed)
+            .ok_or_else(no_key)
     }
 
     /// The readable file of a sealed item. Any part can be read without the rest.
@@ -1192,7 +1037,7 @@ impl SqliteStore {
         title: Option<Option<String>>,
     ) -> Result<()> {
         let vaults = self.vaults()?;
-        let vault = vaults.first().ok_or_else(not_allowed)?;
+        let vault = vaults.first().ok_or_else(no_key)?;
         let mut envelope = self
             .open_locked_with(id, &vaults)?
             .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
@@ -1233,7 +1078,7 @@ impl SqliteStore {
     pub fn open_locked_items(&self) -> Result<(Vec<LockedItem>, usize)> {
         let vaults = self.vaults()?;
         if vaults.is_empty() {
-            return Err(not_allowed());
+            return Err(no_key());
         }
         let rows = {
             let conn = self.lock();
@@ -1355,21 +1200,13 @@ pub(super) fn hide_item(
     Ok(changed != 0)
 }
 
-pub(super) fn vault_field(name: &str) -> bool {
-    let id = |s: &str| {
-        !s.is_empty()
-            && s.len() <= 64
-            && s.bytes()
-                .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'-')
-    };
-    match name.split_once(':') {
-        Some(("box", member)) => id(member),
-        Some(("code", vault)) => id(vault),
-        Some(("wrap", rest)) => rest
-            .split_once(':')
-            .is_some_and(|(vault, member)| id(vault) && id(member)),
-        _ => false,
-    }
+/// The key in a field of the `vault` record, or `None` if it is not one.
+pub(super) fn vault_key(name: &str, value: &str) -> Option<KeyPair> {
+    let id = name.strip_prefix("key:")?;
+    let secret = zeroize::Zeroizing::new(STANDARD.decode(value).ok()?);
+    KeyPair::from_secret(&secret)
+        .ok()
+        .filter(|key| key.id() == id)
 }
 
 /// Drop what must not stay next to a sealed box: title, app and the fingerprints of the content.

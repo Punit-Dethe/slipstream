@@ -52,7 +52,7 @@ import { ShelfCard } from "card.slint";
 import { DragDropRow, CardSendZone } from "drag_view.slint";
 import { SendRing, SendStatusPill } from "send_status.slint";
 import { ShelfToast } from "toast.slint";
-import { PreviewPanel, PressFocus, PreviewKeys, PreviewData, PreviewColorRow, PreviewVideo } from "preview.slint";
+import { PreviewPanel, HeaderTextButton, PressFocus, PreviewKeys, PreviewData, PreviewColorRow, PreviewVideo } from "preview.slint";
 // The small "Received from" / "Sent to" notch has its own window (status_notch.slint).
 export { StatusNotch, StackPanelRow } from "status_notch.slint";
 
@@ -408,8 +408,11 @@ component TextTabChip inherits Rectangle {
 
     accessible-role: button;
     accessible-label: tab.label;
-    accessible-value: tab.count;
-    accessible-description: tab.private-cat ? "Only on this device"
+    accessible-value: tab.lock == 0 ? tab.count : "";
+    accessible-description: tab.lock == 1 ? "Locked"
+        : tab.lock == 2 ? "Unlocked"
+        : tab.lock == 3 ? "Locked. Its key is still on the way"
+        : tab.private-cat ? "Only on this device"
         : tab.is-category && tab.cloud-off ? "Not backed up to Google Drive" : "";
     accessible-enabled: root.enabled;
     accessible-item-selectable: true;
@@ -486,7 +489,17 @@ component TextTabChip inherits Rectangle {
         spacing: CardMetrics.pill-icon-gap;
         alignment: center;
 
-        if tab.is-category && tab.private-cat : LockIcon {
+        if tab.lock != 0 : LockIcon {
+            y: (Theme.tab-height - 11px) / 2;
+            width: 11px;
+            height: 11px;
+            open: tab.lock == 2;
+            icon-color: tab.active
+                ? Theme.tab-active-count
+                : tab.has-color ? tab.pill-count-fg : Theme.tab-count;
+        }
+
+        if tab.is-category && tab.private-cat : LaptopIcon {
             y: (Theme.tab-height - 11px) / 2;
             width: 11px;
             height: 11px;
@@ -516,7 +529,7 @@ component TextTabChip inherits Rectangle {
             vertical-alignment: center;
         }
 
-        Text {
+        if tab.lock == 0 : Text {
             accessible-role: none;
             text: tab.count;
             color: tab.active
@@ -927,7 +940,7 @@ export component ShelfWindow inherits Window {
             + (root.menu-can-open ? 1 : 0) + (root.menu-can-reveal ? 1 : 0)
             + (root.menu-can-copy-plain ? 1 : 0) + (root.menu-can-transform ? 1 : 0)
             + (root.menu-can-show-context ? 1 : 0)
-            + (root.menu-card.can-save ? 1 : 0));
+            + (root.menu-card.can-save ? 1 : 0) - (root.menu-card.in-locked ? 1 : 0));
     private property <int> transform-page-actions: 1
         + (root.menu-card.kind == CardKind.text ? 5 : root.menu-card.kind == CardKind.color ? 3 : 1);
     private property <length> transform-page-height: MenuMetrics.page-height(root.transform-page-actions);
@@ -1179,7 +1192,14 @@ export component ShelfWindow inherits Window {
     in-out property <bool> pill-menu-color-expanded: false;
     in-out property <length> pill-menu-x: 200px;
     in-out property <length> pill-menu-y: 78px;
-    // "main", "confirm-delete" or "backup-off"
+    // As `TabChipData.lock`.
+    in-out property <int> pill-menu-lock: 0;
+    // What the system asks with: "Windows Hello", "Touch ID", …
+    in property <string> unlock-name: "Windows Hello";
+    // "lock", "open", "close" or "remove"
+    callback lock-action(id: string, action: string);
+    callback lock-finished(action: string, id: string, error: string);
+    // "main", "confirm-delete", "backup-off" or "lock"
     in-out property <string> pill-menu-page: "main";
     in property <[CategoryColorSwatch]> color-swatches-muted;
     in property <[CategoryColorSwatch]> color-swatches-tonal;
@@ -1240,6 +1260,9 @@ export component ShelfWindow inherits Window {
     // Empty state copy & storage health status
     in property <string> empty-title: "No items yet";
     in property <string> empty-subtitle: "Copy something or send a file from your devices.";
+    // A button below them, when there is something to do about it. Enter presses it too.
+    in property <string> empty-action: "";
+    callback empty-action-clicked();
     in property <string> storage-notice: "";
     in property <bool> storage-error: false;
 
@@ -1701,9 +1724,12 @@ export component ShelfWindow inherits Window {
     // with the rows below; `tests/keyboard.rs` compares them.
     pure function menu-mask() -> int {
         if root.pill-menu-open {
-            return root.pill-menu-page == "confirm-delete" ? 32 + 64
-                : root.pill-menu-page == "backup-off" ? 128 + 256 + 512
-                : (root.pill-menu-cat-id != "all" ? 1 + 8 + 16 : 0) + 2 + (root.pill-menu-private ? 0 : 4);
+            return root.pill-menu-page == "confirm-delete" ? 128 + 256
+                : root.pill-menu-page == "backup-off" ? 512 + 1024 + 2048
+                : root.pill-menu-page == "lock" ? 4096 + 8192
+                : (root.pill-menu-cat-id != "all" ? 1 + 8 + 64 + (root.pill-menu-lock == 3 ? 0 : 16) : 0)
+                    + (root.pill-menu-lock == 0 ? 2 : 0) + (root.pill-menu-private ? 0 : 4)
+                    + (root.pill-menu-lock == 1 || root.pill-menu-lock == 2 ? 32 : 0);
         }
         if root.category-menu-page == "transforms" {
             return 1 + (root.menu-card.kind == CardKind.text ? 62 : root.menu-card.kind == CardKind.link ? 64
@@ -1722,13 +1748,13 @@ export component ShelfWindow inherits Window {
             + (root.menu-can-show-context ? 32 : 0) + (root.menu-can-copy-plain ? 64 : 0)
             + (root.menu-can-transform ? 128 : 0) + (open && root.has-sendable-device ? 256 : 0)
             + (root.menu-card.can-save && !secret && root.menu-card.save-state == "" ? 512 : 0)
-            + (secret ? 0 : 1024) + 2048 + 4096 + 8192
+            + (secret ? 0 : 1024) + 2048 + 4096 + (root.menu-card.in-locked ? 0 : 8192)
             + (root.menu-sel-n > 0 || (!root.menu-card.favorite && open) ? 16384 : 0)
             + (root.menu-delete-everywhere-visible && !root.menu-card.favorite && open ? 32768 : 0);
     }
 
     pure function menu-rows() -> int {
-        return root.pill-menu-open ? 10
+        return root.pill-menu-open ? 14
             : root.category-menu-page == "categories" ? 2 + root.categories.length
             : root.category-menu-page == "send-devices" ? 1 + root.devices.length : 16;
     }
@@ -1756,7 +1782,8 @@ export component ShelfWindow inherits Window {
         MenuCursor.top = -1px;
         MenuCursor.pressed = -1;
         if MenuCursor.current >= 0 {
-            MenuCursor.current = page != "main" ? root.menu-first() : from == "confirm-delete" ? 4 : 2;
+            MenuCursor.current = page != "main" ? root.menu-first()
+                : from == "confirm-delete" ? 6 : from == "lock" ? 4 : 2;
         }
     }
 
@@ -1773,11 +1800,11 @@ export component ShelfWindow inherits Window {
         let at = MenuCursor.current;
         let drawer = root.pill-menu-open && root.pill-menu-page == "main" && root.pill-menu-color-expanded;
         if drawer && at >= 100 {
-            let to = step > 0 ? (at < 106 ? at + 6 : at < 112 ? 112 : 1) : (at == 112 ? 106 : at >= 106 ? at - 6 : 0);
+            let to = step > 0 ? (at < 106 ? at + 6 : at < 112 ? 112 : root.cursor-step(root.menu-mask(), root.menu-rows(), 0, 1)) : (at == 112 ? 106 : at >= 106 ? at - 6 : 0);
             MenuCursor.current = to;
         } else if drawer && at == 0 && step > 0 {
             MenuCursor.current = 100;
-        } else if drawer && at == 1 && step < 0 {
+        } else if drawer && step < 0 && at == root.cursor-step(root.menu-mask(), root.menu-rows(), 0, 1) {
             MenuCursor.current = 112;
         } else {
             MenuCursor.current = root.cursor-step(root.menu-mask(), root.menu-rows(),
@@ -2098,7 +2125,7 @@ export component ShelfWindow inherits Window {
         root.card-scroll-target = clamp(root.card-scroll-target + delta, 0px, root.card-max-scroll);
     }
 
-    function open-card-menu(card: CardData, x: length, y: length, align-right: bool) {
+    public function open-card-menu(card: CardData, x: length, y: length, align-right: bool) {
         root.cancel-add-category();
         root.close-pill-menu();
         root.menu-card = card;
@@ -2131,6 +2158,7 @@ export component ShelfWindow inherits Window {
         root.pill-menu-cat-name = tab.label;
         root.pill-menu-private = tab.private-cat;
         root.pill-menu-cloud-off = tab.cloud-off;
+        root.pill-menu-lock = tab.lock;
         root.pill-menu-color = tab.color-hex;
         root.pill-menu-color-expanded = false;
         root.pill-menu-page = "main";
@@ -2543,6 +2571,10 @@ export component ShelfWindow inherits Window {
             }
             if ev.text == " " && !ev.modifiers.control && !ev.modifiers.alt {
                 root.key-preview-toggle();
+                return accept;
+            }
+            if ev.text == Key.Return && root.total-card-count == 0 && root.empty-action != "" {
+                if !ev.repeat { root.empty-action-clicked(); }
                 return accept;
             }
             if ev.text == Key.Return {
@@ -3806,6 +3838,18 @@ export component ShelfWindow inherits Window {
                                 horizontal-alignment: center;
                                 wrap: word-wrap;
                             }
+
+                            if !root.is-stack && root.empty-action != "" : HorizontalLayout {
+                                alignment: center;
+                                padding-top: 7px;
+                                HeaderTextButton {
+                                    primary: true;
+                                    pad-x: 14px;
+                                    label: root.empty-action;
+                                    text: root.empty-action;
+                                    clicked => { root.empty-action-clicked(); }
+                                }
+                            }
                         }
 
                         changed width => {
@@ -4098,6 +4142,7 @@ export component ShelfWindow inherits Window {
                     height: min(
                         root.pill-menu-page == "main" ? pill-main-col.preferred-height
                             : root.pill-menu-page == "backup-off" ? pill-backup-col.preferred-height
+                            : root.pill-menu-page == "lock" ? pill-lock-col.preferred-height
                             : pill-confirm-col.preferred-height,
                         parent.height - 12px
                     );
@@ -4339,7 +4384,8 @@ export component ShelfWindow inherits Window {
 
                             if root.pill-menu-cat-id != "all" : MenuSeparator {}
 
-                            CollectionSwitchRow {
+                            // A locked collection always syncs.
+                            if root.pill-menu-lock == 0 : CollectionSwitchRow {
                                 row-id: 1;
                                 text: "Sync with your devices";
                                 checked: !root.pill-menu-private;
@@ -4390,10 +4436,35 @@ export component ShelfWindow inherits Window {
                                 }
                             }
 
+                            if root.pill-menu-cat-id != "all" && root.pill-menu-lock != 3 : MenuSeparator {}
+
+                            if root.pill-menu-cat-id != "all" && root.pill-menu-lock != 3 : MenuRow {
+                                row-id: 4;
+                                text: root.pill-menu-lock == 0 ? "Lock…"
+                                    : root.pill-menu-lock == 1 ? "Unlock" : "Lock now";
+                                clicked => {
+                                    if root.pill-menu-lock == 0 && !root.pill-menu-private {
+                                        root.open-pill-menu-page("lock");
+                                    } else {
+                                        root.close-pill-menu();
+                                        root.lock-action(root.pill-menu-cat-id, root.pill-menu-lock == 0 ? "lock"
+                                            : root.pill-menu-lock == 1 ? "open" : "close");
+                                    }
+                                }
+                                LockIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; open: root.pill-menu-lock == 1; }
+                            }
+                            if root.pill-menu-lock == 1 || root.pill-menu-lock == 2 : MenuRow {
+                                row-id: 5;
+                                text: "Remove lock";
+                                clicked => {
+                                    root.close-pill-menu();
+                                    root.lock-action(root.pill-menu-cat-id, "remove");
+                                }
+                            }
                             if root.pill-menu-cat-id != "all" : MenuSeparator {}
 
                             if root.pill-menu-cat-id != "all" : MenuRow {
-                                row-id: 4;
+                                row-id: 6;
                                 text: "Delete category";
                                 danger: true;
                                 clicked => { root.open-pill-menu-page("confirm-delete"); }
@@ -4424,7 +4495,8 @@ export component ShelfWindow inherits Window {
                             }
 
                             Text {
-                                text: "Items stay in All, uncategorized.";
+                                text: root.pill-menu-lock == 0 ? "Items stay in All, uncategorized."
+                                    : "Everything in it is deleted on all your devices.";
                                 color: Theme.ink-2;
                                 font-family: Theme.font-sans;
                                 font-size: 10.5px;
@@ -4435,13 +4507,13 @@ export component ShelfWindow inherits Window {
                         MenuSeparator {}
 
                         MenuRow {
-                            row-id: 5;
+                            row-id: 7;
                             text: "Cancel";
                             clicked => { root.close-pill-menu(); }
                         }
 
                         MenuRow {
-                            row-id: 6;
+                            row-id: 8;
                             text: "Delete category";
                             danger: true;
                             clicked => {
@@ -4487,7 +4559,7 @@ export component ShelfWindow inherits Window {
                         MenuSeparator {}
 
                         MenuRow {
-                            row-id: 7;
+                            row-id: 9;
                             text: "Keep what's in Drive";
                             clicked => {
                                 root.category-backup-off(root.pill-menu-cat-id, false);
@@ -4496,7 +4568,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         MenuRow {
-                            row-id: 8;
+                            row-id: 10;
                             text: "Remove it from Drive";
                             clicked => {
                                 root.category-backup-off(root.pill-menu-cat-id, true);
@@ -4505,7 +4577,56 @@ export component ShelfWindow inherits Window {
                         }
 
                         MenuRow {
-                            row-id: 9;
+                            row-id: 11;
+                            text: "Cancel";
+                            clicked => { root.close-pill-menu(); }
+                        }
+                    }
+
+                    pill-lock-col := VerticalLayout {
+                        visible: root.pill-menu-page == "lock";
+                        padding: 5px;
+                        spacing: 1px;
+
+                        VerticalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 5px;
+                            padding-bottom: 5px;
+                            spacing: 3px;
+
+                            Text {
+                                text: "Lock \"" + root.pill-menu-cat-name + "\"?";
+                                color: Theme.ink;
+                                font-family: Theme.font-sans;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: "Its items are encrypted and leave All and search. Open them with " + root.unlock-name + ".";
+                                color: Theme.ink-2;
+                                font-family: Theme.font-sans;
+                                font-size: 10.5px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        MenuSeparator {}
+
+                        MenuRow {
+                            row-id: 12;
+                            text: "Lock";
+                            clicked => {
+                                root.close-pill-menu();
+                                root.lock-action(root.pill-menu-cat-id, "lock");
+                            }
+                            LockIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        }
+
+                        MenuRow {
+                            row-id: 13;
                             text: "Cancel";
                             clicked => { root.close-pill-menu(); }
                         }
@@ -5131,7 +5252,8 @@ export component ShelfWindow inherits Window {
                             FolderIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
-                        MenuRow {
+                        // Everything in a locked collection is encrypted already.
+                        if !root.menu-card.in-locked : MenuRow {
                             row-id: 13;
                             text: root.menu-card.secret-concealed ? "Unprotect"
                                 : root.menu-sel-n > 0 ? "Protect " + root.menu-sel-n + " items" : "Protect";

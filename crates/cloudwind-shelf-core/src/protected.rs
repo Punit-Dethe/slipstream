@@ -386,10 +386,10 @@ impl SecretSessions {
                 self.grant(ids, clock());
                 Ok(())
             }
-            Ok(false) => Err(ShelfError::InvalidInput("Authentication cancelled".into())),
-            Err(err) => Err(ShelfError::Other(anyhow::anyhow!(
-                "Authentication unavailable: {err}"
-            ))),
+            Ok(false) => Err(ShelfError::Cancelled),
+            Err(err) => Err(ShelfError::Other(
+                anyhow::anyhow!(err).context("This computer couldn't check that it's you"),
+            )),
         }
     }
 }
@@ -459,7 +459,7 @@ mod tests {
         let err = sessions
             .authorize(&[b.clone()], true, || now.get(), || Ok(false))
             .unwrap_err();
-        assert!(err.to_string().contains("cancelled"));
+        assert!(matches!(err, ShelfError::Cancelled));
         assert!(!sessions.is_unlocked(&b, now.get()));
     }
 }

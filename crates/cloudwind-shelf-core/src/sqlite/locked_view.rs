@@ -571,10 +571,21 @@ impl ItemStore for LockedShelf {
     }
 
     fn counts(&self) -> Counts {
-        self.main.counts()
+        self.try_counts().unwrap_or_default()
     }
+    /// The items of locked collections count only there, and only while they are open.
     fn try_counts(&self) -> Result<Counts> {
-        self.main.try_counts()
+        let mut counts = self.main.try_counts()?;
+        self.with(|items| {
+            for entry in &items.0 {
+                for category in entry.item.all_categories() {
+                    if self.main.category_locked(&category) {
+                        *counts.by_category.entry(category).or_insert(0) += 1;
+                    }
+                }
+            }
+        });
+        Ok(counts)
     }
     fn insert_grain_dictation(&self, item: NewItem) -> Result<Option<Item>> {
         self.main.insert_grain_dictation(item)

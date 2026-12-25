@@ -7,11 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cloudwind_core::base64::{engine::general_purpose::STANDARD, Engine as _};
 use cloudwind_shelf_core::{CollectionLock, Lane};
 
 use super::*;
-use crate::peer::Members;
 
 /// How long another device gets to seal what it added before this one does it.
 const STRAGGLER_WAIT: Duration = Duration::from_secs(60);
@@ -22,7 +20,6 @@ const SESSION: &str = "locked collections";
 #[derive(Default)]
 pub(crate) struct Tending {
     waiting: BTreeMap<ItemId, i64>,
-    keys: Option<(u64, String)>,
     due: Option<Instant>,
 }
 
@@ -34,28 +31,6 @@ impl Tending {
 
 fn not_open() -> ShelfError {
     ShelfError::InvalidInput("Unlock your locked collections first".into())
-}
-
-fn box_text(id: &str, public: &str) -> String {
-    format!("slipstream-box-key/1\n{id}\n{public}")
-}
-
-/// Members with a key to receive the vault that they signed themselves, as id, name and key.
-fn trusted(members: &Members, boxes: Vec<(String, String)>) -> Vec<(String, String, Vec<u8>)> {
-    boxes
-        .into_iter()
-        .filter_map(|(id, value)| {
-            let member = members.get(&id)?;
-            let (public, signature) = value.split_once('.')?;
-            let sound = member.live()
-                && !members.set_aside(&id)
-                && member.verify(box_text(&id, public).as_bytes(), signature);
-            sound
-                .then(|| STANDARD.decode(public).ok())
-                .flatten()
-                .map(|key| (id, member.name.v, key))
-        })
-        .collect()
 }
 
 impl AgentShelfApi {
@@ -173,33 +148,28 @@ impl AgentShelfApi {
             CollectionLock::None
         } else if self.locked.is_open() {
             CollectionLock::Open
-        } else if store.vault_status().is_ok_and(|status| status.has_key) {
+        } else if store.has_vault().unwrap_or(false) {
             CollectionLock::Closed
         } else {
-            CollectionLock::NotAllowed
+            CollectionLock::NoKey
         }
     }
 
-    pub(super) fn lock(&self, id: &CategoryId) -> Result<Option<String>> {
+    pub(super) fn lock(&self, id: &CategoryId) -> Result<()> {
         let store = self.bridge.store();
-        let status = store.vault_status()?;
-        let mut code = None;
-        if !status.has_key {
+        if store.category_shared(id) == Some(false) {
+            return Err(ShelfError::InvalidInput(
+                "Turn on \"Sync with your devices\" for this collection before you lock it".into(),
+            ));
+        }
+        if !store.has_vault()? {
             // Asked once at the start, so that nobody locks what this computer can't unlock.
             self.ask_to_unlock("Confirm it's you to lock a collection")?;
-            let members = self.runtime.peers.get().map(|peers| {
-                trusted(&peers.members, store.vault_boxes().unwrap_or_default())
-                    .into_iter()
-                    .map(|(id, _, key)| (id, key))
-                    .collect::<Vec<_>>()
-            });
-            code = store
-                .vault_create(&members.unwrap_or_default())?
-                .map(|code| code.to_string());
+            store.make_vault()?;
         }
         store.set_category_locked(id, true)?;
         self.settle_in_background(id);
-        Ok(code)
+        Ok(())
     }
 
     /// Its items are hidden or shown at once; encrypting files can take a while. If the app
@@ -234,62 +204,14 @@ impl AgentShelfApi {
         self.locked.open().map(|_| ())
     }
 
-    fn waiting(&self) -> Vec<(String, String, Vec<u8>)> {
-        let store = self.bridge.store();
-        let (Some(peers), Ok(status)) = (self.runtime.peers.get(), store.vault_status()) else {
-            return Vec::new();
-        };
-        trusted(&peers.members, status.waiting)
-    }
-
-    pub(super) fn waiting_devices(&self) -> Vec<(String, String)> {
-        if !self.locked.is_open() {
-            return Vec::new();
-        }
-        self.waiting()
-            .into_iter()
-            .map(|(id, name, _)| (id, name))
-            .collect()
-    }
-
-    pub(super) fn allow(&self, ids: &[String]) -> Result<()> {
-        if !self.locked.is_open() {
-            return Err(not_open());
-        }
-        let members: Vec<_> = self
-            .waiting()
-            .into_iter()
-            .filter(|(id, ..)| ids.contains(id))
-            .map(|(id, _, key)| (id, key))
-            .collect();
-        self.bridge.store().vault_allow(&members)
-    }
-
-    pub(super) fn make_new_code(&self) -> Result<String> {
-        self.ask_to_unlock("Confirm it's you to make a new recovery code")?;
-        Ok(self.bridge.store().vault_new_code()?.to_string())
-    }
-
-    pub(super) fn recover(&self, code: &str) -> Result<bool> {
-        let store = self.bridge.store();
-        let me = self.runtime.peers.get().and_then(|peers| {
-            let id = peers.members.own().id;
-            trusted(&peers.members, store.vault_boxes().ok()?)
-                .into_iter()
-                .find(|(member, ..)| *member == id)
-                .map(|(id, _, key)| (id, key))
-        });
-        store.vault_recover(code, me)
-    }
-
     pub(super) fn delete_locked(&self, id: &CategoryId) -> Result<bool> {
         if !self.locked.is_open() {
-            return Err(not_open());
+            self.ask_to_unlock("Confirm it's you to delete this locked collection")?;
         }
         self.bridge.store().delete_locked_category(id)
     }
 
-    /// Take keys that arrived, and finish what other devices left. Called by the shelf's worker
+    /// Finish what other devices left. Called by the shelf's worker
     /// when the store changed or [`Tending::wait`] is over.
     pub(crate) fn tend_locked(&self, state: &mut Tending, changed: bool) {
         let now = Instant::now();
@@ -299,9 +221,6 @@ impl AgentShelfApi {
         let store = self.bridge.store();
         if !store.health().is_ok() {
             return;
-        }
-        if let Err(err) = self.take_keys(state) {
-            eprintln!("warning: keys of locked collections not updated: {err}");
         }
         let wait = STRAGGLER_WAIT.as_millis() as i64;
         let wall = cloudwind_shelf_core::now_secs() as i64 * 1_000;
@@ -314,32 +233,6 @@ impl AgentShelfApi {
         state.due = (left > 0).then(|| now + STRAGGLER_WAIT + Duration::from_secs(1));
     }
 
-    fn take_keys(&self, state: &mut Tending) -> Result<()> {
-        let store = self.bridge.store();
-        let Some(peers) = self.runtime.peers.get() else {
-            return Ok(());
-        };
-        let seen = store.vault_version()?;
-        if state.keys.as_ref() == Some(&seen) {
-            return Ok(());
-        }
-        let me = peers.members.own().id;
-        store.vault_join(&me, |text| {
-            peers.members.sign_text(text).map_err(ShelfError::Other)
-        })?;
-        // This device itself needs nobody's permission to keep what it has.
-        let own: Vec<_> = self
-            .waiting()
-            .into_iter()
-            .filter(|(id, ..)| *id == me)
-            .map(|(id, _, key)| (id, key))
-            .collect();
-        if !own.is_empty() {
-            store.vault_allow(&own)?;
-        }
-        state.keys = Some(store.vault_version()?);
-        Ok(())
-    }
 }
 
 /// Wipe a readable copy made by the store, with the folder made for it.

@@ -39,7 +39,7 @@ mod locked_view;
 pub use account::CopySummary;
 pub use cloud_sync::*;
 pub use library_sync::*;
-pub use locked::{LockedItem, VaultStatus};
+pub use locked::LockedItem;
 pub use locked_view::LockedShelf;
 mod maintenance;
 pub mod peer_feed;

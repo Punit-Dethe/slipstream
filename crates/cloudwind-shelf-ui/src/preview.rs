@@ -1188,8 +1188,18 @@ pub fn decode_bounded(path: &Path, side: u32) -> io::Result<Thumbnail> {
 pub fn decode_bounded_box(path: &Path, box_w: u32, box_h: u32) -> io::Result<Thumbnail> {
     let box_w = box_w.clamp(1, 4096);
     let box_h = box_h.clamp(1, 4096);
+    if let Some(picture) = cloudwind_shelf_core::locked_picture(path) {
+        return cloudwind_shelf_core::thumbs::decode_picture_bytes(&picture, 4096);
+    }
     cloudwind_shelf_core::thumbs::decode_preview_image_box(path, box_w, box_h)
         .or_else(|_| decode_platform_thumbnail(path, box_w.max(box_h)))
+}
+
+fn decode_favicon(path: &Path) -> io::Result<Thumbnail> {
+    match cloudwind_shelf_core::locked_picture(path) {
+        Some(picture) => cloudwind_shelf_core::thumbs::decode_picture_bytes(&picture, 1024),
+        None => cloudwind_shelf_core::thumbs::decode_thumbnail(path, 256),
+    }
 }
 
 fn decode_platform_thumbnail(path: &Path, side: u32) -> io::Result<Thumbnail> {
@@ -1260,7 +1270,7 @@ pub fn run_job(job: &LoadJob) -> LoadResult {
             }
             PreviewKind::Link => {
                 if let Some((ref fav_path, target_px, is_light, explicit)) = job.favicon {
-                    if let Ok(fav) = cloudwind_shelf_core::thumbs::decode_thumbnail(fav_path, 256) {
+                    if let Ok(fav) = decode_favicon(fav_path) {
                         result.favicon_pixels = Some(crate::placeholder::prepare_favicon(
                             fav, target_px, is_light, explicit,
                         ));

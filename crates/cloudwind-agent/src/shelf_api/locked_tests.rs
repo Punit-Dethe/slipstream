@@ -151,8 +151,7 @@ fn one_unlock_opens_everything_until_the_shelf_closes() {
     assert!(pc.api.lock_collection(&keys).is_err());
     assert_eq!(pc.api.collection_lock(&keys), CollectionLock::None);
     pc.allow.store(true, Ordering::SeqCst);
-    let code = pc.api.lock_collection(&keys).unwrap().unwrap();
-    assert_eq!(code.chars().filter(char::is_ascii_alphanumeric).count(), 25);
+    pc.api.lock_collection(&keys).unwrap();
     pc.settled();
     pc.api.close_locked_collections();
     pc.asked();
@@ -162,10 +161,12 @@ fn one_unlock_opens_everything_until_the_shelf_closes() {
     assert!(pc.api.store().get(&token).is_none());
     assert!(pc.api.delete(&token).is_err());
     assert!(pc.api.set_category(&token, Some(other.clone())).is_err());
-    assert!(pc.api.delete_category(&keys).is_err());
     assert_eq!(pc.asked(), 0);
 
     pc.allow.store(false, Ordering::SeqCst);
+    let refused = pc.api.delete_category(&keys);
+    assert!(matches!(refused, Err(ShelfError::Cancelled)));
+    assert_eq!(pc.asked(), 1);
     assert!(pc.api.open_locked_collections().is_err());
     assert_eq!(pc.api.collection_lock(&keys), CollectionLock::Closed);
     pc.allow.store(true, Ordering::SeqCst);
@@ -243,18 +244,13 @@ fn moving_out_removing_the_lock_and_deleting() {
         Payload::Text("kept".into())
     );
 
-    // The second lock makes no new code. Deleting takes what is in it along.
-    assert!(pc.api.lock_collection(&keys).unwrap().is_none());
+    // The second lock asks nothing. Deleting takes what is in it along.
+    pc.asked();
+    pc.api.lock_collection(&keys).unwrap();
+    assert_eq!(pc.asked(), 0);
     pc.settled();
     pc.api.delete_category(&keys).unwrap();
     assert!(pc.store.get(&kept).is_none());
     assert!(pc.store.get(&moved).is_some());
     assert!(pc.store.categories().iter().all(|c| c.id != keys));
-
-    let old = pc.api.new_recovery_code().unwrap();
-    assert!(pc.api.use_recovery_code(&old).unwrap());
-    assert!(!pc
-        .api
-        .use_recovery_code("00000-00000-00000-00000-00000")
-        .unwrap());
 }

@@ -484,7 +484,7 @@ fn secret_card_title_rename_search_reveal_window_keep_and_auth_hooks() {
     ctrl.window().invoke_card_secret_reveal_finished(
         api_key.id.0.as_str().into(),
         "".into(),
-        "Authentication cancelled".into(),
+        cloudwind_shelf_core::CANCELLED.into(),
     );
     assert!(!ctrl.window().get_secret_auth_in_flight());
     assert_eq!(auth_finishes.get(), 1);
@@ -842,7 +842,7 @@ fn unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected() {
                 if allow.load(Ordering::SeqCst) {
                     Ok(())
                 } else {
-                    Err(ShelfError::InvalidInput("Authentication cancelled".into()))
+                    Err(ShelfError::Cancelled)
                 }
             }
         }),

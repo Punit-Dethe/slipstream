@@ -142,6 +142,19 @@ pub struct SettingsPatch {
     pub shelf: Option<ShelfSettingsPatch>,
 }
 
+#[cfg(feature = "shelf")]
+impl SettingsPatch {
+    pub(crate) fn clipboard_history(on: bool) -> Self {
+        Self {
+            shelf: Some(ShelfSettingsPatch {
+                clipboard_capture: Some(on),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+}
+
 #[cfg(all(
     feature = "shelf",
     any(windows, target_os = "macos", target_os = "linux")

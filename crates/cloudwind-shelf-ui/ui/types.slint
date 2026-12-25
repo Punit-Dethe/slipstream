@@ -103,6 +103,8 @@ export struct CardData {
     category-id: string,
     multiple-places: bool,
     in-all: bool,
+    // In an open locked collection.
+    in-locked: bool,
     selected: bool,
     focused: bool,
     // Position in a multi-selection (1, 2, 3… in on-screen order); 0 when fewer than two
@@ -127,6 +129,8 @@ export struct TabChipData {
     is-category: bool,
     private-cat: bool,
     cloud-off: bool,
+    // 0 no lock, 1 locked, 2 open until the Shelf closes, 3 this device may not open it yet.
+    lock: int,
     has-color: bool,
     color-hex: string,
     pill-bg: color,

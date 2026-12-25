@@ -422,7 +422,8 @@ pub struct ShelfSettings {
     pub hover_open_delay_ms: u32,
     /// Reveal the shelf when an item arrives from another device.
     pub auto_reveal: bool,
-    /// Capture the PC clipboard into the Clipboard lane. Off until the user opts in (privacy).
+    /// Capture the PC clipboard into the Clipboard lane. A new install starts with it on. The
+    /// default is off, so that a config from before it was written keeps what its user knows.
     pub clipboard_capture: bool,
     pub keep_grain_out_of_all: bool,
     pub retention: RetentionPolicy,
@@ -663,8 +664,8 @@ pub enum CollectionLock {
     None,
     Closed,
     Open,
-    /// Locked on another device, and this one was not allowed to open it yet.
-    NotAllowed,
+    /// Locked on another device whose key has not arrived here yet.
+    NoKey,
 }
 
 pub trait ShelfApi: Send + Sync {
@@ -933,13 +934,17 @@ pub trait ShelfApi: Send + Sync {
     }
     /// Immediately re-lock a single protected item on the backend.
     fn lock_secret(&self, _id: &ItemId) {}
+    /// Keep what is copied from now on.
+    fn turn_on_clipboard_history(&self) -> Result<()> {
+        Err(crate::ShelfError::Unsupported("clipboard history".into()))
+    }
     /// How the lock of a collection stands on this device.
     fn collection_lock(&self, _id: &CategoryId) -> CollectionLock {
         CollectionLock::None
     }
-    /// Lock a collection. The first lock asks for the unlock and returns the recovery code, which can
-    /// never be shown again. Blocks during the OS prompt: call off the UI thread, as all of these.
-    fn lock_collection(&self, _id: &CategoryId) -> Result<Option<String>> {
+    /// Lock a collection. The first lock asks for the unlock. Blocks during the OS prompt: call off
+    /// the UI thread, as all of these.
+    fn lock_collection(&self, _id: &CategoryId) -> Result<()> {
         Err(crate::ShelfError::Unsupported("locking collections".into()))
     }
     /// Take the lock off. Asks for the unlock unless the collections are open.
@@ -952,22 +957,6 @@ pub trait ShelfApi: Send + Sync {
     }
     /// Lock them again and forget what was decrypted. Never blocks.
     fn close_locked_collections(&self) {}
-    /// Devices of the group that asked for the keys, as id and name. Empty unless open.
-    fn devices_waiting_for_keys(&self) -> Vec<(String, String)> {
-        Vec::new()
-    }
-    /// Let these devices open locked collections. Only while open.
-    fn allow_devices(&self, _ids: &[String]) -> Result<()> {
-        Err(crate::ShelfError::Unsupported("locking collections".into()))
-    }
-    /// Make a new recovery code; the old one stops working.
-    fn new_recovery_code(&self) -> Result<String> {
-        Err(crate::ShelfError::Unsupported("locking collections".into()))
-    }
-    /// Get the keys back with the recovery code. `false` if it is wrong.
-    fn use_recovery_code(&self, _code: &str) -> Result<bool> {
-        Err(crate::ShelfError::Unsupported("locking collections".into()))
-    }
     /// The item with a file that can be read, if it is in an open locked collection. For the
     /// preview; the copy goes away when the collections close.
     fn with_readable_file(&self, item: crate::Item) -> crate::Item {

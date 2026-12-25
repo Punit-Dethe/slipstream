@@ -1,5 +1,5 @@
 //! The encryption of locked collections (docs/LOCKED_COLLECTIONS.md): sealing for a public key,
-//! the envelope of an item, the file format and the recovery code. No storage and no prompts.
+//! the envelope of an item and the file format. No storage and no prompts.
 
 use std::{
     collections::BTreeMap,
@@ -25,8 +25,6 @@ pub const ITEM_PURPOSE: &str = "slipstream-item/1";
 pub const PIECE: usize = 256 * 1024;
 const TAG: usize = 16;
 const PUBLIC: usize = 65;
-const CODE_CHARS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const CODE_LEN: usize = 25;
 /// A larger envelope moves its text into the file.
 pub const MAX_ENVELOPE: usize = 900 * 1024;
 
@@ -46,7 +44,7 @@ fn cipher(key: &[u8; 32]) -> Aes256Gcm {
     Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key))
 }
 
-/// A P-256 key pair: a vault, or the key with which a device receives vaults.
+/// A P-256 key pair: a vault.
 #[derive(Clone)]
 pub struct KeyPair {
     secret: SecretKey,
@@ -157,75 +155,8 @@ fn seal_with(once: &KeyPair, recipient: &[u8], purpose: &str, bytes: &[u8]) -> R
     Ok(out)
 }
 
-pub fn vault_purpose(vault: &str, member: &str) -> String {
-    format!("slipstream-vault/1\n{vault}\n{member}")
-}
-
-/// A new recovery code, as shown: `K7MPQ-4XQ2R-…`.
-pub fn new_code() -> Zeroizing<String> {
-    let mut random = Zeroizing::new([0u8; CODE_LEN]);
-    OsRng.fill_bytes(random.as_mut());
-    let mut code = Zeroizing::new(String::with_capacity(CODE_LEN + 4));
-    for (i, byte) in random.iter().enumerate() {
-        if i > 0 && i % 5 == 0 {
-            code.push('-');
-        }
-        code.push(char::from(CODE_CHARS[usize::from(byte & 31)]));
-    }
-    code
-}
-
-/// What was typed, as it was shown but without dashes. `None` if it cannot be a code.
-pub fn normalize_code(typed: &str) -> Option<Zeroizing<String>> {
-    let mut code = Zeroizing::new(String::with_capacity(CODE_LEN));
-    for c in typed.chars().filter(|c| !c.is_whitespace() && *c != '-') {
-        let c = match c.to_ascii_uppercase() {
-            'O' => '0',
-            'I' | 'L' => '1',
-            c => c,
-        };
-        if !c.is_ascii() || !CODE_CHARS.contains(&(c as u8)) || code.len() == CODE_LEN {
-            return None;
-        }
-        code.push(c);
-    }
-    (code.len() == CODE_LEN).then_some(code)
-}
-
-fn code_key(code: &str, vault: &[u8; 8]) -> Option<Zeroizing<[u8; 32]>> {
-    let code = normalize_code(code)?;
-    Some(derive(code.as_bytes(), vault, "slipstream-recovery/1"))
-}
-
-pub fn seal_with_code(vault: &KeyPair, code: &str) -> Result<Vec<u8>> {
-    let key = code_key(code, &vault.id_bytes()).ok_or_else(unreadable)?;
-    cipher(&key)
-        .encrypt(&Nonce::default(), vault.secret().as_slice())
-        .map_err(|_| unreadable())
-}
-
-/// `None` if the code is not the right one.
-pub fn open_with_code(vault: &str, sealed: &[u8], code: &str) -> Option<KeyPair> {
-    let id: [u8; 8] = unhex(vault)?.try_into().ok()?;
-    let key = code_key(code, &id)?;
-    let secret = Zeroizing::new(cipher(&key).decrypt(&Nonce::default(), sealed).ok()?);
-    KeyPair::from_secret(&secret)
-        .ok()
-        .filter(|pair| pair.id() == vault)
-}
-
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 || !text.is_ascii() {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
-        .collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

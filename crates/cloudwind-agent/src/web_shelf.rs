@@ -365,7 +365,7 @@ fn send_shelf_error(stream: &mut TcpStream, err: ShelfError) {
         _ => "500 Internal Server Error",
     };
     // Shelf errors name ids and settings, never clipboard contents.
-    send_error(stream, status, &err.to_string());
+    send_error(stream, status, &err.user_message());
 }
 
 fn send_file(stream: &mut TcpStream, path: &Path) {

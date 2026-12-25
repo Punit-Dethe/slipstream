@@ -27,6 +27,7 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 pub mod adapter;
 pub mod code_card;
 mod downloads;
+mod locks;
 pub mod format;
 mod notch_motion;
 mod notch_queue;
@@ -434,6 +435,7 @@ struct PendingDelete {
 
 struct ControllerState {
     downloads: downloads::Downloads,
+    locks: locks::Locks,
     api: Arc<dyn ShelfApi>,
     clock: Box<dyn Fn() -> u64>,
     active_tab: ActiveTab,
@@ -891,7 +893,7 @@ impl ControllerState {
     /// Fetch the full stored row (never the 1,024-byte `CARD_COLS` stub) plus zero-blob rich
     /// format kinds `(has_html, has_rtf)` for the preview panel.
     fn full_item_for_preview(&self, id: &ItemId) -> Option<(Item, (bool, bool))> {
-        let item = self.api.store().get(id)?;
+        let item = self.api.with_readable_file(self.api.store().get(id)?);
         // If a Drop file was deleted externally from File Explorer, reconcile immediately so
         // it disappears cleanly instead of opening a broken preview.
         if item.lane == Lane::QuickSend {
@@ -1322,7 +1324,7 @@ impl ControllerState {
 
     fn sync_tabs_model(&mut self, window: &ShelfWindow, counts: &Counts) {
         let is_light = self.theme == ThemeMode::Light;
-        let tab_chips = build_tab_chips_for_theme(
+        let mut tab_chips = build_tab_chips_for_theme(
             counts,
             &self.categories,
             &self.active_tab,
@@ -1330,6 +1332,10 @@ impl ControllerState {
             |id| self.api.category_cloud(id) == Some(false),
             is_light,
         );
+        for chip in tab_chips.iter_mut().filter(|chip| chip.is_category) {
+            let id = CategoryId(chip.id.to_string());
+            chip.lock = locks::lock_number(self.api.collection_lock(&id));
+        }
         if !self.tabs_bound {
             self.tabs_model.set_vec(tab_chips);
             window.set_tabs(ModelRc::from(Rc::clone(&self.tabs_model)));
@@ -1558,19 +1564,14 @@ impl ControllerState {
                     window.set_total_card_count(total_i32);
                 }
                 if self.total_items == 0 || !health.is_ok() {
-                    let (empty_title, empty_subtitle) = if !health.is_ok() {
-                        storage_error_copy(&health, None)
+                    if health.is_ok() {
+                        self.sync_empty_state(window);
                     } else {
-                        empty_state_copy_with_tokens(
-                            &self.active_tab,
-                            self.type_filter,
-                            &self.search_tokens,
-                            &self.search_query,
-                            &self.categories,
-                        )
-                    };
-                    window.set_empty_title(empty_title.into());
-                    window.set_empty_subtitle(empty_subtitle.into());
+                        let (title, text) = storage_error_copy(&health, None);
+                        window.set_empty_title(title.into());
+                        window.set_empty_subtitle(text.into());
+                        self.set_empty_action(window, locks::EmptyAction::None);
+                    }
                 }
                 let notice = health.banner_text().unwrap_or_default();
                 if window.get_storage_notice().as_str() != notice {
@@ -1596,12 +1597,13 @@ impl ControllerState {
             }
             Err(err) => {
                 // Never treat a storage read error as an empty shelf or kick the user off a tab.
-                let (title, body) = storage_error_copy(&health, Some(&err.to_string()));
+                let (title, body) = storage_error_copy(&health, Some(&err.user_message()));
                 window.set_storage_notice(body.clone().into());
                 window.set_storage_error(true);
                 if self.total_items == 0 {
                     window.set_empty_title(title.into());
                     window.set_empty_subtitle(body.into());
+                    self.set_empty_action(window, locks::EmptyAction::None);
                 }
             }
         }
@@ -2446,6 +2448,10 @@ impl ControllerState {
 
     fn toast(&self, window: &ShelfWindow, kind: ToastKind, message: impl Into<String>) {
         let msg = message.into();
+        // Whoever closed the system's question knows it.
+        if msg == cloudwind_shelf_core::CANCELLED {
+            return;
+        }
         // Keep the visible Undo action (and Ctrl+Z) until its original deadline.
         if matches!(kind, ToastKind::Info | ToastKind::Success)
             && !self.pending_delete.is_empty()
@@ -2721,7 +2727,7 @@ impl ControllerState {
         }
         self.reload_all(window);
         if let Some(err) = failed {
-            self.show_error(window, format!("Could not remove item: {err}"));
+            self.show_error(window, format!("Could not remove item: {}", err.user_message()));
         } else {
             self.finish_undo_toast(window);
         }
@@ -2771,7 +2777,7 @@ impl ControllerState {
                     window.set_pick_keep_open(keep_open);
                     window.invoke_item_picked();
                 }
-                Err(err) => self.show_error(window, err.to_string()),
+                Err(err) => self.show_error(window, err.user_message()),
             }
             return;
         }
@@ -2788,7 +2794,7 @@ impl ControllerState {
                     window.set_pick_keep_open(keep_open);
                     window.invoke_item_picked();
                 }
-                Err(err) => self.show_error(window, err.to_string()),
+                Err(err) => self.show_error(window, err.user_message()),
             }
         }
     }
@@ -2811,7 +2817,7 @@ impl ControllerState {
                     window.set_pick_keep_open(false);
                     window.invoke_item_picked();
                 }
-                Err(err) => self.show_error(window, err.to_string()),
+                Err(err) => self.show_error(window, err.user_message()),
             }
             return;
         }
@@ -2828,7 +2834,7 @@ impl ControllerState {
                     window.set_pick_keep_open(false);
                     window.invoke_item_picked();
                 }
-                Err(err) => self.show_error(window, err.to_string()),
+                Err(err) => self.show_error(window, err.user_message()),
             }
         }
     }
@@ -2872,7 +2878,7 @@ impl ControllerState {
             let error = api
                 .copy_items_to_clipboard(&ids)
                 .err()
-                .map(|err| err.to_string());
+                .map(|err| err.user_message());
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
                     if error.is_none() {
@@ -2900,7 +2906,7 @@ impl ControllerState {
         let api = Arc::clone(&self.api);
         let weak = window.as_weak();
         std::thread::spawn(move || {
-            let error = api.open_protected(&id).err().map(|err| err.to_string());
+            let error = api.open_protected(&id).err().map(|err| err.user_message());
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
                     if error.is_none() {
@@ -2932,7 +2938,7 @@ impl ControllerState {
             let error = api
                 .unlock_secrets(std::slice::from_ref(&id))
                 .err()
-                .map(|err| err.to_string());
+                .map(|err| err.user_message());
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
                     w.invoke_card_secret_unlock_finished(
@@ -3080,7 +3086,7 @@ impl ControllerState {
         let api = Arc::clone(&self.api);
         let weak = window.as_weak();
         std::thread::spawn(move || {
-            let error = api.unprotect_item(&id).err().map(|err| err.to_string());
+            let error = api.unprotect_item(&id).err().map(|err| err.user_message());
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
                     w.invoke_card_secret_unprotect_finished(
@@ -3128,7 +3134,7 @@ impl ControllerState {
             }
         }
         match (done, failed) {
-            (_, Some(err)) => self.show_error(window, format!("Could not protect: {err}")),
+            (_, Some(err)) => self.show_error(window, format!("Could not protect: {}", err.user_message())),
             (1, None) => self.toast(window, ToastKind::Success, "Protected"),
             (0, None) => {}
             (n, None) => self.toast(window, ToastKind::Success, format!("Protected {n} items")),
@@ -3173,7 +3179,7 @@ impl ControllerState {
             let error = api
                 .authorize_protected_drag(&locked_ids)
                 .err()
-                .map(|err| err.to_string());
+                .map(|err| err.user_message());
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
                     w.invoke_secret_drop_auth_finished(error.unwrap_or_default().into());
@@ -3210,7 +3216,7 @@ impl ControllerState {
                             state.toast(window, ToastKind::Success, "Saved to All");
                             any_applied = true;
                         }
-                        Err(err) => state.show_error(window, format!("Could not save item: {err}")),
+                        Err(err) => state.show_error(window, format!("Could not save item: {}", err.user_message())),
                     }
                 }
                 Some(tab_drop::CardDrop::Favorite) => {
@@ -3323,6 +3329,17 @@ impl ControllerState {
                 }
             })
             .collect::<Option<Vec<_>>>()?;
+        for item in items.iter_mut().filter(|it| it.lane == Lane::Locked) {
+            if let Payload::File { path, .. } = &mut item.payload {
+                match self.api.protected_drag_path(&item.id) {
+                    Ok(copy) => *path = copy,
+                    Err(err) => {
+                        self.show_error(window, err.user_message());
+                        return None;
+                    }
+                }
+            }
+        }
         let any_concealed = items.iter().any(|item| item.secret_concealed);
         let any_locked_secret = items
             .iter()
@@ -3334,7 +3351,7 @@ impl ControllerState {
                     let path = match self.api.protected_drag_path(&item.id) {
                         Ok(path) => path,
                         Err(err) => {
-                            self.show_error(window, err.to_string());
+                            self.show_error(window, err.user_message());
                             return None;
                         }
                     };
@@ -3358,7 +3375,7 @@ impl ControllerState {
                             }
                         }
                         Err(err) => {
-                            self.show_error(window, err.to_string());
+                            self.show_error(window, err.user_message());
                             return None;
                         }
                     }
@@ -3393,7 +3410,7 @@ impl ControllerState {
         std::thread::spawn(move || {
             let (text, error) = match api.reveal_secret(&id) {
                 Ok(text) => (text, String::new()),
-                Err(err) => (String::new(), err.to_string()),
+                Err(err) => (String::new(), err.user_message()),
             };
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
@@ -3468,7 +3485,12 @@ impl ControllerState {
                 return;
             };
             let alias = window.get_selected_device_alias().to_string();
-            let res = if allow_unlocked_secrets {
+            // What is visible of a locked collection is unlocked.
+            let from_locked = item_ids
+                .iter()
+                .filter_map(|id| st.item_by_id(id))
+                .any(|item| item.lane == Lane::Locked);
+            let res = if allow_unlocked_secrets || from_locked {
                 st.api.send_unlocked_to_device(&dev_id, &item_ids)
             } else {
                 st.api.send_to_device(&dev_id, &item_ids)
@@ -3507,7 +3529,7 @@ impl ControllerState {
                 let status = build_send_status(
                     &alias,
                     &SendProgress {
-                        state: SendState::Failed(err.to_string()),
+                        state: SendState::Failed(err.user_message()),
                         bytes_sent: 0,
                         bytes_total: 0,
                         items_done: 0,
@@ -3963,6 +3985,7 @@ impl ShelfController {
         let state = Rc::new(RefCell::new(ControllerState {
             api: Arc::clone(&api),
             downloads: downloads::Downloads::default(),
+            locks: locks::Locks::default(),
             clock,
             active_tab: ActiveTab::History,
             search_query: String::new(),
@@ -4089,7 +4112,7 @@ impl ShelfController {
                     );
                     match result {
                         Ok(()) => st.reload_all(&w),
-                        Err(err) => st.show_error(&w, err.to_string()),
+                        Err(err) => st.show_error(&w, err.user_message()),
                     }
                 }
             });
@@ -4147,6 +4170,7 @@ impl ShelfController {
                 });
         }
         state.reload_all(&self.window);
+        state.resume_locks(&self.window);
         let has_drops = state
             .cached_counts
             .as_ref()
@@ -4202,6 +4226,7 @@ impl ShelfController {
         // A hidden shelf can't offer Undo any more.
         state.deferred_toast.set(None);
         state.commit_pending_delete(&self.window);
+        state.suspend_locks();
         state.hide_toast(&self.window);
         state.pill_timer.stop();
         state.stack_exit_timer.stop();
@@ -4560,7 +4585,7 @@ impl ShelfController {
                         state.toast(&self.window, ToastKind::Success, "Saved to All");
                     }
                     Err(err) => {
-                        state.show_error(&self.window, format!("Could not save item: {err}"))
+                        state.show_error(&self.window, format!("Could not save item: {}", err.user_message()))
                     }
                 }
             }
@@ -4778,6 +4803,7 @@ impl ShelfController {
     }
 
     fn wire_callbacks(window: &ShelfWindow, state: &Rc<RefCell<ControllerState>>) {
+        locks::wire(window, state);
         window.on_is_search_text(|text| {
             // Slint encodes named keys (arrows, function keys, etc.) as private-use chars.
             !text.is_empty()
@@ -4948,6 +4974,10 @@ impl ShelfController {
                         s.sync_search_tokens_ui(&w);
                         s.dismiss_search_suggestions(&w);
                         s.reload_items_only(&w);
+                        // Someone who chooses a locked collection wants to see what is in it.
+                        if s.active_lock() == cloudwind_shelf_core::CollectionLock::Closed {
+                            s.lock_action(&w, "open", "");
+                        }
                     }
                     w.invoke_reset_scroll();
                 }
@@ -5045,7 +5075,7 @@ impl ShelfController {
                                 true
                             }
                             Err(err) => {
-                                s.show_error(&w, format!("Could not add category: {err}"));
+                                s.show_error(&w, format!("Could not add category: {}", err.user_message()));
                                 false
                             }
                         }
@@ -5085,7 +5115,7 @@ impl ShelfController {
                             }
                         }
                         Err(err) => {
-                            s.show_error(&w, format!("Could not update category colour: {err}"));
+                            s.show_error(&w, format!("Could not update category colour: {}", err.user_message()));
                         }
                     }
                 }
@@ -5118,7 +5148,7 @@ impl ShelfController {
                             );
                         }
                         Err(err) => {
-                            s.show_error(&w, format!("Could not update privacy: {err}"));
+                            s.show_error(&w, format!("Could not update privacy: {}", err.user_message()));
                         }
                     }
                 }
@@ -5139,7 +5169,7 @@ impl ShelfController {
                                 w.set_pill_menu_cloud_off(s.api.category_cloud(&id) == Some(false));
                             }
                         }
-                        Err(err) => s.show_error(&w, format!("Could not update backup: {err}")),
+                        Err(err) => s.show_error(&w, format!("Could not update backup: {}", err.user_message())),
                     }
                 }
             });
@@ -5154,7 +5184,7 @@ impl ShelfController {
                     let id = CategoryId(cat_id.to_string());
                     match s.api.turn_off_category_backup(&id, remove_from_drive) {
                         Ok(()) => s.reload_all(&w),
-                        Err(err) => s.show_error(&w, format!("Could not update backup: {err}")),
+                        Err(err) => s.show_error(&w, format!("Could not update backup: {}", err.user_message())),
                     }
                 }
             });
@@ -5168,13 +5198,17 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let mut s = st.borrow_mut();
                     let cid = CategoryId(cat_id.to_string());
+                    if s.api.collection_lock(&cid) != cloudwind_shelf_core::CollectionLock::None {
+                        s.lock_action(&w, "delete", &cat_id);
+                        return;
+                    }
                     match s.api.delete_category(&cid) {
                         Ok(()) => {
                             s.reload_all(&w);
                             s.show_toast(&w, "Category deleted. Its items are uncategorized.");
                         }
                         Err(err) => {
-                            s.show_error(&w, format!("Could not delete category: {err}"));
+                            s.show_error(&w, format!("Could not delete category: {}", err.user_message()));
                         }
                     }
                 }
@@ -5251,7 +5285,7 @@ impl ShelfController {
                                             drop(s);
                                             w.invoke_stack_paste_item(out_id.into());
                                         }
-                                        Err(err) => s.show_error(&w, err.to_string()),
+                                        Err(err) => s.show_error(&w, err.user_message()),
                                     }
                                     return;
                                 }
@@ -5385,7 +5419,7 @@ impl ShelfController {
                             }
                             Kind::Text | Kind::Color => {
                                 if let Err(err) = s.api.copy_to_clipboard(&item_id) {
-                                    s.show_error(&w, err.to_string());
+                                    s.show_error(&w, err.user_message());
                                     return;
                                 }
                                 false
@@ -5425,7 +5459,7 @@ impl ShelfController {
                             w.set_pick_keep_open(false);
                             w.invoke_item_picked();
                         }
-                        Err(err) => s.show_error(&w, err.to_string()),
+                        Err(err) => s.show_error(&w, err.user_message()),
                     }
                 }
             });
@@ -5454,7 +5488,7 @@ impl ShelfController {
                                 w.set_pick_keep_open(false);
                                 w.invoke_item_picked();
                             }
-                            Err(err) => s.show_error(&w, err.to_string()),
+                            Err(err) => s.show_error(&w, err.user_message()),
                         }
                         return;
                     }
@@ -5471,7 +5505,7 @@ impl ShelfController {
                             w.set_pick_keep_open(false);
                             w.invoke_item_picked();
                         }
-                        Err(err) => s.show_error(&w, err.to_string()),
+                        Err(err) => s.show_error(&w, err.user_message()),
                     }
                 }
             });
@@ -5500,7 +5534,7 @@ impl ShelfController {
                             s.toast(&w, ToastKind::Success, "Copied as plain text");
                             w.invoke_item_picked();
                         }
-                        Err(err) => s.show_error(&w, err.to_string()),
+                        Err(err) => s.show_error(&w, err.user_message()),
                     }
                 }
             });
@@ -5521,7 +5555,7 @@ impl ShelfController {
                             s.toast(&w, ToastKind::Success, transform.toast_label());
                             w.invoke_item_picked();
                         }
-                        Err(err) => s.show_error(&w, err.to_string()),
+                        Err(err) => s.show_error(&w, err.user_message()),
                     }
                 }
             });
@@ -5704,7 +5738,7 @@ impl ShelfController {
                         match s.api.set_favorite(&item_id, !item.favorite) {
                             Ok(()) => s.reload_all(&w),
                             Err(err) => {
-                                s.show_error(&w, format!("Could not update favorite: {err}"))
+                                s.show_error(&w, format!("Could not update favorite: {}", err.user_message()))
                             }
                         }
                     }
@@ -5836,7 +5870,7 @@ impl ShelfController {
                         }
                         Err(err) => {
                             let action = if saving { "save" } else { "add" };
-                            s.show_error(&w, format!("Could not {action} item: {err}"));
+                            s.show_error(&w, format!("Could not {action} item: {}", err.user_message()));
                         }
                     }
                 }
@@ -5874,7 +5908,7 @@ impl ShelfController {
                                 s.toast(&w, ToastKind::Success, what);
                             }
                             Err(err) => {
-                                s.show_error(&w, format!("Could not update category: {err}"));
+                                s.show_error(&w, format!("Could not update category: {}", err.user_message()));
                             }
                         }
                         return;
@@ -5899,7 +5933,7 @@ impl ShelfController {
                                 s.toast(&w, ToastKind::Success, format!("Removed from {cat_name}"));
                             }
                             Err(err) => {
-                                s.show_error(&w, format!("Could not remove from category: {err}"));
+                                s.show_error(&w, format!("Could not remove from category: {}", err.user_message()));
                             }
                         }
                         return;
@@ -5923,7 +5957,7 @@ impl ShelfController {
                         }
                         Err(err) => {
                             let action = if saving { "save" } else { "add" };
-                            s.show_error(&w, format!("Could not {action} item: {err}"));
+                            s.show_error(&w, format!("Could not {action} item: {}", err.user_message()));
                         }
                     }
                 }
@@ -5943,7 +5977,7 @@ impl ShelfController {
                 let api = Arc::clone(&state.api);
                 let weak = weak.clone();
                 std::thread::spawn(move || {
-                    let error = api.save_to_device(&id).err().map(|err| err.to_string());
+                    let error = api.save_to_device(&id).err().map(|err| err.user_message());
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(w) = weak.upgrade() {
                             w.invoke_card_save_finished(
@@ -6300,10 +6334,10 @@ impl ShelfController {
                                             async_started = true;
                                         }
                                         Ok(_) => {}
-                                        Err(err) => {
+                                        Err(_) => {
                                             state
                                                 .borrow()
-                                                .show_error(&w, format!("Drag error: {err}"));
+                                                .show_error(&w, "This can't be dragged right now");
                                         }
                                     }
                                 }
@@ -6831,7 +6865,7 @@ impl ShelfController {
                         let s = st.borrow();
                         if let Some(send) = s.send_queue.pending.front() {
                             if let Err(err) = s.api.cancel_send(&send.handle) {
-                                s.show_error(&w, err.to_string());
+                                s.show_error(&w, err.user_message());
                             }
                         }
                     }
@@ -6986,7 +7020,7 @@ impl ShelfController {
                                     Ok(None)
                                 }
                                 Err(err) => {
-                                    s.show_error(&w, err.to_string());
+                                    s.show_error(&w, err.user_message());
                                     Err(())
                                 }
                             }
@@ -7030,7 +7064,7 @@ impl ShelfController {
                                     Ok(restore)
                                 }
                                 Err(err) => {
-                                    s.show_error(&w, err.to_string());
+                                    s.show_error(&w, err.user_message());
                                     Err(())
                                 }
                             }
@@ -7213,7 +7247,7 @@ impl ShelfController {
                             .arm("standalone");
                         if let Some(ref first_id) = first {
                             if let Err(err) = s.api.copy_to_clipboard(first_id) {
-                                s.show_error(&w, err.to_string());
+                                s.show_error(&w, err.user_message());
                                 return;
                             }
                         }
@@ -7990,11 +8024,10 @@ fn discount_pending(counts: &mut Counts, pending: &[Vec<PendingDelete>]) {
             }
             continue;
         }
-        // Never counted.
-        if it.lane == Lane::Locked {
-            continue;
+        // Locked items count only in their collection.
+        if it.lane != Lane::Locked {
+            counts.all = counts.all.saturating_sub(1);
         }
-        counts.all = counts.all.saturating_sub(1);
         match it.lane {
             Lane::QuickSend => counts.quick_send = counts.quick_send.saturating_sub(1),
             Lane::Clipboard => {

@@ -1198,10 +1198,13 @@ fn category_fields(page: &LibraryCollection) -> Result<Fields> {
     }
     if page.uid == locked::VAULT {
         for (name, value) in &page.vault {
-            if !locked::vault_field(name) || value.v.len() > 1024 {
-                return Err(bad_page());
+            if locked::vault_key(name, &value.v).is_some() {
+                let here = Stamped {
+                    v: String::new(),
+                    t: value.t.clone(),
+                };
+                put(&mut result, &format!("{}{name}", locked::FIELD), Some(&here))?;
             }
-            put(&mut result, &format!("{}{name}", locked::FIELD), Some(value))?;
         }
         return Ok(result);
     }
@@ -2262,7 +2265,8 @@ impl SqliteStore {
                     break;
                 }
                 if kind == CATEGORY {
-                    if let Some(category) = read_category(&tx, uid.clone())? {
+                    if let Some(mut category) = read_category(&tx, uid.clone())? {
+                        self.add_keys(&tx, &mut category);
                         bytes += json(&category)?.len();
                         if bytes > 4 * 1024 * 1024 && count > 0 {
                             page.more = true;
@@ -2464,7 +2468,7 @@ impl SqliteStore {
         let mut rows = query.query([]).db()?;
         while let Some(row) = rows.next().db()? {
             if let Some(record) =
-                cloud_wire_record(&conn, row.get(0).db()?, row.get(1).db()?, true, Route::Hub)?
+                self.wire_record(&conn, row.get(0).db()?, row.get(1).db()?, true, Route::Hub)?
             {
                 if !send(record) {
                     break;
@@ -2523,7 +2527,7 @@ impl SqliteStore {
             .db()?;
         Ok(CloudRow {
             uid: uid.into(),
-            record: cloud_wire_record(&conn, kind, uid.into(), true, Route::Drive)?,
+            record: self.wire_record(&conn, kind, uid.into(), true, Route::Drive)?,
             local,
         })
     }
@@ -2591,7 +2595,22 @@ impl SqliteStore {
     pub fn cloud_record(&self, kind: i64, uid: &str) -> Result<Option<CloudRecord>> {
         let conn = self.lock();
         let uid = canonical(&conn, kind, uid)?;
-        cloud_wire_record(&conn, kind, uid, true, Route::Drive)
+        self.wire_record(&conn, kind, uid, true, Route::Drive)
+    }
+
+    fn wire_record(
+        &self,
+        conn: &Connection,
+        kind: i64,
+        uid: String,
+        outbound: bool,
+        route: Route,
+    ) -> Result<Option<CloudRecord>> {
+        let mut record = cloud_wire_record(conn, kind, uid, outbound, route)?;
+        if let Some(CloudRecord::Collection(collection)) = &mut record {
+            self.add_keys(conn, collection);
+        }
+        Ok(record)
     }
 
     /// Whether this device keeps its previous Drive row of the object unchanged: the object is
@@ -2655,7 +2674,7 @@ impl SqliteStore {
             .optional()
             .db()?;
         row.map(|(uid, local)| {
-            let record = cloud_wire_record(&conn, kind, uid.clone(), false, Route::Drive)?;
+            let record = self.wire_record(&conn, kind, uid.clone(), false, Route::Drive)?;
             Ok(CloudRow { uid, record, local })
         })
         .transpose()
@@ -2827,6 +2846,11 @@ impl SqliteStore {
         for c in &page.collections {
             let mut incoming = category_fields(c)?;
             advance_clock(&tx, &incoming, now)?;
+            if c.uid == locked::VAULT {
+                for failed in self.take_keys(&tx, c)? {
+                    incoming.remove(&failed);
+                }
+            }
             // The others may have joined a collection that is private here to another one.
             let mut here = None;
             for uid in std::iter::once(&c.uid).chain(&c.aliases) {

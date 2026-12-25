@@ -21,51 +21,18 @@ fn member(n: usize) -> String {
     format!("{n:016x}{}", "0".repeat(48))
 }
 
-fn join(store: &SqliteStore, n: usize) {
-    store.vault_join(&member(n), |_| Ok("sig".into())).unwrap();
-}
-
-fn waiting(store: &SqliteStore) -> Vec<(String, Vec<u8>)> {
-    let status = store.vault_status().unwrap();
-    status
-        .waiting
-        .into_iter()
-        .map(|(id, value)| {
-            let public = value.split('.').next().unwrap();
-            (id, STANDARD.decode(public).unwrap())
-        })
-        .collect()
-}
-
-/// Two devices that know each other; only the first can open locked collections.
+/// Two devices, both without a key.
 fn pair(dir: &Path) -> (SqliteStore, SqliteStore) {
-    let (a, b) = (make(dir, 1), make(dir, 2));
-    join(&a, 1);
-    b.vault_join(&member(2), |_| Ok("sig".into())).unwrap();
-    both(&a, &b);
-    (a, b)
+    (make(dir, 1), make(dir, 2))
 }
 
-/// Two devices that can both open them.
+/// Two devices that can both open locked collections.
 fn trusted(dir: &Path) -> (SqliteStore, SqliteStore) {
     let (a, b) = pair(dir);
-    a.vault_create(&all_boxes(&a)).unwrap().unwrap();
+    a.make_vault().unwrap();
     both(&a, &b);
-    join(&b, 2);
-    assert!(b.vault_status().unwrap().has_key);
+    assert!(b.has_vault().unwrap());
     (a, b)
-}
-
-fn all_boxes(store: &SqliteStore) -> Vec<(String, Vec<u8>)> {
-    store
-        .vault_fields()
-        .unwrap()
-        .iter()
-        .filter_map(|(name, value)| {
-            let public = STANDARD.decode(value.split('.').next()?).ok()?;
-            Some((name.strip_prefix("box:")?.to_owned(), public))
-        })
-        .collect()
 }
 
 fn pages(from: &SqliteStore, to: &SqliteStore, name: &str) -> Vec<LibraryPage> {
@@ -439,68 +406,53 @@ fn files_and_long_texts_travel_encrypted() {
 }
 
 #[test]
-fn a_new_device_reads_nothing_until_it_is_allowed() {
+fn a_new_device_opens_them_with_what_it_syncs() {
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = pair(dir.path());
     let keys = cat(&a, "Keys");
     note(&a, "marker one", Some(&keys));
     assert!(a.set_category_locked(&keys, true).is_err(), "no key yet");
-    // Only this device gets the vault: the other one joined later.
-    let mine: Vec<_> = all_boxes(&a)
-        .into_iter()
-        .filter(|(id, _)| *id == member(1))
-        .collect();
-    let code = a.vault_create(&mine).unwrap().unwrap();
-    assert!(a.vault_create(&mine).unwrap().is_none());
+    a.make_vault().unwrap();
+    a.make_vault().unwrap();
+    assert_eq!(a.vaults().unwrap().len(), 1);
     lock(&a, &keys);
-    both(&a, &b);
-    join(&b, 2);
-    let status = b.vault_status().unwrap();
-    assert!(status.exists && !status.has_key && status.has_code && status.waiting.is_empty());
-    assert!(b.open_locked_items().is_err());
-    assert!(b.vault_create(&[]).is_err(), "a second vault helps nobody");
+    let secret = STANDARD.encode(a.vaults().unwrap()[0].secret());
+
+    // Everything but the key: hidden, and nothing readable to see or to change.
+    let mut page = a.library_changes(None, 500).unwrap();
+    let key = page.collections.iter().position(|c| c.uid == VAULT).unwrap();
+    let key = page.collections.remove(key);
+    b.apply_library_page("early", &page).unwrap();
     let b_keys = cat(&b, "Keys");
     let loose = note(&b, "loose", None);
+    assert!(!b.has_vault().unwrap());
+    assert!(b.open_locked_items().is_err());
     assert!(b.add_category(&loose, &b_keys).is_err());
     assert!(b.set_category_locked(&b_keys, false).is_err());
     assert_eq!(shown(&b), ["loose"]);
 
-    let who = waiting(&a);
-    assert_eq!(who.len(), 1);
-    assert_eq!(who[0].0, member(2));
-    a.vault_allow(&who).unwrap();
-    assert!(waiting(&a).is_empty());
-    both(&a, &b);
-    join(&b, 2);
+    // The key alone is enough, with no other device around. Damaged ones do no harm.
+    let mut damaged = key.clone();
+    damaged.vault.values_mut().next().unwrap().v = "AAAA".into();
+    damaged.vault.insert("later:x".into(), key.vault.values().next().unwrap().clone());
+    b.cloud_apply([CloudRecord::Collection(Box::new(damaged))], false).unwrap();
+    assert!(!b.has_vault().unwrap());
+    b.cloud_apply([CloudRecord::Collection(Box::new(key))], false).unwrap();
     assert_eq!(inside(&b), ["marker one"]);
     b.add_category(&loose, &b_keys).unwrap();
     both(&a, &b);
     assert_eq!(inside(&a), ["loose", "marker one"]);
 
-    // The code opens it on a device nobody can allow.
+    // Drive alone brings them too, over any device, and the key is never readable on a disk.
     let c = make(dir.path(), 3);
-    join(&c, 3);
-    drive(&a, &c);
-    assert!(!c
-        .vault_recover("AAAAA-AAAAA-AAAAA-AAAAA-AAAAA", Some(me(&c)))
-        .unwrap());
-    assert!(c.vault_recover(&code.to_lowercase(), Some(me(&c))).unwrap());
+    drive(&b, &c);
     assert_eq!(inside(&c), ["loose", "marker one"]);
-    assert_ne!(*a.vault_new_code().unwrap(), *code);
-    let d = make(dir.path(), 4);
-    join(&d, 4);
-    drive(&a, &d);
-    assert!(
-        !d.vault_recover(&code, Some(me(&d))).unwrap(),
-        "the old code is void"
-    );
-}
-
-fn me(store: &SqliteStore) -> (String, Vec<u8>) {
-    all_boxes(store)
-        .into_iter()
-        .find(|(id, _)| id.starts_with(&device(store)))
-        .unwrap()
+    assert!(wire(&c).contains(&secret));
+    assert!(on_disk(dir.path(), &secret).is_empty());
+    let before = b.library_tip().unwrap();
+    let again = c.cloud_record(0, VAULT).unwrap();
+    b.cloud_apply(again, false).unwrap();
+    assert_eq!(b.library_tip().unwrap(), before, "the same key changes nothing");
 }
 
 #[test]
@@ -695,15 +647,12 @@ fn two_vaults_made_apart_both_open() {
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = pair(dir.path());
     let (x, y) = (cat(&a, "X"), cat(&b, "Y"));
-    a.vault_create(&all_boxes(&a)).unwrap().unwrap();
-    b.vault_create(&all_boxes(&b)).unwrap().unwrap();
+    a.make_vault().unwrap();
+    b.make_vault().unwrap();
     note(&a, "from a", Some(&x));
     note(&b, "from b", Some(&y));
     lock(&a, &x);
     lock(&b, &y);
-    both(&a, &b);
-    join(&a, 1);
-    join(&b, 2);
     both(&a, &b);
     assert_eq!(a.vaults().unwrap().len(), 2);
     assert_eq!(inside(&a), ["from a", "from b"]);
@@ -721,7 +670,7 @@ fn a_new_account_forgets_the_keys_and_a_copy_brings_them_back() {
     a.write_copy(&copy, "PC").unwrap();
     assert!(on_disk(dir.path(), "kept marker").is_empty());
     a.clear_for_new_account(&[]).unwrap();
-    assert_eq!(a.vault_status().unwrap(), VaultStatus::default());
+    assert!(!a.has_vault().unwrap());
     a.restore_copy(&copy, &[]).unwrap();
     assert!(shown(&a).is_empty());
     assert_eq!(inside(&a), ["kept marker"]);
@@ -733,8 +682,7 @@ fn the_shelf_shows_locked_items_only_while_open() {
 
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(make(dir.path(), 1));
-    join(&store, 1);
-    store.vault_create(&all_boxes(&store)).unwrap();
+    store.make_vault().unwrap();
     let keys = cat(&store, "Keys");
     let other = cat(&store, "Other");
     let first = note(&store, "sesame-one phrase", Some(&keys));
@@ -771,7 +719,9 @@ fn the_shelf_shows_locked_items_only_while_open() {
         names.sort();
         names
     };
+    let counted = || (shelf.counts().by_category[&keys], shelf.counts().all);
     assert!(names(&filter(&keys, "")).is_empty());
+    assert_eq!(counted(), (0, 1));
     assert!(shelf.get(&first).is_none());
     assert!(shelf.try_get_card(&first).unwrap().is_none());
     assert!(shelf.file(&file, dir.path()).is_err());
@@ -779,6 +729,7 @@ fn the_shelf_shows_locked_items_only_while_open() {
 
     assert_eq!(shelf.open().unwrap(), 0);
     assert_eq!(names(&filter(&keys, "")), ["plan.pdf", "sesame-one phrase"]);
+    assert_eq!(counted(), (2, 1));
     assert_eq!(names(&filter(&keys, "sesame")), ["sesame-one phrase"]);
     assert_eq!(names(&filter(&keys, "plan")), ["plan.pdf"]);
     // All and the other collections stay as they are, also in search.

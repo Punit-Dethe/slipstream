@@ -32,6 +32,9 @@ use slint::{
     ComponentHandle, LogicalSize, Model,
 };
 
+#[path = "../tests/locked_api/mod.rs"]
+mod locked_api;
+
 const SCALE: f32 = 2.0;
 const PAD_X: u32 = 36;
 const PAD_BOTTOM: u32 = 36;
@@ -326,6 +329,73 @@ fn all_account_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Every state of a locked collection, in both themes and on a side edge.
+fn lock_shots(out: &Path) -> anyhow::Result<()> {
+    let api = Arc::new(locked_api::LockedApi::new());
+    let keys = CategoryId::from("Keys");
+    let ctrl = ShelfController::attach_deterministic(
+        screenshot_window()?,
+        Arc::clone(&api) as Arc<dyn ShelfApi>,
+        locked_api::NOW,
+    );
+    ctrl.set_reduced_motion(true);
+    let window = ctrl.window();
+    window.show()?;
+    window.set_unlock_name("Windows Hello".into());
+    api.lock_collection(&keys)?;
+    for (edge, theme, light, name) in [
+        (ShelfEdge::Top, ThemeMode::Dark, false, "dark"),
+        (ShelfEdge::Top, ThemeMode::Light, true, "light"),
+        (ShelfEdge::Left, ThemeMode::Dark, false, "left"),
+    ] {
+        ctrl.set_theme(theme);
+        let (w, h) = if edge == ShelfEdge::Top { (1920.0, 1032.0) } else { (1032.0, 1920.0) };
+        mount(&ctrl, edge, w, h);
+        let shot = |state: &str| {
+            let file = out.join(format!("lock-{name}-{state}.png"));
+            if edge == ShelfEdge::Top {
+                render_window_to_png(&file, light)
+            } else {
+                render_edge_to_png(&file, light, edge)
+            }
+        };
+        let menu = |id: &str, state: &str, page: &str| {
+            let slot = window.get_tabs().iter().position(|tab| tab.id == id).unwrap();
+            let y = window.get_tab_row_y() + window.get_tab_row_height() + 4.0;
+            window.invoke_open_pill_menu_for_slot(slot as i32, window.get_tab_clip_x() + 60.0, y);
+            window.set_pill_menu_page(page.into());
+            shot(state)?;
+            window.set_pill_menu_open(false);
+            anyhow::Ok(())
+        };
+        ctrl.suspend();
+        ctrl.resume();
+        ctrl.select_tab("history");
+        ctrl.select_tab("Keys");
+        shot("closed")?;
+        menu("Keys", "menu-closed", "main")?;
+        menu("Work", "menu-lock", "lock")?;
+        api.open_locked_collections()?;
+        ctrl.select_tab("history");
+        ctrl.select_tab("Keys");
+        ctrl.suspend();
+        api.open_locked_collections()?;
+        ctrl.resume();
+        shot("open")?;
+        menu("Keys", "menu-open", "main")?;
+        ctrl.suspend();
+        api.no_key.store(true, std::sync::atomic::Ordering::SeqCst);
+        ctrl.resume();
+        shot("no-key")?;
+        api.no_key.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+    let empty = Arc::new(FakeShelfApi::with_store(Arc::new(FakeStore::new()), Vec::new()));
+    let ctrl = ShelfController::attach_deterministic(screenshot_window()?, empty, FIXED_NOW);
+    ctrl.window().show()?;
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    render_window_to_png(&out.join("history-off.png"), false)
+}
+
 fn collection_menu_shots(out: &Path) -> anyhow::Result<()> {
     let api = Arc::new(FakeShelfApi::with_now(FIXED_NOW));
     api.fake_store()
@@ -399,6 +469,9 @@ fn main() -> anyhow::Result<()> {
     if let Some(scale) = std::env::args().nth(1) {
         if scale == "all-accounts" {
             return all_account_shots(&out_dir);
+        }
+        if scale == "locks" {
+            return lock_shots(&out_dir);
         }
         if scale == "category-sync-menu" {
             return collection_menu_shots(&out_dir);
@@ -682,6 +755,7 @@ fn main() -> anyhow::Result<()> {
             is_category: true,
             private_cat: false,
             cloud_off: false,
+            lock: 0,
             has_color: false,
             color_hex: "".into(),
             pill_bg: zero,

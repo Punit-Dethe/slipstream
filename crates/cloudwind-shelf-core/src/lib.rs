@@ -61,7 +61,7 @@ pub use capture::{
     DEFAULT_MAX_TEXT_BYTES, DEFAULT_PAUSE_HOTKEY,
 };
 pub use dedupe::{dedupe_key, find_duplicate, is_duplicate, is_history_recopy, DEDUPE_WINDOW_SECS};
-pub use error::{Result, ShelfError};
+pub use error::{Result, ShelfError, CANCELLED};
 pub use health::{default_message as storage_health_message, StorageHealth, StorageHealthKind};
 pub use kind::{
     detect_kind, extract_shared_url, kind_for_file, normalize_category_color, normalize_hex,

@@ -1064,6 +1064,13 @@ impl ShelfApi for AgentShelfApi {
         self.runtime.shelf_settings()
     }
 
+    fn turn_on_clipboard_history(&self) -> Result<()> {
+        self.runtime
+            .update_settings(crate::runtime::SettingsPatch::clipboard_history(true))
+            .map(|_| ())
+            .map_err(ShelfError::Other)
+    }
+
     fn open(&self, id: &ItemId) {
         if let Some(item) = self.store().get(id) {
             if item
@@ -1333,7 +1340,7 @@ impl ShelfApi for AgentShelfApi {
         self.lock_state(id)
     }
 
-    fn lock_collection(&self, id: &CategoryId) -> Result<Option<String>> {
+    fn lock_collection(&self, id: &CategoryId) -> Result<()> {
         self.lock(id)
     }
 
@@ -1347,22 +1354,6 @@ impl ShelfApi for AgentShelfApi {
 
     fn close_locked_collections(&self) {
         self.close_locked();
-    }
-
-    fn devices_waiting_for_keys(&self) -> Vec<(String, String)> {
-        self.waiting_devices()
-    }
-
-    fn allow_devices(&self, ids: &[String]) -> Result<()> {
-        self.allow(ids)
-    }
-
-    fn new_recovery_code(&self) -> Result<String> {
-        self.make_new_code()
-    }
-
-    fn use_recovery_code(&self, code: &str) -> Result<bool> {
-        self.recover(code)
     }
 
     fn with_readable_file(&self, item: Item) -> Item {
