@@ -787,7 +787,8 @@ object LanSession {
                     deviceId = reply.device_id,
                 )
             } catch (_: LanInvalidPairToken) {
-                null
+                // The code ran out before the computer could be reached. Waiting longer cannot help, only a new code.
+                if (secure.hasGroup() || secure.loadPairing()?.pairToken != pendingOffer) null else throw LanRevoked()
             } catch (e: LanRevoked) {
                 throw e
             } catch (_: IOException) {
