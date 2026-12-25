@@ -4330,12 +4330,20 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         "image/png"
     };
 
-    let spotify_img = if let Some(src) = std::env::var_os("README_SPOTIFY_IMG") {
-        let dst = tmp.join("coldplay-spotify.jpg");
+    let link_img = if let Some(src) = std::env::var_os("README_LINK_IMG") {
+        let dst = tmp.join("earthrise.jpg");
         fs::copy(src, &dst)?;
         Some(dst)
     } else {
         None
+    };
+
+    // More wallpaper below the Shelf, to place phone pictures on.
+    let below = |default: u32| {
+        std::env::var("README_BELOW")
+            .ok()
+            .and_then(|px| px.parse().ok())
+            .unwrap_or(default)
     };
 
     let icon_dir = std::env::var_os("README_ICON_DIR").map(PathBuf::from);
@@ -4343,11 +4351,9 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         let dir = icon_dir.as_ref()?;
         fs::read(dir.join(file)).ok().map(Arc::from)
     };
-    let icon_chrome = load_icon("chrome.png");
-    let icon_spotify = load_icon("spotify.png");
-    let icon_finder = load_icon("finder.png");
+    let icon_edge = load_icon("edge.png");
+    let icon_explorer = load_icon("explorer.png");
     let icon_vscode = load_icon("vscode.png");
-    let icon_notion = load_icon("notion.png");
 
     let app_with = |name: &str, icon: &Option<Arc<[u8]>>| {
         Origin::pc(Some(SourceApp {
@@ -4365,7 +4371,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         let s1 = stack_store.insert(NewItem::from_text(
             Lane::Clipboard,
             "Cosmic Cliffs in the Carina Nebula: Webb's Deepest View of Star Birth",
-            app_with("Notion", &icon_notion),
+            app_with("Edge", &icon_edge),
             FIXED_NOW - 120,
         ))?;
         let s2 = stack_store.insert(NewItem::from_file(
@@ -4380,7 +4386,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         let s3 = stack_store.insert(NewItem::from_text(
             Lane::Clipboard,
             "https://science.nasa.gov/asset/webb/cosmic-cliffs-carina-nebula",
-            app_with("Chrome", &icon_chrome),
+            app_with("Edge", &icon_edge),
             FIXED_NOW - 60,
         ))?;
         stack_store.set_link_meta(
@@ -4395,7 +4401,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         let s4 = stack_store.insert(NewItem::from_text(
             Lane::Clipboard,
             "Captured by the James Webb Space Telescope, this glittering edge of NGC 3324 reveals towering peaks of gas and dust sculpted by ultraviolet radiation.",
-            app_with("Notion", &icon_notion),
+            app_with("Edge", &icon_edge),
             FIXED_NOW - 15,
         ))?;
         let stack_ids = vec![s1.id, s2.id, s3.id, s4.id];
@@ -4424,7 +4430,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // --- 1 & 2: Hero Top-Docked Shelf (NASA space photo, warm coral colour, Linear link, masked API key, Coldplay Spotify preview, JSON file) + Preview ---
+    // --- 1 & 2: Hero Top-Docked Shelf (NASA space photo, warm coral colour, Linear link, masked API key, link preview, JSON file) + Preview ---
     let store = Arc::new(FakeStore::new());
     for (id, name, pos, color) in [
         (
@@ -4481,50 +4487,50 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     ))?;
     store.set_category(&p2.id, Some(CategoryId(CAT_PROMPTS.into())))?;
 
-    // Card 6 (peeking on right edge): JSON file from macOS Finder
+    // Card 6 (peeking on right edge): JSON file
     let json_item = store.insert(NewItem::from_file(
         Lane::Clipboard,
         PathBuf::from("settings-schema.json"),
         14_336,
         "application/json",
         None,
-        app_with("Finder", &icon_finder),
+        app_with("Explorer", &icon_explorer),
         FIXED_NOW - 720,
     ))?;
-    // Card 5: Rich link preview — Coldplay Spotify artist page (Spotify icon)
-    let spotify_link = store.insert(NewItem::from_text(
+    // Card 5: link with a preview picture
+    let preview_link = store.insert(NewItem::from_text(
         Lane::Clipboard,
-        "https://open.spotify.com/artist/4gzpq5DPGxSnKTe4SA8HAU",
-        app_with("Spotify", &icon_spotify),
+        "https://www.nasa.gov/image-article/apollo-8-earthrise/",
+        app_with("Edge", &icon_edge),
         FIXED_NOW - 480,
     ))?;
     store.set_link_meta(
-        &spotify_link.id,
+        &preview_link.id,
         Some(LinkMeta {
-            title: Some("Coldplay".into()),
-            image: spotify_img,
+            title: Some("Apollo 8: Earthrise".into()),
+            image: link_img,
             image_kind: cloudwind_shelf_core::LinkImageKind::Preview,
             fetched_at: FIXED_NOW,
             ..Default::default()
         }),
     )?;
-    store.set_category(&spotify_link.id, Some(CategoryId(CAT_ASSETS.into())))?;
-    // Card 4: Auto-detected secret API key (Chrome icon)
+    store.set_category(&preview_link.id, Some(CategoryId(CAT_ASSETS.into())))?;
+    // Card 4: Auto-detected secret API key
     let mut hero_secret = NewItem::from_text(
         Lane::Clipboard,
         "sk-test-XXXX-1111-FAKE-DEMO-KEY",
-        app_with("Chrome", &icon_chrome),
+        app_with("Edge", &icon_edge),
         FIXED_NOW - 300,
     );
     hero_secret.secret_kind = Some(SecretKind::ApiKey);
     hero_secret.secret_concealed = true;
     hero_secret.expires_at = Some(FIXED_NOW + 3480);
     store.insert(hero_secret)?;
-    // Card 3: Link card with clean site title (Chrome icon)
+    // Card 3: Link card with clean site title
     let hero_link = store.insert(NewItem::from_text(
         Lane::Clipboard,
         "https://linear.app/method",
-        app_with("Chrome", &icon_chrome),
+        app_with("Edge", &icon_edge),
         FIXED_NOW - 180,
     ))?;
     store.set_link_meta(
@@ -4544,14 +4550,14 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         FIXED_NOW - 90,
     ))?;
     store.set_category(&color_item.id, Some(CategoryId(CAT_COLORS.into())))?;
-    // Card 1: Iconic NASA JWST Cosmic Cliffs space photo (macOS Finder icon)
+    // Card 1: Iconic NASA JWST Cosmic Cliffs space photo
     let photo_item = store.insert(NewItem::from_file(
         Lane::Clipboard,
         hero_photo.clone(),
         hero_photo_len,
         hero_photo_mime,
         None,
-        app_with("Finder", &icon_finder),
+        app_with("Explorer", &icon_explorer),
         FIXED_NOW - 15,
     ))?;
     store.set_category(&photo_item.id, Some(CategoryId(CAT_ASSETS.into())))?;
@@ -4571,7 +4577,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
             wallpaper.as_ref(),
             ShelfEdge::Top,
             300,
-            440,
+            below(440),
             0.44,
         )?;
 
@@ -4619,7 +4625,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
             wallpaper.as_ref(),
             ShelfEdge::Top,
             140,
-            130,
+            below(130),
             0.42,
         )?;
         let _ = fs::remove_dir_all(&tmp);
@@ -4870,7 +4876,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     let s1 = stack_store.insert(NewItem::from_text(
         Lane::Clipboard,
         "Cosmic Cliffs in the Carina Nebula: Webb's Deepest View of Star Birth",
-        app_with("Notion", &icon_notion),
+        app_with("Edge", &icon_edge),
         FIXED_NOW - 120,
     ))?;
     let s2 = stack_store.insert(NewItem::from_file(
@@ -4885,7 +4891,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     let s3 = stack_store.insert(NewItem::from_text(
         Lane::Clipboard,
         "https://science.nasa.gov/asset/webb/cosmic-cliffs-carina-nebula",
-        app_with("Chrome", &icon_chrome),
+        app_with("Edge", &icon_edge),
         FIXED_NOW - 60,
     ))?;
     stack_store.set_link_meta(
@@ -4900,7 +4906,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     let s4 = stack_store.insert(NewItem::from_text(
         Lane::Clipboard,
         "Captured by the James Webb Space Telescope, this glittering edge of NGC 3324 reveals towering peaks of gas and dust sculpted by ultraviolet radiation.",
-        app_with("Notion", &icon_notion),
+        app_with("Edge", &icon_edge),
         FIXED_NOW - 15,
     ))?;
     let stack_ids = vec![s1.id, s2.id, s3.id, s4.id];
@@ -4928,6 +4934,18 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
 
     // --- 4: Top-Docked Automatic Secrets Protection (tighter crop, meadow horizon behind) ---
     let sec_store = Arc::new(FakeStore::new());
+    for (id, name, color) in [
+        ("readme-passwords", "Passwords", CATEGORY_COLORS_MUTED[0].hex),
+        ("readme-personal", "Personal", CATEGORY_COLORS_MUTED[2].hex),
+        ("readme-work", "Work", CATEGORY_COLORS_TONAL[0].hex),
+    ] {
+        sec_store.upsert_category(Category {
+            id: CategoryId(id.into()),
+            name: name.into(),
+            position: 1,
+            color: Some(color.into()),
+        })?;
+    }
     let make_sec = |val: &str,
                     kind: SecretKind,
                     age: u64,
@@ -4961,7 +4979,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         240,
         Some(3360),
         None,
-        app_with("Chrome", &icon_chrome),
+        app_with("Edge", &icon_edge),
     ))?;
     sec_store.insert(make_sec(
         "sk-test-XXXX-1111-FAKE-DEFAULT-KEY",
@@ -4969,7 +4987,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         120,
         Some(3480),
         None,
-        app_with("Chrome", &icon_chrome),
+        app_with("Edge", &icon_edge),
     ))?;
     sec_store.insert(make_sec(
         "sk-test-XXXX-0000-FAKE-GOOGLE-API-KEY-9999",
@@ -4977,13 +4995,24 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         30,
         None,
         Some("Google API key"),
-        app_with("Chrome", &icon_chrome),
+        app_with("Edge", &icon_edge),
     ))?;
     let sec_ctrl = showcase(sec_store, CardSize::Default)?;
     sec_ctrl.set_shelf_size(ShelfSize::Medium);
     sec_ctrl.set_shelf_style(false, 0.0);
     sec_ctrl.set_theme(ThemeMode::Dark);
     mount(&sec_ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    // The first two collections are locked.
+    let tabs = sec_ctrl.window().get_tabs();
+    for row in 0..tabs.row_count() {
+        if let Some(mut tab) = tabs.row_data(row) {
+            if tab.label == "Passwords" || tab.label == "Personal" {
+                tab.lock = 1;
+                tab.count = 0;
+                tabs.set_row_data(row, tab);
+            }
+        }
+    }
     render_readme_to_png(
         &out_dir.join("04_secrets.png"),
         wallpaper.as_ref(),

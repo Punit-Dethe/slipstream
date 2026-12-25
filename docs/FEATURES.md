@@ -31,7 +31,7 @@ Measured on **Windows x64** with every feature enabled on a **2,000-item library
 - **Edges & Styles:** Mount to the **Top, Bottom, Left, or Right** edge of any monitor (opens on the monitor under your cursor). Choose **Docked** (flush with the screen edge) or **Floating** (detached with rounded corners).
 - **Themes & Sizes:** **Dark**, **Light**, or **Match system** theme for the Shelf; **5 Shelf size tiers** (`XS`, `S`, `M`, `L`, `XL`), **4 card sizes** (`Small`, `Medium`, `Default`, `Large`), and live **text size** & **weight** controls.
 - **Multi-monitor & mixed DPI:** Full per-monitor DPI scaling and high-refresh-rate animation pacing across Windows, macOS, and Linux.
-- **Collections:** Built-in **Favorites**, **Quick Send**, **All**, and **Grain** lanes plus unlimited custom collections. Drag pills to reorder, right-click to pick from 6 muted or vivid colours, mark a collection **Private** (never synced to your other devices), or assign dedicated shortcuts.
+- **Collections:** Built-in **Favorites**, **Quick Send**, **All**, and **Grain** lanes plus unlimited custom collections. Drag pills to reorder, right-click to pick from 6 muted or vivid colours, choose for each one whether it syncs with your devices and is backed up, lock it, or assign dedicated shortcuts.
 - **Search & type filters:** Start typing as soon as the Shelf opens to search across text, titles, links, and filenames. Filter by **Text, Code, Links, Images, Videos, Files, and Colours**.
 - **Multi-select & drag anywhere:** Single-click selects a card; `Ctrl+click` or `Shift+click` selects multiple cards to copy or drag out together in on-screen order (images, videos, and files drop as real files; text, links, and colours drop as text).
 
@@ -118,23 +118,26 @@ Slipstream is designed to keep sensitive data safe without getting in your way:
   - Payloads are sealed with OS-backed encryption (**Windows DPAPI**, **macOS Keychain + ChaCha20-Poly1305**, **Linux Secret Service / `0600` key + ChaCha20-Poly1305**).
 - **OS unlock (Windows Hello / Touch ID):** Optionally require biometric/PIN unlock before revealing or copying a secret, with a convenient **60-second unlock session** so you aren't prompted repeatedly.
 - **Auto-expiry & Keep:** Concealed secrets auto-delete on schedule (`15m`, `1h`, `24h`, or `Never`) unless you explicitly mark one **Keep**. You can also manually **Protect / Unprotect** any clip.
-- **Never leaked over LAN or disk:** Concealed secrets are never synced to your other computers or phones, copied with OS transient/concealed clipboard hints, and protected Quick Send payloads are kept off disk.
+- **Protect anything:** Protect a note, picture or file the same way from its card menu.
+- **Locked collections:** Choose **Lock** in a collection's menu to encrypt it and take it out of **All** and search. It opens with Windows Hello, Touch ID, or the phone's fingerprint, face or code, and locks again when the Shelf closes or you leave the phone app.
+- **Synced only encrypted:** Protected items and locked collections reach your other devices and your Drive encrypted, and each device opens them with its own unlock. Copied secrets carry the OS hints that keep them out of other clipboard histories, and protected Quick Send items are kept off disk.
 - **Excluded apps:** Built-in password managers (1Password, Bitwarden, KeePass, KeePassXC, LastPass, etc.) are skipped automatically, and you can add any additional apps under **Settings → Clipboard → Excluded apps**.
 
 ---
 
 ## Your Devices
 
-Join a computer or phone **once** and it syncs with all your other devices. There is no main computer, account or server; everything travels directly over your local network.
+Join a computer or phone **once** and it syncs with all your other devices. There is no main computer, and you don't need an account: on the same Wi-Fi, everything travels directly between your devices.
 
 - **Joining:** A computer joins with a 6-digit code from any of your computers, a phone by scanning a computer's QR code. A new device first receives all shared collections and adds its own. Joining never deletes anything.
-- **Collections everywhere:** Shared collections and their items stay the same on every computer and phone: adding, editing, renaming, moving, starring and deleting. Mark a collection **Private** to keep it on one computer.
+- **Collections everywhere:** Shared collections and their items stay the same on every computer and phone: adding, editing, renaming, moving, starring and deleting. Turn off **Sync with your devices** to keep a collection on one device.
 - **Offline changes:** Changes made while devices are apart are merged when they next meet. The most recent action wins, whatever order the devices reconnect in. Delete an item on one device and edit it later on another, and the edit is kept.
+- **Google Drive (optional):** Sign in with Google to back up your collections to your own Drive and sync them between different networks. Devices with the same Google account connect by themselves. Slipstream can only see the files it made there. Each collection has its own **Back up to Google Drive** switch; **All** is not backed up unless you turn it on.
 - **Live clipboard between computers:** What you copy on one computer is added to the others' history and clipboard. Choose text, links, images and files separately, set a file size limit (default 512 MB), or turn it off. Phones don't take part.
 - **Quick Send to any device:** Send to a chosen computer or phone.
 - **Leaving and removing:** Remove a lost device from any other device, or leave from the device itself. It stops syncing and keeps its own copy of the items.
 
-Phones reach each other through a computer, so changes between two phones wait until one of your computers is on.
+Without Google Drive, phones reach each other through a computer, so changes between two phones wait until one of your computers is on.
 
 ---
 

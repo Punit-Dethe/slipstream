@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>Your clipboard, collections, and devices — one gesture away.</strong><br>
-  A native screen-edge Shelf with local Wi-Fi sync & instant sharing for <strong>Windows, macOS, Linux, Android, and iPhone</strong>.
+  A native screen-edge Shelf that stays in sync on <strong>Windows, macOS, Linux, Android, and iPhone</strong>.
 </p>
 
 <p align="center">
@@ -16,10 +16,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/readme/01_hero_shelf.png" width="100%" alt="Slipstream top-docked Shelf showing NASA's Cosmic Cliffs nebula photo, a coral colour swatch, a Linear link, a masked API key, a Coldplay Spotify link preview, and a JSON file">
+  <img src="docs/screenshots/readme/01_hero_shelf.png" width="100%" alt="Slipstream top-docked Shelf showing NASA's Cosmic Cliffs nebula photo, a coral colour swatch, a Linear link, a masked API key, a NASA Earthrise link preview, and a JSON file">
 </p>
 
-Use Slipstream without an account or subscription — **native speed, polished UI, and a tiny RAM footprint**, with optional Google Drive backup.
+Save anything you copy, find it in a second, and have it on all your devices. **No account, no subscription, and almost no RAM.**
 
 ---
 
@@ -56,31 +56,43 @@ Rest your cursor at any screen edge, press `Ctrl+Shift+V`, or drag a file straig
   <img src="docs/screenshots/readme/02_shelf_preview.png" width="820" alt="Slipstream top-docked Shelf with the Instant Preview panel open below showing a full-resolution image">
 </p>
 
+### The Same Collections on Every Device
+Connect your computers and phones once. After that, a clip you save, edit, move or delete on one of them changes on all of them.
+
+<p align="center">
+  <img src="docs/screenshots/readme/05_sync.png" width="820" alt="The desktop Shelf above two phone screens, showing the same collections and clips on the computer and the phone">
+</p>
+
+- **On your Wi-Fi:** devices talk to each other directly. No account needed.
+- **Away from home:** sign in with Google, and your collections are backed up to your own Drive and sync from any network.
+- **Offline:** keep working. Changes catch up when your devices meet again.
+- **Your choice:** switch sync or backup off for any collection.
+
+### Quick Send
+Need one file on your phone right now? Drag it to the edge of the screen and drop it on **Quick Send**. It arrives in seconds at full quality, whatever its size.
+
+<p align="center">
+  <img src="docs/screenshots/readme/07_quick_send.png" width="820" alt="A file being dropped on Quick Send in the desktop Shelf, with a phone below showing the video, link, note and PDF it received">
+</p>
+
+- **Works both ways:** on the phone, tap **Share → Slipstream** to send to your computer.
+- **Doesn't pile up:** what arrives on the Shelf clears itself after a day, unless you save it.
+- **Phone out of reach?** It's sent when the phone is back on your Wi-Fi. Android receives even with the app closed; on iPhone, open the app.
+
+### Passwords and Private Things Stay Locked
+Copy a password, API key or card number and Slipstream hides and encrypts it by itself. You can also protect any note, picture or file, or **lock a whole collection**, which keeps it out of All and out of search.
+
+<p align="center">
+  <img src="docs/screenshots/readme/04_secrets.png" width="820" alt="The Shelf with hidden API key, password and token cards, and two collections with a lock on them">
+</p>
+
+They open with **Windows Hello**, **Touch ID**, or your phone's fingerprint, face or code. They sync too, always encrypted.
+
 ### Any Edge, Docked or Floating, Dark or Light
 Mount the Shelf to the **top, bottom, left, or right** edge of any monitor, switch between **Docked** and **Floating**, pick **Dark**, **Light**, or **Match system**, and choose from **5 sizes**.
 
 <p align="center">
   <img src="docs/screenshots/readme/06_layouts.png" width="820" alt="Slipstream showing all four layouts on one screen: Top Docked Dark, Left Docked Light, Bottom Floating Light, and Right Floating Dark">
-</p>
-
-### Automatic Secrets Protection
-Copy an API key, password, auth token, private key, or credit card and Slipstream automatically hides it behind its name and encrypts it. Protect any other note, picture or file the same way, or lock a whole collection. They sync encrypted, and every device opens them with its own unlock: **Windows Hello**, **Touch ID**, or the phone's fingerprint, face or code.
-
-<p align="center">
-  <img src="docs/screenshots/readme/04_secrets.png" width="820" alt="Slipstream top-docked Shelf showing masked API key, password, and auth token cards">
-</p>
-
-### Synced Across Your Devices & Quick Send (Android & iPhone)
-Pair once with a QR scan to keep your clipboard, saved clips, and collections synced across your desktop, Android, and iPhone on the local network. To back up and sync your shared library between networks, you can sign in and use your own Google Drive. **Private** collections stay on your device.
-
-<p align="center">
-  <img src="docs/screenshots/readme/05_phone_companion.png" width="820" alt="Slipstream Phone Companion showing Home and All Clips synced with the exact same collections and cards from the desktop Shelf">
-</p>
-
-Need to send something over right away? Drag any file, photo, link, or note to the edge of your screen and drop it onto **Quick Send** — it lands on your phone in seconds over Wi-Fi, or share straight from Android or iPhone back to your computer just as fast. On Android, a lightweight push wake delivers items even when the app is closed — with **no always-on background service** draining your battery.
-
-<p align="center">
-  <img src="docs/screenshots/readme/07_quick_send.png" width="820" alt="Slipstream Shelf in drag mode showing the dashed Drop files here zone and the glowing Quick Send drop target for paired phones">
 </p>
 
 ### Built-In Grain (Speech-to-Text) Integration
@@ -102,7 +114,8 @@ Slipstream stays effortless on the surface without giving up any power-user work
 - **Rich formats, plain-text paste & quick transforms:** Keeps HTML & RTF formatting lazily on disk, strips formatting with `Alt+Enter`, and transforms text (case, trim, join lines), strips URL tracking parameters, or converts colours right from the card menu.
 - **Multi-select & batch drag-and-drop:** `Ctrl+click` or `Shift+click` multiple cards to copy or drag them out together in on-screen order as real files or text.
 - **Inline editing, custom titles & manual clips:** Edit text clips right inside the Preview panel, rename any card for easy searching, or jot a new clip with `+` / `Ctrl+N`.
-- **Excluded apps, private collections & one-key pause:** Skips password managers automatically, lets you exclude any app you choose, keeps **Private** collections strictly on your PC, and pauses capture anytime with `Ctrl+Shift+Alt+P`.
+- **Excluded apps & one-key pause:** Skips password managers automatically, lets you exclude any app you choose, and pauses capture anytime with `Ctrl+Shift+Alt+P`.
+- **Live clipboard between computers:** Copy on one computer and paste on another on the same Wi-Fi.
 
 👉 **Want every shortcut, security detail, and workflow?** See **[`docs/FEATURES.md`](docs/FEATURES.md)**.
 
@@ -122,15 +135,16 @@ Grab the latest builds from **[GitHub Releases](https://github.com/Punit-Dethe/s
 
 <sub>\* Windows and Android are tested daily; macOS, Linux, and iOS are early-access builds verified in CI and simulators — <a href="https://github.com/Punit-Dethe/slipstream/issues">issues welcome</a>.</sub>
 
-**Pair your phone in 10 seconds:** Put both devices on the **same Wi-Fi**, open **Settings** in the desktop app, and scan the QR code from your phone.
+**Connect your phone in 10 seconds:** Put both devices on the **same Wi-Fi**, open **Add a device** in the desktop app, and scan the QR code with your phone.
 
 ---
 
 ## Privacy
 
-- **Local-first:** Clipboard, collections, and file transfers work without an account over an encrypted local connection (pinned TLS). A small relay helps paired devices find each other and carries no clips or files for people without Google sign-in. With Drive backup enabled, it also passes encrypted library changes, which can include clip text, and tells devices when to check Drive. File contents for cloud sync go through your Drive.
+- **Local-first:** Everything works without an account, over an encrypted connection between your devices. A small relay helps them find each other and never sees your clips or files.
+- **If you turn on Google Drive:** Your backup goes to your own Drive, and Slipstream can only see the files it made there. The relay then also passes encrypted library changes between your devices.
 - **Battery-friendly Android wake:** When your PC sends to a closed Android phone, only a tiny anonymous wake ping passes through Firebase to wake the app — the actual transfer still happens directly over your Wi-Fi.
-- **Opt-in & respectful:** Clipboard history and link previews are off by default, password managers are skipped automatically, and mobile apps never read your phone's clipboard in the background.
+- **Respectful:** You can pause or turn off clipboard history at any time, link previews are off until you want them, password managers are skipped, and the phone apps never read your clipboard in the background.
 
 ---
 
