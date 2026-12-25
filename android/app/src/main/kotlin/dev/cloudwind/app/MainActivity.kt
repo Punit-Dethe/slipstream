@@ -116,6 +116,7 @@ import dev.cloudwind.core.SharedLibrary
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
@@ -281,7 +282,7 @@ private fun scan(ctx: Context, vm: MainViewModel) {
     val opts = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
     GmsBarcodeScanning.getClient(ctx, opts).startScan()
         .addOnSuccessListener { code -> code.rawValue?.let(vm::pair) }
-        .addOnFailureListener { vm.message("Couldn't open the scanner. You can paste the code instead.") }
+        .addOnFailureListener { vm.message("Couldn't open the scanner. Check the internet connection and try again, or paste the code instead.") }
 }
 
 @Composable
@@ -386,7 +387,7 @@ fun PairingScreen(
                     text = if (ui.sharedCollections) {
                         "This phone was removed from your devices. Scan the code on any of your computers to join again. Your collections are still here."
                     } else {
-                        "Unpaired from $revokedFrom · Scan a new code to reconnect"
+                        "This phone isn't connected to $revokedFrom. Open Add a device there and scan the new code."
                     },
                     fontSize = 12.5.sp,
                     lineHeight = 17.sp,
@@ -404,7 +405,7 @@ fun PairingScreen(
                 text = it,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
-                color = col.red,
+                color = if (ui.message == null && ui.cloud.busy) col.ink2 else col.red,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(bottom = 12.dp, start = 8.dp, end = 8.dp),
             )
@@ -480,7 +481,7 @@ fun PairingScreen(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = if (showManual) "Hide manual code" else "Enter code manually",
+                text = if (showManual) "Hide" else "Paste a code instead",
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = col.ink2,
@@ -511,7 +512,7 @@ fun PairingScreen(
                 OutlinedTextField(
                     value = pasted,
                     onValueChange = { pasted = it },
-                    placeholder = { Text("Paste pairing code…", color = col.ink3, fontSize = 13.5.sp) },
+                    placeholder = { Text("Paste the code from your computer", color = col.ink3, fontSize = 13.5.sp) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
@@ -523,7 +524,7 @@ fun PairingScreen(
                     ),
                 )
                 PillSecondaryButton(
-                    text = if (ui.busy) "Connecting…" else "Pair",
+                    text = if (ui.busy) "Connecting…" else "Connect",
                     onClick = { if (pasted.isNotBlank() && !ui.busy) onPair(pasted) },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -673,20 +674,23 @@ fun ClipboardFirstHost(
     var homePcSheetOpen by remember { mutableStateOf(false) }
     var toastText by remember { mutableStateOf<String?>(null) }
     var toastUndo by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var toastDone by remember { mutableStateOf(false) }
+    var toastTimer by remember { mutableStateOf<Job?>(null) }
     var pendingPickerCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
     var openDevice by remember { mutableStateOf<DeviceRow?>(null) }
     var sendingTo by remember { mutableStateOf<Pair<List<SendTarget>, List<Uri>>?>(null) }
     var oversizedCategoryPick by remember { mutableStateOf<Triple<String, Long, List<Uri>>?>(null) }
 
-    fun showToast(msg: String, onUndo: (() -> Unit)? = null) {
+    /** Only something that is [done] gets the check mark. */
+    fun showToast(msg: String, done: Boolean = false, onUndo: (() -> Unit)? = null) {
         toastText = msg
         toastUndo = onUndo
-        scope.launch {
-            delay(if (onUndo != null) 4200 else if (msg.length > 50) 5000 else 2300)
-            if (toastText == msg) {
-                toastText = null
-                toastUndo = null
-            }
+        toastDone = done || onUndo != null
+        toastTimer?.cancel()
+        toastTimer = scope.launch {
+            delay(if (onUndo != null) 4200 else 2300L + (msg.length - 40).coerceIn(0, 100) * 50)
+            toastText = null
+            toastUndo = null
         }
     }
 
@@ -701,7 +705,7 @@ fun ClipboardFirstHost(
 
     fun syncNow() {
         showToast(if (alone || ui.cloud.email != null) "Syncing…" else "Syncing with ${ui.pcName.ifBlank { "computer" }}…")
-        vm.syncShelfNow { msg -> showToast(msg) }
+        vm.syncShelfNow { msg, done -> showToast(msg, done) }
     }
 
 
@@ -735,7 +739,7 @@ fun ClipboardFirstHost(
             val catName = ui.shelfCategories.firstOrNull { it.id == targetCategoryId }?.name ?: "collection"
             vm.addPickedFilesToCategory(targetCategoryId, catName, uris) { outcome ->
                 when (outcome) {
-                    is CategoryAddOutcome.Added -> showToast(outcome.toastMessage())
+                    is CategoryAddOutcome.Added -> showToast(outcome.toastMessage(), done = true)
                     is CategoryAddOutcome.TooLarge -> oversizedCategoryPick = Triple(outcome.fileName, outcome.sizeBytes, uris)
                     CategoryAddOutcome.Empty -> Unit
                     CategoryAddOutcome.NotPaired, is CategoryAddOutcome.Error -> showToast(outcome.toastMessage())
@@ -756,7 +760,7 @@ fun ClipboardFirstHost(
             filePickerLauncher.launch(arrayOf("*/*"))
         } catch (_: ActivityNotFoundException) {
             pendingPickerCategoryId = null
-            showToast("No file picker available")
+            showToast("This phone has no app for picking files")
         }
     }
 
@@ -782,7 +786,7 @@ fun ClipboardFirstHost(
                 },
                 onDeleteQuarantined = { q ->
                     vm.deleteQuarantined(q.opId)
-                    showToast("Removed unsynced item")
+                    showToast("Removed unsynced item", done = true)
                 },
                 onSendFiles = { launchFilePicker(categoryId = null) },
             )
@@ -804,7 +808,7 @@ fun ClipboardFirstHost(
                 onBack = { route = MainRoute.Home },
                 onSetDeviceName = { name ->
                     vm.setDeviceName(name)
-                    showToast("Device name updated")
+                    showToast("Device name updated", done = true)
                 },
                 onSyncNow = ::syncNow,
                 onOpenHomePc = { if (ui.paired) homePcSheetOpen = true else onPair() },
@@ -819,14 +823,14 @@ fun ClipboardFirstHost(
                         try {
                             restoreLauncher.launch(arrayOf("application/zip", "*/*"))
                         } catch (_: ActivityNotFoundException) {
-                            showToast("No file picker available")
+                            showToast("This phone has no app for picking files")
                         }
                     },
                 ),
                 onOpenNotifications = homeActions.notificationSettings,
                 onSetInstantReceive = { enabled ->
                     vm.setInstantReceive(enabled)
-                    showToast(if (enabled) "Instant Receive on" else "Instant Receive off")
+                    showToast(if (enabled) "Instant Receive on" else "Instant Receive off", done = true)
                 },
             )
 
@@ -853,13 +857,13 @@ fun ClipboardFirstHost(
                 onMoveCategory = { newCatId ->
                     vm.moveItemCategory(selectedClip, newCatId)
                     val targetName = ui.shelfCategories.firstOrNull { it.id == newCatId }?.name ?: "collection"
-                    showToast("Moved to $targetName")
+                    showToast("Moved to $targetName", done = true)
                 },
                 onAddCategory = { addCatId ->
                     vm.addItemToCategory(selectedClip, addCatId)
                     val targetName = if (addCatId == SharedLibrary.ALL_UID) "All"
                     else ui.shelfCategories.firstOrNull { it.id == addCatId }?.name ?: "collection"
-                    showToast("Added to $targetName")
+                    showToast("Added to $targetName", done = true)
                 },
                 onRemoveCategory = { removeCatId ->
                     val isLast = if (ui.sharedCollections) selectedClip.placesCount <= 1 else selectedClip.effectiveCategories.size <= 1
@@ -869,6 +873,7 @@ fun ClipboardFirstHost(
                         vm.removeItemFromCategory(selectedClip, removeCatId)
                         showToast(
                             "Removed from $targetName",
+                            done = true,
                             onUndo = if (ui.sharedCollections) { { vm.restoreItem(selectedClip.id, listOf(removeCatId)) } } else null,
                         )
                     }
@@ -899,7 +904,7 @@ fun ClipboardFirstHost(
                         when (selectedClip.kind) {
                             ShelfSync.KIND_FILE, ShelfSync.KIND_IMAGE -> {
                                 keptFile(selectedClip)?.let {
-                                    showToast(if (it.saved) "Saved in Downloads › Slipstream" else "Couldn't save the file to Downloads")
+                                    showToast(if (it.saved) "Saved in Downloads › Slipstream" else "Couldn't save the file to Downloads. Check the free space on this phone.", done = it.saved)
                                 }
                             }
                             else -> {
@@ -910,7 +915,7 @@ fun ClipboardFirstHost(
                                     ?: ""
                                 if (text.isNotEmpty()) {
                                     FromPcIntents.copy(ctx, text)
-                                    showToast("Copied to clipboard")
+                                    showToast("Copied to clipboard", done = true)
                                 }
                             }
                         }
@@ -983,12 +988,12 @@ fun ClipboardFirstHost(
                 onSave = { name, hex, switches ->
                     if (currentEdit == null) {
                         vm.createCategory(name, hex, switches)
-                        showToast("Created $name")
+                        showToast("Created $name", done = true)
                     } else if (ui.sharedCollections && currentEdit.cloud && !switches.cloud && ui.anyDeviceSignedIn) {
                         pendingBackupOff = PendingBackupOff.Collection(currentEdit.id, name, hex, switches)
                     } else {
                         vm.updateCategory(currentEdit.id, name, hex, switches.takeIf { ui.sharedCollections })
-                        showToast("Updated $name")
+                        showToast("Updated $name", done = true)
                     }
                     showNewCategory = false
                     editingCategory = null
@@ -1013,7 +1018,7 @@ fun ClipboardFirstHost(
                         pendingBackupOff = PendingBackupOff.All(next)
                     } else {
                         vm.updateAllSwitches(next.shared, next.cloud)
-                        showToast("Updated All settings")
+                        showToast("Updated All settings", done = true)
                     }
                 },
             )
@@ -1029,11 +1034,11 @@ fun ClipboardFirstHost(
                     when (backupOff) {
                         is PendingBackupOff.Collection -> {
                             vm.updateCategory(backupOff.id, backupOff.name, backupOff.color, backupOff.switches, removeFromDrive = false)
-                            showToast("Updated ${backupOff.name}")
+                            showToast("Updated ${backupOff.name}", done = true)
                         }
                         is PendingBackupOff.All -> {
                             vm.updateAllSwitches(backupOff.switches.shared, backupOff.switches.cloud, removeFromDrive = false)
-                            showToast("Updated All settings")
+                            showToast("Updated All settings", done = true)
                         }
                     }
                 },
@@ -1083,7 +1088,7 @@ fun ClipboardFirstHost(
                 onPick = { cat ->
                     movingQuarantined = null
                     vm.moveQuarantinedToCategory(movingOp.opId, cat.id)
-                    showToast("Moved to ${cat.name}")
+                    showToast("Moved to ${cat.name}", done = true)
                 },
                 onCreateNew = {
                     movingQuarantined = null
@@ -1114,7 +1119,7 @@ fun ClipboardFirstHost(
                         showToast("Leaving your devices…")
                     } else {
                         vm.removeDevice(device.id)
-                        showToast("Removed ${device.name}")
+                        showToast("Removed ${device.name}", done = true)
                     }
                 },
             )
@@ -1162,14 +1167,14 @@ fun ClipboardFirstHost(
         ) {
             Row(
                 modifier = Modifier
-                    .shadow(12.dp, CircleShape)
-                    .clip(CircleShape)
+                    .shadow(12.dp, RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(col.toastBg)
                     .padding(horizontal = 15.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(
+                if (toastDone || activeUndo != null) Box(
                     Modifier
                         .size(20.dp)
                         .clip(CircleShape)
@@ -1183,8 +1188,10 @@ fun ClipboardFirstHost(
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = col.toastInk,
-                    maxLines = 1,
+                    lineHeight = 18.sp,
+                    maxLines = 5,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 if (shownUndoAction != null) {
                     Text(

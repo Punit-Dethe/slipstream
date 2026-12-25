@@ -81,7 +81,7 @@ class SlipstreamWakeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val pc = Settings(this).pcName ?: "your PC"
+        val pc = Settings(this).pcName ?: "your computer"
         val initialProgress = TransferProgress(
             title = "Receiving from $pc…",
             text = "Connecting over Wi-Fi",

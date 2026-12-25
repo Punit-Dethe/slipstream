@@ -52,7 +52,7 @@
             android:name=".AddToCloudwindAlias"
             android:enabled="true"
             android:exported="true"
-            android:label="Add to category"
+            android:label="Add to collection"
             android:targetActivity=".SendToPcActivity">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -70,7 +70,7 @@
             android:name=".QuickSendAlias"
             android:enabled="true"
             android:exported="true"
-            android:label="Quick Send to PC"
+            android:label="Quick Send"
             android:targetActivity=".SendToPcActivity">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

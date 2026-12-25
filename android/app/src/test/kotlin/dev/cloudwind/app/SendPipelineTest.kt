@@ -34,7 +34,7 @@ class SendPipelineTest {
             onScheduleBackground = { scheduled++ },
         )
         assertEquals(QuickSendOutcome.NotPaired, unpaired)
-        assertEquals("Open Slipstream to pair your PC first", unpaired.toastMessage())
+        assertEquals("Open Slipstream and connect a computer first", unpaired.toastMessage())
         assertEquals(0, scheduled)
     }
 
@@ -56,7 +56,7 @@ class SendPipelineTest {
                 onScheduleBackground = { scheduled++ },
             )
             assertEquals(QuickSendOutcome.Queued(2, onLocalNetwork = true, pcName = "Studio PC"), multiOnline)
-            assertEquals("Queued 2 items for Quick Send", multiOnline.toastMessage())
+            assertEquals("Sending 2 items…", multiOnline.toastMessage())
             assertEquals(1, scheduled)
             val queuedJobs = SendQueue(dir).list()
             assertEquals(listOf("photo.jpg", "notes.pdf"), queuedJobs.map { it.name })
@@ -72,13 +72,13 @@ class SendPipelineTest {
                 onScheduleBackground = { scheduled++ },
             )
             assertEquals(QuickSendOutcome.Queued(1, onLocalNetwork = false, pcName = "Studio PC"), singleOffline)
-            assertEquals("Waiting for Studio PC on your Wi-Fi", singleOffline.toastMessage())
+            assertEquals("Sends once this phone and Studio PC are on the same Wi-Fi", singleOffline.toastMessage())
             assertEquals(2, scheduled)
 
             val singleOnline = QuickSendOutcome.Queued(1, onLocalNetwork = true, pcName = null)
-            assertEquals("Queued for Quick Send", singleOnline.toastMessage())
+            assertEquals("Sending…", singleOnline.toastMessage())
             assertEquals(
-                "Waiting for your PC on your Wi-Fi",
+                "Sends once this phone and your computer are on the same Wi-Fi",
                 QuickSendOutcome.Queued(1, onLocalNetwork = false, pcName = "   ").toastMessage(),
             )
         } finally {
@@ -94,10 +94,10 @@ class SendPipelineTest {
             hasPairing = true,
             onLocalNetwork = true,
             pcName = "Studio PC",
-            stageItem = { throw IOException("Not enough free space on phone") },
+            stageItem = { throw IOException("write failed", IOException("ENOSPC (No space left on device)")) },
             onScheduleBackground = { scheduled++ },
         )
-        assertEquals(QuickSendOutcome.Error("Not enough free space on phone"), firstFail)
+        assertEquals(QuickSendOutcome.Error("This phone is low on space. Free some up, then try again."), firstFail)
         assertEquals(0, scheduled)
 
         val partialIo = enqueueQuickSendItems(
@@ -109,7 +109,7 @@ class SendPipelineTest {
             onScheduleBackground = { scheduled++ },
         )
         assertEquals(
-            QuickSendOutcome.PartialError(1, "Queued 1. Couldn't read the remaining items."),
+            QuickSendOutcome.PartialError(1, "Sending 1. The rest couldn't be read."),
             partialIo,
         )
         assertEquals(1, scheduled)
@@ -123,7 +123,7 @@ class SendPipelineTest {
             onScheduleBackground = { scheduled++ },
         )
         assertEquals(
-            QuickSendOutcome.PartialError(2, "Queued 2. Couldn't access the remaining items."),
+            QuickSendOutcome.PartialError(2, "Sending 2. The rest couldn't be read."),
             partialSec,
         )
         assertEquals(2, scheduled)
@@ -218,7 +218,7 @@ class SendPipelineTest {
             enqueueFile = { _, _ -> error("must not enqueue") },
             onEnqueued = { syncTriggered++ },
         )
-        assertEquals(CategoryAddOutcome.Error("Couldn't access selected items"), err)
+        assertEquals(CategoryAddOutcome.Error("Slipstream isn't allowed to read this. Try adding it again."), err)
         assertEquals(listOf("/tmp/one.txt"), cleaned)
         assertEquals(0, syncTriggered)
 

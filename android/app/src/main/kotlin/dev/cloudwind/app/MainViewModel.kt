@@ -1,5 +1,7 @@
 package dev.cloudwind.app
 
+import dev.cloudwind.core.Explained
+import dev.cloudwind.core.explain
 import android.app.Application
 import android.app.PendingIntent
 import android.content.Intent
@@ -291,7 +293,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 cloud.signOut(deleteBackup)
             } catch (e: IOException) {
-                onError(e.message ?: "Couldn't delete Google Drive backup")
+                onError(CloudBackup.message(e))
             }
         }
     }
@@ -304,7 +306,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { refreshShelf(force = true, full = true) }
                 onDone(if (saved != null) "Saved $saved to Downloads and switched account" else "Switched Google account")
             } catch (e: IOException) {
-                onDone(e.message ?: "Couldn't switch account")
+                onDone(explain(e, "Couldn't switch accounts. Check the internet connection and try again."))
             }
         }
     }
@@ -322,11 +324,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val app = getApplication<Application>()
                     val summary = app.contentResolver.openInputStream(uri)?.use { input ->
                         ShelfCache.restoreBackupCopy(app, input)
-                    } ?: throw IOException("Couldn't open the selected file")
+                    } ?: throw Explained("Couldn't open this file. Try picking it again.")
                     refreshShelf(force = true, full = true)
                     "Restored ${summary.items} clips and ${summary.collections} collections"
                 } catch (e: Exception) {
-                    e.message ?: "Couldn't restore from that file"
+                    explain(e, "This copy can't be read.")
                 }
             }
             onDone(msg)
@@ -827,7 +829,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 OutboxScheduler.checkSoon(app)
                 Device.onLocalNetwork(app)
             }
-            onStatus(if (onWifi) "Downloading ${item.name}…" else "Will download when on Wi-Fi")
+            onStatus(if (onWifi) "Downloading ${item.name}…" else DOWNLOADS_LATER)
             if (onWifi) {
                 withContext(Dispatchers.IO) {
                     val outcome = OutboxReceiver(app).check(waitSecs = 0)
@@ -840,9 +842,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Two-way shelf actions (optimistic local overlay + queued replay) ----
 
-    fun syncShelfNow(onResult: (String) -> Unit = {}) {
+    /** [onResult] gets what to say and whether everything is in step now. */
+    fun syncShelfNow(onResult: (String, Boolean) -> Unit = { _, _ -> }) {
         if (!manualSyncRunning.compareAndSet(false, true)) {
-            onResult("Already syncing")
+            onResult("Already syncing", false)
             return
         }
         reconnectNudge.trySend(Unit)
@@ -879,7 +882,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     else -> Unit
                 }
                 val away = r == ShelfSyncManager.Outcome.OffNetwork || r == ShelfSyncManager.Outcome.PcNotFound
-                if (!(away && throughCloud)) onResult(SyncNowStatus.messageFor(r, settings.pcName.orEmpty()))
+                if (!(away && throughCloud)) onResult(SyncNowStatus.messageFor(r, settings.pcName.orEmpty()), r is ShelfSyncManager.Outcome.Synced)
             } finally {
                 manualSyncRunning.set(false)
             }
@@ -1142,7 +1145,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             val file = File(op.stagedPath)
                             if (!file.exists()) {
                                 shelfDb.deleteQuarantinedOp(q.opId, deleteStagedFile = false)
-                                return@withContext "Staged file is no longer available"
+                                return@withContext "This file is no longer on this phone"
                             }
                             queue.enqueueStagedFile(op.name, file, SendDelivery.QUICK)
                             shelfDb.deleteQuarantinedOp(q.opId, deleteStagedFile = false)
@@ -1151,12 +1154,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             queue.stageText(op.text, SendDelivery.QUICK)
                             shelfDb.deleteQuarantinedOp(q.opId, deleteStagedFile = false)
                         }
-                        else -> return@withContext "This edit can't be sent via Quick Send"
+                        else -> return@withContext "This change can't be sent with Quick Send"
                     }
                     SendScheduler.enqueueBackground(app)
-                    if (Device.onLocalNetwork(app)) "Queued for Quick Send" else waitingForPc(settings)
+                    if (Device.onLocalNetwork(app)) "Sending…" else waitingForPc(settings)
                 } catch (e: Exception) {
-                    e.message ?: "Couldn't queue Quick Send"
+                    explain(e, "Couldn't send this. Try again.")
                 }
             }
             withContext(Dispatchers.IO) { refreshShelf() }
@@ -1231,7 +1234,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Downloads a clip's file on demand (never in the background) and keeps it on the phone. */
     suspend fun keepClipFile(item: ShelfItem): KeptFile = withContext(Dispatchers.IO) {
-        if (PendingShelfOp.isPendingId(item.id)) return@withContext KeptFile.Failed("Item hasn't synced yet")
+        if (PendingShelfOp.isPendingId(item.id)) return@withContext KeptFile.Failed("This is still on its way to your computer. Try again in a moment.")
         ShelfCache.keepFile(getApplication(), item).also { result ->
             if (result is KeptFile.Ready) _state.update {
                 it.copy(
@@ -1281,7 +1284,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Called with the text of a scanned or pasted pairing code. */
     fun pair(text: String) {
         val p = Pairing.parse(text)
-        if (p == null) { message("That doesn't look like a Slipstream pairing code."); return }
+        if (p == null) { message("That isn't a Slipstream code. Open Add a device in Slipstream on your computer and use the code shown there."); return }
         _state.update { it.copy(busy = true, message = null) }
         viewModelScope.launch {
             val app = getApplication<Application>()
@@ -1290,24 +1293,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (p.meeting != null) LanSession.enrollInvitation(app, p, settings.effectiveDeviceName())
                     else LanSession.tryEnrollAtPair(app, p, settings.effectiveDeviceName())
                 }
-            } catch (_: LanInvalidPairToken) {
-                _state.update {
-                    it.copy(
-                        busy = false,
-                        message = "That code is no longer shown. Open Add a device on the other computer again.",
-                    )
-                }
-                return@launch
-            } catch (_: LanRevoked) {
-                _state.update {
-                    it.copy(
-                        busy = false,
-                        message = "That pairing code has already been used or expired. Open a new QR code on your PC and try again.",
-                    )
-                }
-                return@launch
             } catch (error: IOException) {
-                _state.update { it.copy(busy = false, message = error.message) }
+                val text = if (error is LanInvalidPairToken || error is LanRevoked) "That code is no longer shown. Open Add a device on the other computer again."
+                    else explain(error, "Couldn't add this phone. Open Add a device on the other computer again and scan the new code.")
+                _state.update { it.copy(busy = false, message = text) }
                 return@launch
             }
             val enrolled = when (enrollment) {
@@ -1360,7 +1349,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (preserveDeviceName != null) settings.deviceName = preserveDeviceName
             }
             SlipstreamPush.ensureRegistered(app)
-            _state.update { it.copy(busy = false) }
+            val waiting = if (enrolled.lanToken == null) "Couldn't reach ${enrolled.pcName ?: "your computer"} yet. This phone connects by itself once both are on the same Wi-Fi." else null
+            _state.update { it.copy(busy = false, message = waiting) }
             refresh()
         }
     }
@@ -1396,8 +1386,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
             if (YourDevices.remove(app, id, cloud::sendMembership) != null && !cloud.rotateHub()) {
-                message("The device was removed, but it can still connect to your other devices over the internet. " +
-                    "Slipstream will try again to change the connection key.")
+                message("The device was removed, but for now it can still reach your other devices over the internet. " +
+                    "Slipstream keeps trying to end that.")
             }
         }
     }

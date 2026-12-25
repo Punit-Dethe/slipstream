@@ -106,7 +106,7 @@ class SendToPcActivity : ComponentActivity() {
                     val message = withContext(Dispatchers.IO) {
                         SendPipeline.quickSendUris(ctx, uris, mimeHint, sharedText, target).toastMessage()
                     }
-                    Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
                     finish()
                 }
                 val choices = withContext(Dispatchers.IO) { SendTargets.choices(ctx) }
@@ -252,7 +252,7 @@ private fun AddToCategorySheetHost(
             }
             when (outcome) {
                 is QuickSendOutcome.Queued, is QuickSendOutcome.PartialError -> {
-                    Toast.makeText(ctx, outcome.toastMessage(), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, outcome.toastMessage(), Toast.LENGTH_LONG).show()
                     onDismiss()
                 }
                 QuickSendOutcome.NotPaired -> phase = AddPhase.NotPaired
@@ -280,7 +280,7 @@ private fun AddToCategorySheetHost(
             }
             when (outcome) {
                 is CategoryAddOutcome.Added -> {
-                    Toast.makeText(ctx, outcome.toastMessage(), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, outcome.toastMessage(), Toast.LENGTH_LONG).show()
                     onDismiss()
                 }
                 is CategoryAddOutcome.TooLarge -> phase = AddPhase.TooLarge(outcome.fileName, outcome.sizeBytes)
@@ -294,7 +294,7 @@ private fun AddToCategorySheetHost(
     ShareSheetFrame(visible, onClose = { closeSmoothly() }) {
         when (val state = phase) {
             AddPhase.Pick -> {
-                Text("Add to category", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = col.ink1)
+                Text("Add to collection", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = col.ink1)
                 val preview = when {
                     uris.size > 1 -> "${uris.size} items selected"
                     uris.size == 1 -> SendNaming.shortDisplayName(uris.first().lastPathSegment ?: "Shared item", 36)
@@ -321,7 +321,7 @@ private fun AddToCategorySheetHost(
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         if (categories.isEmpty()) {
                             Text(
-                                text = "No categories yet — create one below.",
+                                text = "No collections yet. Make one below.",
                                 fontSize = 14.5.sp,
                                 color = col.ink2,
                                 modifier = Modifier.padding(16.dp),
@@ -366,19 +366,19 @@ private fun AddToCategorySheetHost(
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             PlusIcon(col.blue, Modifier.size(15.dp))
-                            Text("New category", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = col.blue)
+                            Text("New collection", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = col.blue)
                         }
                     }
                 }
             }
 
             AddPhase.Creating -> {
-                Text("New category", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = col.ink1)
+                Text("New collection", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = col.ink1)
                 OutlinedTextField(
                     value = newName,
                     onValueChange = { newName = it },
                     singleLine = true,
-                    placeholder = { Text("Category name", color = col.ink3) },
+                    placeholder = { Text("Collection name", color = col.ink3) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -426,7 +426,7 @@ private fun AddToCategorySheetHost(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     CircularProgressIndicator(color = col.blue, strokeWidth = 2.5.dp, modifier = Modifier.size(36.dp))
-                    Text("Queueing Quick Send…", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
+                    Text("Sending…", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
                 }
             }
 
@@ -438,16 +438,16 @@ private fun AddToCategorySheetHost(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("Too large for a category", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = col.amber)
+                    Text("Too large for a collection", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = col.amber)
                     Text(
-                        text = "“${SendNaming.shortDisplayName(state.fileName, 34)}” (${formatBytes(state.sizeBytes)}) exceeds the 50 MB limit for categories. Quick Send sends larger files straight to your PC.",
+                        text = "“${SendNaming.shortDisplayName(state.fileName, 34)}” (${formatBytes(state.sizeBytes)}) is over the 50 MB limit for collections. Quick Send takes larger files straight to your computer.",
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
                         color = col.ink2,
                         textAlign = TextAlign.Center,
                     )
                     PillPrimaryButton(
-                        text = "Quick Send to PC instead",
+                        text = "Quick Send instead",
                         onClick = { quickSendInstead() },
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -465,8 +465,8 @@ private fun AddToCategorySheetHost(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("Not paired", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
-                    Text("Open Slipstream to pair your PC first.", fontSize = 14.sp, color = col.ink2)
+                    Text("No computer yet", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
+                    Text("Open Slipstream and connect a computer first.", fontSize = 14.sp, color = col.ink2)
                     PillPrimaryButton("Open Slipstream", onClick = onOpenApp, modifier = Modifier.fillMaxWidth())
                 }
             }
@@ -477,7 +477,7 @@ private fun AddToCategorySheetHost(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("Couldn't add clip", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = col.red)
+                    Text("Couldn't add this", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = col.red)
                     Text(state.message, fontSize = 14.sp, color = col.ink2, textAlign = TextAlign.Center)
                     PillSecondaryButton("Close", onClick = { closeSmoothly() }, modifier = Modifier.fillMaxWidth())
                 }

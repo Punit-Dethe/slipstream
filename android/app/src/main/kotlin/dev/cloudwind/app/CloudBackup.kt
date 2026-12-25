@@ -1,5 +1,7 @@
 package dev.cloudwind.app
 
+import dev.cloudwind.core.Explained
+import dev.cloudwind.core.explain
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Context
@@ -341,8 +343,8 @@ internal class CloudBackup(
                 } catch (e: Exception) {
                     oldSession?.ended = false
                     ask()
-                    _state.update { it.copy(busy = false, status = e.message ?: "Couldn't save a backup copy.") }
-                    throw if (e is IOException) e else IOException(e.message ?: "Couldn't save a backup copy", e)
+                    _state.update { it.copy(busy = false, status = explain(e, COPY_FAILED)) }
+                    throw Explained(explain(e, COPY_FAILED), e)
                 }
             }
 
@@ -735,6 +737,7 @@ internal class CloudBackup(
         private const val REST_MS = 10_000L
         private const val JOINING_MS = 180_000L
         private const val TRY_AGAIN = "Connect to the internet and try again."
+        private const val COPY_FAILED = "Couldn't save a copy, so nothing was changed. Try again."
         private const val SIGN_IN_AGAIN = "Sign in again"
         private const val OFFLINE = "Waiting for an internet connection."
         internal const val SYNCING = "Syncing…"
@@ -779,11 +782,11 @@ internal class CloudBackup(
             Reason.PERMISSION -> "Allow Slipstream to access its files in Google Drive to turn on cloud backup."
             Reason.NOT_REGISTERED -> "This version of Slipstream isn't set up for Google sign-in yet."
             Reason.NO_SPACE -> "Google Drive is low on space."
-            Reason.SIGN_IN_FAILED -> "Couldn't sign in with Google (code ${(e as CloudException).status}). Try again."
+            Reason.SIGN_IN_FAILED -> "Couldn't sign in with Google. Try again."
             else -> (e as CloudException).let { error ->
                 when {
                     error.status == 429 || error.status == 403 && error.detail in RATE_LIMITS -> "Google Drive is busy. Slipstream will try again shortly."
-                    error.status == 403 -> "Google Drive refused the request (403${error.detail?.let { " $it" }.orEmpty()})."
+                    error.status == 403 -> "Google Drive couldn't complete the request."
                     else -> "Google Drive is temporarily unavailable."
                 }
             }

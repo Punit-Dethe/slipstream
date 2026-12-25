@@ -371,7 +371,7 @@ fun ClipsGridScreen(
                         } else if (filter == ClipsFilter.All && ui.sharedCollections) {
                             "Items synced from your devices appear here."
                         } else {
-                            "Share from another app and choose Add to category."
+                            "Share from another app and choose Add to collection."
                         },
                         fontSize = 14.sp,
                         color = col.ink2,
@@ -873,7 +873,7 @@ fun ClipGridCard(
                     .size(8.dp)
                     .clip(CircleShape)
                     .background(col.amberSolid)
-                    .semantics { contentDescription = "Queued" },
+                    .semantics { contentDescription = "Waiting to sync" },
             )
         }
 

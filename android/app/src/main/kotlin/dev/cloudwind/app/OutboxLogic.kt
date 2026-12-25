@@ -14,7 +14,7 @@ import java.security.MessageDigest
  * The Android side lives in [OutboxReceiver].
  */
 object ReceivedNaming {
-    private const val FALLBACK = "From PC"
+    private const val FALLBACK = "Received file"
     private const val MAX_LEN = 120
 
     /** Change the text direction and can make an ending look like another one; same list as the PC and iPhone. */
@@ -228,7 +228,7 @@ data class PendingOutboxDownload(
                 if (!Outbox.isValidId(id)) return@mapNotNull null
                 PendingOutboxDownload(
                     id = id,
-                    name = dec(p[1]).orEmpty().ifBlank { "From PC" },
+                    name = dec(p[1]).orEmpty().ifBlank { "Received file" },
                     size = p[2].toLong().coerceAtLeast(0L),
                     mime = dec(p[3]),
                     created = p[4].toLong(),

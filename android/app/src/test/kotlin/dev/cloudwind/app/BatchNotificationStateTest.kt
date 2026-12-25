@@ -80,11 +80,11 @@ class BatchNotificationStateTest {
             initialTotalBytes = 12_000L,
         )
         val start = partial.onStart(nowMs = 0L)
-        assertEquals("Sending 0 of 12 to PC", start.title)
+        assertEquals("Sending 0 of 12 to your computer", start.title)
         for (i in 1..10) {
             val step = partial.onItemDone("f$i", 1_000L, nowMs = i * 100L)
             assertFalse(step.isComplete)
-            if (i == 3) assertEquals("Sending 3 of 12 to PC", step.title)
+            if (i == 3) assertEquals("Sending 3 of 12 to your computer", step.title)
         }
         val midFail = partial.onItemFailed("f11", nowMs = 1_100L)
         assertFalse(midFail.isComplete)
@@ -94,7 +94,7 @@ class BatchNotificationStateTest {
         assertTrue(finalPartial.isFailure)
         assertFalse(finalPartial.ongoing)
         assertEquals("10 of 12 sent, 2 failed", finalPartial.title)
-        assertEquals("To PC", finalPartial.text)
+        assertEquals("To your computer", finalPartial.text)
 
         val allFailed = BatchTransferTracker(
             direction = BatchDirection.RECEIVING,

@@ -217,24 +217,24 @@ object LibraryArchive {
                             while (true) {
                                 val n = zip.read(buf)
                                 if (n < 0) break
-                                if (out.size() + n > MAX_MANIFEST_BYTES) throw IOException("Backup manifest is too large")
+                                if (out.size() + n > MAX_MANIFEST_BYTES) throw Explained("This copy can't be read.")
                                 out.write(buf, 0, n)
                             }
                             val rawManifest = out.toString(Charsets.UTF_8.name())
                             val rootObj = try {
                                 libraryJson.parseToJsonElement(rawManifest) as? JsonObject
                             } catch (e: IllegalArgumentException) {
-                                throw IOException("This file isn't a Slipstream backup copy", e)
-                            } ?: throw IOException("This file isn't a Slipstream backup copy")
+                                throw Explained("This file isn't a Slipstream backup copy.", e)
+                            } ?: throw Explained("This file isn't a Slipstream backup copy.")
                             val appTag = (rootObj["app"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                             val formatTag = (rootObj["format"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                             if ((appTag != null && appTag != APP_ID) || (formatTag == "slipstream-copy" && appTag != APP_ID)) {
-                                throw IOException("This backup copy was made on another kind of device and can't be restored on Android.")
+                                throw Explained("This copy was made on another kind of device, so it can't be restored on this phone.")
                             }
                             manifest = try {
                                 libraryJson.decodeFromJsonElement(Manifest.serializer(), rootObj)
                             } catch (e: IllegalArgumentException) {
-                                throw IOException("Couldn't read backup manifest", e)
+                                throw Explained("This copy can't be read.", e)
                             }
                         }
                         name.startsWith(FILES_PREFIX) -> {
@@ -257,11 +257,11 @@ object LibraryArchive {
                     zip.closeEntry()
                 }
             }
-            val parsed = manifest ?: throw IOException("This file isn't a Slipstream backup copy")
+            val parsed = manifest ?: throw Explained("This file isn't a Slipstream backup copy.")
             if (parsed.app != APP_ID) {
-                throw IOException("This backup copy was made on another kind of device and can't be restored on Android.")
+                throw Explained("This copy was made on another kind of device, so it can't be restored on this phone.")
             }
-            if (parsed.v != FORMAT_VERSION) throw IOException("Unsupported backup copy version (${parsed.v})")
+            if (parsed.v != FORMAT_VERSION) throw Explained("This copy was made by a newer version of Slipstream.")
 
             // Persist extracted files into the library's file store before starting the DB transaction.
             val savedPaths = HashMap<String, Pair<String, StagedFile>>()

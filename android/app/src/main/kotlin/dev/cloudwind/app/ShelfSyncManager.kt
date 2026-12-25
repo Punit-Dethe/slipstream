@@ -401,21 +401,20 @@ internal object SharedCollections {
 /** User-facing status text for manual "Sync now" actions (pure, JVM-tested). */
 object SyncNowStatus {
     fun messageFor(outcome: ShelfSyncManager.Outcome, pcName: String): String {
-        val pc = pcName.trim().ifEmpty { "PC" }
+        val pc = pcName.trim().ifEmpty { "your computer" }
         return when (outcome) {
             is ShelfSyncManager.Outcome.Synced -> when {
-                outcome.replayed > 0 -> "Synced ${outcome.replayed} edit(s) with $pc"
-                outcome.changed -> "Synced with $pc"
+                outcome.replayed > 0 || outcome.changed -> "Synced with $pc"
                 else -> "Up to date with $pc"
             }
             ShelfSyncManager.Outcome.Busy -> "Already syncing"
             ShelfSyncManager.Outcome.CollectionsOff -> "Collections are turned off for this phone on $pc"
-            ShelfSyncManager.Outcome.OffNetwork -> "Connect to Wi-Fi to sync"
+            ShelfSyncManager.Outcome.OffNetwork -> "Connect to the same Wi-Fi as $pc to sync"
             // Only reported while on Wi-Fi, so the likely causes are a sleeping PC, another network,
             // or Windows Firewall (Public profile) / router client isolation blocking the port.
-            ShelfSyncManager.Outcome.PcNotFound -> "Couldn't reach $pc. Check it's on this Wi-Fi and its firewall allows Slipstream."
+            ShelfSyncManager.Outcome.PcNotFound -> "Couldn't reach $pc. Check that it's on, that Slipstream is open there, and that both use the same Wi-Fi."
             ShelfSyncManager.Outcome.Unsupported -> "Update Slipstream on $pc"
-            ShelfSyncManager.Outcome.Unpaired, ShelfSyncManager.Outcome.Revoked -> "Pair your PC to sync"
+            ShelfSyncManager.Outcome.Unpaired, ShelfSyncManager.Outcome.Revoked -> "Connect a computer to sync"
         }
     }
 }

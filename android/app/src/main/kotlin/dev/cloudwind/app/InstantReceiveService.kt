@@ -307,7 +307,7 @@ class InstantReceiveService : Service() {
             val nm = context.getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "Instant Receive", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Optional always-on home Wi-Fi connection for instant PC transfers"
+                    description = "Stays connected to your computer over Wi-Fi, so things arrive right away"
                     setSound(null, null)
                     enableVibration(false)
                     setShowBadge(false)
@@ -318,7 +318,7 @@ class InstantReceiveService : Service() {
         private fun buildNotification(context: Context, connected: Boolean): Notification {
             ensureChannel(context)
             val linked = YourDevices.current(context)?.computers?.filter { it.id in DeviceLinks.online.value }.orEmpty()
-            val pc = linked.joinToString(", ") { it.name.v }.ifEmpty { Settings(context).pcName ?: "your PC" }
+            val pc = linked.joinToString(", ") { it.name.v }.ifEmpty { Settings(context).pcName ?: "your computer" }
             val open = PendingIntent.getActivity(
                 context,
                 NOTIFICATION_ID,
@@ -334,11 +334,11 @@ class InstantReceiveService : Service() {
             val text = if (connected) {
                 "Connected to $pc over Wi-Fi"
             } else {
-                "Waiting for $pc on home Wi-Fi"
+                "Waiting for $pc on the same Wi-Fi"
             }
             return NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle("Instant Receive active")
+                .setContentTitle("Instant Receive is on")
                 .setContentText(text)
                 .setContentIntent(open)
                 .setOngoing(true)

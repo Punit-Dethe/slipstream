@@ -64,7 +64,7 @@ fun AddToCategoryFab(
     modifier: Modifier = Modifier,
 ) {
     val label = categoryName?.trim()?.takeIf { it.isNotEmpty() }?.let { "Add files to $it" }
-        ?: "Add files to category"
+        ?: "Add files to collection"
     SlipstreamFab(
         contentDescription = label,
         onClick = onClick,
@@ -159,13 +159,13 @@ fun CategoryFileTooLargeSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Too large for a category",
+                text = "Too large for a collection",
                 fontSize = 19.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = col.amber,
             )
             Text(
-                text = "“${SendNaming.shortDisplayName(fileName, 34)}” (${formatBytes(sizeBytes)}) exceeds the 50 MB limit for categories. Quick Send sends larger files straight to your computer.",
+                text = "“${SendNaming.shortDisplayName(fileName, 34)}” (${formatBytes(sizeBytes)}) is over the 50 MB limit for collections. Quick Send takes larger files straight to your computer.",
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
                 color = col.ink2,

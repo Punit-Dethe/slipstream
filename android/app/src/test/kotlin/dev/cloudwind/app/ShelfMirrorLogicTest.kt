@@ -477,11 +477,11 @@ class ShelfMirrorLogicTest {
     @Test
     fun sync_now_status_surfaces_busy_and_actual_sync_outcomes() {
         assertEquals("Already syncing", SyncNowStatus.messageFor(ShelfSyncManager.Outcome.Busy, "Studio PC"))
-        assertEquals("Synced 2 edit(s) with Studio PC", SyncNowStatus.messageFor(ShelfSyncManager.Outcome.Synced(1, true, 2, 0), "Studio PC"))
+        assertEquals("Synced with Studio PC", SyncNowStatus.messageFor(ShelfSyncManager.Outcome.Synced(1, true, 2, 0), "Studio PC"))
         assertEquals("Synced with Studio PC", SyncNowStatus.messageFor(ShelfSyncManager.Outcome.Synced(1, true, 0, 0), "Studio PC"))
         assertEquals("Up to date with Studio PC", SyncNowStatus.messageFor(ShelfSyncManager.Outcome.Synced(1, false, 0, 0), "Studio PC"))
-        assertEquals("Connect to Wi-Fi to sync", SyncNowStatus.messageFor(ShelfSyncManager.Outcome.OffNetwork, "Studio PC"))
-        assertEquals("Couldn't reach PC. Check it's on this Wi-Fi and its firewall allows Slipstream.", SyncNowStatus.messageFor(ShelfSyncManager.Outcome.PcNotFound, ""))
+        assertEquals("Connect to the same Wi-Fi as Studio PC to sync", SyncNowStatus.messageFor(ShelfSyncManager.Outcome.OffNetwork, "Studio PC"))
+        assertEquals("Couldn't reach your computer. Check that it's on, that Slipstream is open there, and that both use the same Wi-Fi.", SyncNowStatus.messageFor(ShelfSyncManager.Outcome.PcNotFound, ""))
     }
 
     @Test
@@ -659,6 +659,15 @@ class ShelfMirrorLogicTest {
             calls,
         )
         assertEquals(listOf("srv-new"), store.items["i1"]?.effectiveCategories)
+    }
+
+    @Test
+    fun edits_that_released_versions_set_aside_are_explained_in_plain_words() {
+        val op = PendingShelfOp.AddTextItem(1L, "c", "cat", "text", "note", 1L)
+        fun shown(reason: QuarantineReason, error: String?) = QuarantinedShelfOp(op, reason, error).explanation
+        assertEquals("Your computer couldn't save this", shown(QuarantineReason.REJECTED, "Your PC rejected this (HTTP 400)"))
+        assertEquals("This collection is no longer on your computer", shown(QuarantineReason.CATEGORY_UNAVAILABLE, "Category is private on PC"))
+        assertEquals("Your computer no longer shares this collection", shown(QuarantineReason.CATEGORY_UNAVAILABLE, "Your computer no longer shares this collection"))
     }
 
     @Test

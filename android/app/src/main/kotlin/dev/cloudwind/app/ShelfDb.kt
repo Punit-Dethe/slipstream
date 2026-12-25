@@ -1,5 +1,6 @@
 package dev.cloudwind.app
 
+import dev.cloudwind.core.Explained
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
@@ -332,7 +333,7 @@ class ShelfDb private constructor(private val appCtx: Context) :
     }
 
     private fun requireCollection(id: String) {
-        if (!library.hasCollection(id)) throw IOException("This collection no longer exists")
+        if (!library.hasCollection(id)) throw Explained("This collection no longer exists.")
     }
 
     private val origin: String get() = Settings(appCtx).effectiveDeviceName()
@@ -376,7 +377,7 @@ class ShelfDb private constructor(private val appCtx: Context) :
         },
         share = {
             requireCollection(categoryId)
-            val staged = files.inspect(stagedPath) ?: throw IOException("Couldn't read the selected file")
+            val staged = files.inspect(stagedPath) ?: throw Explained("Couldn't read this file. Try picking it again.")
             addFile(categoryId, kind == ShelfSync.KIND_IMAGE, name, mime, stagedPath, staged, origin)
         },
     ).also { recordRecentCategory(categoryId) }

@@ -41,9 +41,9 @@ class InstantReceiveTileService : TileService() {
         tile.label = "Instant Receive"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = when {
-                !paired -> "Not paired"
-                enabled -> Settings(this).pcName ?: "Home Wi-Fi"
-                else -> "Push wake"
+                !paired -> "No computer yet"
+                enabled -> Settings(this).pcName ?: "On"
+                else -> "Off"
             }
         }
         tile.state = when {

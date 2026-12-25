@@ -340,10 +340,10 @@ private fun HomePcSheetContent(
     val col = CwTheme.colors
     var confirmDisconnect by remember { mutableStateOf(false) }
     val statusSub = when (ui.connectionState) {
-        ConnectionState.CONNECTED -> "Online on Home Network"
-        ConnectionState.CONNECTING -> "Connecting on Home Network…"
-        ConnectionState.OFFLINE -> "Offline on Home Network"
-        ConnectionState.NEEDS_PAIRING -> "Needs Pairing"
+        ConnectionState.CONNECTED -> "Online"
+        ConnectionState.CONNECTING -> "Connecting…"
+        ConnectionState.OFFLINE -> "Offline"
+        ConnectionState.NEEDS_PAIRING -> "Not connected"
     }
 
     val pcTitle = ui.pcName.ifBlank { "Computer" }
@@ -362,7 +362,7 @@ private fun HomePcSheetContent(
     if (confirmDisconnect) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "You can pair again from the Devices page on your computer.",
+                text = "This removes the collections from this phone. They stay on your computer. To connect again, open Add a device there and scan the code.",
                 fontSize = 13.5.sp,
                 lineHeight = 18.5.sp,
                 color = col.ink2,
