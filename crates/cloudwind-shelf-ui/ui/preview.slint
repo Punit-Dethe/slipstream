@@ -2608,7 +2608,8 @@ export component PreviewPanel inherits Rectangle {
                 alignment: center;
                 spacing: 0px;
 
-                HorizontalLayout {
+                // On a very low screen the button must stay in sight: the drawing goes first.
+                if root.height >= 236px : HorizontalLayout {
                     alignment: center;
                     LockIcon {
                         width: 42px;
@@ -2617,9 +2618,9 @@ export component PreviewPanel inherits Rectangle {
                     }
                 }
 
-                Rectangle { height: 10px; }
+                Rectangle { height: root.height >= 236px ? 10px : 0px; }
 
-                Text {
+                if root.height >= 180px : Text {
                     text: root.data.secret-is-file
                         ? ("Open " + (root.data.title != "" ? root.data.title : root.data.type-label))
                         : ("Unlock " + (root.data.title != "" ? root.data.title : root.data.type-label));
@@ -2631,9 +2632,9 @@ export component PreviewPanel inherits Rectangle {
                     overflow: elide;
                 }
 
-                Rectangle { height: 8px; }
+                Rectangle { height: root.height >= 180px ? 8px : 0px; }
 
-                Text {
+                if root.height >= 180px : Text {
                     text: root.data.secret-verifying
                         ? "Waiting for system verification…"
                         : "Confirm your identity to continue.";
@@ -2644,7 +2645,7 @@ export component PreviewPanel inherits Rectangle {
                     overflow: elide;
                 }
 
-                Rectangle { height: 24px; }
+                Rectangle { height: root.height >= 236px ? 24px : root.height >= 180px ? 12px : 0px; }
 
                 HorizontalLayout {
                     alignment: center;

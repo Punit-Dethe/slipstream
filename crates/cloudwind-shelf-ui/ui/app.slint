@@ -4684,13 +4684,15 @@ export component ShelfWindow inherits Window {
             private property <length> ph: root.preview-panel-height;
             // Expand from the shelf side: 88% to 100% of the panel's depth.
             private property <float> grow: 0.88 + 0.12 * self.r;
+            // The part that lies over the shelf because the screen is too low for it.
+            private property <length> over: root.vertical ? 0px : max(0px, self.ph + 8px - root.preview-reserve);
             width: root.vertical ? self.pw * self.grow : self.pw;
             height: root.vertical ? self.ph : self.ph * self.grow;
             x: root.edge == NotchEdge.left ? root.near-offset + root.shelf-depth + 8px - self.slide
                 : root.edge == NotchEdge.right ? root.width - root.near-offset - root.shelf-depth - 8px - self.width + self.slide
                 : (root.width - self.width) / 2;
-            y: root.edge == NotchEdge.top ? root.near-offset + root.shelf-depth + 8px - self.slide
-                : root.edge == NotchEdge.bottom ? root.height - root.near-offset - root.shelf-depth - 8px - self.height + self.slide
+            y: root.edge == NotchEdge.top ? root.near-offset + root.shelf-depth + 8px - self.slide - self.over
+                : root.edge == NotchEdge.bottom ? root.height - root.near-offset - root.shelf-depth - 8px - self.height + self.slide + self.over
                 : (root.height - self.height) / 2;
             opacity: self.r * root.notch-opacity;
             visible: self.r > 0;
@@ -4700,6 +4702,8 @@ export component ShelfWindow inherits Window {
             drop-shadow-offset-y: 10px;
             drop-shadow-color: Theme.ql-shadow;
             clip: true;
+
+            if self.over > 0px : TouchArea {}
 
             quick-look-panel := PreviewPanel {
                 width: parent.pw;

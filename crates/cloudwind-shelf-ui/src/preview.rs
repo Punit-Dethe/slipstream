@@ -553,6 +553,9 @@ pub const SIDE_PANEL_MAX_W: f32 = QL_WIDTH_MEDIA;
 pub const SIDE_PANEL_MIN_W: f32 = 240.0;
 /// Room kept between the panel and the far edge of the work area.
 pub const WORK_MARGIN: f32 = 16.0;
+/// The lowest useful panel. With less room than this under a top shelf (or over a bottom one:
+/// 1280x720 at 200%) the panel covers part of the cards instead of cutting off its buttons.
+const MIN_USABLE_H: f32 = 200.0;
 
 /// The shelf's layout as the panel needs it (logical px, read from the window).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -612,6 +615,7 @@ impl ShelfLayout {
             room.min(MAX_PANEL_H)
                 .max(min_preferred.min(hard_cap))
                 .min(hard_cap)
+                .max(MIN_USABLE_H.min(self.work_depth - 2.0 * WORK_MARGIN))
         }
     }
 
@@ -635,7 +639,12 @@ impl ShelfLayout {
         if size.width <= 0.0 || size.height <= 0.0 {
             return 0.0;
         }
-        PANEL_GAP + if self.vertical { size.width } else { size.height }
+        if self.vertical {
+            return PANEL_GAP + size.width;
+        }
+        // Never past the end of the screen: the rest of the panel lies over the shelf.
+        let room = (self.work_depth - self.canvas_depth).max(1.0);
+        (PANEL_GAP + size.height).min(room)
     }
 }
 
@@ -1539,6 +1548,17 @@ mod tests {
         let room = 600.0 - 238.0 - PANEL_GAP - WORK_MARGIN;
         assert_eq!(tall.height, room.round());
         assert!(238.0 + short.reserve_for(tall) <= 600.0);
+
+        // 1280x720 at 200%: the panel keeps a usable height and lies over the cards, still
+        // inside the screen.
+        let low = ShelfLayout {
+            work_depth: 336.0,
+            ..layout
+        };
+        let p = panel_size(&low, BodySpec::Media(Some((1000, 3000))), true);
+        assert_eq!(p.height, MIN_USABLE_H);
+        assert!(low.canvas_depth + low.reserve_for(p) <= 336.0);
+        assert!(p.height + WORK_MARGIN < 336.0);
 
         // Unknown size: 16:9 fills the snapped shelf width cleanly.
         let unknown = panel_size(&layout, BodySpec::Media(None), true);

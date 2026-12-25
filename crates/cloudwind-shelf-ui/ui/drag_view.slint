@@ -333,7 +333,7 @@ component DropZone inherits Rectangle {
         alignment: center;
         spacing: 6px;
 
-        HorizontalLayout {
+        if root.height >= 56px : HorizontalLayout {
             alignment: center;
             if !root.collection-hot : FileDropIcon {
                 icon-color: root.zone-hot ? Theme.ink : Theme.ink-2;
@@ -354,7 +354,7 @@ component DropZone inherits Rectangle {
                 horizontal-alignment: center;
                 wrap: word-wrap;
             }
-            if !root.collection-hot : Text {
+            if !root.collection-hot && root.height >= 90px : Text {
                 text: "Or drop onto a collection above";
                 color: Theme.ink-detail;
                 font-family: Theme.font-sans;
