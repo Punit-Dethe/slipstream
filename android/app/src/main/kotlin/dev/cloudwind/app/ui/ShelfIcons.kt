@@ -180,21 +180,20 @@ private object ShelfDecodedThumbCache {
     fun put(path: String, bmp: ImageBitmap) { cache.put(path, bmp) }
 }
 
+internal fun putShelfThumbInCacheForTest(key: String, bmp: ImageBitmap) {
+    ShelfDecodedThumbCache.put(key, bmp)
+}
+
 @Composable
-fun ShelfThumbImage(
+internal fun rememberShelfThumb(
     path: String?,
-    modifier: Modifier = Modifier,
-    contentScale: ContentScale = ContentScale.Crop,
     mediaUri: String? = null,
-    /** A picture from an encrypted item, which only exists in memory. */
     data: ByteArray? = null,
-    placeholder: @Composable () -> Unit = {},
-) {
+): ImageBitmap? {
     if (data != null) {
-        var picture by remember { mutableStateOf<ImageBitmap?>(null) }
+        var picture by remember(data) { mutableStateOf<ImageBitmap?>(null) }
         LaunchedEffect(data) { withContext(Dispatchers.Default) { decodePicture(data) }?.let { picture = it } }
-        picture?.let { Image(bitmap = it, contentDescription = null, contentScale = contentScale, modifier = modifier) } ?: placeholder()
-        return
+        return picture
     }
     val context = LocalContext.current
     val key = path ?: mediaUri
@@ -220,8 +219,20 @@ fun ShelfThumbImage(
             bmp = loaded
         }
     }
+    return bmp
+}
 
-    val loaded = bmp
+@Composable
+fun ShelfThumbImage(
+    path: String?,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    mediaUri: String? = null,
+    /** A picture from an encrypted item, which only exists in memory. */
+    data: ByteArray? = null,
+    placeholder: @Composable () -> Unit = {},
+) {
+    val loaded = rememberShelfThumb(path = path, mediaUri = mediaUri, data = data)
     if (loaded != null) {
         Image(
             bitmap = loaded,
@@ -490,12 +501,14 @@ private fun VideoTypeIcon(tint: Color, modifier: Modifier = Modifier.size(18.dp)
 
 @Composable
 internal fun VideoPlayBadge(modifier: Modifier = Modifier) {
-    val col = CwTheme.colors
     Box(
-        modifier.size(42.dp).clip(CircleShape).background(col.bgElevated.copy(alpha = 0.88f)),
+        modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(Color(0x8810151F)),
         contentAlignment = Alignment.Center,
     ) {
-        VideoTypeIcon(Color.White, Modifier.size(23.dp))
+        VideoTypeIcon(Color.White, Modifier.size(16.dp))
     }
 }
 

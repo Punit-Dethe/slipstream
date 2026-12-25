@@ -67,4 +67,44 @@ class ShelfClipTypeTest {
         assertTrue(byLowerName.isExcludedFromAll)
         assertFalse(regular.isExcludedFromAll)
     }
+
+    @Test
+    fun cardColorContrastMatchesDesktopRule() {
+        val darkBg = androidx.compose.ui.graphics.Color(0xFF161618)
+        val lightBg = androidx.compose.ui.graphics.Color.White
+        assertTrue(dev.cloudwind.app.ui.useDarkTextOnCardColor(androidx.compose.ui.graphics.Color(0xFFE06D53), darkBg))
+        assertTrue(dev.cloudwind.app.ui.useDarkTextOnCardColor(androidx.compose.ui.graphics.Color(0xFF9DDB46), darkBg))
+        assertFalse(dev.cloudwind.app.ui.useDarkTextOnCardColor(androidx.compose.ui.graphics.Color(0xFF1B3A6B), darkBg))
+        assertFalse(dev.cloudwind.app.ui.useDarkTextOnCardColor(androidx.compose.ui.graphics.Color(0x80E06D53), darkBg))
+        assertTrue(dev.cloudwind.app.ui.useDarkTextOnCardColor(androidx.compose.ui.graphics.Color(0x80E06D53), lightBg))
+        assertEquals("rgb(224, 109, 83)", dev.cloudwind.app.ui.formatRgbLabel(androidx.compose.ui.graphics.Color(0xFFE06D53)))
+    }
+
+    @Test
+    fun splashPlateFrameExpandsAndFadesSmoothly() {
+        val start = dev.cloudwind.app.ui.splashPlateFrame(0f)
+        val mid = dev.cloudwind.app.ui.splashPlateFrame(0.35f)
+        val late = dev.cloudwind.app.ui.splashPlateFrame(0.70f)
+        val end = dev.cloudwind.app.ui.splashPlateFrame(1f)
+
+        assertEquals(1f, start.scale, 1e-4f)
+        assertEquals(1f, start.plateAlpha, 1e-4f)
+        assertEquals(1f, start.backdropAlpha, 1e-4f)
+
+        assertTrue(mid.scale > start.scale && late.scale > mid.scale && end.scale > late.scale)
+        assertTrue(mid.plateAlpha < start.plateAlpha && late.plateAlpha < mid.plateAlpha)
+        assertTrue(mid.backdropAlpha < start.backdropAlpha && late.backdropAlpha < mid.backdropAlpha)
+        assertTrue(mid.maskInnerRadius < start.maskInnerRadius && late.maskInnerRadius < mid.maskInnerRadius)
+
+        assertEquals(0f, end.plateAlpha, 1e-4f)
+        assertEquals(0f, end.backdropAlpha, 1e-4f)
+    }
+
+    @Test
+    fun detectsLinkFaviconWithoutAffectingPreviews() {
+        assertTrue(dev.cloudwind.app.ui.isLinkFavicon("favicon", 256, 256))
+        assertFalse(dev.cloudwind.app.ui.isLinkFavicon("preview", 64, 64))
+        assertTrue(dev.cloudwind.app.ui.isLinkFavicon(null, 32, 32))
+        assertFalse(dev.cloudwind.app.ui.isLinkFavicon(null, 320, 180))
+    }
 }

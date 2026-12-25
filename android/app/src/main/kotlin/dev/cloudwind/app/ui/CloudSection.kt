@@ -1,6 +1,7 @@
 package dev.cloudwind.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -115,15 +116,22 @@ internal fun ActionRow(text: String, color: Color, enabled: Boolean, onClick: ()
 
 /** The file of this item is not on the phone and loads from the cloud when it is opened. */
 @Composable
-internal fun InCloudMark(modifier: Modifier = Modifier) {
+internal fun InCloudMark(
+    modifier: Modifier = Modifier,
+    onMedia: Boolean = false,
+) {
+    val useDarkPlate = CwTheme.colors.isDark || onMedia
+    val bg = if (useDarkPlate) Color(0x80000000) else Color(0xEBFFFFFF)
+    val tint = if (useDarkPlate) Color(0xEBFFFFFF) else Color(0xFF3C4452)
     Box(
         modifier = modifier
             .size(22.dp)
             .clip(CircleShape)
-            .background(Color(0x66000000))
+            .background(bg)
+            .then(if (!useDarkPlate) Modifier.border(0.5.dp, Color(0x22000000), CircleShape) else Modifier)
             .semantics { contentDescription = "In Google Drive" },
         contentAlignment = Alignment.Center,
     ) {
-        CloudIcon(Color(0xD9FFFFFF), Modifier.size(13.dp))
+        CloudIcon(tint, Modifier.size(13.dp))
     }
 }

@@ -123,32 +123,51 @@ internal fun LockedCollectionNotice(name: String, hasKey: Boolean, onUnlock: () 
 
 /** The card of a protected item: its title and what kind it is, and nothing of what is in it. */
 @Composable
-internal fun ProtectedCard(item: ShelfItem) {
+internal fun ProtectedCard(
+    item: ShelfItem,
+    unlocked: Boolean = false,
+    pendingEndInset: Boolean = false,
+) {
     val col = CwTheme.colors
     val title = item.custom_title?.takeIf { it.isNotBlank() }
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(13.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
+            .padding(12.dp),
     ) {
-        LockBadge(34)
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (unlocked) {
+                SecretUnlockedIcon(Modifier.size(40.dp))
+            } else {
+                SecretLockIcon(Modifier.size(40.dp))
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = if (pendingEndInset) 18.dp else 0.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
             Text(
                 text = title ?: secretLabel(item),
-                fontSize = 14.sp,
-                lineHeight = 18.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.5.sp,
+                lineHeight = 17.5.sp,
+                fontWeight = FontWeight.Medium,
                 color = col.ink1,
-                maxLines = 3,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = if (title != null) secretLabel(item) else "Protected",
-                fontSize = 11.5.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 letterSpacing = 0.2.sp,
-                color = col.ink2,
+                color = if (col.isDark) Color(0xFFB9BEC8) else col.ink2,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
