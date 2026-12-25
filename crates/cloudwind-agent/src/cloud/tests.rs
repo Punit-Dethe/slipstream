@@ -1124,6 +1124,52 @@ fn put_state_record(cloud: &Fake, writer: &str, record: cloudwind_shelf_core::sq
         .unwrap();
 }
 
+/// Another device names a collection the item left. This one withholds the rest of the item, so
+/// its deletion is a bare record, and the two never become the same.
+#[test]
+fn a_deletion_another_device_describes_in_more_detail_is_finished_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let work = cat(&a, "Work");
+    let offline = cat(&a, "Not backed up");
+    a.set_category_cloud(&offline, false).unwrap();
+    let item = note(&a, &work, "left, then deleted");
+    let uid = a.cloud_item_uid(&item.id).unwrap().unwrap();
+    let mut ca = computer(a.clone(), &cloud, 1);
+    flush(&mut ca);
+    a.set_category(&item.id, Some(offline)).unwrap();
+    flush(&mut ca);
+    let left = drive_items(&cloud).remove(&uid).unwrap();
+    assert!(left.memberships.values().any(|field| !field.v));
+    a.delete(&item.id).unwrap();
+    flush(&mut ca);
+    let bare = drive_items(&cloud).remove(&uid).unwrap();
+    assert!(bare.deleted.as_ref().is_some_and(|field| field.v));
+    assert!(bare.memberships.is_empty());
+    put_state_record(
+        &cloud,
+        &"b".repeat(32),
+        cloudwind_shelf_core::sqlite::CloudRecord::Item(Box::new(
+            cloudwind_shelf_core::sqlite::LibraryItem {
+                memberships: left.memberships,
+                ..bare
+            },
+        )),
+    );
+    let status = flush(&mut ca);
+    assert_eq!((status.waiting, status.error), (0, false));
+    let now = cloud.now();
+    assert!(
+        ca.next_due(now).unwrap() >= now + 60,
+        "nothing is left to do"
+    );
+    let writes = drive_items(&cloud);
+    cloud.advance(120);
+    ca.tick(Tick::default()).unwrap();
+    assert_eq!(drive_items(&cloud), writes);
+}
+
 #[test]
 fn uploads_debounce_and_lan_relay_waits_for_its_origin() {
     let dir = tempfile::tempdir().unwrap();
@@ -2292,7 +2338,10 @@ fn send_a_deletes_and_protections_in_a_collection_backed_up_nowhere_reach_drive_
         .into_iter()
         .find(|item| item.secret_concealed)
         .unwrap();
-    assert_eq!(b.unseal_secret(&there.id).unwrap().as_deref(), Some("protect marker"));
+    assert_eq!(
+        b.unseal_secret(&there.id).unwrap().as_deref(),
+        Some("protect marker")
+    );
 }
 
 #[test]

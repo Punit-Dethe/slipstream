@@ -100,7 +100,7 @@ CREATE INDEX library_pending_uid ON library_pending(uid);
 /// The stamp normally is the clock, but always passes every stamp the object already has, so a
 /// device whose clock ran far ahead cannot make the object uneditable or undeletable. The clock
 /// itself is not moved forward by that.
-fn tick(kind: i64, uid: &str) -> String {
+fn tick(kind: impl std::fmt::Display, uid: &str) -> String {
     let now = format!(
         "({NOW} + COALESCE((SELECT CAST(value AS INTEGER) FROM meta
                            WHERE key = 'library_clock_offset'), 0))"
@@ -118,17 +118,72 @@ fn tick(kind: i64, uid: &str) -> String {
     )
 }
 
-fn touch(kind: i64, uid: &str) -> String {
+fn touch(kind: impl std::fmt::Display, uid: &str) -> String {
     format!(
         "INSERT INTO library_objects(kind, uid, rev) VALUES ({kind}, {uid}, {REV})
              ON CONFLICT(kind, uid) DO UPDATE SET rev = excluded.rev;"
     )
 }
 
-fn field(kind: i64, uid: &str, name: &str, value: &str, when: &str) -> String {
+fn field(
+    kind: impl std::fmt::Display,
+    uid: &str,
+    name: &str,
+    value: &str,
+    when: &str,
+) -> String {
     format!("INSERT INTO library_fields(kind, uid, field, value, stamp)
              SELECT {kind}, {uid}, {name}, {value}, {STAMP} WHERE {when}
              ON CONFLICT(kind, uid, field) DO UPDATE SET value = excluded.value, stamp = excluded.stamp;")
+}
+
+/// Steps many triggers share. SQLite keeps every trigger parsed in memory for as long as the
+/// database is open, so each step exists once, as an INSTEAD OF trigger of a view, and the
+/// triggers insert into the view. The views are never read, except for `library_content`.
+fn steps() -> String {
+    let content = content("i", &formats("i.id"));
+    let tick = tick("new.kind", "new.uid");
+    let touch = touch("new.kind", "new.uid");
+    let set = field("new.kind", "new.uid", "new.field", "new.value", "1");
+    let capture = capture_member("new.uid", "new.item", "new.place", "new.keyed");
+    format!(
+        "DROP VIEW IF EXISTS library_tick;
+         DROP VIEW IF EXISTS library_edit;
+         DROP VIEW IF EXISTS library_set;
+         DROP VIEW IF EXISTS library_capture;
+         DROP VIEW IF EXISTS library_content;
+         CREATE VIEW library_content AS SELECT i.id AS id, {content} AS value FROM items i;
+         CREATE VIEW library_tick AS SELECT NULL AS kind, NULL AS uid;
+         CREATE VIEW library_edit AS SELECT NULL AS kind, NULL AS uid;
+         CREATE VIEW library_set AS SELECT NULL AS kind, NULL AS uid, NULL AS field, NULL AS value;
+         CREATE VIEW library_capture AS SELECT NULL AS uid, NULL AS item, NULL AS place, NULL AS keyed;
+         CREATE TRIGGER library_tick_step INSTEAD OF INSERT ON library_tick BEGIN {tick} END;
+         CREATE TRIGGER library_edit_step INSTEAD OF INSERT ON library_edit BEGIN
+             INSERT INTO library_tick VALUES (new.kind, new.uid); {touch}
+         END;
+         CREATE TRIGGER library_set_step INSTEAD OF INSERT ON library_set BEGIN {set} END;
+         CREATE TRIGGER library_capture_step INSTEAD OF INSERT ON library_capture BEGIN {capture} END;"
+    )
+}
+
+/// [`tick`] inside a trigger.
+fn tick_step(kind: i64, uid: &str) -> String {
+    format!("INSERT INTO library_tick VALUES ({kind}, {uid});")
+}
+
+/// [`tick`] and [`touch`] inside a trigger.
+fn edit_step(kind: i64, uid: &str) -> String {
+    format!("INSERT INTO library_edit VALUES ({kind}, {uid});")
+}
+
+/// [`field`] inside a trigger.
+fn set_step(kind: i64, uid: &str, name: &str, value: &str, when: &str) -> String {
+    format!("INSERT INTO library_set SELECT {kind}, {uid}, {name}, {value} WHERE {when};")
+}
+
+/// [`capture_member`] inside a trigger.
+fn capture_step(uid: &str, item: &str, place: &str, keyed: &str) -> String {
+    format!("INSERT INTO library_capture VALUES ({uid}, {item}, {place}, {keyed});")
 }
 
 const CAT_UID: &str = "(SELECT sync_uid FROM categories WHERE id = new.id)";
@@ -160,7 +215,7 @@ fn category_fields(initial: bool) -> String {
                     value.trim_start_matches("new.")
                 )
             };
-            field(
+            set_step(
                 CATEGORY,
                 CAT_UID,
                 &format!("'{name}'"),
@@ -188,11 +243,10 @@ fn formats(id: &str) -> String {
 fn capture_member(uid: &str, item: &str, cat: &str, added: &str) -> String {
     // Only missing fields: they are complete from the first share on, also while the item is only
     // in History. Writing one again here would give a possibly outdated value a new time.
-    let content = content("i", &formats("i.id"));
     let mut sql = format!(
         "INSERT INTO library_fields(kind, uid, field, value, stamp)
             SELECT 1, {uid}, f.column1, CASE f.column1
-                WHEN 'content' THEN {content}
+                WHEN 'content' THEN (SELECT value FROM library_content WHERE id = i.id)
                 WHEN 'title' THEN json_quote(i.custom_title)
                 WHEN 'favorite' THEN CASE i.favorite WHEN 1 THEN 'true' ELSE 'false' END
                 WHEN 'origin' THEN json_quote(i.origin_device)
@@ -214,26 +268,24 @@ fn capture_member(uid: &str, item: &str, cat: &str, added: &str) -> String {
 }
 
 fn triggers() -> String {
-    let cat_tick = tick(CATEGORY, CAT_UID);
-    let cat_gone = tick(CATEGORY, "old.sync_uid");
-    let item_tick = tick(ITEM, "new.sync_uid");
-    let item_gone = tick(ITEM, "old.sync_uid");
-    let member_gone = tick(ITEM, "(SELECT sync_uid FROM items WHERE id = old.item_id)");
-    let cat_touch = touch(CATEGORY, CAT_UID);
+    let cat_start = edit_step(CATEGORY, CAT_UID);
+    let cat_gone = tick_step(CATEGORY, "old.sync_uid");
+    let item_start = edit_step(ITEM, "new.sync_uid");
+    let item_gone = tick_step(ITEM, "old.sync_uid");
+    let member_gone = tick_step(ITEM, "(SELECT sync_uid FROM items WHERE id = old.item_id)");
     let cat_init = category_fields(true);
     let cat_edit = category_fields(false);
-    let cat_owner = field(
+    let cat_owner = set_step(
         CATEGORY,
         CAT_UID,
         "'owner:' || (SELECT replica FROM library_state)",
         &format!("json_quote({CAT_UID})"),
         "1",
     );
-    let cat_live = field(CATEGORY, CAT_UID, "'deleted'", "'false'",
+    let cat_live = set_step(CATEGORY, CAT_UID, "'deleted'", "'false'",
         &format!("NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 0 AND uid = {CAT_UID} AND field = 'deleted')"));
     let new_cat = "(SELECT sync_uid FROM categories WHERE id = new.category_id)";
-    let make_member = capture_member(ITEM_UID, "new.item_id", new_cat, "1");
-    let new_content = content("new", &formats("new.id"));
+    let make_member = capture_step(ITEM_UID, "new.item_id", new_cat, "1");
     let content_columns = "kind, ptype, text, file_name, file_size, mime, sha256, sealed, secret_kind";
     let (old_unsynced, new_unsynced) = (unsynced("old"), unsynced("new"));
     let content_changed = content_columns
@@ -242,79 +294,79 @@ fn triggers() -> String {
         .collect::<Vec<_>>()
         .join(" OR ");
     let (items_unsynced, item_unsynced) = (unsynced("items"), unsynced("i"));
-    let item_touch = touch(ITEM, "new.sync_uid");
-    let all_member = capture_member("new.sync_uid", "new.id", "'all'", "0");
-    let all_remove = field(ITEM, "new.sync_uid", "'all'", "'false'", "1");
+    let all_member = capture_step("new.sync_uid", "new.id", "'all'", "0");
+    let all_remove = set_step(ITEM, "new.sync_uid", "'all'", "'false'", "1");
     let local_capture = "EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = new.sync_uid AND field = 'local:private')";
     let sendable = |row: &str| {
         format!("({row}.sealed != 0 OR ({row}.secret_kind IS NULL AND {row}.secret_concealed = 0))")
     };
     let (old_sendable, new_sendable) = (sendable("old"), sendable("new"));
     let eligible = format!("new.lane = 'clipboard' AND {new_sendable} AND new.grain_dictation_id IS NULL AND new.desktop_peer = 0 AND new.sync_uid IS NOT NULL");
-    let all_init = format!("{item_tick} {item_touch} {all_member}");
-    let item_content = field(
+    let all_init = format!("{item_start} {all_member}");
+    let item_content = set_step(
         ITEM,
         "new.sync_uid",
         "'content'",
-        &new_content,
+        "(SELECT value FROM library_content WHERE id = new.id)",
         &format!("{old_unsynced} OR {content_changed}"),
     );
-    let title = field(
+    let title = set_step(
         ITEM,
         "new.sync_uid",
         "'title'",
         "json_quote(new.custom_title)",
         &format!("{old_unsynced} OR old.custom_title IS NOT new.custom_title"),
     );
-    let favorite = field(
+    let favorite = set_step(
         ITEM,
         "new.sync_uid",
         "'favorite'",
         "CASE new.favorite WHEN 1 THEN 'true' ELSE 'false' END",
         &format!("{old_unsynced} OR old.favorite IS NOT new.favorite"),
     );
-    let unprotect = field(
+    let unprotect = set_step(
         ITEM,
         "new.sync_uid",
         "'withdrawn'",
         "'false'",
         &old_unsynced,
     );
-    let withdraw = field(ITEM, "new.sync_uid", "'withdrawn'", "'true'", "1");
-    let remove_member = field(
+    let withdraw = set_step(ITEM, "new.sync_uid", "'withdrawn'", "'true'", "1");
+    let remove_member = set_step(
         ITEM,
         "(SELECT sync_uid FROM items WHERE id = old.item_id)",
         "(SELECT sync_uid FROM categories WHERE id = old.category_id)",
         "'false'",
         "1",
     );
-    let cat_delete = field(CATEGORY, "old.sync_uid", "'deleted'", "'true'", "1");
-    let item_delete = field(ITEM, "old.sync_uid", "'deleted'", "'true'", "1");
-    let restore_origin = field(
+    let cat_delete = set_step(CATEGORY, "old.sync_uid", "'deleted'", "'true'", "1");
+    let item_delete = set_step(ITEM, "old.sync_uid", "'deleted'", "'true'", "1");
+    let restore_origin = set_step(
         ITEM,
         "new.sync_uid",
         "'origin'",
         "json_quote(new.origin_device)",
         &old_unsynced,
     );
-    let restore_app = field(
+    let restore_app = set_step(
         ITEM,
         "new.sync_uid",
         "'app'",
         "json_quote(new.app_name)",
         &format!("{old_unsynced} OR (old.sealed != 0 AND (new.sealed = 0 OR old.app_name IS NOT new.app_name))"),
     );
-    let restore_created = field(
+    let restore_created = set_step(
         ITEM,
         "new.sync_uid",
         "'created'",
         "json_quote(new.created_at * 1000)",
         &old_unsynced,
     );
-    let mut sql = format!("
+    let mut sql = steps();
+    sql.push_str(&format!("
 CREATE TRIGGER library_cat_ai AFTER INSERT ON categories WHEN {LOCAL} BEGIN
     UPDATE categories SET sync_uid = lower(hex(randomblob(16))) WHERE id = new.id AND sync_uid IS NULL;
-    {cat_tick} {cat_touch} {cat_init} {cat_owner} {cat_live}
+    {cat_start} {cat_init} {cat_owner} {cat_live}
 END;
 CREATE TRIGGER library_cat_au AFTER UPDATE OF name, color, position, shared ON categories
 WHEN {LOCAL} AND new.shared = 1 AND ((old.shared = 0 AND NOT EXISTS (SELECT 1 FROM library_fields
@@ -322,7 +374,7 @@ WHEN {LOCAL} AND new.shared = 1 AND ((old.shared = 0 AND NOT EXISTS (SELECT 1 FR
      OR (old.shared = 1 AND (old.name IS NOT new.name
          OR old.color IS NOT new.color OR old.position IS NOT new.position)))
 BEGIN
-    {cat_tick} {cat_touch} {cat_edit} {cat_live}
+    {cat_start} {cat_edit} {cat_live}
     UPDATE library_objects SET rev = {REV} WHERE kind = 1 AND old.shared = 0 AND uid IN
         (SELECT i.sync_uid FROM items i JOIN item_categories ic ON ic.item_id = i.id WHERE ic.category_id = new.id
          UNION SELECT uid FROM library_fields WHERE kind = 1 AND field = new.sync_uid);
@@ -366,21 +418,21 @@ AND EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = new.sync_uid A
 AND NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = new.sync_uid AND field = 'all' AND value = 'false')
 AND NOT {local_capture}
 BEGIN
-    {item_tick} {item_touch} {all_remove}
+    {item_start} {all_remove}
 END;
 CREATE TRIGGER library_item_au AFTER UPDATE OF {content_columns}, custom_title, favorite, secret_concealed ON items
 WHEN {LOCAL} AND NOT {new_unsynced} AND {KNOWN} AND NOT {local_capture} AND
     ({old_unsynced} OR old.custom_title IS NOT new.custom_title
      OR old.favorite IS NOT new.favorite OR {content_changed})
 BEGIN
-    {item_tick} {item_touch} {item_content} {title} {favorite} {unprotect} {restore_origin} {restore_app} {restore_created}
+    {item_start} {item_content} {title} {favorite} {unprotect} {restore_origin} {restore_app} {restore_created}
     UPDATE library_objects SET removed_at = NULL WHERE kind = 1 AND uid = new.sync_uid;
 END;
 CREATE TRIGGER library_item_withdraw AFTER UPDATE OF secret_concealed ON items
 WHEN {LOCAL} AND {new_unsynced} AND old.secret_concealed = 0
 AND EXISTS (SELECT 1 FROM library_objects WHERE kind = 1 AND uid = new.sync_uid)
 BEGIN
-    {item_tick} {item_touch} {withdraw}
+    {item_start} {withdraw}
     DELETE FROM library_fields WHERE kind = 1 AND uid = new.sync_uid AND field IN ('content', 'title', 'favorite', 'origin', 'app', 'created');
     DELETE FROM library_keys WHERE kind = 1 AND uid = new.sync_uid;
 END;
@@ -392,7 +444,7 @@ BEGIN
     {member_gone}
     UPDATE library_objects SET rev = {REV} WHERE kind = 1 AND uid = (SELECT sync_uid FROM items WHERE id = old.item_id);
     {remove_member}
-END;");
+END;"));
     for (suffix, operation) in [("ai", "INSERT"), ("au", "UPDATE OF added_at")] {
         sql.push_str(&format!(
             "
@@ -402,11 +454,9 @@ AND EXISTS (SELECT 1 FROM items i WHERE i.id = new.item_id AND NOT {item_unsynce
     AND NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = i.sync_uid AND field = 'local:private'))
 BEGIN
     {}
-    {}
     {make_member}
 END;",
-            tick(ITEM, ITEM_UID),
-            touch(ITEM, ITEM_UID)
+            edit_step(ITEM, ITEM_UID)
         ));
     }
     for (suffix, operation, row) in [
@@ -416,7 +466,6 @@ END;",
     ] {
         let id = format!("{row}.item_id");
         let uid = format!("(SELECT sync_uid FROM items WHERE id = {id})");
-        let content = content("i", &formats("i.id"));
         sql.push_str(&format!(
             "
 CREATE TRIGGER library_format_{suffix} AFTER {operation} ON item_formats
@@ -425,14 +474,12 @@ WHEN {LOCAL} AND EXISTS (
     WHERE i.id = {id} AND NOT {item_unsynced})
 BEGIN
     {}
-    {}
     INSERT INTO library_fields(kind, uid, field, value, stamp)
-    SELECT 1, {uid}, 'content', {content}, {STAMP} FROM items i WHERE i.id = {id}
+    SELECT 1, {uid}, 'content', value, {STAMP} FROM library_content WHERE id = {id}
     ON CONFLICT(kind, uid, field) DO UPDATE SET value = excluded.value, stamp = excluded.stamp
     WHERE value IS NOT excluded.value;
 END;",
-            tick(ITEM, &uid),
-            touch(ITEM, &uid)
+            edit_step(ITEM, &uid)
         ));
     }
     sql

@@ -11,7 +11,7 @@ use std::{
     io::{self, Write},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
-        Arc, Mutex, Weak,
+        Arc, Mutex, OnceLock, Weak,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -123,6 +123,7 @@ pub(super) struct Socket {
     network: Arc<AtomicU64>,
     waker: Arc<Waker>,
     changed: Box<dyn Fn() + Send + Sync>,
+    ponged: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 pub(super) struct Hub {
@@ -174,6 +175,7 @@ impl Hub {
             network,
             waker: Arc::new(Waker::new(poller.poll.registry(), Token(0))?),
             changed: Box::new(changed),
+            ponged: OnceLock::new(),
         });
         let shared = socket.clone();
         let thread = thread::Builder::new()
@@ -204,6 +206,11 @@ impl Socket {
     pub fn stop(&self) {
         self.stop.store(true, Relaxed);
         self.wake();
+    }
+
+    /// Called after each answered ping, when the connection has nothing more to do.
+    pub fn on_ponged(&self, hook: impl Fn() + Send + Sync + 'static) {
+        let _ = self.ponged.set(Box::new(hook));
     }
 
     pub fn reconnect(&self) {
@@ -442,7 +449,12 @@ impl Socket {
                             End::Failed
                         };
                     }
-                    Ok(Message::Pong(payload)) if payload.as_ref() == b"slipstream" => pong = None,
+                    Ok(Message::Pong(payload)) if payload.as_ref() == b"slipstream" => {
+                        pong = None;
+                        if let Some(ponged) = self.ponged.get() {
+                            ponged();
+                        }
+                    }
                     Ok(Message::Text(text)) => {
                         if self.receive(connection, text.as_str(), hello.is_some()) {
                             hello = None;

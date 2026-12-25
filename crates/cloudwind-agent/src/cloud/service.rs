@@ -577,10 +577,9 @@ impl<A: Login> Service<A> {
             self.restore(path)?;
             return Ok(self.snapshot());
         }
-        let auth = self
-            .auth
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Google backup isn't running. Restart Slipstream and try again"))?;
+        let auth = self.auth.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("Google backup isn't running. Restart Slipstream and try again")
+        })?;
         let collections = self.collections_enabled();
         {
             let mut state = self.state.lock().unwrap();
@@ -997,8 +996,11 @@ impl<A: Login> Service<A> {
                                 job.wake.wake();
                             }
                         }
-                        if let Some(api) = service.runtime.upgrade().and_then(|rt| rt.shelf_api()) {
-                            api.notify_devices();
+                        if let Some(rt) = service.runtime.upgrade() {
+                            rt.note_background_activity();
+                            if let Some(api) = rt.shelf_api() {
+                                api.notify_devices();
+                            }
                         }
                     }
                 },
@@ -1009,6 +1011,12 @@ impl<A: Login> Service<A> {
                     }
                 },
             ) {
+                let runtime = self.runtime.clone();
+                connection.socket().on_ponged(move || {
+                    if let Some(rt) = runtime.upgrade() {
+                        rt.note_brief_activity();
+                    }
+                });
                 let _ = self.hub.set(connection);
             }
         }
@@ -1574,6 +1582,8 @@ impl<A: Login> Service<A> {
                     due = now;
                 }
                 if let Some(flush) = schedule.tick(now, due, flags & !OPENED) {
+                    // Its memory is released when the pass is over and the app stays quiet.
+                    let _work = rt.begin_background_work();
                     let prior_publication = published;
                     let tip = self.shelf.library_tip()?;
                     let removed = rt.peers.get().map(|peers| peers.removed_devices());
@@ -1833,7 +1843,11 @@ fn handle_service<A: Login>(
             .map_err(|_| anyhow::anyhow!("Invalid cloud backup action"))
             .and_then(|action| {
                 service
-                    .ok_or_else(|| anyhow::anyhow!("Google backup isn't running. Restart Slipstream and try again"))?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "Google backup isn't running. Restart Slipstream and try again"
+                        )
+                    })?
                     .action(action)
             }),
         _ => {

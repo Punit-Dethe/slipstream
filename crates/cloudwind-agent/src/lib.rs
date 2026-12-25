@@ -480,7 +480,7 @@ fn private_range_rank(ip: std::net::Ipv4Addr) -> u8 {
 
 /// Ask the OS routing table which local IPv4 address carries the default route (UDP `connect`
 /// performs a route lookup only and sends zero packets).
-fn default_route_ipv4() -> Option<std::net::Ipv4Addr> {
+pub(crate) fn default_route_ipv4() -> Option<std::net::Ipv4Addr> {
     let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     sock.connect("1.1.1.1:80").ok()?;
     match sock.local_addr().ok()?.ip() {

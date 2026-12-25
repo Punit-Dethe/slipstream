@@ -2803,3 +2803,26 @@ fn multi_category_membership_adds_removes_and_survives_category_delete() {
     assert_eq!(fav_items[0].id, older.id, "most recently starred item should appear first in Favorites");
     assert_eq!(fav_items[1].id, item.id);
 }
+
+/// SQLite keeps the parsed schema in memory while the database is open. Triggers that repeat the
+/// same long steps once made it 657 KB; see `library_sync_schema::steps`.
+#[test]
+fn the_schema_takes_little_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open_in_state_dir(dir.path()).unwrap();
+    let conn = store.lock();
+    conn.query_row("SELECT count(*) FROM items", [], |r| r.get::<_, i64>(0))
+        .unwrap();
+    let (mut now, mut high) = (0, 0);
+    let result = unsafe {
+        rusqlite::ffi::sqlite3_db_status(
+            conn.handle(),
+            rusqlite::ffi::SQLITE_DBSTATUS_SCHEMA_USED,
+            &mut now,
+            &mut high,
+            0,
+        )
+    };
+    assert_eq!(result, 0);
+    assert!((1..400 * 1024).contains(&now), "{now} bytes");
+}

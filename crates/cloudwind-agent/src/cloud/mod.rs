@@ -117,6 +117,8 @@ pub struct Engine<S, C> {
     hub_wanted: BTreeSet<String>,
     all_batch_due: Option<i64>,
     all_batch_buckets: Vec<u8>,
+    /// Successful passes in a row that left due work behind.
+    stalled: u32,
 }
 
 impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
@@ -159,6 +161,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             hub_wanted: BTreeSet::new(),
             all_batch_due: None,
             all_batch_buckets: Vec::new(),
+            stalled: 0,
         })
     }
 
@@ -248,8 +251,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             .cloud_next_work(BLOB, deferred)?
             .unwrap_or(i64::MAX);
         // A deferred file pass already owns these retries. A due database row that
-        // survived a successful tick should not cause a tight loop.
-        Ok(due.min(work.max(now.saturating_add(1))))
+        // survived successful ticks waits longer each time, so it cannot keep the app busy.
+        let wait = (1 << self.stalled.saturating_sub(1).min(9)).min(300);
+        Ok(due.min(work.max(now.saturating_add(wait))))
     }
 
     pub fn set_limits(&mut self, limits: Limits) {
@@ -351,6 +355,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             }
             self.dirty = true;
         }
+        if self.shelf.cloud_dirty_pending()? {
+            self.stalled = 0;
+        }
         let local = self.scan(now)?;
         let expect_changes = self.woken
             || self.dirty
@@ -448,6 +455,15 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         }
         publication?;
         self.status.unreadable_state = self.shelf.cloud_unreadable()?;
+        self.stalled = if self
+            .shelf
+            .cloud_next_work(BLOB, &self.all_batch_buckets)?
+            .is_some_and(|due| due <= now)
+        {
+            self.stalled.saturating_add(1)
+        } else {
+            0
+        };
         cleanup
     }
 

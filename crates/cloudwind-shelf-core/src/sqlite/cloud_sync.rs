@@ -163,6 +163,29 @@ pub(super) fn migrate_dirty_triggers(tx: &rusqlite::Transaction<'_>) -> Result<(
     .db()
 }
 
+/// A row this device publishes is done once its own current record is in Drive. The merged record
+/// can stay different for good: another device may name a removed membership this one withholds.
+pub(super) fn migrate_own_coverage(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "DROP TRIGGER IF EXISTS cloud_work_covered;
+         DROP TRIGGER IF EXISTS cloud_work_recovered;
+         CREATE TRIGGER cloud_work_covered AFTER INSERT ON cloud_coverage BEGIN
+             UPDATE cloud_rows SET needs = digest IS NOT iif(new.own, new.own_digest, new.digest)
+                WHERE (kind, uid) = (new.kind, new.uid);
+         END;
+         CREATE TRIGGER cloud_work_recovered AFTER UPDATE ON cloud_coverage BEGIN
+             UPDATE cloud_rows SET needs = digest IS NOT iif(new.own, new.own_digest, new.digest)
+                WHERE (kind, uid) = (new.kind, new.uid);
+         END;
+         UPDATE cloud_rows SET needs = 0 WHERE needs AND EXISTS (
+             SELECT 1 FROM cloud_coverage c WHERE (c.kind, c.uid) = (cloud_rows.kind, cloud_rows.uid)
+                 AND c.own AND c.own_digest = cloud_rows.digest);",
+    )
+    .db()?;
+    // The triggers that record changes take much less memory since they share their steps.
+    super::library_sync_schema::migrate_clock(tx)
+}
+
 pub(super) fn migrate_v25(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "ALTER TABLE cloud_inventory ADD COLUMN sha256 TEXT;
@@ -764,7 +787,7 @@ impl SqliteStore {
     pub fn cloud_refresh_counts(&self, bucket: u8) -> Result<(u64, u64)> {
         self.lock()
             .query_row(
-                "SELECT count(*), count(*) FILTER (WHERE c.digest = r.digest)
+                "SELECT count(*), count(*) FILTER (WHERE r.digest IN (c.digest, iif(c.own, c.own_digest, NULL)))
              FROM cloud_rows r LEFT JOIN cloud_coverage c USING(kind, uid)
              WHERE r.bucket = ?1 AND r.kind = 1 AND r.hash IS NULL",
                 [bucket],
@@ -784,7 +807,7 @@ impl SqliteStore {
             .query_row(
                 "WITH rows AS (
                     SELECT
-                        coalesce(c.digest = r.digest AND i.bytes = r.size AND i.health != -1, 0) AS backed,
+                        coalesce(r.digest IN (c.digest, iif(c.own, c.own_digest, NULL)) AND i.bytes = r.size AND i.health != -1, 0) AS backed,
                         coalesce(r.over_limit OR r.size > ?3, 0) AS over_lim
                     FROM cloud_rows r
                     LEFT JOIN cloud_coverage c USING(kind, uid)
@@ -889,8 +912,8 @@ impl SqliteStore {
         self.lock().execute(
             "INSERT INTO cloud_rows(kind, uid, digest, bucket, first, last, local, present, hash, size, needs)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, 1, ?7, ?8,
-                    NOT EXISTS(SELECT 1 FROM cloud_coverage WHERE (kind, uid, digest) = (?1, ?2, ?3)
-                            AND (NOT own OR own_digest = ?3)))
+                    NOT EXISTS(SELECT 1 FROM cloud_coverage WHERE (kind, uid) = (?1, ?2)
+                            AND iif(own, own_digest, digest) = ?3))
              ON CONFLICT(kind, uid) DO UPDATE SET
                  first = CASE WHEN digest IS NOT excluded.digest AND EXISTS (
                     SELECT 1 FROM cloud_coverage WHERE kind = ?1 AND uid = ?2 AND digest = cloud_rows.digest
@@ -1059,7 +1082,8 @@ impl SqliteStore {
         self.lock()
             .query_row(
                 "SELECT r.uid, hash, size, EXISTS(SELECT 1 FROM cloud_coverage c
-                 WHERE (c.kind, c.uid, c.digest) = (r.kind, r.uid, r.digest)), r.over_limit
+                 WHERE (c.kind, c.uid) = (r.kind, r.uid)
+                   AND r.digest IN (c.digest, iif(c.own, c.own_digest, NULL))), r.over_limit
              FROM cloud_rows r WHERE bucket = ?3 AND hash IS NOT NULL AND (size, uid) > (?1, ?2)
              ORDER BY size, uid LIMIT 1",
                 params![to_db(bytes), after, bucket],
@@ -1087,7 +1111,7 @@ impl SqliteStore {
 
     pub fn cloud_backup_state(&self, uid: &str) -> Result<Option<(bool, bool)>> {
         self.lock().query_row(
-            "SELECT c.digest IS r.digest, r.over_limit FROM cloud_rows r LEFT JOIN cloud_coverage c
+            "SELECT coalesce(r.digest IN (c.digest, iif(c.own, c.own_digest, NULL)), 0), r.over_limit FROM cloud_rows r LEFT JOIN cloud_coverage c
                 USING(kind, uid) WHERE r.kind = 1 AND r.uid = ?1 AND r.present",
             [uid], |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional().db()

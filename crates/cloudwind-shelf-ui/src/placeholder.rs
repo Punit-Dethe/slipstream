@@ -97,7 +97,7 @@ impl ArtSize {
         if cut.dimensions() == (width, height) {
             cut
         } else {
-            resize_premultiplied_rgba(&cut, width, height)
+            resize_premultiplied_rgba(cut, width, height)
         }
     }
 }
@@ -314,10 +314,6 @@ impl DecodeKey {
                 ..
             } => (
                 decode_thumb_buffer(preview.as_deref(), fallback.as_deref())
-                    .and_then(|pixels| {
-                        let (width, height) = (pixels.width(), pixels.height());
-                        image::RgbaImage::from_raw(width, height, pixels.as_bytes().to_vec())
-                    })
                     .map(|pixels| {
                         let art = size.fit(pixels);
                         SharedPixelBuffer::clone_from_slice(art.as_raw(), art.width(), art.height())
@@ -854,16 +850,11 @@ fn preview_path(item: &Item) -> Option<&Path> {
 fn decode_thumb_buffer(
     preview: Option<&Path>,
     fallback: Option<&Path>,
-) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+) -> Option<image::RgbaImage> {
     let max_side = MAX_THUMBNAIL_DIMENSION;
     let path = preview.or(fallback)?;
     if let Some(bytes) = cloudwind_shelf_core::locked_picture(path) {
-        let picture = cloudwind_shelf_core::thumbs::decode_picture_bytes(&bytes, 1024).ok()?;
-        return Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-            picture.as_raw(),
-            picture.width(),
-            picture.height(),
-        ));
+        return cloudwind_shelf_core::thumbs::decode_picture_bytes(&bytes, 1024).ok();
     }
     if !path.is_file() {
         return None;
@@ -873,29 +864,25 @@ fn decode_thumb_buffer(
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
     {
-        if let Some(buf) = load_small_png_buffer(path) {
-            return Some(buf);
+        if let Some(pixels) = load_small_png(path) {
+            return Some(pixels);
         }
     }
-    let thumb = if preview.is_none() {
+    if preview.is_none() {
         // No thumbnail yet: the original stands in. Use the bounded decoder the capture
         // thumbnailer uses (reduced-size JPEG IDCT, streaming PNG scaler); a full decode of a
         // 24 MP original peaked at +77 MiB (docs/perf/J-scroll-memory.md).
-        cloudwind_shelf_core::thumbs::decode_preview_image(path, max_side).ok()?
+        cloudwind_shelf_core::thumbs::decode_preview_image(path, max_side).ok()
     } else {
-        cloudwind_shelf_core::thumbs::decode_bounded_image(path, max_side, max_side).ok()?
-    };
-    Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-        thumb.as_raw(),
-        thumb.width(),
-        thumb.height(),
-    ))
+        cloudwind_shelf_core::thumbs::decode_bounded_image(path, max_side, max_side).ok()
+    }
 }
 
 fn decode_source_icon_buffer(bytes: &[u8], target_px: u32, is_light: bool) -> Option<Pixels> {
-    let raw = decode_png_buffer(bytes)?;
-    let (w, h) = (raw.width(), raw.height());
-    let img = image::RgbaImage::from_raw(w, h, raw.as_bytes().to_vec())?;
+    if bytes.len() > MAX_PREVIEW_PNG_BYTES {
+        return None;
+    }
+    let img = decode_png_reader(Cursor::new(bytes))?;
     let prepared = prepare_favicon(img, target_px, is_light, false);
     let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
         prepared.as_raw(),
@@ -950,7 +937,7 @@ pub(crate) fn prepare_favicon(
     let mut resized = if dst_w == src_w && dst_h == src_h {
         img
     } else {
-        resize_premultiplied_rgba(&img, dst_w, dst_h)
+        resize_premultiplied_rgba(img, dst_w, dst_h)
     };
 
     if is_opaque_tile {
@@ -978,12 +965,11 @@ fn favicon_transparent_fraction(px: &image::RgbaImage) -> f64 {
 }
 
 fn resize_premultiplied_rgba(
-    src: &image::RgbaImage,
+    mut src: image::RgbaImage,
     dst_w: u32,
     dst_h: u32,
 ) -> image::RgbaImage {
-    let mut premul = src.clone();
-    for p in premul.as_mut().chunks_exact_mut(4) {
+    for p in src.as_mut().chunks_exact_mut(4) {
         let a = u16::from(p[3]);
         if a == 0 {
             p[0] = 0;
@@ -1001,7 +987,7 @@ fn resize_premultiplied_rgba(
     } else {
         image::imageops::FilterType::CatmullRom
     };
-    let mut out = image::imageops::resize(&premul, dst_w, dst_h, filter);
+    let mut out = image::imageops::resize(&src, dst_w, dst_h, filter);
     for p in out.as_mut().chunks_exact_mut(4) {
         let a = u16::from(p[3]);
         if a == 0 {
@@ -1193,7 +1179,7 @@ fn svg_prefers_dark_canvas(rgba: &[u8]) -> bool {
     weight_sum > 0.0 && (lum_sum / weight_sum) > 0.58
 }
 
-fn load_small_png_buffer(path: &Path) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+fn load_small_png(path: &Path) -> Option<image::RgbaImage> {
     let file = File::open(path).ok()?;
     if file.metadata().ok()?.len() > MAX_PREVIEW_PNG_BYTES as u64 {
         return None;
@@ -1210,11 +1196,12 @@ fn decode_png_buffer(bytes: &[u8]) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
     if bytes.len() > MAX_PREVIEW_PNG_BYTES {
         return None;
     }
-    decode_png_reader(Cursor::new(bytes))
+    let image = decode_png_reader(Cursor::new(bytes))?;
+    Some(SharedPixelBuffer::clone_from_slice(image.as_raw(), image.width(), image.height()))
 }
 
-/// Decode a size-bounded PNG into the final Slint buffer without a second RGBA copy.
-fn decode_png_reader<R: BufRead + Seek>(reader: R) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+/// Decode a size-bounded PNG straight into its RGBA pixels.
+fn decode_png_reader<R: BufRead + Seek>(reader: R) -> Option<image::RgbaImage> {
     let mut decoder = png::Decoder::new(reader);
     let header = decoder.read_header_info().ok()?;
     let (width, height, interlaced) = (header.width, header.height, header.interlaced);
@@ -1230,17 +1217,17 @@ fn decode_png_reader<R: BufRead + Seek>(reader: R) -> Option<SharedPixelBuffer<R
         png::ColorType::Grayscale => 1,
         png::ColorType::Indexed => return None,
     };
-    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
+    let mut pixels = image::RgbaImage::new(width, height);
     if interlaced {
         let mut frame = vec![0; reader.output_buffer_size()?];
         let info = reader.next_frame(&mut frame).ok()?;
         copy_packed_to_rgba(
             &frame[..info.buffer_size()],
             channels,
-            pixels.make_mut_bytes(),
+            pixels.as_mut(),
         );
     } else {
-        for dest in pixels.make_mut_bytes().chunks_exact_mut(width as usize * 4) {
+        for dest in pixels.as_mut().chunks_exact_mut(width as usize * 4) {
             copy_packed_to_rgba(reader.next_row().ok()??.data(), channels, dest);
         }
     }
@@ -1566,7 +1553,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let original = dir.path().join("original.png");
         write_png(&original, 3840, 2160);
-        assert!(load_small_png_buffer(&original).is_none());
+        assert!(load_small_png(&original).is_none());
         let fitted =
             cloudwind_shelf_core::thumbs::decode_bounded_image(&original, 256, 90).unwrap();
         assert_eq!(fitted.dimensions(), (160, 90));

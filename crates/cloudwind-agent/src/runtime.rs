@@ -1175,6 +1175,18 @@ impl Runtime {
         }
     }
 
+    /// Like [`Self::note_background_activity`] for a regular exchange that starts no threads: one
+    /// release after it, without putting off a pending settle pass.
+    #[cfg(feature = "shelf")]
+    pub(crate) fn note_brief_activity(&self) {
+        let mut state = self.idle_release.lock().unwrap_or_else(|e| e.into_inner());
+        if state.busy == 0 && !state.shelf_open {
+            state.quick_deadline = Some(Instant::now() + IDLE_RELEASE_QUIET);
+            drop(state);
+            self.wake_maintenance();
+        }
+    }
+
     /// Run the closed-state memory release path (SQLite page cache + free heap pages + cold WS)
     /// only when the shelf is closed and no background work is active.
     pub(crate) fn release_closed_memory(&self) -> bool {

@@ -229,12 +229,23 @@ impl PeerManager {
         settings: DeviceSyncSettings,
         feed: Arc<dyn PeerFeed>,
     ) -> anyhow::Result<Arc<Self>> {
+        let known = Mutex::new(None::<(Ipv4Addr, Instant, Vec<Ipv4Addr>)>);
         let addresses = move || {
             if addr.ip().is_unspecified() {
-                crate::local_addrs()
+                // Listing every adapter is expensive. The main route tells most changes at once.
+                let route = crate::default_route_ipv4();
+                let mut known = known.lock().unwrap();
+                if let Some((_, _, addrs)) = known.as_ref().filter(|(old, at, addrs)| {
+                    route == Some(*old) && at.elapsed() < HEARTBEAT && !addrs.is_empty()
+                }) {
+                    return addrs.clone();
+                }
+                let addrs: Vec<Ipv4Addr> = crate::local_addrs()
                     .into_iter()
                     .filter_map(|ip| ip.parse().ok())
-                    .collect()
+                    .collect();
+                *known = route.map(|route| (route, Instant::now(), addrs.clone()));
+                addrs
             } else {
                 match addr.ip() {
                     std::net::IpAddr::V4(ip) if ip.is_private() => vec![ip],
