@@ -213,7 +213,7 @@ export component SendStatusPill inherits Rectangle {
         width: max(0px, parent.width - root.chrome-width);
         height: parent.height;
         text: root.status.state-label;
-        accessible-role: text;
+        accessible-role: AccessibleRole.text;
         accessible-label: root.status.is-error && root.status.full-text != "" ? root.status.full-text : root.status.state-label;
         accessible-live-region: root.status.is-error ? assertive : polite;
         color: root.status.is-error ? Theme.toast-error : Theme.toast-ink;
@@ -232,6 +232,7 @@ export component SendStatusPill inherits Rectangle {
         key-focus: root.key-focus;
         accessible-role: button;
         accessible-label: root.status.is-error ? "Dismiss send error" : "Cancel send";
+        accessible-item-index: 501;
         accessible-action-default => { if root.interactive { root.dismiss(); } }
         clicked => { root.dismiss(); }
     }

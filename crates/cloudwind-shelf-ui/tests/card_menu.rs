@@ -110,10 +110,13 @@ fn long_category_menu_extends_scrolls_and_releases_canvas() {
     fit_canvas();
     open_categories();
     ui.invoke_focus_cards();
-    ui.window().dispatch_event(WindowEvent::KeyPressed {
-        text: Key::Escape.into(),
-    });
-    assert!(!ui.get_category_menu_open());
+    // Esc goes back one step: from the list of categories to the menu, then out of it.
+    for page_left in [true, false] {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Escape.into(),
+        });
+        assert_eq!(ui.get_category_menu_open(), page_left);
+    }
     assert_eq!(ui.get_shelf_canvas_height(), base_height);
 }
 

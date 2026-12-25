@@ -83,8 +83,8 @@ export {
 global MenuCursor {
     // -1 until the keyboard is used in the menu.
     in-out property <int> current: -1;
-    // Counts Enter / Space: the row at `current` acts on a change.
-    in-out property <int> presses: 0;
+    // The row Enter or Space was pressed on, until that row takes it back to -1.
+    in-out property <int> pressed: -1;
     // Top of the current row inside its page, for scrolling it into view.
     in-out property <length> top: -1px;
 }
@@ -105,8 +105,13 @@ component MenuSlot inherits Rectangle {
     callback activated();
 
     private property <bool> current: root.row-id >= 0 && MenuCursor.current == root.row-id;
-    private property <int> presses: MenuCursor.presses;
-    changed presses => { if root.current { root.activated(); } }
+    private property <bool> hit: root.row-id >= 0 && MenuCursor.pressed == root.row-id;
+    changed hit => {
+        if root.hit {
+            MenuCursor.pressed = -1;
+            root.activated();
+        }
+    }
     changed current => { if root.current { MenuCursor.top = root.top; } }
 
     width: 100%;
@@ -173,6 +178,7 @@ component ShelfAction inherits Rectangle {
         accessible-label: !root.stack ? "Copy " + root.selected + " items" :
             root.selected > 0 ? root.label + " (Alt+S)" :
             "Return to paste stack, " + root.queued + " items (Alt+S)";
+        accessible-item-index: 502;
         accessible-action-default => { root.activate(); }
         main := TouchArea {
             mouse-cursor: pointer;
@@ -224,6 +230,7 @@ component ShelfAction inherits Rectangle {
         animate background { duration: Theme.anim-fast; }
         accessible-role: button;
         accessible-label: root.stack ? "Clear paste stack" : "Clear selection";
+        accessible-item-index: 503;
         accessible-action-default => { root.clear(); }
         clear-ta := TouchArea {
             mouse-cursor: pointer;
@@ -1735,6 +1742,7 @@ export component ShelfWindow inherits Window {
         let from = root.category-menu-page;
         root.category-menu-page = page;
         MenuCursor.top = -1px;
+        MenuCursor.pressed = -1;
         if MenuCursor.current >= 0 {
             MenuCursor.current = page != "main" ? root.menu-first()
                 : from == "transforms" ? 7 : from == "send-devices" ? 8 : 12;
@@ -1745,6 +1753,7 @@ export component ShelfWindow inherits Window {
         let from = root.pill-menu-page;
         root.pill-menu-page = page;
         MenuCursor.top = -1px;
+        MenuCursor.pressed = -1;
         if MenuCursor.current >= 0 {
             MenuCursor.current = page != "main" ? root.menu-first() : from == "confirm-delete" ? 4 : 2;
         }
@@ -1791,7 +1800,7 @@ export component ShelfWindow inherits Window {
                 ? root.cursor-step(root.menu-mask(), root.menu-rows(), -1, 1)
                 : root.cursor-step(root.menu-mask(), root.menu-rows(), root.menu-rows(), -1);
         } else if (ev.text == Key.Return || ev.text == " ") && !ev.repeat {
-            MenuCursor.presses += 1;
+            MenuCursor.pressed = at;
         } else if ev.text == Key.LeftArrow || ev.text == Key.RightArrow {
             let right = ev.text == Key.RightArrow;
             if at >= 100 {
@@ -1800,7 +1809,7 @@ export component ShelfWindow inherits Window {
                 root.open-card-menu-page("main");
             } else if !root.pill-menu-open && right && page == "main"
                 && (at == 7 || at == 12 || (at == 8 && root.sendable-device-count > 1)) {
-                MenuCursor.presses += 1;
+                MenuCursor.pressed = at;
             }
         } else if ev.text == Key.Escape || root.is-menu-key(ev) {
             // Esc goes back one step: colour drawer, sub page, then the menu itself.
@@ -2099,6 +2108,7 @@ export component ShelfWindow inherits Window {
         root.category-menu-page = "main";
         MenuCursor.current = -1;
         MenuCursor.top = -1px;
+        MenuCursor.pressed = -1;
         root.category-menu-x = root.canvas-left + x - (align-right ? root.menu-width : 0px);
         root.category-menu-y = root.canvas-top + y;
         root.category-menu-open = true;
@@ -2127,6 +2137,7 @@ export component ShelfWindow inherits Window {
         root.pill-menu-y = y;
         MenuCursor.current = -1;
         MenuCursor.top = -1px;
+        MenuCursor.pressed = -1;
         root.pill-menu-open = true;
         key-scope.focus();
     }
@@ -2154,6 +2165,15 @@ export component ShelfWindow inherits Window {
     key-scope := FocusScope {
         width: 100%;
         height: 100%;
+        // The focus stays here while the arrow keys move over menu rows, pills, buttons and
+        // cards; this tells a screen reader which one they are on.
+        accessible-role: region;
+        accessible-label: "Slipstream Shelf";
+        accessible-delegate-focus:
+            root.pill-menu-open || root.category-menu-open ? (MenuCursor.current >= 0 ? 1000 + MenuCursor.current : -1)
+            : root.nav-region == 1 ? root.nav-pos
+            : root.nav-region == 2 ? 500 + root.nav-pos
+            : root.total-card-count > 0 ? 100000 + root.focused-card-index : -1;
 
         // Tab went past the preview's last button: the cards again, or the text being edited.
         focus-gained(reason) => {
@@ -2606,7 +2626,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.stack-count > 0 : Text {
-                            accessible-role: text;
+                            accessible-role: AccessibleRole.text;
                             accessible-label: root.stack-count + (root.stack-count == 1 ? " item" : " items") + " in the paste stack";
                             horizontal-stretch: 0;
                             text: root.stack-count;
@@ -2764,7 +2784,9 @@ export component ShelfWindow inherits Window {
                                 : (stack-plain-ta.has-hover ? Theme.chip-hover : Theme.chip-bg);
                             animate background { duration: Theme.anim-fast; }
                             accessible-role: button;
-                            accessible-label: root.stack-plain-text ? "Paste as plain text: on" : "Paste as plain text: off";
+                            accessible-label: "Paste as plain text";
+                            accessible-checkable: true;
+                            accessible-checked: root.stack-plain-text;
                             accessible-action-default => { root.stack-toggle-plain-text(); }
 
                             stack-plain-ta := TouchArea {
@@ -3130,6 +3152,7 @@ export component ShelfWindow inherits Window {
                         background: new-clip-ta.has-hover ? Theme.chip-hover : transparent;
                         accessible-role: button;
                         accessible-label: "New clip";
+                        accessible-item-index: 504;
                         accessible-action-default => { root.open-new-clip(); }
                         if root.bar-focus == 4 : KeyRing {}
 
@@ -3600,6 +3623,7 @@ export component ShelfWindow inherits Window {
                                     background: confirm-cat-ta.has-hover ? Theme.tab-active-bg : Theme.tab-drop-bg;
                                     accessible-role: button;
                                     accessible-label: "Add category";
+                                    accessible-action-default => { confirm-cat-ta.clicked(); }
 
                                     confirm-cat-ta := TouchArea {
                                         mouse-cursor: pointer;
@@ -3630,6 +3654,7 @@ export component ShelfWindow inherits Window {
                                     background: cancel-cat-ta.has-hover ? Theme.tab-hover : transparent;
                                     accessible-role: button;
                                     accessible-label: "Cancel";
+                                    accessible-action-default => { root.cancel-add-category(); }
 
                                     cancel-cat-ta := TouchArea {
                                         mouse-cursor: pointer;
@@ -4787,7 +4812,7 @@ export component ShelfWindow inherits Window {
                     progress: root.download-progress;
                 }
                 Text {
-                    accessible-role: text;
+                    accessible-role: AccessibleRole.text;
                     accessible-label: root.download-message;
                     accessible-live-region: polite;
                     horizontal-stretch: 1;
@@ -4814,6 +4839,7 @@ export component ShelfWindow inherits Window {
                     background: dl-copy-ta.pressed ? Theme.toast-action-pressed : dl-copy-ta.has-hover ? Theme.toast-action-hover : transparent;
                     accessible-role: button;
                     accessible-label: "Copy";
+                    accessible-item-index: 505;
                     accessible-action-default => { root.download-copy-ready(); }
                     if root.bar-focus == 5 : KeyRing {}
                     dl-copy-ta := TouchArea {
@@ -4841,6 +4867,7 @@ export component ShelfWindow inherits Window {
                     background: dl-retry-ta.pressed ? Theme.toast-action-pressed : dl-retry-ta.has-hover ? Theme.toast-action-hover : transparent;
                     accessible-role: button;
                     accessible-label: "Retry";
+                    accessible-item-index: 506;
                     accessible-action-default => { root.download-retry(); }
                     if root.bar-focus == 6 : KeyRing {}
                     dl-retry-ta := TouchArea {

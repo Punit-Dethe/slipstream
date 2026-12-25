@@ -956,7 +956,7 @@ component VideoOverlay inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 40px;
             height: 40px;
-            accessible-role: text;
+            accessible-role: AccessibleRole.text;
             accessible-label: "Loading video";
             private property <int> tick: Theme.reduced-motion ? 0 : Math.mod(Math.floor(animation-tick() / 80ms), 12);
             for i in 12 : Rectangle {

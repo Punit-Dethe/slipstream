@@ -88,6 +88,8 @@ component GlassButton inherits Rectangle {
         );
     accessible-role: button;
     accessible-label: root.label;
+    accessible-enabled: !root.disabled;
+    accessible-action-default => { if !root.disabled { root.clicked(); } }
 
     ta := TouchArea {
         mouse-cursor: root.disabled ? default : pointer;
@@ -261,6 +263,29 @@ export component ShelfCard inherits Rectangle {
             ? @linear-gradient(180deg, Theme.card-hover-top 0%, Theme.card-hover-bg 45%, Theme.card-hover-bottom 100%)
             : @linear-gradient(180deg, Theme.card-bg-top 0%, Theme.card-bg 45%, Theme.card-bg-bottom 100%);
 
+    // What a screen reader says: the name or a short content, then the kind. A protected card
+    // only ever gives the name it was given and its type; its `title` never holds the content.
+    accessible-role: list-item;
+    accessible-label: data.secret-concealed
+        ? (data.custom-title != "" ? data.custom-title + ", " : "")
+            + (data.secret-label != "" ? data.secret-label : "Secret")
+            + (data.secret-unlocked ? ", protected, unlocked" : ", protected")
+        : (data.custom-title != "" ? data.custom-title
+            : root.is-link && data.subtitle != "" && data.subtitle != data.title ? data.subtitle + ", " + data.title
+            : data.title)
+            + (data.type-label != "" ? ", " + data.type-label : "");
+    accessible-description: (data.favorite ? "Starred, " : "")
+        + root.footer-time-text
+        + (data.source-name != "" ? ", from " + data.source-name : "")
+        + (data.stack-order > 0 ? ", " + data.stack-order + " in the paste stack" : "")
+        + (data.select-order > 0 ? ", " + data.select-order + " in the selection" : "")
+        + (data.pending-file ? ", " + data.download-hint : "")
+        + (root.copied ? ", copied" : "");
+    accessible-item-selectable: true;
+    accessible-item-selected: data.selected;
+    accessible-item-index: 100000 + data.model-index;
+    accessible-action-default => { root.card-clicked(data.id, data.model-index, false, false); }
+
     width: CardMetrics.width;
     height: CardMetrics.height;
     border-radius: CardMetrics.radius;
@@ -305,6 +330,8 @@ export component ShelfCard inherits Rectangle {
     }
 
     if root.is-media : Image {
+
+        accessible-role: none;
         width: root.width;
         height: root.height;
         source: data.thumbnail;
@@ -325,6 +352,8 @@ export component ShelfCard inherits Rectangle {
             clip: true;
 
             Image {
+
+                accessible-role: none;
                 width: parent.width;
                 height: clamp(self.width * data.thumbnail.height / max(1, data.thumbnail.width),
                     parent.height, root.height * 3);
@@ -336,6 +365,8 @@ export component ShelfCard inherits Rectangle {
         }
 
         Text {
+
+            accessible-role: none;
             x: root.pad;
             y: art.height + 6px;
             width: root.content-w;
@@ -365,6 +396,8 @@ export component ShelfCard inherits Rectangle {
             height: self.art;
 
             if data.has-svg-artwork : Image {
+
+                accessible-role: none;
                 width: 100%;
                 height: 100%;
                 source: data.thumbnail;
@@ -569,6 +602,8 @@ export component ShelfCard inherits Rectangle {
         alignment: end;
 
         Text {
+
+            accessible-role: none;
             text: data.custom-title != "" ? data.custom-title : data.title;
             color: root.is-svg-light ? Theme.svg-card-light-ink : Theme.svg-card-dark-ink;
             font-family: Theme.font-sans;
@@ -666,6 +701,7 @@ export component ShelfCard inherits Rectangle {
 
     // One line for explicitly named photos or videos.
     if root.is-media && root.caption-text != "" : Text {
+        accessible-role: none;
         x: root.pad;
         y: root.content-bottom - root.line;
         width: root.content-w;
@@ -688,6 +724,8 @@ export component ShelfCard inherits Rectangle {
         private property <length> art-bottom: caption.y - 6px;
 
         if data.link-artwork == LinkArtwork.favicon : Image {
+
+            accessible-role: none;
             x: (parent.width - self.width) / 2;
             y: round((parent.art-bottom - self.height) / 2px) * 1px + 3px;
             width: CardMetrics.center-icon;
@@ -705,6 +743,8 @@ export component ShelfCard inherits Rectangle {
         }
 
         caption := Text {
+
+            accessible-role: none;
             x: root.pad;
             y: root.content-bottom - self.height;
             width: root.content-w;
@@ -737,6 +777,8 @@ export component ShelfCard inherits Rectangle {
         }
 
         if data.thumbnail.width > 0 : Image {
+
+            accessible-role: none;
             x: root.pad;
             y: 5px;
             width: root.content-w;
@@ -753,6 +795,8 @@ export component ShelfCard inherits Rectangle {
             alignment: end;
 
             Text {
+
+                accessible-role: none;
                 text: data.custom-title != "" ? data.custom-title : data.title;
                 color: Theme.card-ink;
                 font-family: Theme.font-sans;
@@ -796,6 +840,8 @@ export component ShelfCard inherits Rectangle {
                     alignment: start;
 
                     for span in code-line.spans : Text {
+
+                        accessible-role: none;
                         horizontal-stretch: 0;
                         text: span.text;
                         color: Theme.code-color(span.role);
@@ -812,6 +858,7 @@ export component ShelfCard inherits Rectangle {
 
     // Renamed excerpts keep only the leading complete lines above a common title.
     if root.named-text : Text {
+        accessible-role: none;
         x: root.pad;
         y: root.content-bottom - root.line;
         width: root.content-w;
@@ -856,6 +903,8 @@ export component ShelfCard inherits Rectangle {
                     height: parent.height;
 
                     span-txt := Text {
+
+                        accessible-role: none;
                         x: 0px;
                         y: 0px;
                         height: parent.height;
@@ -893,6 +942,8 @@ export component ShelfCard inherits Rectangle {
         alignment: end;
 
         Text {
+
+            accessible-role: none;
             text: data.body-text;
             color: root.named-text ? Theme.card-ink-2 : Theme.card-ink;
             font-family: Theme.font-sans;
@@ -936,6 +987,8 @@ export component ShelfCard inherits Rectangle {
         }
 
         if secret-box.show-timer : Text {
+
+            accessible-role: none;
             x: root.pad;
             y: secret-box.icon-y + secret-box.icon-d + secret-box.timer-gap;
             width: root.content-w;
@@ -952,6 +1005,8 @@ export component ShelfCard inherits Rectangle {
         }
 
         secret-caption := Text {
+
+            accessible-role: none;
             x: root.pad;
             y: root.content-bottom - self.height;
             width: root.content-w;
@@ -967,9 +1022,6 @@ export component ShelfCard inherits Rectangle {
             wrap: data.custom-title != "" ? word-wrap : no-wrap;
             overflow: elide;
             vertical-alignment: data.custom-title != "" ? top : center;
-            accessible-label: data.custom-title != ""
-                ? (data.custom-title + ", " + (data.secret-label != "" ? data.secret-label : "Secret") + ", protected")
-                : ((data.secret-label != "" ? data.secret-label : "Secret") + ", protected");
         }
     }
 
@@ -983,6 +1035,8 @@ export component ShelfCard inherits Rectangle {
         spacing: 2px;
 
         if data.custom-title != "" || data.subtitle != "" : Text {
+
+            accessible-role: none;
             text: data.custom-title != "" ? data.title : data.subtitle;
             color: root.light-swatch ? Theme.on-swatch-light-meta : Theme.on-swatch-dark-meta;
             font-family: data.custom-title != "" ? Theme.font-mono : Theme.font-sans-small;
@@ -994,6 +1048,8 @@ export component ShelfCard inherits Rectangle {
         }
 
         Text {
+
+            accessible-role: none;
             text: data.custom-title != "" ? data.custom-title : data.title;
             color: root.light-swatch ? Theme.on-swatch-light : Theme.on-swatch-dark;
             font-family: data.custom-title != "" ? Theme.font-sans : Theme.font-mono;
@@ -1025,6 +1081,8 @@ export component ShelfCard inherits Rectangle {
             background: data.has-source-icon || data.source-glyph != "" ? transparent : data.source-badge-color;
 
             if data.has-source-icon : Image {
+
+                accessible-role: none;
                 width: 100%;
                 height: 100%;
                 source: data.source-icon;
@@ -1045,6 +1103,8 @@ export component ShelfCard inherits Rectangle {
             }
 
             if !data.has-source-icon && data.source-glyph == "" : Text {
+
+                accessible-role: none;
                 width: 100%;
                 height: 100%;
                 text: data.source-monogram;
@@ -1064,6 +1124,7 @@ export component ShelfCard inherits Rectangle {
             min-width: 0px;
             height: root.footer-h;
             type-label := Text {
+                accessible-role: none;
                 x: 0px;
                 width: min(self.preferred-width, max(parent.width * 0.36, parent.width - time-label.preferred-width));
                 height: root.footer-h;
@@ -1079,6 +1140,8 @@ export component ShelfCard inherits Rectangle {
             }
 
             time-label := Text {
+
+                accessible-role: none;
                 x: type-label.width;
                 width: max(0px, parent.width - self.x);
                 height: root.footer-h;
@@ -1093,7 +1156,6 @@ export component ShelfCard inherits Rectangle {
                 vertical-alignment: center;
                 wrap: no-wrap;
                 overflow: elide;
-                accessible-label: data.source-name + ", " + data.type-label + ", " + root.footer-time-text;
             }
         }
 
@@ -1109,6 +1171,8 @@ export component ShelfCard inherits Rectangle {
                 : Theme.card-hint-bg;
 
             hint-text := Text {
+
+                accessible-role: none;
                 width: 100%;
                 height: 100%;
                 text: root.shortcut-hint;
@@ -1143,6 +1207,8 @@ export component ShelfCard inherits Rectangle {
                 : self.on-dark-surface ? Theme.stack-pos-media-border : Theme.stack-pos-border;
 
             stack-pos-text := Text {
+
+                accessible-role: none;
                 width: 100%;
                 height: 100%;
                 text: data.stack-order;
@@ -1197,6 +1263,8 @@ export component ShelfCard inherits Rectangle {
         visible: self.opacity > 0.01;
 
         order-text := Text {
+
+            accessible-role: none;
             width: 100%;
             height: 100%;
             text: data.select-order;
@@ -1300,8 +1368,6 @@ export component ShelfCard inherits Rectangle {
                 : root.effective-light-surface
                     ? #00000018
                     : #ffffff1c;
-            accessible-role: image;
-            accessible-label: root.data.download-hint;
             if root.data.download-progress >= 0 : SendRing {
                 width: 14px;
                 height: 14px;

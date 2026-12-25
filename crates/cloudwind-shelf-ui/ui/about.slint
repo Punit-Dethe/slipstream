@@ -4,9 +4,18 @@
 
 import { Theme } from "theme.slint";
 import { CloseIcon } from "icons.slint";
+import { PressFocus } from "preview.slint";
 
 component AboutSlintBadge inherits Rectangle {
     preferred-width: 232px;
+    accessible-role: button;
+    accessible-label: "Made with Slint, opens slint.dev";
+    accessible-action-default => { Platform.open-url("https://slint.dev"); }
+
+    PressFocus {
+        radius: 12px;
+        clicked => { Platform.open-url("https://slint.dev"); }
+    }
 
     TouchArea {
         mouse-cursor: pointer;
@@ -99,6 +108,7 @@ export component AboutOverlay inherits Rectangle {
                 alignment: start;
 
                 Image {
+                    accessible-role: none;
                     width: 36px;
                     height: 36px;
                     source: root.brand-icon;
@@ -195,6 +205,14 @@ export component AboutOverlay inherits Rectangle {
         background: close-ta.has-hover ? Theme.chip-hover : Theme.chip-bg;
         border-width: 1px;
         border-color: Theme.card-border;
+        accessible-role: button;
+        accessible-label: "Close About";
+        accessible-action-default => { close-ta.clicked(); }
+
+        PressFocus {
+            radius: 8px;
+            clicked => { close-ta.clicked(); }
+        }
 
         close-ta := TouchArea {
             mouse-cursor: pointer;
