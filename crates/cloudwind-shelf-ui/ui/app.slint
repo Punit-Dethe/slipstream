@@ -1018,6 +1018,7 @@ export component ShelfWindow inherits Window {
     private property <string> preview-buttons: !root.preview.active ? "" : root.preview.id + (root.preview.editing ? "e" : root.preview.secret-revealed ? "r" : "v")
         + (root.preview-video.state == "unsupported" ? "u" : "");
     changed preview-buttons => {
+        root.preview-focus-seq = 0;
         if !root.preview.editing && !search-input.has-focus && !key-scope.has-focus && !root.adding-category && !root.show-about {
             key-scope.focus();
         }

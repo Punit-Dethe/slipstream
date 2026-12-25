@@ -426,6 +426,27 @@ fn preview_buttons_take_the_keyboard_and_give_it_back() {
 }
 
 #[test]
+fn an_opened_preview_leaves_the_keyboard_on_the_cards() {
+    let ctrl = shelf(ShelfEdge::Top);
+    let ui = ctrl.window();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let (copies, enters) = (Rc::clone(&log), Rc::clone(&log));
+    ui.on_preview_copy(move || copies.borrow_mut().push("button"));
+    ui.on_key_enter(move || enters.borrow_mut().push("card"));
+    focus_card(ui, CardKind::Text, false);
+    for _ in 0..2 {
+        key(ui, " ");
+        key(ui, Key::Return);
+        key(ui, Key::Tab);
+        key(ui, Key::Return);
+        key(ui, Key::Escape);
+        assert!(!ui.get_preview().active);
+        key(ui, Key::Return);
+    }
+    assert_eq!(*log.borrow(), ["card", "button", "card", "card", "button", "card"]);
+}
+
+#[test]
 fn f6_walks_through_the_parts_and_shift_arrows_select() {
     let ctrl = shelf(ShelfEdge::Top);
     let ui = ctrl.window();
