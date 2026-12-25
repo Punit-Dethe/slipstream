@@ -25,7 +25,6 @@ use crate::{
     library::{LibraryFilter, LibraryPage, LibraryTab},
     model::{
         Category, CategoryId, Item, ItemId, Kind, Lane, LinkMeta, NewItem, Payload, RichFormats,
-        SourceApp,
     },
     pictures::{show_pictures, Pictures},
     retention::RetentionPolicy,
@@ -126,11 +125,7 @@ impl LockedShelf {
         item.custom_title = envelope.title.clone().or(item.custom_title);
         item.secret_kind = None;
         item.secret_concealed = false;
-        item.origin.app = envelope.app.clone().map(|name| SourceApp {
-            name,
-            key: None,
-            icon_png: None,
-        });
+        item.origin.app = self.main.envelope_app(&envelope).ok().flatten();
         item.has_rich = !envelope.formats.is_empty();
         if let Some(name) = &envelope.name {
             let mime = envelope.mime.clone().unwrap_or_default();

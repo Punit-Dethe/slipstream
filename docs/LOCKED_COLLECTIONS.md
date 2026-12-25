@@ -76,13 +76,14 @@ All use P-256, AES-256-GCM and HKDF-SHA256, which every system has built in.
 The box holds JSON:
 
 ```json
-{"v":1,"kind":"text|link|color|image|file","text":"…","title":"…","app":"…","name":"…","mime":"…","size":123,"key":"<base64>",
+{"v":1,"kind":"text|link|color|image|file","text":"…","title":"…","app":"…","icon":"<base64 PNG, at most 32 KiB>","name":"…","mime":"…","size":123,"key":"<base64>",
  "thumb":"<base64 PNG or JPEG, at most 32 KiB>","formats":{"html":"<base64>","rtf":"<base64>"},"link":{"title":"…","description":"…"},
  "in":["all","<collection uid>"],"secret":"<kind>"}
 ```
 
 - Absent fields are left out. `in` lists where the item was before its collection was locked, for removing the lock. `secret` is there for protected items, also in a
-  locked collection, where nothing outside the box tells it. `title`, `app` and `in` are only used there.
+  locked collection, where nothing outside the box tells it. `title`, `app`, `icon` and `in` are only used there.
+- `icon` is the small icon of `app`. It is optional: phones ignore it, and a computer without it shows the icon other items of that app have.
 - **Encrypted file:** a random 32-byte `key` per file. The file is cut into pieces of 262,144 bytes, each AES-256-GCM with the nonce `f ‖ 000000 ‖ n` (`f` = 1 for the last piece, else 0;
   `n` = number of the piece, 8 bytes big endian), stored as ciphertext ‖ tag one after the other. An empty file is one empty last piece. Any part can be read without the rest.
 - JSON over 900 KiB: first `formats` are dropped, then the text goes to the file as UTF-8 (`kind` stays, `text` is absent, `key` is present).

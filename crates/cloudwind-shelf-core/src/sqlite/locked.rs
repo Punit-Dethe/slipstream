@@ -42,6 +42,7 @@ const KEY_META: &str = "vault.key:";
 /// encrypted by the system.
 pub(super) const HERE: &str = "\"\"";
 const MAX_THUMB: usize = 32 * 1024;
+const MAX_ICON: usize = 32 * 1024;
 
 pub(super) const LOCKED_CATEGORY: &str = "EXISTS (SELECT 1 FROM library_fields lf
     JOIN categories lc ON lc.sync_uid = lf.uid WHERE lf.kind = 0 AND lf.field = 'locked' AND lf.value = 'true' AND lc.id = ";
@@ -834,11 +835,42 @@ impl SqliteStore {
         Ok(true)
     }
 
+    /// The app an item in a locked collection came from. Without an icon in the envelope (sealed by
+    /// a phone or an older version) it gets the one other items of that app have.
+    pub(super) fn envelope_app(&self, envelope: &Envelope) -> Result<Option<SourceApp>> {
+        let Some(name) = envelope.app.clone() else {
+            return Ok(None);
+        };
+        let sealed = envelope.icon.as_ref().and_then(|icon| STANDARD.decode(icon).ok());
+        let icon: Option<Vec<u8>> = match sealed.filter(|icon| icon.len() <= MAX_ICON) {
+            Some(icon) => Some(icon),
+            None => self
+                .lock()
+                .prepare_cached(
+                    "SELECT png FROM source_icons WHERE app_name = ?1 ORDER BY id DESC LIMIT 1",
+                )
+                .db()?
+                .query_row([&name], |r| r.get(0))
+                .optional()
+                .db()?,
+        };
+        Ok(Some(SourceApp {
+            name,
+            key: None,
+            icon_png: icon.map(Into::into),
+        }))
+    }
+
     /// Put what would tell something about an item in a locked collection into the envelope: its
     /// title, its app and where else it is.
     fn pack_place(&self, item: &Item, envelope: &mut Envelope) -> Result<()> {
         envelope.title = item.custom_title.clone();
-        envelope.app = item.origin.app.as_ref().map(|app| app.name.clone());
+        let app = item.origin.app.as_ref();
+        envelope.app = app.map(|app| app.name.clone());
+        envelope.icon = app
+            .and_then(|app| app.icon_png.as_ref())
+            .filter(|icon| icon.len() <= MAX_ICON)
+            .map(|icon| STANDARD.encode(icon));
         envelope.places = (!item.hidden_from_history)
             .then(|| "all".to_owned())
             .into_iter()
@@ -929,7 +961,8 @@ impl SqliteStore {
         shown.custom_title = envelope.title.take();
         shown.secret_kind = Some(secret.unwrap_or(SecretKind::ProtectedNote));
         shown.secret_concealed = true;
-        let app = envelope.app.take();
+        let app = self.envelope_app(&envelope)?;
+        (envelope.app, envelope.icon) = (None, None);
         let places = std::mem::take(&mut envelope.places);
         let sealed = envelope.seal(vault)?;
         drop(envelope);
@@ -941,7 +974,7 @@ impl SqliteStore {
             .execute(
                 &format!(
                     "UPDATE items SET lane = 'clipboard', kind = 'text', secret_concealed = 1, secret_kind = ?2,
-                         custom_title = ?3, app_name = ?4, search_body = ?5, hidden_from_history = 1
+                         custom_title = ?3, app_name = ?4, search_body = ?5, hidden_from_history = 1, source_icon_id = ?6
                      WHERE id = ?1 AND sealed = 1 AND secret_concealed = 0 AND NOT {}",
                     in_locked("items.id")
                 ),
@@ -949,8 +982,9 @@ impl SqliteStore {
                     id.0,
                     shown.secret_kind.map(|kind| kind.as_str()),
                     shown.custom_title,
-                    app,
+                    app.as_ref().map(|app| &app.name),
                     super::search_body(&shown),
+                    super::source_icon_id(&tx, app.as_ref())?,
                 ],
             )
             .db()?;
@@ -1108,11 +1142,7 @@ impl SqliteStore {
         let in_place = item.secret_concealed;
         if !in_place {
             plain.custom_title = envelope.title.clone();
-            plain.origin.app = envelope.app.clone().map(|name| SourceApp {
-                name,
-                icon_png: None,
-                key: None,
-            });
+            plain.origin.app = self.envelope_app(envelope)?;
             plain.lane = Lane::Clipboard;
         }
         plain.secret_kind = None;
@@ -1167,7 +1197,8 @@ impl SqliteStore {
                         file_path = ?5, file_name = ?6, file_size = ?7, mime = ?8, sha256 = ?9,
                         custom_title = ?10, app_name = ?11, thumb = ?12, dedupe_key = ?13, search_body = ?14,
                         is_code = ?15, has_rich = ?16, thumb_bytes = ?17, secret_kind = NULL,
-                        secret_concealed = 0, hidden_from_history = iif(?18, hidden_from_history, 1)
+                        secret_concealed = 0, hidden_from_history = iif(?18, hidden_from_history, 1),
+                        source_icon_id = iif(?18, source_icon_id, ?19)
                      WHERE id = ?1 AND sealed = 1 AND NOT {}",
                     in_locked("items.id")
                 ),
@@ -1193,6 +1224,7 @@ impl SqliteStore {
                         .and_then(|path| path.metadata().ok())
                         .map(|meta| super::to_db(meta.len())),
                     in_place,
+                    super::source_icon_id(&tx, plain.origin.app.as_ref())?,
                 ],
             )
             .db()?;

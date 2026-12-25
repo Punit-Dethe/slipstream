@@ -779,6 +779,45 @@ fn the_shelf_shows_locked_items_only_while_open() {
     assert!(locked_picture(&PathBuf::from("locked-picture").join(&file.0)).is_none());
 }
 
+#[test]
+fn a_locked_item_keeps_the_icon_of_its_app() {
+    use crate::sqlite::LockedShelf;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = trusted(dir.path());
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let keys = cat(&a, "Keys");
+    let icon: Arc<[u8]> = b"icon-of-the-app-qzx".as_slice().into();
+    let from_app = |text: &str, icon: Option<Arc<[u8]>>, category: Option<&CategoryId>| {
+        let app = SourceApp { name: "Zettelapp".into(), icon_png: icon, key: None };
+        let item = NewItem::from_text(Lane::Clipboard, text, Origin::pc(Some(app)), crate::now_secs());
+        a.insert_with_status(item.in_category(category.cloned()), false).unwrap().0.id
+    };
+    let id = from_app("with an icon", Some(icon.clone()), Some(&keys));
+    lock(&a, &keys);
+    both(&a, &b);
+    assert!(on_disk(dir.path(), "icon-of-the-app-qzx").is_empty(), "it is only in the box");
+    let icons = |store: &Arc<SqliteStore>| {
+        let shelf = LockedShelf::new(Arc::clone(store));
+        shelf.open().unwrap();
+        let filter = LibraryFilter { tab: LibraryTab::Category(keys.clone()), ..Default::default() };
+        let page = shelf.try_list_cards_page(&filter, 10, 0, &[]).unwrap();
+        page.items.into_iter().map(|item| item.origin.app.unwrap().icon_png).collect::<Vec<_>>()
+    };
+    assert_eq!(icons(&a), [Some(icon.clone())]);
+
+    // One that was sealed without its icon shows the one other items of the app have.
+    from_app("without an icon", None, Some(&keys));
+    a.settle_stragglers(&mut BTreeMap::new(), 0, 0).unwrap();
+    assert_eq!(icons(&a).iter().flatten().count(), 1);
+    from_app("in the open", Some(icon.clone()), None);
+    assert_eq!(icons(&a).iter().flatten().count(), 2);
+
+    unlock(&a, &keys);
+    let app = a.try_get_item(&id).unwrap().unwrap().origin.app.unwrap();
+    assert_eq!((app.name.as_str(), app.icon_png), ("Zettelapp", Some(icon)));
+}
+
 /// The protected items of a device by their title or kind, with what the unlock shows.
 fn secrets(store: &SqliteStore) -> Vec<(String, String)> {
     let mut all: Vec<_> = store
