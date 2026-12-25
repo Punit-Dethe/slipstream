@@ -38,6 +38,8 @@ actor CloudEngine {
         var dirty: Set<Int>?
         var crossShard: [String: Bool]?
         var remerged: Int64?
+        /// Earlier versions of the app passed over what they did not know in the records.
+        var format: Int? = 1
     }
 
     private struct Selection {
@@ -142,6 +144,12 @@ actor CloudEngine {
         journalURL = directory.appendingPathComponent("journal.json")
         if FileManager.default.fileExists(atPath: journalURL.path) {
             journal = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: journalURL))
+            if journal.format != 1 {
+                journal.format = 1
+                journal.token = nil
+                journal.rebuild = true
+                journal.dirty = nil
+            }
         } else {
             journal = Journal()
             try JSONEncoder().encode(journal).write(to: journalURL, options: .atomic)
@@ -308,7 +316,8 @@ actor CloudEngine {
         let before = try store.revision()
         let remergeGen = try store.cloudRemergeGeneration()
         let needsRemerge = remergeGen != (journal.remerged ?? 0)
-        if deferFetch, !needsRemerge, journal.token != nil, journal.pending.isEmpty, journal.relay.isEmpty,
+        let asksForKeys = try store.driveKeysMissing()
+        if deferFetch, !needsRemerge, !asksForKeys, journal.token != nil, journal.pending.isEmpty, journal.relay.isEmpty,
            !journal.rebuild, lastRevision == before {
             return result()
         }
@@ -348,6 +357,16 @@ actor CloudEngine {
             try save()
         }
 
+        if asksForKeys {
+            // The copies here are without the keys, so they are read from Drive again.
+            for object in stateObjects(journal.objects) where object.key.flatMap(CloudStateKey.init)?.bucket == CloudStateKey.collections {
+                try? FileManager.default.removeItem(at: directory.appendingPathComponent(snapshotName(object)))
+            }
+            journal.dirty = (journal.dirty ?? (journal.rebuild ? Set(0...CloudStateKey.collections) : [])).union([CloudStateKey.collections])
+            journal.rebuild = true
+            try save()
+            try store.driveKeysAsked()
+        }
         let oldStates = stateObjects(journal.objects)
         var newStates = stateObjects(inventory.objects)
         let refreshCoverage = journal.rebuild || oldStates != newStates || !journal.unreadable.isEmpty
@@ -461,7 +480,7 @@ actor CloudEngine {
         let indexed = journal.crossShard ?? [:]
         var unreadable: Set<String> = []
         var crossShard: [String: Bool] = [:]
-        let drive = self.drive
+        let drive = self.drive, store = self.store
         try await withThrowingTaskGroup(of: (id: String, name: String, linked: Bool?).self) { group in
             var running = 0
             func record(_ result: (id: String, name: String, linked: Bool?)) {
@@ -483,7 +502,7 @@ actor CloudEngine {
                     running -= 1
                 }
                 group.addTask {
-                    let linked = try await Self.cacheState(object, key: key, target: target, cached: cached, drive: drive)
+                    let linked = try await Self.cacheState(object, key: key, target: target, cached: cached, drive: drive, store: store)
                     return (object.id, name, linked)
                 }
                 running += 1
@@ -496,7 +515,7 @@ actor CloudEngine {
     }
 
     private static func cacheState(_ object: DriveObject, key: CloudStateKey, target: URL, cached: Bool,
-                                   drive: DriveStore) async throws -> Bool? {
+                                   drive: DriveStore, store: LibraryStore) async throws -> Bool? {
         let partial = target.appendingPathExtension("partial")
         do {
             if !cached {
@@ -504,13 +523,24 @@ actor CloudEngine {
                 if let sha = object.sha256Checksum, try fileDigest(partial).sha != sha { throw CloudError.invalid }
             }
             var linked = false
+            var vault: LibraryCollection?
             try CloudWire.read(cached ? target : partial, key: key) { record in
+                if case .collection(let row) = record, row.vault?.values.contains(where: { !$0.v.isEmpty }) == true { vault = row }
                 if key.bucket != CloudStateKey.collections,
                    record.aliases.contains(where: { CloudWire.bucket($0) != key.bucket }) { linked = true }
             }
             if !cached {
                 try Task.checkCancellation()
                 let files = FileManager.default
+                if let vault {
+                    // The keys go to the Keychain. The copy of the records that stays here is without them.
+                    try store.applyCloud(collections: [vault], items: [], identities: [])
+                    let clean = target.appendingPathExtension("clean")
+                    defer { try? files.removeItem(at: clean) }
+                    try Self.copyWithoutKeys(partial, key: key, to: clean)
+                    try files.removeItem(at: partial)
+                    try files.moveItem(at: clean, to: partial)
+                }
                 if files.fileExists(atPath: target.path) { try files.removeItem(at: target) }
                 try files.moveItem(at: partial, to: target)
             }
@@ -521,6 +551,14 @@ actor CloudEngine {
         } catch is DecodingError {
             try? FileManager.default.removeItem(at: partial)
             return nil
+        }
+    }
+
+    private static func copyWithoutKeys(_ source: URL, key: CloudStateKey, to target: URL) throws {
+        try CloudWire.write(target, key: key, device: "") { append in
+            try CloudWire.read(source, key: key) { record in
+                if case .collection(let row) = record { try append(.collection(row.withoutKeys)) } else { try append(record) }
+            }
         }
     }
 
@@ -669,12 +707,14 @@ actor CloudEngine {
                            collectionAliases: collectionAliases.groups())
     }
 
-    private static func normalizeCovered(_ item: LibraryItem, includeCollection: (String) -> String?) -> LibraryItem {
+    private static func normalizeCovered(_ item: LibraryItem,
+                                         includeCollection: (String, Field<Bool>, Bool) -> String?) -> LibraryItem {
         var row = item
+        let encrypted = item.content?.v.isLocked == true
         if let fields = item.membership {
             var kept: [String: Field<Bool>] = [:]
             for (id, value) in fields {
-                guard let canonical = includeCollection(id) else { continue }
+                guard let canonical = includeCollection(id, value, encrypted) else { continue }
                 kept[canonical] = newest(kept[canonical], value)
             }
             row.membership = kept.isEmpty ? nil : kept
@@ -700,7 +740,7 @@ actor CloudEngine {
 
     private func itemForCloud(_ item: LibraryItem) throws -> LibraryItem? {
         var row = item
-        guard var field = row.content, field.v.text == nil, !["file", "image"].contains(field.v.kind) else { return row }
+        guard var field = row.content, field.v.text == nil, !field.v.isFile else { return row }
         guard let hash = field.v.hash, let size = field.v.size, (0...1024 * 1024).contains(size),
               let file = localFile(hash), fileSize(file) == size else { return nil }
         let data = try Data(contentsOf: file)
@@ -910,7 +950,11 @@ actor CloudEngine {
             for (job, object) in finished {
                 if let object {
                     let snapshot = directory.appendingPathComponent(snapshotName(object))
-                    try? FileManager.default.linkItem(at: job.payload, to: snapshot)
+                    if job.bucket == CloudStateKey.collections, let key = CloudStateKey(job.write.key) {
+                        try? Self.copyWithoutKeys(job.payload, key: key, to: snapshot)
+                    } else {
+                        try? FileManager.default.linkItem(at: job.payload, to: snapshot)
+                    }
                     await drive.finish(job.write.key, id: object.id, directory: directory)
                 } else {
                     await drive.abandon(job.write.key, directory: directory)
@@ -945,6 +989,11 @@ actor CloudEngine {
                 }
             }
             let body = try fileDigest(target)
+            // It holds the keys until it is in Drive.
+            var place = target
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? place.setResourceValues(values)
             return (Write(key: key.path, digest: digest, sha: body.sha, size: body.size, uids: ids), target)
         } catch {
             try? FileManager.default.removeItem(at: target)

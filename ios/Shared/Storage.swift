@@ -12,7 +12,9 @@ struct Category: Codable, Identifiable, Hashable {
     var syncUID: String? = nil
     var shared: Bool? = nil
     var cloud: Bool? = nil
+    var locked: Bool? = nil
 
+    var isLocked: Bool { locked == true }
     var isShared: Bool { shared != false }
     var isCloudBackedUp: Bool { cloud != false }
 
@@ -33,6 +35,14 @@ struct Clip: Codable, Identifiable {
     var syncUID: String? = nil
     /// Whether the item is in All. Unknown for items mirrored from an older computer.
     var inAll: Bool? = nil
+    /// The kind of a protected item. Its content needs the unlock.
+    var secret: String? = nil
+    /// What it shows was read out of its box after the unlock. Never written to disk.
+    var opened: Bool? = nil
+    var picture: Data? = nil
+
+    var isProtected: Bool { secret != nil }
+    var isOpened: Bool { opened == true }
 
     var effectiveCategories: [String] {
         let multi = unique((categories ?? [])

@@ -41,6 +41,12 @@ func newest(_ current: Field<Bool>?, _ incoming: Field<Bool>?) -> Field<Bool>? {
     return (current.t, current.v ? 1 : 0) < (incoming.t, incoming.v ? 1 : 0) ? incoming : current
 }
 
+/// No title beats a title of the same moment: what a locked item was called stays forgotten.
+private func newestTitle(_ current: Field<String?>?, _ incoming: Field<String?>?) -> Field<String?>? {
+    if let current, let incoming, current.t == incoming.t, incoming.v == nil { return incoming }
+    return newest(current, incoming)
+}
+
 struct LibraryClock: Codable, Equatable {
     var millis: Int64 = 0
     var counter: Int = 0
@@ -125,6 +131,9 @@ struct LibraryCollection: Codable, Equatable {
     var cloud: Field<Bool>?
     /// "Remove it from Drive" (ACCOUNT_AND_ALL.md section 4). Counts while `cloud` is off and not newer.
     var drive_removed: Field<Bool>?
+    var locked: Field<Bool>?
+    /// Only in the pseudo collection "vault": the keys of locked collections. Kept here without the key itself.
+    var vault: [String: Field<String>]?
     var aliases: [String]?
     var keys: [String]?
     var sources: [String: String]?
@@ -135,7 +144,19 @@ struct LibraryCollection: Codable, Equatable {
         return max(name?.t ?? "", color?.t ?? "") > deleted.t
     }
 
-    var stamps: [String] { [name?.t, color?.t, order?.t, deleted?.t, cloud?.t, drive_removed?.t].compactMap { $0 } }
+    var stamps: [String] {
+        [name?.t, color?.t, order?.t, deleted?.t, cloud?.t, drive_removed?.t, locked?.t].compactMap { $0 }
+            + (vault ?? [:]).values.map(\.t)
+    }
+
+    var isLocked: Bool { visible && locked?.v == true }
+
+    /// Says which keys exist. What is written on this phone and compared never holds a key.
+    var withoutKeys: Self {
+        var row = self
+        row.vault = vault?.mapValues { Field(v: "", t: $0.t) }
+        return row
+    }
 
     /// Backup was turned off with "Remove it from Drive" on any device, and not switched again since.
     var removedFromDrive: Bool {
@@ -161,6 +182,12 @@ struct LibraryCollection: Codable, Equatable {
         deleted = newest(deleted, other.deleted)
         if let incoming = other.cloud { cloud = newest(cloud, incoming) }
         if let incoming = other.drive_removed { drive_removed = newest(drive_removed, incoming) }
+        locked = newest(locked, other.locked)
+        for (name, field) in other.vault ?? [:] {
+            if vault == nil { vault = [:] }
+            let known = vault?[name]
+            vault?[name] = newest(known, field)
+        }
         aliases = joined(aliases, other.aliases, excluding: uid)
         if let otherSources = other.sources {
             // The greater uid wins, so the order of exchange does not matter.
@@ -176,6 +203,23 @@ struct LibraryContent: Codable, Equatable {
     var name, mime: String?
     var size: Int64?
     var sha256: String?
+    /// The kind of a protected item. What is in it is only in the box.
+    var secret: String?
+
+    static let lockedKind = "locked"
+    /// Only a device with the key can read it.
+    var isLocked: Bool { kind == Self.lockedKind }
+    /// Encrypted, and nothing outside the box may tell what it is.
+    var isHidden: Bool { isLocked && secret == nil }
+    /// Its bytes are in a file: a picture, a file, or something encrypted that was put into one.
+    var isFile: Bool { ["image", "file"].contains(kind) || isLocked && text == nil }
+
+    var sealed: Data? { isLocked ? format("sealed").flatMap { Data(base64Encoded: $0) } : nil }
+
+    func format(_ name: String) -> String? {
+        guard case .object(let values)? = formats, case .string(let encoded)? = values[name] else { return nil }
+        return encoded
+    }
 
     var hash: String? {
         guard let sha256, matches(sha256, #"^[0-9a-f]{64}$"#) else { return nil }
@@ -190,6 +234,7 @@ struct LibraryContent: Codable, Equatable {
     }
 
     var identity: String? {
+        if isLocked { return nil }
         if ["image", "file"].contains(kind) {
             return hash.map { "\(kind)/sha256:\($0)" }
         }
@@ -264,10 +309,14 @@ struct LibraryItem: Codable, Equatable {
            current.v.size == Int64(inline.utf8.count), current.v.hash == hex(SHA256.hash(data: Data(inline.utf8))) {
             // A LAN record can carry the digest of text that arrives inline through Drive.
             content = incoming
+        } else if let current = content, let incoming = other.content, current.t == incoming.t,
+                  current.v.isHidden, incoming.v.isLocked, incoming.v.secret != nil {
+            // An earlier version of the app kept it without the kind.
+            content = incoming
         } else {
             content = newest(content, other.content)
         }
-        title = newest(title, other.title)
+        title = newestTitle(title, other.title)
         favorite = newest(favorite, other.favorite)
         deleted = newest(deleted, other.deleted)
         withdrawn = newest(withdrawn, other.withdrawn)
@@ -291,6 +340,16 @@ struct LibraryItem: Codable, Equatable {
             app = app ?? other.app
             created = created ?? other.created
         }
+        forgetPlain()
+    }
+
+    /// Whatever would still tell what is in a sealed item goes, however it arrived.
+    private mutating func forgetPlain() {
+        guard let content = content?.v, content.isLocked else { return }
+        keys = nil
+        guard content.secret == nil else { return }
+        if let known = title, known.v != nil { title = Field(v: nil, t: known.t) }
+        app = nil
     }
 
     /// An item protected on another device keeps only its withdrawal and memberships here, never its content.
@@ -370,6 +429,9 @@ enum SyncRoute {
 struct LibraryState {
     /// All is a built-in collection with the same uid on every device. It has no name and is never a category.
     static let allUID = "all"
+    /// Carries the keys of locked collections. Never shown.
+    static let vaultUID = "vault"
+    static func isBuiltIn(_ uid: String) -> Bool { uid == allUID || uid == vaultUID }
 
     var replica: String
     /// Stamps made on this device end with it. The replica stands in for it, as in the merge fixtures.
@@ -378,6 +440,8 @@ struct LibraryState {
     var collections: [String: LibraryCollection] = [:]
     var items: [String: LibraryItem] = [:]
     var privateCollections: Set<String> = []
+    /// This phone can seal: it knows the public half of a key.
+    var hasKey = false
     private(set) var collectionIndex = LibraryIndex()
     private(set) var itemIndex = LibraryIndex()
 
@@ -441,18 +505,40 @@ struct LibraryState {
             || !places.isEmpty && places.allSatisfy { Self.excludesFromAll(collections[$0]?.name?.v) }
     }
 
+    func isLocked(_ uid: String) -> Bool { collections[collectionIndex.resolve(uid)]?.isLocked == true }
+
+    func inLocked(_ item: LibraryItem) -> Bool { categories(of: item).contains(where: isLocked) }
+
+    /// Shown nowhere but in opened locked collections. The lock wins over every other place.
+    func isHidden(_ item: LibraryItem) -> Bool { item.content?.v.isHidden == true || inLocked(item) }
+
+    /// This phone is about to encrypt its content or its title, so it does not leave before.
+    func awaitsSealing(_ item: LibraryItem) -> Bool {
+        guard hasKey, !item.suppressed, let content = item.content?.v, !content.isHidden else { return false }
+        return inLocked(item)
+    }
+
+    /// Whether Drive may still have a member of a collection from before its backup was turned off. If that was
+    /// readable, the encrypted form has to replace it.
+    func keptInDrive(_ uid: String, _ member: Field<Bool>) -> Bool {
+        guard let row = collections[collectionIndex.resolve(uid)], !row.removedFromDrive, let cloud = row.cloud else { return false }
+        return member.t < cloud.t
+    }
+
     /// The places (All and visible collections) an item is in.
     func places(of item: LibraryItem, hidden: Bool = false) -> [String] {
         (inAll(item, hidden: hidden) ? [Self.allUID] : []) + categories(of: item)
     }
 
     func outgoing(_ item: LibraryItem, route: SyncRoute) -> LibraryItem? {
-        outgoing(item, cloud: route.followsBackup)
-    }
-
-    func outgoing(_ item: LibraryItem, cloud: Bool) -> LibraryItem? {
+        if awaitsSealing(item) { return nil }
+        let cloud = route.followsBackup
+        let encrypted = route == .drive && item.content?.v.isLocked == true
         let row = item.filteringMemberships { uid in
-            !isPrivate(uid) && (!cloud || backedUp(uid))
+            guard !isPrivate(uid) else { return false }
+            if !cloud || backedUp(uid) { return true }
+            guard encrypted, let member = item.membership?[uid] else { return false }
+            return keptInDrive(uid, member)
         }
         let memberships = row.membership ?? [:]
         let hasLiveMembership = memberships.contains { uid, field in
@@ -480,7 +566,7 @@ struct LibraryState {
     }
 
     func isWithheldForCloud(_ item: LibraryItem) -> Bool {
-        !item.suppressed && item.membership?.isEmpty == false && outgoing(item, cloud: true) == nil
+        !item.suppressed && item.membership?.isEmpty == false && outgoing(item, route: .drive) == nil
     }
 
     mutating func refreshCollectionKeys(comparedTo prior: [String: LibraryCollection]) -> Set<String> {
@@ -523,9 +609,15 @@ struct LibraryState {
         var remappedCollections: Set<String> = []
         let priorCollections = page.collections.isEmpty ? [:] : collections
         for rawRow in page.collections {
-            let row = rawRow.uid == Self.allUID
-                ? LibraryCollection(uid: Self.allUID, cloud: rawRow.cloud, drive_removed: rawRow.drive_removed)
-                : rawRow
+            var row = rawRow
+            switch rawRow.uid {
+            case Self.allUID:
+                row = LibraryCollection(uid: Self.allUID, cloud: rawRow.cloud, drive_removed: rawRow.drive_removed)
+            case Self.vaultUID:
+                row = LibraryCollection(uid: Self.vaultUID, vault: rawRow.vault).withoutKeys
+            default:
+                row.vault = nil
+            }
             let matchesPrivate = isPrivate(row.uid) || (row.aliases ?? []).contains(where: isPrivate)
             if !local && matchesPrivate {
                 // It stays as it is on this device. Only the backup switch counts, so that "Remove it from Drive"
@@ -551,7 +643,7 @@ struct LibraryState {
             if observeClock { for stamp in row.stamps { clock.observe(stamp, now: now) } }
             let previous = collectionIndex.resolve(row.uid)
             let known = collections[previous]
-            let key = row.uid == Self.allUID ? nil : row.name.map { Self.nameKey($0.v) }
+            let key = Self.isBuiltIn(row.uid) ? nil : row.name.map { Self.nameKey($0.v) }
             var joinedOff: Field<Bool>?
             var matches = collectionIndex.candidates(row.uid, aliases: row.aliases, keys: nil)
             // Another device has joined the aliases. Refusing that here would leave the devices apart for good,
@@ -597,7 +689,7 @@ struct LibraryState {
             result.merge(incoming)
             if let joinedOff { result.cloud = joinedOff }
             result.aliases = joined(result.aliases, Array(matches) + [row.uid], excluding: uid)
-            if uid != Self.allUID, result.sources?[replica] == nil {
+            if !Self.isBuiltIn(uid), result.sources?[replica] == nil {
                 if result.sources == nil { result.sources = [:] }
                 result.sources?[replica] = uid
             }
@@ -609,6 +701,14 @@ struct LibraryState {
             let changed = refreshCollectionKeys(comparedTo: priorCollections)
             delta.collectionsChanged.formUnion(changed)
             delta.collectionsRemoved.subtract(changed)
+            // What was kept back to be encrypted may leave again, and the other way round.
+            let before = Set(priorCollections.values.filter(\.isLocked).map { collectionIndex.resolve($0.uid) })
+            let toggled = before.symmetricDifference(collections.values.filter(\.isLocked).map(\.uid))
+            if !toggled.isEmpty {
+                for item in items.values where item.content?.v.isHidden != true && !toggled.isDisjoint(with: categories(of: item)) {
+                    delta.itemsChanged.insert(item.uid)
+                }
+            }
         }
         if !remappedCollections.isEmpty {
             let affected = items.values.filter { row in
@@ -667,6 +767,7 @@ struct LibraryState {
             }
             incoming.membership = canonical
         }
+        if incoming.content?.v.isLocked == true { incoming.keys = nil }
         if let keys = incoming.keys {
             incoming.keys = unique(keys.map { key in
                 guard let slash = key.firstIndex(of: "/") else { return key }
@@ -761,7 +862,7 @@ struct LibraryState {
     func projectClip(_ row: LibraryItem, categories: [String: Category],
                      collectionIDs: [String: String] = [:], itemIDs: [String: String] = [:],
                      hidden: Bool = false) -> (String, Clip)? {
-        guard !row.suppressed, let content = row.content?.v else { return nil }
+        guard !row.suppressed, let content = row.content?.v, !isHidden(row) else { return nil }
         let memberships = self.categories(of: row).compactMap { uid -> String? in
             let id = collectionIDs[uid] ?? collections[uid]?.sources?[replica] ?? uid
             return categories[id] == nil ? nil : id
@@ -769,8 +870,16 @@ struct LibraryState {
         let isInAll = inAll(row, hidden: hidden)
         // A file that is in no place is not shown.
         guard isInAll || !memberships.isEmpty else { return nil }
-        let size = max(0, content.size ?? Int64(content.text?.utf8.count ?? 0))
         let id = itemIDs[row.uid] ?? row.uid
+        if let secret = content.secret {
+            // Its title and its kind, and nothing of what is in it.
+            return (id, Clip(id: id, kind: LibraryContent.lockedKind, category: memberships.first,
+                title: SecretKind.label(secret, isFile: content.isFile), custom_title: row.title?.v,
+                source: row.origin ?? row.app, size: 0, created: row.created ?? 0, updated: stampMillis(row.content?.t),
+                favorite: row.favorite?.v ?? false, has_file: false, has_thumb: false, categories: memberships,
+                syncUID: row.uid, inAll: isInAll, secret: secret))
+        }
+        let size = max(0, content.size ?? Int64(content.text?.utf8.count ?? 0))
         let html = content.html
         let clip = Clip(id: id, kind: content.kind, category: memberships.first,
             text: content.text, custom_title: row.title?.v, url: content.kind == "link" ? content.text : nil,
@@ -793,7 +902,8 @@ struct LibraryState {
             let id = collectionIDs[row.uid] ?? row.sources?[replica] ?? row.uid
             view.categories[id] = Category(id: id, name: name.v, color: row.color?.v,
                 order: row.order?.v ?? 0, updated: stampMillis(row.stamps.max()), syncUID: row.uid,
-                shared: isPrivate(row.uid) ? false : nil, cloud: row.cloud?.v)
+                shared: isPrivate(row.uid) ? false : nil, cloud: row.cloud?.v,
+                locked: row.isLocked ? true : nil)
         }
         view.items.reserveCapacity(items.count)
         for row in items.values {

@@ -86,6 +86,7 @@ enum GroupSync {
         defer { close(fd) }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { return false }
         try store.migrate()
+        try store.askAgainForKeys(id)
         var changed = false
         var more = true
         while more {
@@ -115,7 +116,7 @@ enum GroupSync {
             let wants = Set(ack.want.filter { matches($0, #"^[0-9a-f]{64}$"#) })
             try store.changeProgress(id) { $0.wants.formUnion(wants) }
         }
-        try store.changeProgress(id) { $0.pushed = revision }
+        if !rest.withoutKeys { try store.changeProgress(id) { $0.pushed = revision } }
         for hash in try store.progress(id).wants.sorted() {
             let pending = store.awaiting(hash)
             let file = FileManager.default.fileExists(atPath: pending.path) ? pending : store.blob(hash)
@@ -179,6 +180,10 @@ enum GroupSync {
     }
 
     static func download(_ clip: Clip, hash: String, store: LibraryStore, computers: [LAN]) async throws -> URL {
+        try await download(clip.syncUID ?? clip.id, hash: hash, size: clip.size, store: store, computers: computers)
+    }
+
+    static func download(_ uid: String, hash: String, size: Int64, store: LibraryStore, computers: [LAN]) async throws -> URL {
         let target = store.blob(hash)
         let pending = store.awaiting(hash)
         let files = FileManager.default
@@ -188,24 +193,24 @@ enum GroupSync {
         try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         func verified() -> Bool {
             guard let digest = try? fileDigest(partial) else { return false }
-            return digest.size == clip.size && digest.sha == hash
+            return digest.size == size && digest.sha == hash
         }
         for lan in computers {
             do {
                 if !verified() {
                     var offset = fileSize(partial)
-                    if offset >= clip.size {
+                    if offset >= size {
                         try? files.removeItem(at: partial)
                         offset = 0
                     }
-                    let query = ["item": clip.syncUID ?? clip.id]
+                    let query = ["item": uid]
                     do {
                         try await lan.download("peer/blob/\(hash)", query: query,
-                                               to: partial, offset: offset, etag: hash, expectedSize: clip.size)
+                                               to: partial, offset: offset, etag: hash, expectedSize: size)
                     } catch let error as LANError where error.status == 416 && offset > 0 {
                         try? files.removeItem(at: partial)
                         try await lan.download("peer/blob/\(hash)", query: query,
-                                               to: partial, offset: 0, etag: hash, expectedSize: clip.size)
+                                               to: partial, offset: 0, etag: hash, expectedSize: size)
                     }
                 }
                 guard verified() else {
