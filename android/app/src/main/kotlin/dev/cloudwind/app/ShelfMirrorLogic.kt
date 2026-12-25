@@ -393,9 +393,9 @@ object ShelfMirrorEngine {
 
 /** Why a queued local shelf operation was quarantined instead of retried. */
 enum class QuarantineReason(val wire: String, val summary: String) {
-    CATEGORY_UNAVAILABLE("category_unavailable", "Category was deleted or made private on PC"),
-    TOO_LARGE("too_large", "Too large for a category (50 MB max)"),
-    REJECTED("rejected", "Rejected by PC");
+    CATEGORY_UNAVAILABLE("category_unavailable", "This collection is no longer on your computer"),
+    TOO_LARGE("too_large", "Too large for a collection (50 MB at most)"),
+    REJECTED("rejected", "Your computer couldn't save this");
 
     companion object {
         fun fromWire(value: String?): QuarantineReason =
@@ -418,12 +418,15 @@ data class QuarantinedShelfOp(
     val title: String = when (op) {
         is PendingShelfOp.AddFileItem -> op.name
         is PendingShelfOp.AddTextItem -> op.text.trim().replace(WHITESPACE, " ").take(80).ifEmpty { "Text clip" }
-        is PendingShelfOp.CreateCategory -> "Category “${op.name}”"
-        is PendingShelfOp.UpdateCategory -> op.name?.let { "Rename category to “$it”" } ?: "Category update"
-        is PendingShelfOp.DeleteCategory -> "Delete category"
-        is PendingShelfOp.UpdateItem -> "Clip update"
+        is PendingShelfOp.CreateCategory -> "Collection “${op.name}”"
+        is PendingShelfOp.UpdateCategory -> op.name?.let { "Rename collection to “$it”" } ?: "Collection change"
+        is PendingShelfOp.DeleteCategory -> "Delete collection"
+        is PendingShelfOp.UpdateItem -> "Clip change"
         is PendingShelfOp.DeleteItem -> "Delete clip"
     }
+
+    /** What the person reads. Released versions stored texts for developers with some edits. */
+    val explanation: String get() = error?.takeIf { it.isNotBlank() && !it.contains("HTTP") && !it.contains("PC") && !it.contains("ategory") } ?: reason.summary
 
     val canMoveToCategory: Boolean
         // Another category has the same size cap, so a too-large item can only be Quick Sent.
@@ -792,7 +795,7 @@ object ShelfOpReplayer {
                     }
                     is PendingShelfOp.AddTextItem -> {
                         if (PendingShelfOp.isPendingId(op.categoryId)) {
-                            store.quarantinePendingOp(op.opId, QuarantineReason.CATEGORY_UNAVAILABLE, "Target category did not sync")
+                            store.quarantinePendingOp(op.opId, QuarantineReason.CATEGORY_UNAVAILABLE, "Its new collection couldn't be made on your computer")
                             quarantined++
                             continue
                         }
@@ -812,7 +815,7 @@ object ShelfOpReplayer {
                         }
                         if (PendingShelfOp.isPendingId(op.categoryId)) {
                             // Keep staged file intact so user can move or Quick Send it.
-                            store.quarantinePendingOp(op.opId, QuarantineReason.CATEGORY_UNAVAILABLE, "Target category did not sync")
+                            store.quarantinePendingOp(op.opId, QuarantineReason.CATEGORY_UNAVAILABLE, "Its new collection couldn't be made on your computer")
                             quarantined++
                             continue
                         }
@@ -869,7 +872,7 @@ object ShelfOpReplayer {
                     is ShelfOpErrorKind.CategoryUnavailable -> {
                         if (op is PendingShelfOp.AddTextItem || op is PendingShelfOp.AddFileItem) {
                             // Never silently delete user content whose target category was deleted/made private.
-                            val detail = if (kind.status == 403) "Category is private on PC" else "Category was deleted on PC"
+                            val detail = if (kind.status == 403) "Your computer no longer shares this collection" else "This collection was deleted on your computer"
                             store.quarantinePendingOp(op.opId, QuarantineReason.CATEGORY_UNAVAILABLE, detail)
                             quarantined++
                         } else {
@@ -884,15 +887,14 @@ object ShelfOpReplayer {
                     is ShelfOpErrorKind.Permanent -> {
                         val reason = if (kind.status == 413) QuarantineReason.TOO_LARGE else QuarantineReason.REJECTED
                         // Preserve staged file on quarantine so the user can Quick Send or delete it.
-                        // User-facing text: the summary covers 413; otherwise name the status, never a raw error code.
-                        store.quarantinePendingOp(op.opId, reason, if (kind.status == 413) null else "Your PC rejected this (HTTP ${kind.status})")
+                        store.quarantinePendingOp(op.opId, reason, null)
                         quarantined++
                     }
                     is ShelfOpErrorKind.Transient -> {
                         if (kind.status != null && kind.status in 500..599) {
                             val retries = store.incrementOpRetry(op.opId)
                             if (retries >= MAX_SERVER_ERROR_RETRIES) {
-                                store.quarantinePendingOp(op.opId, QuarantineReason.REJECTED, "PC server error (HTTP ${kind.status})")
+                                store.quarantinePendingOp(op.opId, QuarantineReason.REJECTED, null)
                                 quarantined++
                                 continue
                             }

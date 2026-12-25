@@ -377,7 +377,7 @@ final class ShelfModel: ObservableObject {
     func pair(_ code: String) async {
         guard pairing == nil || usesGroup, !pairingInProgress else { return }
         guard var offer = Pairing.parse(code) else {
-            message = "Scan the pairing QR code shown on the PC."
+            message = "That isn't a Slipstream code. Open Add a device in Slipstream on your computer and use the code shown there."
             return
         }
         let alreadyInGroup = usesGroup

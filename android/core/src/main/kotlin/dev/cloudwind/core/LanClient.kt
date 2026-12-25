@@ -145,7 +145,7 @@ class LanUnauthorized(
 ) : LanUnavailable(message)
 
 /** `POST /lan/v1/pair` rejected an expired or already-used pairing token (`401 {"error":"invalid_pair_token"}`). */
-class LanPairConflict : IOException("These devices use different Google accounts. Sign in with the same one on both.")
+class LanPairConflict : Explained("These devices use different Google accounts. Sign in with the same one on both.")
 
 class LanInvalidPairToken(message: String = "Pairing code expired or already used") : IOException(message)
 

@@ -9,18 +9,18 @@ struct LANError: LocalizedError {
     var code: String
     var errorDescription: String? {
         switch code {
-        case "device_revoked": "The PC removed this phone."
-        case "removed": "This iPhone was removed. Scan a computer’s pairing code to join again."
+        case "device_revoked": "This iPhone is no longer connected to your computer. Open Add a device there and scan the new code."
+        case "removed": "This iPhone was removed. Scan the code on any of your computers to join again."
         case "account_conflict": "These devices use different Google accounts. Sign in with the same one on both."
         case "invalid_pair_token", "offer_closed": "That code is no longer shown. Open Add a device on the other computer again."
         case "wrong_time": "The date is wrong on this phone or on the computer. Correct it, then try again."
-        case "key_kept": "The device was removed, but it can still connect to your other devices over the internet. Slipstream will try again to change the connection key."
-        case "too_large": "This item is too large for a category."
-        case "offline": "The PC is offline."
+        case "key_kept": "The device was removed, but for now it can still reach your other devices over the internet. Slipstream keeps trying to end that."
+        case "too_large": "This item is too large for a collection (50 MB at most)."
+        case "offline": "Couldn't reach your computer. Check that it's on and on the same Wi-Fi."
         case "offer_unreachable": "Couldn't reach the other device. Check the internet connection, or connect both to the same Wi-Fi."
-        case "storage": "There is not enough free storage."
-        case "integrity": "The received file could not be verified."
-        default: "The transfer could not be completed."
+        case "storage": "This phone is low on space. Free some up, then try again."
+        case "integrity": "This file didn't arrive complete. Try again."
+        default: "That didn't work. Try again."
         }
     }
 
@@ -723,7 +723,7 @@ enum ConnectionState: String, Equatable {
         case .connecting: "Connecting…"
         case .connected: "Connected"
         case .offline: "Offline"
-        case .needsPairing: "Needs Pairing"
+        case .needsPairing: "Not Connected"
         }
     }
 }

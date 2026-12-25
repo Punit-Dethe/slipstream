@@ -1,5 +1,7 @@
 package dev.cloudwind.app
 
+import dev.cloudwind.core.Explained
+import dev.cloudwind.core.PHONE_IS_FULL
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -208,7 +210,7 @@ object SendNaming {
 }
 
 /** Thrown when Quick Send exceeds the 100-item or 2 GiB queue cap. */
-class SendQueueLimitException(message: String) : IOException(message)
+class SendQueueLimitException(message: String) : Explained(message)
 
 /**
  * Persistent staging queue for files shared into Cloudwind.
@@ -300,12 +302,13 @@ class SendQueue(private val dir: File) {
 
     private fun checkCapacityLocked(current: List<SendJob>, incomingBytes: Long) {
         if (current.size >= MAX_ITEMS) {
-            throw SendQueueLimitException("Quick Send queue is full ($MAX_ITEMS items max). Connect to your PC on Wi-Fi to clear it.")
+            throw SendQueueLimitException("$MAX_ITEMS things are already waiting to be sent. Open Slipstream on the same Wi-Fi as your computer first.")
         }
         val usedBytes = current.sumOf { it.size.coerceAtLeast(0L) }
         val adding = incomingBytes.coerceAtLeast(0L)
         if (usedBytes + adding > MAX_TOTAL_BYTES) {
-            throw SendQueueLimitException("Quick Send queue is full (2 GB max). Connect to your PC on Wi-Fi to clear it.")
+            throw SendQueueLimitException(if (usedBytes == 0L) "This is too large for Quick Send (2 GB at most)."
+                else "2 GB are already waiting to be sent. Open Slipstream on the same Wi-Fi as your computer first.")
         }
     }
 
@@ -314,7 +317,7 @@ class SendQueue(private val dir: File) {
         val reserve = 32L * 1024 * 1024 // keep at least 32 MiB free on internal storage
         val usable = dir.usableSpace
         if (usable > 0L && usable < neededBytes + reserve) {
-            throw IOException("Not enough free space on phone")
+            throw Explained(PHONE_IS_FULL)
         }
     }
 
@@ -359,7 +362,7 @@ class SendQueue(private val dir: File) {
 
         val tmp = File(dir, "stage-${UUID.randomUUID()}.tmp")
         try {
-            val input = resolver.openInputStream(uri) ?: throw IOException("Could not open shared file")
+            val input = resolver.openInputStream(uri) ?: throw Explained("Couldn't read this file. Try sharing it again.")
             // Hash while copying: the direct link needs the SHA-256 up front, and this saves a second full read.
             val md = MessageDigest.getInstance("SHA-256")
             input.use { src ->
@@ -511,8 +514,7 @@ class SendQueue(private val dir: File) {
     }
 }
 
-internal fun waitingForPc(settings: Settings): String =
-    "Waiting for ${settings.pcName ?: "your PC"} on your Wi-Fi"
+internal fun waitingForPc(settings: Settings): String = waitingForPcMessage(settings.pcName)
 
 /**
  * Sends staged shares over pinned LAN TLS. Unfinished jobs stay on disk for WorkManager to retry.
@@ -936,7 +938,7 @@ object SendScheduler {
 
 class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun getForegroundInfo(): androidx.work.ForegroundInfo {
-        val pc = Settings(applicationContext).pcName ?: "your PC"
+        val pc = Settings(applicationContext).pcName ?: "your computer"
         return Notifications.foregroundProgress(
             applicationContext,
             TransferProgress(title = "Sending to $pc…", text = "Sending over Wi-Fi", indeterminate = true),
@@ -975,7 +977,7 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 onTransferStart = { name ->
                     if (fgStart == 0L && budget.remainingMs() > 0L) {
                         try {
-                            val pc = name ?: "your PC"
+                            val pc = name ?: "your computer"
                             setForegroundAsync(
                                 Notifications.foregroundProgress(
                                     ctx,
@@ -1004,20 +1006,18 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 },
                 onExpired = { expired ->
                     val count = expired.size
-                    val pc = settings.pcName ?: "your PC"
-                    val noun = if (count == 1) "item" else "items"
-                    val verb = if (count == 1) "was" else "were"
+                    val pc = settings.pcName ?: "your computer"
                     Notifications.showSendResult(
                         ctx,
-                        "Quick Send failed (expired)",
-                        "$count queued $noun couldn't reach $pc within 7 days and $verb removed.",
+                        "Not sent",
+                        (if (count == 1) "1 item" else "$count items") + " couldn't reach $pc for 7 days. Send again when both are on the same Wi-Fi.",
                     )
                 },
             )
             when {
                 outcome.retry -> {
                     if (!emittedBatch && !isStopped && runAttemptCount == 0) {
-                        Notifications.showSendResult(ctx, "Quick Send queued", waiting())
+                        Notifications.showSendResult(ctx, "Waiting to send", waiting())
                     }
                     Result.retry()
                 }
@@ -1025,7 +1025,7 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     if (outcome.sent > 0 && !emittedBatch) {
                         val total = outcome.sent
                         Notifications.showSendResult(
-                            ctx, "Sent $total item${if (total == 1) "" else "s"} to PC", "Sent directly over Wi-Fi",
+                            ctx, if (total == 1) "Sent" else "Sent $total items", "To ${settings.pcName ?: "your computer"}",
                         )
                     }
                     Result.success()
@@ -1036,7 +1036,7 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             Result.failure()
         } catch (_: IOException) {
             if (!emittedBatch && !isStopped && runAttemptCount == 0) {
-                Notifications.showSendResult(ctx, "Quick Send queued", waiting())
+                Notifications.showSendResult(ctx, "Waiting to send", waiting())
             }
             Result.retry()
         } finally {

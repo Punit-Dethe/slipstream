@@ -52,7 +52,7 @@ object BatchProgressMath {
     }
 
     fun pcLabel(pcName: String?): String =
-        pcName?.trim()?.takeIf { it.isNotEmpty() } ?: "PC"
+        pcName?.trim()?.takeIf { it.isNotEmpty() } ?: "your computer"
 }
 
 /**

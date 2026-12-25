@@ -21,8 +21,8 @@ class ConnectionStatusTest {
     fun content_description_distinguishes_connected_pc_fallback_and_disconnected() {
         assertEquals("Connected to Studio PC", connectionButtonContentDescription(connected = true, pcName = "Studio PC"))
         assertEquals("Connected to Studio PC", connectionButtonContentDescription(connected = true, pcName = "  Studio PC  "))
-        assertEquals("Connected to PC", connectionButtonContentDescription(connected = true, pcName = ""))
-        assertEquals("Connected to PC", connectionButtonContentDescription(connected = true, pcName = "   "))
+        assertEquals("Connected to your computer", connectionButtonContentDescription(connected = true, pcName = ""))
+        assertEquals("Connected to your computer", connectionButtonContentDescription(connected = true, pcName = "   "))
         assertEquals("Not connected", connectionButtonContentDescription(connected = false, pcName = "Studio PC"))
         assertEquals("Not connected", connectionButtonContentDescription(connected = false, pcName = ""))
     }
@@ -67,7 +67,7 @@ class ConnectionStatusTest {
             locale = Locale.US,
         )
         assertEquals("Studio PC", connectedNamed.title)
-        assertEquals("Connected on home Wi-Fi", connectedNamed.statusText)
+        assertEquals("Connected over Wi-Fi", connectedNamed.statusText)
         assertEquals(ConnectionTone.CONNECTED, connectedNamed.tone)
         assertEquals("Today, 16:35", connectedNamed.lastSyncText)
         assertEquals("Sync now", connectedNamed.actionLabel)
@@ -79,7 +79,7 @@ class ConnectionStatusTest {
             locale = Locale.US,
         )
         assertEquals("Connected", connectedUnnamed.title)
-        assertEquals("On home Wi-Fi", connectedUnnamed.statusText)
+        assertEquals("Over Wi-Fi", connectedUnnamed.statusText)
         assertEquals(ConnectionTone.CONNECTED, connectedUnnamed.tone)
         assertEquals("Sync now", connectedUnnamed.actionLabel)
 
@@ -89,7 +89,7 @@ class ConnectionStatusTest {
             zoneId = utc,
             locale = Locale.US,
         )
-        assertEquals("Syncing 1 edit…", syncingOne.statusText)
+        assertEquals("Syncing 1 change…", syncingOne.statusText)
         assertEquals(ConnectionTone.SYNCING, syncingOne.tone)
 
         val syncingMany = connectionPopoverModel(
@@ -98,7 +98,7 @@ class ConnectionStatusTest {
             zoneId = utc,
             locale = Locale.US,
         )
-        assertEquals("Syncing 3 edits…", syncingMany.statusText)
+        assertEquals("Syncing 3 changes…", syncingMany.statusText)
         assertEquals(ConnectionTone.SYNCING, syncingMany.tone)
 
         val disconnectedNamed = connectionPopoverModel(
@@ -120,7 +120,7 @@ class ConnectionStatusTest {
             locale = Locale.US,
         )
         assertEquals("Not connected", disconnectedUnnamed.title)
-        assertEquals("Waiting on home Wi-Fi", disconnectedUnnamed.statusText)
+        assertEquals("Connects on the same Wi-Fi as your computer", disconnectedUnnamed.statusText)
         assertEquals("Never synced", disconnectedUnnamed.lastSyncText)
         assertEquals("Reconnect", disconnectedUnnamed.actionLabel)
 
@@ -130,7 +130,7 @@ class ConnectionStatusTest {
             zoneId = utc,
             locale = Locale.US,
         )
-        assertEquals("Not connected · 2 pending", disconnectedPending.statusText)
+        assertEquals("Not connected · 2 changes waiting", disconnectedPending.statusText)
         assertEquals(ConnectionTone.WARNING, disconnectedPending.tone)
         assertEquals("Reconnect", disconnectedPending.actionLabel)
 
@@ -156,7 +156,7 @@ class ConnectionStatusTest {
         assertEquals("Reconnect", connecting.actionLabel)
 
         assertEquals("Connecting to Studio PC", connectionButtonContentDescription(ConnectionState.CONNECTING, "Studio PC"))
-        assertEquals("Connecting to PC", connectionButtonContentDescription(ConnectionState.CONNECTING, ""))
+        assertEquals("Connecting to your computer", connectionButtonContentDescription(ConnectionState.CONNECTING, ""))
         assertEquals("Not connected", connectionButtonContentDescription(ConnectionState.NEEDS_PAIRING, "Studio PC"))
         assertEquals(ConnectionState.NEEDS_PAIRING, UiState().connectionState)
         assertEquals(ConnectionState.OFFLINE, UiState(paired = true).connectionState)

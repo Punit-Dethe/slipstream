@@ -1,5 +1,6 @@
 package dev.cloudwind.app
 
+import dev.cloudwind.core.Explained
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -98,7 +99,7 @@ internal object YourDevices {
             val offered = reply.members.filterNot { it.id == own } + record
             if (!group.join(anchor, own, offered, HubClock.now())) {
                 val early = !Stamps.counts(record.added.t, Stamps.latest(group.clock, HubClock.now()))
-                throw IOException(if (early) WRONG_TIME else "Invalid device list")
+                throw if (early) Explained(WRONG_TIME) else IOException("Invalid device list")
             }
             val joined = (before ?: DeviceList(own, emptyList())).with(group)
                 .mergeMetadata(anchor, reply.accounts, reply.hub, HubClock.now())
@@ -113,7 +114,7 @@ internal object YourDevices {
         synchronized(lock) {
             if (current(ctx) == null) {
                 SecureStore(ctx).loadPairing()?.let {
-                    throw IOException("Couldn't add this phone yet. Open the latest Slipstream on ${it.pcName ?: "your computer"} on the same Wi-Fi, then try again.")
+                    throw Explained("Couldn't sign in yet. Update Slipstream on ${it.pcName ?: "your computer"} first, then try again with both on the same Wi-Fi.")
                 }
                 save(ctx, DeviceList.start(publicKey(), Settings(ctx).effectiveDeviceName(), null, HubClock.now(), ::sign))
             }

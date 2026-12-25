@@ -1,5 +1,6 @@
 package dev.cloudwind.app
 
+import dev.cloudwind.core.PHONE_IS_FULL
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
@@ -48,6 +49,7 @@ sealed interface KeptFile {
  * clip files (never fetched until the user explicitly opens, copies, or shares a clip).
  */
 object ShelfCache {
+    private const val INCOMPLETE = "This file didn't arrive complete. Try again."
     private const val THUMB_MAX_BYTES = 20L * 1024 * 1024 // 20 MiB
     private const val FILE_MAX_BYTES = 64L * 1024 * 1024 // 64 MiB
     private const val TEXT_NAME = "clip.txt"
@@ -256,7 +258,7 @@ object ShelfCache {
             if (!DownloadIntegrity.hasEnoughSpace(availableBytes(dir), needed)) {
                 part.delete()
                 etagFile.delete()
-                return ShelfFileResult.Failed("Not enough free space on this phone")
+                return ShelfFileResult.Failed(PHONE_IS_FULL)
             }
         }
 
@@ -315,13 +317,13 @@ object ShelfCache {
             }
         } catch (e: LanRevoked) {
             RevocationHandler.handleRevoked(ctx, e)
-            return ShelfFileResult.Failed(if (shared) "This phone is no longer one of your devices" else "This phone was unpaired from the PC")
+            return ShelfFileResult.Failed(if (shared) "This phone is no longer one of your devices" else "This phone is no longer connected to your computer")
         } catch (_: IOException) {
             res = null
         }
         return when (val got = res) {
             null -> ShelfFileResult.Failed(
-                if (!shared) "Couldn't reach PC to download file"
+                if (!shared) "Couldn't reach your computer. Check that it's on and on the same Wi-Fi."
                 else if (cloud != null) "Couldn't download this file. Check your internet connection."
                 else if (YourDevices.current(ctx)?.computers.isNullOrEmpty()) "This file isn't in your Google Drive yet"
                 else "None of your computers could send this file right now",
@@ -331,7 +333,7 @@ object ShelfCache {
                 if (normExpectedSha != null && resSha != null && normExpectedSha != resSha) {
                     part.delete()
                     etagFile.delete()
-                    return ShelfFileResult.Failed("Downloaded file failed checksum verification and was deleted")
+                    return ShelfFileResult.Failed(INCOMPLETE)
                 }
                 val effectiveSha = normExpectedSha ?: resSha
                 when (val check = DownloadIntegrity.verifyFile(part, expectedSize, effectiveSha)) {
@@ -347,12 +349,12 @@ object ShelfCache {
                     is DownloadIntegrity.VerifyResult.SizeMismatch -> {
                         part.delete()
                         etagFile.delete()
-                        ShelfFileResult.Failed("Downloaded file was incomplete and was deleted")
+                        ShelfFileResult.Failed(INCOMPLETE)
                     }
                     is DownloadIntegrity.VerifyResult.HashMismatch -> {
                         part.delete()
                         etagFile.delete()
-                        ShelfFileResult.Failed("Downloaded file failed checksum verification and was deleted")
+                        ShelfFileResult.Failed(INCOMPLETE)
                     }
                 }
             }
@@ -361,12 +363,12 @@ object ShelfCache {
                     part.delete()
                     etagFile.delete()
                 }
-                ShelfFileResult.Failed(if (shared) "None of your computers here has this file" else "File is no longer available on your PC")
+                ShelfFileResult.Failed(if (shared) "None of your computers here has this file" else "This file is no longer on your computer")
             }
             ShelfFileFetch.RangeRejected -> {
                 part.delete()
                 etagFile.delete()
-                ShelfFileResult.Failed("Download couldn't resume; please try again")
+                ShelfFileResult.Failed(INCOMPLETE)
             }
         }
     }

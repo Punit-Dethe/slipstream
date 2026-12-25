@@ -33,7 +33,7 @@ object FromPcIntents {
     /** Android 13+ shows its own "copied" confirmation; older versions get a short toast. */
     fun copy(ctx: Context, text: String) {
         val cm = ctx.getSystemService(ClipboardManager::class.java)
-        cm.setPrimaryClip(ClipData.newPlainText("From your PC", text))
+        cm.setPrimaryClip(ClipData.newPlainText("From your computer", text))
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
     }
 }
@@ -92,7 +92,7 @@ object FromPcNotifications {
                     b.setContentIntent(view).addAction(0, FromPcAction.VIEW.label, view)
                 }
                 else -> {
-                    val pcLabel = from ?: Settings(ctx).pcName ?: "your PC"
+                    val pcLabel = from ?: Settings(ctx).pcName ?: "your computer"
                     val text = e.text.orEmpty()
                     val shown = if (text.length > 2000) text.take(2000) + "…" else text
                     b.setContentTitle(if (e.kind == Outbox.LINK) "Link from $pcLabel" else "Text from $pcLabel")
@@ -122,7 +122,7 @@ object FromPcNotifications {
             val nm = ctx.getSystemService(NotificationManager::class.java)
             val n = nm.activeNotifications.count { it.notification.group == GROUP && it.id != SUMMARY_ID }
             if (n < 2) { nm.cancel(SUMMARY_ID); return }
-            val pcLabel = Settings(ctx).pcName ?: "your PC"
+            val pcLabel = Settings(ctx).pcName ?: "your computer"
             val s = NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle("From $pcLabel")
@@ -155,7 +155,7 @@ object FromPcNotifications {
         return try {
             Notifications.ensureChannel(ctx)
             val id = OutboxActions.notificationId(item.id)
-            val pcLabel = from ?: Settings(ctx).pcName ?: "your PC"
+            val pcLabel = from ?: Settings(ctx).pcName ?: "your computer"
             val name = ReceivedNaming.sanitize(item.name)
             val download = downloadIntent(ctx, item.id, id)
             val n = NotificationCompat.Builder(ctx, CHANNEL)
@@ -180,11 +180,11 @@ object FromPcNotifications {
     fun showFailure(ctx: Context, noSpace: Boolean, integrityError: Boolean = false, from: String? = null) {
         try {
             Notifications.ensureChannel(ctx)
-            val pcLabel = from ?: Settings(ctx).pcName ?: "your PC"
+            val pcLabel = from ?: Settings(ctx).pcName ?: "your computer"
             val body = when {
-                noSpace -> "Your phone is low on space (at least 128 MB free required). Free some up and it will try again."
-                integrityError -> "The downloaded file didn't match the PC's checksum or size and was deleted. Try sending it again."
-                else -> "Open Slipstream on home Wi-Fi to try again."
+                noSpace -> "This phone is low on space. Free some up and Slipstream will try again."
+                integrityError -> "It didn't arrive complete. Slipstream will try again."
+                else -> "Open Slipstream on the same Wi-Fi as your computer to try again."
             }
             val n = NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat)
@@ -207,7 +207,7 @@ object FromPcNotifications {
         if (!enabled(ctx)) return
         try {
             Notifications.ensureChannel(ctx)
-            val pcLabel = Settings(ctx).pcName ?: "your PC"
+            val pcLabel = Settings(ctx).pcName ?: "your computer"
             val open = PendingIntent.getActivity(
                 ctx,
                 PENDING_WAKE_ID,
@@ -217,7 +217,7 @@ object FromPcNotifications {
             val n = NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle("Waiting to receive from $pcLabel")
-                .setContentText("Will download automatically on home Wi-Fi, or tap to open.")
+                .setContentText("It arrives once both are on the same Wi-Fi.")
                 .setContentIntent(open)
                 .setAutoCancel(true)
                 .setSilent(true)
@@ -251,7 +251,7 @@ class FromPcActionReceiver : BroadcastReceiver() {
                 val outboxId = intent.getStringExtra(FromPcNotifications.EXTRA_OUTBOX_ID) ?: return
                 OutboxStore(context).approveDownload(outboxId)
                 if (id != 0) FromPcNotifications.dismiss(context, id)
-                val msg = if (Device.onLocalNetwork(context)) "Downloading from PC…" else "Will download when on Wi-Fi"
+                val msg = if (Device.onLocalNetwork(context)) "Downloading…" else DOWNLOADS_LATER
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 OutboxScheduler.checkSoon(context)
             }

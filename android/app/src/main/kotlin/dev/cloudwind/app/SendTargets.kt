@@ -36,6 +36,9 @@ internal object SendTargets {
         return choices(ctx, found)
     }
 
+    /** Whether there is a computer this phone can send to, now or later. */
+    fun any(ctx: Context): Boolean = YourDevices.current(ctx)?.computers?.isNotEmpty() ?: SecureStore(ctx).hasPairing()
+
     /** The same for computers already known to be reachable. */
     fun choices(ctx: Context, reachable: Set<String>): List<SendTarget> {
         val computers = YourDevices.current(ctx)?.computers.orEmpty()

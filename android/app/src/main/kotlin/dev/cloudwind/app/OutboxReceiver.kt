@@ -163,9 +163,9 @@ class OutboxStore(context: Context) {
         return n
     }
 
-    /** True exactly once per item, after it has failed [FAILS_BEFORE_NOTICE] times. */
-    fun shouldAnnounceFailure(id: String): Boolean {
-        if (sp.getInt("fail_$id", 0) < FAILS_BEFORE_NOTICE || sp.getBoolean("failnote_$id", false)) return false
+    /** True exactly once per item: [atOnce], or after it has failed [FAILS_BEFORE_NOTICE] times. */
+    fun shouldAnnounceFailure(id: String, atOnce: Boolean = false): Boolean {
+        if (!atOnce && sp.getInt("fail_$id", 0) < FAILS_BEFORE_NOTICE || sp.getBoolean("failnote_$id", false)) return false
         sp.edit().putBoolean("failnote_$id", true).apply()
         return true
     }
@@ -561,7 +561,7 @@ class OutboxReceiver(context: Context) {
                     store.noteFailure(item.id)
                     if (tracker != null) {
                         emitBatchProgress(tracker.onItemFailed(item.id, System.currentTimeMillis()), onTransferProgress)
-                    } else {
+                    } else if (store.shouldAnnounceFailure(item.id, atOnce = true)) {
                         FromPcNotifications.showFailure(ctx, noSpace = false, integrityError = true, from = sender)
                     }
                     Log.w(TAG, "outbox integrity failed for ${item.id}: ${e.message}")
@@ -570,7 +570,7 @@ class OutboxReceiver(context: Context) {
                     store.noteFailure(item.id)
                     if (tracker != null) {
                         emitBatchProgress(tracker.onItemFailed(item.id, System.currentTimeMillis()), onTransferProgress)
-                    } else if (e is NoSpace || store.shouldAnnounceFailure(item.id)) {
+                    } else if (store.shouldAnnounceFailure(item.id, atOnce = e is NoSpace)) {
                         FromPcNotifications.showFailure(ctx, noSpace = e is NoSpace, from = sender)
                     }
                     if (e is dev.cloudwind.core.LanUnavailable) {
@@ -827,7 +827,7 @@ object OutboxScheduler {
 
 class OutboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun getForegroundInfo(): ForegroundInfo {
-        val pc = Settings(applicationContext).pcName ?: "your PC"
+        val pc = Settings(applicationContext).pcName ?: "your computer"
         return Notifications.foregroundProgress(
             applicationContext,
             TransferProgress(title = "Receiving from $pc…", text = "Connecting over Wi-Fi", indeterminate = true),
@@ -857,7 +857,7 @@ class OutboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                         // Big files get a dataSync foreground run while the daily Android 15 allowance lasts.
                         if (fgStart == 0L && budget.remainingMs() > 0L) {
                             try {
-                                val pc = Settings(ctx).pcName ?: "your PC"
+                                val pc = Settings(ctx).pcName ?: "your computer"
                                 setForegroundAsync(
                                     Notifications.foregroundProgress(
                                         ctx,

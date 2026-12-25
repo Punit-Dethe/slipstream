@@ -793,7 +793,7 @@ fun ClipDetailContent(
                 }
                 if (isPending) {
                     Text(
-                        text = "Queued",
+                        text = "Waiting",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = col.amber,

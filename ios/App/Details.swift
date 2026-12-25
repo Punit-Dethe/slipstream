@@ -426,7 +426,7 @@ struct ClipGrid: View {
         switch mode {
         case .all: return "All"
         case .favorites: return "Favorites"
-        case .category: return category?.name ?? "Category"
+        case .category: return category?.name ?? "Collection"
         }
     }
 
@@ -500,11 +500,11 @@ struct ClipGrid: View {
                         if model.hasLocalLibrary {
                             Button("Sync & Backup") { syncSettings = true }
                         }
-                        Button("Delete Category", role: .destructive) {
+                        Button("Delete Collection", role: .destructive) {
                             model.scheduleDeleteCategory(category)
                             dismiss()
                         }
-                    } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("Category Options") }
+                    } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("Collection Options") }
                 }
             } else if mode == .all && model.hasLocalLibrary {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -519,7 +519,7 @@ struct ClipGrid: View {
             if mode == .all { CategorySyncSheet(model: model, categoryID: LibraryState.allUID) }
             else if let category { CategorySyncSheet(model: model, categoryID: category.id) }
         }
-        .alert("Rename Category", isPresented: $renaming) {
+        .alert("Rename Collection", isPresented: $renaming) {
             TextField("Name", text: $name)
             Button("Save") {
                 let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -911,7 +911,7 @@ struct ItemDetail: View {
         }
     }
     private func placeName(_ id: String) -> String {
-        id == LibraryState.allUID ? "All" : model.shelf.categories[id]?.name ?? "Category"
+        id == LibraryState.allUID ? "All" : model.shelf.categories[id]?.name ?? "Collection"
     }
     private var currentCategoriesLabel: String {
         if currentCategories.isEmpty {

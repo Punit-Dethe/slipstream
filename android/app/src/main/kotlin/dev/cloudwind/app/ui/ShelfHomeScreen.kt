@@ -99,8 +99,8 @@ fun connectionButtonContentDescription(
 ): String {
     val clean = pcName.trim()
     return when (state) {
-        ConnectionState.CONNECTED -> if (clean.isNotEmpty()) "Connected to $clean" else "Connected to PC"
-        ConnectionState.CONNECTING -> if (clean.isNotEmpty()) "Connecting to $clean" else "Connecting to PC"
+        ConnectionState.CONNECTED -> if (clean.isNotEmpty()) "Connected to $clean" else "Connected to your computer"
+        ConnectionState.CONNECTING -> if (clean.isNotEmpty()) "Connecting to $clean" else "Connecting to your computer"
         ConnectionState.OFFLINE, ConnectionState.NEEDS_PAIRING -> "Not connected"
     }
 }
@@ -163,19 +163,19 @@ fun connectionPopoverModel(
         isConnecting -> "Connecting…"
         else -> "Not connected"
     }
-    val editWord = if (ui.shelfPendingCount == 1) "edit" else "edits"
+    val editWord = if (ui.shelfPendingCount == 1) "change" else "changes"
     val (tone, statusText) = when {
         ui.shelfUnsupported -> ConnectionTone.WARNING to (
-            if (hasPcName) "Update Slipstream on $cleanPcName" else "Update Slipstream on your PC"
+            if (hasPcName) "Update Slipstream on $cleanPcName" else "Update Slipstream on your computer"
             )
         isConnected && ui.shelfPendingCount > 0 -> ConnectionTone.SYNCING to "Syncing ${ui.shelfPendingCount} $editWord…"
         isConnected && computers.size > 1 ->
             ConnectionTone.CONNECTED to "Connected to ${computers.count { it.connected }} of ${computers.size}"
-        isConnected -> ConnectionTone.CONNECTED to (if (hasPcName) "Connected on home Wi-Fi" else "On home Wi-Fi")
+        isConnected -> ConnectionTone.CONNECTED to (if (hasPcName) "Connected over Wi-Fi" else "Over Wi-Fi")
         isConnecting -> ConnectionTone.SYNCING to (if (hasPcName) "Connecting to $cleanPcName…" else "Connecting…")
-        ui.shelfPendingCount > 0 -> ConnectionTone.WARNING to "Not connected · ${ui.shelfPendingCount} pending"
+        ui.shelfPendingCount > 0 -> ConnectionTone.WARNING to "Not connected · ${ui.shelfPendingCount} $editWord waiting"
         hasPcName -> ConnectionTone.DISCONNECTED to "Not connected"
-        else -> ConnectionTone.DISCONNECTED to "Waiting on home Wi-Fi"
+        else -> ConnectionTone.DISCONNECTED to "Connects on the same Wi-Fi as your computer"
     }
     return ConnectionPopoverModel(
         title = title,
@@ -411,7 +411,7 @@ fun ShelfHomeScreen(
                 InsetCard {
                     if (ui.shelfCategories.isEmpty()) {
                         Text(
-                            text = "No shared collections yet",
+                            text = if (ui.sharedCollections) "No collections yet. Make one here or on a computer." else "No collections yet. Make one here, or share one from your computer.",
                             fontSize = 15.sp,
                             color = col.ink2,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -815,7 +815,7 @@ private fun NotSyncedBannerCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = q.error?.takeIf { it.isNotBlank() } ?: q.reason.summary,
+                            text = q.explanation,
                             fontSize = 12.5.sp,
                             color = col.ink2,
                             maxLines = 2,

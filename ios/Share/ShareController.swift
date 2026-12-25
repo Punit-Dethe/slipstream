@@ -87,7 +87,7 @@ private struct ShareScreen: View {
                             }
                         }
                     }
-                    Section("Add to a Category") {
+                    Section("Add to a Collection") {
                         ForEach(categories) { category in
                             Button { send(category: category.id) } label: {
                                 HStack {
@@ -114,7 +114,7 @@ private struct ShareScreen: View {
                             }
                         }
                         Button { newCategory = true } label: {
-                            Label("New Category", systemImage: "plus")
+                            Label("New Collection", systemImage: "plus")
                                 .foregroundStyle(Color.blue)
                         }
                     }
@@ -139,7 +139,7 @@ private struct ShareScreen: View {
                 startReachabilityProbe()
             }
             .onDisappear { cleanup() }
-            .alert("New Category", isPresented: $newCategory) {
+            .alert("New Collection", isPresented: $newCategory) {
                 TextField("Name", text: $name)
                 Button("Create and Add") {
                     let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -154,7 +154,7 @@ private struct ShareScreen: View {
                     else { send(computer: orderedReachable.first?.id) }
                 }
                 Button("Cancel", role: .cancel) {}
-            } message: { Text("Category uploads are limited to 50 MB per file.") }
+            } message: { Text("Collections take files up to 50 MB. Quick Send takes larger files straight to your computer.") }
             .confirmationDialog("Quick Send", isPresented: $choosingComputer, titleVisibility: .visible) {
                 ForEach(orderedReachable) { computer in
                     Button(computer.name.v) { send(computer: computer.id) }
@@ -289,7 +289,7 @@ private struct ShareScreen: View {
                 }
                 let queued = FileManager.default.fileExists(atPath: disk.jobDirectory(job.id).path)
                 if queued {
-                    result = "Queued. Open Slipstream to finish sending."
+                    result = "Waiting to send. Open Slipstream to finish."
                 } else if error == nil {
                     cleanup()
                     done()

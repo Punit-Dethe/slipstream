@@ -201,7 +201,7 @@ fun SettingsScreen(
                         )
                         val syncInfo = when {
                             ui.shelfUnsupported -> "Update computer"
-                            ui.shelfPendingCount > 0 -> "${ui.shelfPendingCount} queued"
+                            ui.shelfPendingCount > 0 -> "${ui.shelfPendingCount} waiting"
                             ui.shelfLastSyncedAtMs > 0L -> relativeTimeAgo(ui.shelfLastSyncedAtMs, nowMs)
                             else -> ""
                         }
@@ -418,7 +418,7 @@ private fun PairedPcRow(ui: UiState, onOpenHomePc: () -> Unit) {
         ConnectionState.CONNECTED -> "Online"
         ConnectionState.CONNECTING -> "Connecting…"
         ConnectionState.OFFLINE -> "Offline"
-        ConnectionState.NEEDS_PAIRING -> "Needs pairing"
+        ConnectionState.NEEDS_PAIRING -> "Not connected"
     }
     Row(
         modifier = Modifier
@@ -436,7 +436,7 @@ private fun PairedPcRow(ui: UiState, onOpenHomePc: () -> Unit) {
         ) {
             IosIconTile(col.slateTile) { PcTileIcon(Color.White) }
             Text(
-                text = ui.pcName.ifBlank { "Paired Computer" },
+                text = ui.pcName.ifBlank { "Your computer" },
                 fontSize = 16.sp,
                 color = col.ink1,
                 maxLines = 1,
@@ -445,7 +445,7 @@ private fun PairedPcRow(ui: UiState, onOpenHomePc: () -> Unit) {
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = if (connState == ConnectionState.CONNECTED && !ui.pcHost.isNullOrBlank()) ui.pcHost else pcState,
+                text = pcState,
                 fontSize = 15.5.sp,
                 color = when (connState) {
                     ConnectionState.CONNECTED -> col.green

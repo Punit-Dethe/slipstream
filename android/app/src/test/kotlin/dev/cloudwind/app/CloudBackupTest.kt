@@ -250,7 +250,7 @@ class CloudBackupTest {
         assertEquals(Reason.SIGN_IN_FAILED, signInFailure(13, null))
         assertEquals(Reason.UNAVAILABLE, signInFailure(null, null))
         assertNull(signInFailure(16, null))
-        says("Couldn't sign in with Google (code 13). Try again.") { throw CloudException(Reason.SIGN_IN_FAILED, 13) }
+        says("Couldn't sign in with Google. Try again.") { throw CloudException(Reason.SIGN_IN_FAILED, 13) }
     }
 
     @Test fun driveFailuresSayWhatHappened() {
@@ -259,8 +259,8 @@ class CloudBackupTest {
         says("Google Drive is busy. Slipstream will try again shortly.", 429)
         says("Google Drive is busy. Slipstream will try again shortly.", 403, "userRateLimitExceeded")
         says("Google Drive is busy. Slipstream will try again shortly.", 403, "rateLimitExceeded")
-        says("Google Drive refused the request (403 accessNotConfigured).", 403, "accessNotConfigured")
-        says("Google Drive refused the request (403).", 403)
+        says("Google Drive couldn't complete the request.", 403, "accessNotConfigured")
+        says("Google Drive couldn't complete the request.", 403)
         says("Google Drive is temporarily unavailable.", 503)
         says("Google Drive is temporarily unavailable.", 0)
     }
@@ -268,7 +268,7 @@ class CloudBackupTest {
     @Test fun anOlderComputerHasToBeUpdatedFirst() {
         SecureStore(ctx).savePairing(Pairing(lanFingerprint = "a".repeat(64), lanPort = 1234, deviceId = "d", lanToken = "t", pcName = "Desk"))
         signIn()
-        assertEquals("Couldn't add this phone yet. Open the latest Slipstream on Desk on the same Wi-Fi, then try again.", state.status)
+        assertEquals("Couldn't sign in yet. Update Slipstream on Desk first, then try again with both on the same Wi-Fi.", state.status)
         assertFalse(cloud.signedIn)
         assertNotNull(SecureStore(ctx).loadPairing())
     }
@@ -477,7 +477,7 @@ class CloudBackupTest {
         val away = connectionPopoverModel(UiState(devices = listOf(phone, desk), pcName = "Desk", cloud = cloud).withConnectionState(ConnectionState.OFFLINE), 0)
         assertEquals("Desk" to "Google Drive · Up to date", away.title to away.statusText)
         val home = connectionPopoverModel(UiState(devices = listOf(phone, desk.copy(connected = true)), pcName = "Desk", cloud = cloud).withConnectionState(ConnectionState.CONNECTED), 0)
-        assertEquals("Connected on home Wi-Fi", home.statusText)
+        assertEquals("Connected over Wi-Fi", home.statusText)
         assertEquals("No computer yet", connectionPopoverModel(UiState(devices = listOf(phone)), 0).title)
         assertEquals("2 over the backup limit", cloudStatusText(CloudStatus(waiting = 3, overLimit = 2)))
         assertEquals("3 waiting for backup", cloudStatusText(CloudStatus(waiting = 3)))

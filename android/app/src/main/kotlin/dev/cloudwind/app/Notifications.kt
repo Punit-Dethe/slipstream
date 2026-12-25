@@ -59,11 +59,11 @@ object Notifications {
                 setShowBadge(false)
             },
         )
-        nm.createNotificationChannel(NotificationChannel(SEND_CHANNEL, "Send to PC", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(SEND_CHANNEL, "Quick Send", NotificationManager.IMPORTANCE_DEFAULT))
         // High importance = heads-up: what you send from the PC drops down from the top of the screen.
         nm.createNotificationChannel(
-            NotificationChannel(FromPcNotifications.CHANNEL, "From your PC", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Text, links and files you send from your PC's shelf"
+            NotificationChannel(FromPcNotifications.CHANNEL, "From your computer", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Text, links and files you send from your computer"
             },
         )
     }

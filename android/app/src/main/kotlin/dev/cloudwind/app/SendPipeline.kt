@@ -1,5 +1,8 @@
 package dev.cloudwind.app
 
+import dev.cloudwind.core.Explained
+import dev.cloudwind.core.PHONE_IS_FULL
+import dev.cloudwind.core.explain
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -9,7 +12,7 @@ import java.io.IOException
 import java.util.UUID
 
 internal class ShelfFileTooLargeException(val fileName: String, val sizeBytes: Long) :
-    IOException("$fileName is larger than the 50 MB category limit")
+    IOException("$fileName is too large for a collection")
 
 internal data class ProbedUriMeta(
     val name: String,
@@ -34,11 +37,11 @@ sealed interface QuickSendOutcome {
 
     fun toastMessage(): String = when (this) {
         Empty -> "Nothing to send"
-        NotPaired -> "Open Slipstream to pair your PC first"
+        NotPaired -> CONNECT_FIRST
         is Queued -> when {
             !onLocalNetwork -> waitingForPcMessage(pcName)
-            count == 1 -> "Queued for Quick Send"
-            else -> "Queued $count items for Quick Send"
+            count == 1 -> "Sending…"
+            else -> "Sending $count items…"
         }
         is PartialError -> message
         is Error -> message
@@ -54,15 +57,18 @@ sealed interface CategoryAddOutcome {
 
     fun toastMessage(): String = when (this) {
         Empty -> "Nothing to add"
-        NotPaired -> "Open Slipstream to pair your PC first"
+        NotPaired -> CONNECT_FIRST
         is Added -> if (count == 1) "Added to $categoryName" else "Added $count items to $categoryName"
-        is TooLarge -> "${SendNaming.shortDisplayName(fileName, 28)} exceeds the 50 MB category limit"
+        is TooLarge -> "${SendNaming.shortDisplayName(fileName, 28)} is too large for a collection (50 MB at most)"
         is Error -> message
     }
 }
 
 internal fun waitingForPcMessage(pcName: String?): String =
-    "Waiting for ${pcName?.trim()?.takeIf { it.isNotEmpty() } ?: "your PC"} on your Wi-Fi"
+    "Sends once this phone and ${pcName?.trim()?.takeIf { it.isNotEmpty() } ?: "your computer"} are on the same Wi-Fi"
+
+internal const val CONNECT_FIRST = "Open Slipstream and connect a computer first"
+internal const val DOWNLOADS_LATER = "Downloads once this phone and your computer are on the same Wi-Fi"
 
 internal fun shelfKindForMime(mime: String?): String =
     if (mime?.startsWith("image/", ignoreCase = true) == true) ShelfSync.KIND_IMAGE else ShelfSync.KIND_FILE
@@ -97,11 +103,11 @@ internal fun <T> enqueueQuickSendItems(
         }
         QuickSendOutcome.Queued(count = queued, onLocalNetwork = onLocalNetwork, pcName = pcName)
     } catch (e: IOException) {
-        if (queued == 0) QuickSendOutcome.Error(e.message ?: "Couldn't read items")
-        else QuickSendOutcome.PartialError(queued, "Queued $queued. Couldn't read the remaining items.")
+        if (queued == 0) QuickSendOutcome.Error(explain(e, "Couldn't read this. Try sharing it again."))
+        else QuickSendOutcome.PartialError(queued, explain(e, "Sending $queued. The rest couldn't be read."))
     } catch (_: SecurityException) {
-        if (queued == 0) QuickSendOutcome.Error("Couldn't access items")
-        else QuickSendOutcome.PartialError(queued, "Queued $queued. Couldn't access the remaining items.")
+        if (queued == 0) QuickSendOutcome.Error("Slipstream isn't allowed to read this. Try sharing it again.")
+        else QuickSendOutcome.PartialError(queued, "Sending $queued. The rest couldn't be read.")
     } finally {
         if (queued > 0) onScheduleBackground()
     }
@@ -155,9 +161,9 @@ internal fun <T> enqueueCategoryItems(
     } catch (e: ShelfFileTooLargeException) {
         CategoryAddOutcome.TooLarge(e.fileName, e.sizeBytes)
     } catch (e: IOException) {
-        CategoryAddOutcome.Error(e.message ?: "Couldn't add clip")
+        CategoryAddOutcome.Error(explain(e, "Couldn't read this. Try adding it again."))
     } catch (_: SecurityException) {
-        CategoryAddOutcome.Error("Couldn't access selected items")
+        CategoryAddOutcome.Error("Slipstream isn't allowed to read this. Try adding it again.")
     } finally {
         if (committedCount < stagedFiles.size) {
             for (i in committedCount until stagedFiles.size) {
@@ -211,12 +217,12 @@ internal object SendPipeline {
         val needed = if (meta.sizeBytes > 0L) meta.sizeBytes else 0L
         val usable = dir.usableSpace
         if (usable > 0L && usable < needed + ShelfShareLimits.STAGE_FREE_RESERVE_BYTES) {
-            throw IOException("Not enough free space on phone")
+            throw Explained(PHONE_IS_FULL)
         }
 
         val kind = shelfKindForMime(meta.mime)
         val dest = File(dir, "${UUID.randomUUID()}.bin")
-        val input = ctx.contentResolver.openInputStream(uri) ?: throw IOException("Couldn't read selected file")
+        val input = ctx.contentResolver.openInputStream(uri) ?: throw Explained("Couldn't read this file. Try picking it again.")
         try {
             var written = 0L
             input.use { src ->
@@ -252,7 +258,7 @@ internal object SendPipeline {
         target?.let { SendTargets.used(appCtx, it.id) }
         return enqueueQuickSendItems(
             items = uris,
-            hasPairing = SecureStore(appCtx).hasPairing(),
+            hasPairing = SendTargets.any(appCtx),
             onLocalNetwork = Device.onLocalNetwork(appCtx),
             pcName = target?.name ?: Settings(appCtx).pcName,
             sharedText = sharedText,

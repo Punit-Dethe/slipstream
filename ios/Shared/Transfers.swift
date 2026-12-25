@@ -60,7 +60,7 @@ enum Transfers {
                 let total = job.items.reduce(Int64(0)) { $0 + max(1, $1.size) }
                 func report(_ item: JobItem? = nil) {
                     if let item { done += max(1, item.size) }
-                    progress(TransferProgress(id: job.id, title: job.category == nil ? "Sending to PC" : "Adding to category",
+                    progress(TransferProgress(id: job.id, title: job.category == nil ? "Sending to computer" : "Adding to collection",
                                               fraction: Double(done) / Double(max(1, total))))
                 }
                 report()
@@ -193,7 +193,7 @@ struct BatchProgress {
         let fraction = expectedBytes > 0
             ? Double(done.values.reduce(0, +)) / Double(expectedBytes)
             : Double(done.count) / Double(expectedItems)
-        return TransferProgress(id: id, title: batch == nil ? "Receiving from PC" : "Receiving files from PC",
+        return TransferProgress(id: id, title: batch == nil ? "Receiving from computer" : "Receiving files from computer",
                                 fraction: min(1, fraction))
     }
 

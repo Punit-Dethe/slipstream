@@ -47,7 +47,7 @@ fun FromPcCard(ui: UiState, a: HomeActions) {
         if (ui.pendingFromPc.isEmpty() && ui.fromPc.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(
-                    text = "Nothing yet",
+                    text = "Things you send from your computer appear here.",
                     fontSize = 16.sp,
                     color = col.ink2,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
