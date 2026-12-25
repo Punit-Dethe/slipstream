@@ -1,0 +1,66 @@
+@font-face{font-family:Hanken;src:url(fonts/hanken-grotesk-latin.woff2) format("woff2");font-weight:100 900}
+@font-face{font-family:Newsreader;src:url(fonts/newsreader-latin-opsz-normal.woff2) format("woff2");font-weight:200 800}
+@font-face{font-family:Newsreader;src:url(fonts/newsreader-latin-opsz-italic.woff2) format("woff2");font-weight:200 800;font-style:italic}
+@font-face{font-family:Cascadia;src:url(fonts/cascadia-mono-latin.woff2) format("woff2");font-weight:200 700}
+*{box-sizing:border-box}
+html{--panel:#000;--under:#000;--ui:#f2f2f4;--ui2:#9a9ea7;--pill:#1c1d21;--table:#1d1f20;--dim:.07;--sh:.5;background:var(--table)}
+html.light{--panel:#f4f5f7;--ui:#1a1c20;--ui2:#626772;--pill:#e3e6eb;--table:#d9d8d2;--dim:0;--sh:.27}
+body{margin:0;font:400 12px/16px Hanken,sans-serif;color:var(--ui);-webkit-font-smoothing:antialiased;overflow-x:hidden}
+button{font:inherit;color:inherit}
+
+.desk{position:relative;height:100vh;min-height:560px;background:#2c3a44 url(../shared/img/ridge.webp) center/cover;overflow:hidden}
+.shelf{position:relative;width:min(1130px,100% - 48px);margin:0 auto;background:var(--panel);border-radius:0 0 24px 24px;padding:11px 0 11px;box-shadow:0 10px 40px #0005;transition:background-color .2s}
+.find{display:flex;align-items:center;gap:8px;padding:0 17px;color:var(--ui2);font-size:12.5px}
+.find svg{width:14px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
+.tabs{display:flex;gap:6px;padding:10px 12px 12px;white-space:nowrap;overflow:hidden}
+.tabs>*{font-weight:500;padding:5px 12px;border-radius:14px;background:var(--pill)}
+.tabs b{background:#fff;color:#17191d;font-weight:650}
+.light .tabs b{box-shadow:0 1px 3px #0002}
+.row{display:flex;gap:12px;margin-top:-8px;padding:12px 14px 9px;overflow-x:auto;scrollbar-width:none;outline:0;--under:var(--panel)}
+.row::-webkit-scrollbar{display:none}
+.theme{position:absolute;right:24px;bottom:24px;border:0;border-radius:18px;padding:10px 18px;background:#0b0c0ecc;color:#fff;font-weight:550;font-size:13px;cursor:pointer}
+.theme:focus-visible{outline:2px solid #fff;outline-offset:3px}
+
+.table{background:var(--table);--under:var(--table);overflow:hidden;transition:background-color .2s}
+#stage{position:relative;width:1440px;height:1700px}
+#stage .c{position:absolute}
+
+/* one card: a 172 x 134 thing with its own outline */
+.c{position:relative;flex:none;width:172px;height:134px;padding:0;border:0;background:none;text-align:left;cursor:pointer;outline:0;color:#1d1b18;transform:rotate(var(--r,0deg));transition:transform .22s cubic-bezier(.2,.8,.3,1)}
+.c>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;display:block}
+.c .t{position:absolute;text-wrap:pretty;overflow-wrap:break-word}
+.c .f{position:absolute;left:13px;bottom:10px;font:600 10.5px/12px Hanken;white-space:nowrap;display:flex;gap:6px}
+.c .f i{font-style:normal;font-weight:450;opacity:.72}
+.serif{font-family:Newsreader,serif}.mono{font-family:Cascadia,monospace}
+.ring{fill:none;stroke-linejoin:round;opacity:0;transition:opacity .12s}
+.ring.a{stroke:#0a84ff;stroke-width:9}.ring.b{stroke:var(--under);stroke-width:4.4}
+.c.on .ring,.c:focus-visible .ring{opacity:1}
+.sh{fill:#000;opacity:var(--sh)}
+.dim{fill:#000;opacity:var(--dim);pointer-events:none}
+.c:hover,.c.on{transform:rotate(calc(var(--r,0deg)*.4)) translateY(-3px)}
+
+.star{position:absolute!important;right:8px;top:7px;width:19px!important;height:19px!important;inset:7px 8px auto auto!important;transform:rotate(9deg);transition:opacity .12s}
+.postcard .star{inset:auto 9px 5px auto!important}
+.act{position:absolute;right:7px;top:7px;display:flex;gap:4px;opacity:0;transition:opacity .12s}
+.act span{width:23px;height:23px;border-radius:50%;background:#141518;display:grid;place-items:center}
+.act svg{width:12px;height:12px;fill:none;stroke:#fff;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.c:hover .act{opacity:1}.c:hover .star{opacity:0}
+
+/* each thing does its own small thing under the pointer */
+.mv{transform-box:view-box;transition:transform .3s cubic-bezier(.2,.8,.3,1)}
+.c:hover .s1{transform:rotate(-3.4deg)}.c:hover .s2{transform:rotate(3.2deg)}
+.s1,.s2{transform-origin:86px 134px}
+.reel{transform-box:fill-box;transform-origin:center}
+.c:hover .reel{animation:reel 2.4s linear infinite}
+@keyframes reel{to{transform:rotate(360deg)}}
+.mark{transform-origin:101px 76px}.c:hover .mark{transform:rotate(-14deg)}
+.bow{transform-origin:131px 38px}.c:hover .bow{transform:rotate(7deg) scale(1.08)}
+.seal{transform-origin:86px 62px}.c:hover .seal{transform:scale(1.09) rotate(-8deg)}
+.peek{}.c:hover .peek{transform:translateY(-5px)}
+.leaf{transform-origin:86px 0}.c:hover .leaf{transform:scaleY(.965)}
+
+@media (max-width:700px){
+  .desk{height:auto;min-height:62vh}.shelf{width:calc(100% - 20px)}
+  .row{gap:10px}
+}
+@media (prefers-reduced-motion:reduce){.c,.c *{transition:none!important;animation:none!important}}

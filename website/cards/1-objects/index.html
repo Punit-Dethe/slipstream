@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en" class="dark">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Objects: cards for the Shelf</title>
+<link rel="stylesheet" href="objects.css">
+<body>
+<main>
+  <section class="desk" aria-label="The Shelf at real size">
+    <div class="shelf">
+      <div class="find"><svg viewBox="0 0 14 14"><circle cx="6" cy="6" r="4.2"/><path d="m9.2 9.2 3 3"/></svg><span>Search</span></div>
+      <div class="tabs"><b>All</b><span>Starred</span><span>House</span><span>Work</span><span>Lisbon</span></div>
+      <div class="row" id="row" tabindex="0" aria-label="Cards"></div>
+    </div>
+    <button class="theme" type="button" aria-pressed="false">Light</button>
+  </section>
+  <section class="table" aria-label="The cards, larger"><div id="stage"></div></section>
+</main>
+<script src="objects.js"></script>
+</body>
+</html>
