@@ -50,8 +50,11 @@ internal class LanHttp(
     private val resolve: (String) -> List<InetAddress> = ::dialable,
 ) : Closeable {
     private val idle = ArrayDeque<Conn>()
+    // Includes active exchanges, idle connections, and sockets still connecting or handshaking.
+    private val sockets = HashSet<Socket>()
+    private var closed = false
 
-    internal class Conn(val socket: SSLSocket) : Closeable {
+    internal class Conn(val raw: Socket, val socket: SSLSocket) : Closeable {
         val input = BufferedInputStream(socket.inputStream, 64 * 1024)
         val output = BufferedOutputStream(socket.outputStream, 64 * 1024)
         var idleSince = 0L
@@ -75,7 +78,7 @@ internal class LanHttp(
             if (closed) return
             closed = true
             val done = reusable && try { drain(body, 64 * 1024) } catch (_: IOException) { false }
-            if (conn != null) if (done) release(conn) else conn.close()
+            if (conn != null) if (done) release(conn) else discard(conn)
         }
     }
 
@@ -83,19 +86,27 @@ internal class LanHttp(
         val addresses = resolve(host)
         var refused: IOException? = null
         for (address in addresses) {
-            val raw = openSocket()
+            val raw = synchronized(idle) {
+                if (closed) throw LanUnavailable("Connection closed")
+                openSocket().also { sockets.add(it) }
+            }
             try {
                 raw.tcpNoDelay = true
                 raw.keepAlive = true
                 raw.connect(InetSocketAddress(address, port), if (addresses.size == 1) connectTimeoutMs else connectTimeoutMs / 3)
             } catch (e: IOException) {
-                try { raw.close() } catch (_: IOException) {}
+                forget(raw)
                 refused = e
                 continue
             }
             return secured(raw)
         }
         throw refused ?: UnknownHostException(host)
+    }
+
+    private fun forget(raw: Socket) {
+        closeSocket(raw)
+        synchronized(idle) { sockets.remove(raw) }
     }
 
     private fun secured(raw: Socket): Conn {
@@ -108,9 +119,9 @@ internal class LanHttp(
                 s.close()
                 throw LanUnavailable("not the paired PC", e)
             }
-            return Conn(s)
-        } catch (e: IOException) {
-            try { raw.close() } catch (_: IOException) {}
+            return Conn(raw, s)
+        } catch (e: Throwable) {
+            forget(raw)
             throw e
         }
     }
@@ -121,7 +132,7 @@ internal class LanHttp(
             val c = idle.removeLast()
             // The PC drops idle connections after 20 s; don't race it.
             if (now - c.idleSince < IDLE_NS && !c.socket.isClosed) return c
-            c.close()
+            discard(c)
         }
         null
     }
@@ -129,13 +140,34 @@ internal class LanHttp(
     private fun release(c: Conn) {
         c.idleSince = System.nanoTime()
         synchronized(idle) {
-            if (idle.size < MAX_IDLE) { idle.addLast(c); return }
+            if (!closed && idle.size < MAX_IDLE && !c.raw.isClosed) { idle.addLast(c); return }
         }
-        c.close()
+        discard(c)
     }
 
     override fun close() {
-        synchronized(idle) { idle.forEach { it.close() }; idle.clear() }
+        val active = synchronized(idle) {
+            closed = true
+            idle.clear()
+            sockets.toList().also { sockets.clear() }
+        }
+        active.forEach(::closeSocket)
+    }
+
+    /** Retires just the pool. The Drive client calls this when it goes idle and is used again later. */
+    fun rest() {
+        val unused = synchronized(idle) { idle.toList().also { idle.clear() } }
+        unused.forEach(::discard)
+    }
+
+    private fun discard(c: Conn) {
+        closeSocket(c.raw)
+        c.close()
+        synchronized(idle) { sockets.remove(c.raw) }
+    }
+
+    private fun closeSocket(socket: Socket) {
+        try { socket.close() } catch (_: IOException) {}
     }
 
     /** A session that has just ended is renewed once, without the caller noticing. */
@@ -199,15 +231,18 @@ internal class LanHttp(
                 }
                 return readResponse(c, method, forceClose = false)
             } catch (e: UploadInterrupted) {
-                c.close()
+                discard(c)
                 throw e
             } catch (e: LanUnavailable) {
-                c.close()
+                discard(c)
                 throw e
             } catch (e: IOException) {
-                c.close()
+                discard(c)
                 if (pooled == null) throw e
                 // Stale keep-alive connection: try once more on a new one.
+            } catch (e: Throwable) {
+                discard(c)
+                throw e
             }
         }
     }

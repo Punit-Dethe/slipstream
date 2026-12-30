@@ -123,6 +123,12 @@ actor CloudEngine {
     private var syncing = false
     private var fileCheckpointFresh = false
     private var retry: [String: (date: Date, delay: Double)] = [:]
+    private var networkVersion = 0
+
+    func networkChanged() {
+        networkVersion &+= 1
+        retry.removeAll()
+    }
     private var filesToUpload: [FileRow] = []
     private var mediaIndex: [String: [DriveObject]]?
     private let devices: CloudDevices?
@@ -1060,6 +1066,7 @@ actor CloudEngine {
         try checkGroupAccount()
         guard !backupRunning, !syncing else { return result() }
         backupRunning = true
+        let network = networkVersion
         let freshCheckpoint = fileCheckpointFresh
         fileCheckpointFresh = false
         defer { backupRunning = false }
@@ -1129,7 +1136,7 @@ actor CloudEngine {
                     case .quota: overLimit += 1
                     case .signInAgain: passFailure = issue.error
                     default:
-                        backoff(issue.key)
+                        if network == networkVersion { backoff(issue.key) }
                         if let error = issue.error as? URLError, [.notConnectedToInternet, .cancelled].contains(error.code) {
                             passFailure = passFailure ?? error
                         }
@@ -1307,6 +1314,7 @@ actor CloudEngine {
         let key = (isThumb ? CloudWire.thumb : CloudWire.blob) + hash
         let retryKey = "get:" + key
         guard retry[retryKey]?.date ?? .distantPast <= Date() else { throw CloudError.unavailable }
+        let network = networkVersion
         var attempted: Set<String> = []
         for listing in [false, true] {
             let candidates = listing ? try await drive.list(key: key) : mediaObjects()[key] ?? []
@@ -1336,10 +1344,14 @@ actor CloudEngine {
                     return target
                 } catch CloudError.invalid { try? files.removeItem(at: partial) }
                 catch CloudError.missing { try? files.removeItem(at: partial) }
-                catch { try Task.checkCancellation(); backoff(retryKey); throw error }
+                catch {
+                    try Task.checkCancellation()
+                    if network == networkVersion { backoff(retryKey) }
+                    throw error
+                }
             }
         }
-        backoff(retryKey)
+        if network == networkVersion { backoff(retryKey) }
         throw CloudError.missing
     }
 }

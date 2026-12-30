@@ -458,9 +458,12 @@ final class CloudBackup {
     func networkChanged() {
         guard active else { return }
         updateGroupHub(wake: true)
-        // Without a hub nothing else notices that the connection is back before the next retry.
-        if retryDelay > 0 {
-            retryDelay = 0
+        guard let engine, cloudEnabled else { return }
+        retryDelay = 0
+        let epoch = generation
+        Task { [weak self] in
+            await engine.networkChanged()
+            guard let self, self.generation == epoch, self.active else { return }
             run()
         }
     }
@@ -520,7 +523,7 @@ final class CloudBackup {
 
     func syncNow() {
         retryDelay = 0
-        networkChanged()
+        updateGroupHub(wake: true)
         run()
     }
 
@@ -631,6 +634,7 @@ final class CloudBackup {
     }
 
     private func show(_ result: CloudEngine.Result) {
+        guard !state.needsSignIn else { return }
         var update = state
         update.blobs = result.blobs
         update.thumbnails = result.thumbnails
@@ -642,6 +646,7 @@ final class CloudBackup {
     }
 
     private func fail(_ error: Error, retry: Bool) {
+        guard !state.needsSignIn else { return }
         if (error as? CloudError) == .signInAgain || (error as? CloudError) == .permission {
             state.needsSignIn = true
             state.status = "Sign in again"

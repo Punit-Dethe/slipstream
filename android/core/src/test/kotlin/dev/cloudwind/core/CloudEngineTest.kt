@@ -471,6 +471,25 @@ class CloudEngineTest {
 
     // ==================== Files ====================
 
+    @Test fun a_new_network_retries_a_failed_upload_without_waiting_for_the_old_deadline() {
+        val phone = phone(1)
+        val collection = phone.library.createCollection("Files")
+        val content = phone.add(collection, "file.pdf", ByteArray(2_000))
+        phone.sync()
+        cloud.fault = { method, path, _, _ ->
+            if (method == "POST" && path.startsWith("/upload/")) throw IOException("offline") else null
+        }
+        assertFailsWith<IOException> { phone.files() }
+        assertTrue(phone.engine.status().wakeAt!! > phone.device.time)
+        cloud.fault = { _, _, _, _ -> null }
+        assertEquals(1, phone.files().waiting)
+
+        phone.engine.networkChanged()
+
+        assertEquals(0, phone.files().waiting)
+        assertNotNull(cloud.blob(content.sha256))
+    }
+
     @Test fun aPhoneKeepsItsOnlyCopyUntilDriveProvablyHasIt() {
         val a = phone(1)
         val bytes = Random(1).nextBytes(20_000)

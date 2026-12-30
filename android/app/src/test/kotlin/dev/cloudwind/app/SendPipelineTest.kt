@@ -6,10 +6,38 @@ import java.io.IOException
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SendPipelineTest {
+    @Test
+    fun failed_queue_publication_does_not_leak_a_payload_or_change_the_previous_queue() {
+        val dir = Files.createTempDirectory("cw-send-publication").toFile()
+        try {
+            val queue = SendQueue(dir)
+            val first = queue.stageText("first", SendDelivery.QUICK)
+            val blockedTemp = File(dir, "jobs.tsv.tmp").apply { mkdir() }
+
+            assertThrows(IOException::class.java) { queue.stageText("second", SendDelivery.QUICK) }
+            val failedShelfAdd = File(dir, "failed-shelf-add").apply { writeText("keep this") }
+            assertThrows(IOException::class.java) {
+                queue.enqueueStagedFile("shared.txt", failedShelfAdd, SendDelivery.QUICK)
+            }
+            assertEquals("keep this", failedShelfAdd.readText())
+            assertEquals(listOf(first), queue.list())
+            assertEquals(listOf(first.fileNameOnDisk), dir.list().orEmpty().filter { it.endsWith(".bin") })
+
+            blockedTemp.delete()
+            val orphan = File(dir, "0123456789abcdef.bin").apply { writeText("orphan") }
+            queue.cleanOrphanTemps(maxAgeMs = 0)
+            assertFalse(orphan.exists())
+            assertTrue(queue.fileFor(first).exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun quick_send_picker_empty_and_unpaired_do_not_schedule_work() {
         var scheduled = 0

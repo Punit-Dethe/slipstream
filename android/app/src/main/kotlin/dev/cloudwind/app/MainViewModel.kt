@@ -257,7 +257,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val statusListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key in STATUS_KEYS) {
             _state.update { cur ->
-                val pcOnline = settings.pcOnNetwork
+                val pcOnline = pcOnNetwork()
                 val nextConn = when {
                     !cur.paired || settings.revokedByPc -> ConnectionState.NEEDS_PAIRING
                     pcOnline -> ConnectionState.CONNECTED
@@ -367,6 +367,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun syncCloudNow() = cloud.ask()
 
+    private fun pcOnNetwork(): Boolean =
+        if (store.hasGroup()) DeviceLinks.online.value.isNotEmpty() else settings.pcOnNetwork
+
     override fun onCleared() {
         commitPendingDelete()
         settings.removeChangeListener(statusListener)
@@ -444,7 +447,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             shownRevision = 0
             observedShelfReset = curReset
         }
-        val curPcOnNetwork = settings.pcOnNetwork
+        val curPcOnNetwork = pcOnNetwork()
         val curPcName = settings.pcName.orEmpty()
         val curMultiCategory = settings.pcMultiCategory
         val curDeviceName = settings.effectiveDeviceName()
@@ -1409,7 +1412,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             refreshShelf()
             val app = getApplication<Application>()
             val paired = YourDevices.current(app) != null || store.loadPairing() != null
-            val pcOnline = settings.pcOnNetwork
+            val pcOnline = pcOnNetwork()
             _state.update { cur ->
                 val nextConn = when {
                     !paired -> ConnectionState.NEEDS_PAIRING

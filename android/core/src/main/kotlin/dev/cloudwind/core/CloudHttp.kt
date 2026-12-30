@@ -59,7 +59,7 @@ class GoogleHttp : CloudHttp {
         }
     }
 
-    override fun rest() = http.close()
+    override fun rest() = http.rest()
 
     /** Also ends what is under way. */
     override fun close() {

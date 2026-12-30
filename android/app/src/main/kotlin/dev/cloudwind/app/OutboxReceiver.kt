@@ -280,7 +280,8 @@ class DownloadsWriter(context: Context, folder: String? = null) {
 
     /** Make it visible in Downloads. Returns the name MediaStore actually gave it. */
     fun publish(uri: Uri): String? {
-        resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        val published = resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        if (published == 0) throw IOException("Couldn't finish saving the Downloads file")
         return try {
             resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) c.getString(0) else null

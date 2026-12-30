@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.update
  * from sync loops, Share sheet, and on-demand workers without unconditional idle polling.
  */
 object ShelfLists {
-    val collectionOrder: Comparator<ShelfCategory> = compareBy<ShelfCategory> { it.order }.thenBy { it.name.lowercase() }
+    val collectionOrder: Comparator<ShelfCategory> = compareBy<ShelfCategory> { it.order }.thenBy { it.id }
     val itemOrder: Comparator<ShelfItem> = compareByDescending<ShelfItem> { it.created }.thenByDescending { it.updated }
 
     /** Puts [changed] into the ordered [list] and takes out [removed], without sorting the rest again. */

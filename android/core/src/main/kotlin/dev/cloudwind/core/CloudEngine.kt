@@ -53,7 +53,7 @@ class CloudEngine(
     private val uploads = Any()
     private val downloads = Semaphore(4)
     /** Files that failed, by key: when to try again, and the wait after that. */
-    private val retry = ConcurrentHashMap<String, Pair<Long, Long>>()
+    @Volatile private var retry = ConcurrentHashMap<String, Pair<Long, Long>>()
     /** Files of other devices that the cloud lacked, and since when. */
     private val missingSince = ConcurrentHashMap<String, Long>()
     /** Items seen over the hub in this session, so deletes and withdrawals still reach online devices. */
@@ -861,6 +861,8 @@ class CloudEngine(
         }
         val originals = library.originals().mapTo(HashSet()) { it.sha256 }
         val at = now()
+        val retries = retry
+        fun ready(key: String) = retries[key]?.let { it.first <= at } ?: true
         val allRows = db.query(
             """SELECT l.sha256, max(l.size), max(l.mime), max(${mine("l")}), max(${stored("l")}) FROM cloud_local l
                WHERE l.sha256 IS NOT NULL AND NOT ${uncovered("l")} GROUP BY l.sha256 ORDER BY 2, 1""",
@@ -904,28 +906,33 @@ class CloudEngine(
             if (row.size > DriveStore.SMALL_UPLOAD) send()
             batch += {
                 val until: () -> Boolean = { stop() || row.size > METERED_LIMIT && !unmetered() }
-                if (wantsFile) attempt(key) { sendFile(row, key, file, row.sha256 in originals, until) }
-                if (wantsThumb) attempt(thumb) { sendThumb(thumb, file, row.mime, stop) }
+                if (wantsFile) attempt(retries, key) { sendFile(row, key, file, row.sha256 in originals, until) }
+                if (wantsThumb) attempt(retries, thumb) { sendThumb(thumb, file, row.mime, stop) }
             }
             if (batch.size == PARALLEL || row.size > DriveStore.SMALL_UPLOAD) send()
         }
         send()
         // What was not tried again has gone or is waiting for something else than time.
-        retry.values.removeIf { it.first <= at }
+        retries.values.removeIf { it.first <= at }
         status()
     }
 
     private fun pictured(mime: String?) = mime != null && (mime.startsWith("image/") || mime.startsWith("video/"))
-    private fun ready(key: String) = retry[key]?.let { it.first <= now() } ?: true
 
-    private fun attempt(key: String, send: () -> Unit) {
+    /** Old in-flight uploads can only update the retry deadlines for their previous network. */
+    fun networkChanged() { retry = ConcurrentHashMap() }
+
+    private fun attempt(retries: MutableMap<String, Pair<Long, Long>>, key: String, send: () -> Unit) {
         try {
             send()
-            retry.remove(key)
+            retries.remove(key)
         } catch (e: IOException) {
-            if ((e as? CloudException)?.reason == Reason.NO_SPACE) overLimit++
-            val wait = retry[key]?.second ?: 5_000
-            retry[key] = now() + wait to minOf(wait * 2, 300_000)
+            val reason = (e as? CloudException)?.reason
+            if (reason == Reason.NO_SPACE) overLimit++
+            if (reason != Reason.STOPPED) {
+                val wait = retries[key]?.second ?: 5_000
+                retries[key] = now() + wait to minOf(wait * 2, 300_000)
+            }
             throw e
         }
     }

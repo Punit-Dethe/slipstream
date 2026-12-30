@@ -5,6 +5,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.SystemClock
 import androidx.work.Configuration
 import androidx.work.NetworkType
@@ -20,6 +22,7 @@ import dev.cloudwind.core.FakeDrive
 import dev.cloudwind.core.Field
 import dev.cloudwind.core.HubConnector
 import dev.cloudwind.core.HubSocket
+import dev.cloudwind.core.LanClient
 import dev.cloudwind.core.LanRevoked
 import dev.cloudwind.core.LibraryCollection
 import dev.cloudwind.core.LibraryContent
@@ -48,6 +51,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -58,6 +62,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 import org.robolectric.shadows.ShadowNetwork
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.shadows.ShadowStatFs
 
 /** Signing in and out, and the files of the app, with a pretended Google and a pretended Drive. */
@@ -374,6 +379,97 @@ class CloudBackupTest {
             Unit
         } finally {
             screen.cancelAndJoin()
+        }
+    }
+
+    @Test fun validationOnTheSameNetworkWakesDriveBeforeItsRetryTimer() = runBlocking {
+        signIn()
+        val manager = ctx.getSystemService(ConnectivityManager::class.java)
+        val connectivity = shadowOf(manager)
+        val network = checkNotNull(manager.activeNetwork)
+        val listening = connectivity.networkCallbacks.size
+        drive.fault = { _, _, _, _ -> throw IOException("no route") }
+        val screen = launch(Dispatchers.Default) { cloud.follow() }
+        try {
+            withTimeout(20_000) { cloud.state.first { it.status == "Waiting for an internet connection." } }
+            withTimeout(5_000) { while (connectivity.networkCallbacks.size <= listening) delay(10) }
+            drive.fault = { _, _, _, _ -> null }
+            val validated = ShadowNetworkCapabilities.newInstance().also {
+                shadowOf(it).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            }
+            connectivity.networkCallbacks.toList().forEach { it.onCapabilitiesChanged(network, validated) }
+            withTimeout(4_000) { cloud.state.first { it.status == "Up to date" } }
+            Unit
+        } finally {
+            screen.cancelAndJoin()
+        }
+    }
+
+    @Test fun a_late_offline_error_does_not_clear_the_sign_in_needed_by_a_download() {
+        signIn()
+        assertNull(finish())
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        drive.fault = { _, path, _, _ ->
+            when (path) {
+                "/drive/v3/changes" -> {
+                    started.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                    throw IOException("no route")
+                }
+                "/drive/v3/files" -> throw CloudException(Reason.SIGN_IN)
+                else -> null
+            }
+        }
+        val stale = thread { finish() }
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            val part = File(ctx.cacheDir, "missing-cloud-file")
+            assertThrows(CloudException::class.java) { cloud.fetch("7".repeat(64), 1, part) { false } }
+            assertTrue(state.signInAgain)
+        } finally {
+            release.countDown()
+            stale.join(5_000)
+        }
+        assertFalse(stale.isAlive)
+        assertTrue(state.signInAgain)
+        assertEquals("Sign in again", state.status)
+    }
+
+    @Test fun validated_network_errors_do_not_claim_the_phone_is_offline() {
+        signIn()
+        val manager = ctx.getSystemService(ConnectivityManager::class.java)
+        val capabilities = ShadowNetworkCapabilities.newInstance().also {
+            shadowOf(it).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
+        shadowOf(manager).setNetworkCapabilities(checkNotNull(manager.activeNetwork), capabilities)
+        drive.fault = { _, _, _, _ -> throw IOException("connection reset") }
+        assertNotNull(finish())
+        assertEquals("Cloud backup couldn't finish. Slipstream will try again.", state.status)
+        assertEquals("Couldn't connect to Google sign-in. Try again.",
+            CloudBackup.message(GoogleNetworkException(IOException()), internetValidated = true))
+    }
+
+    @Test fun reopening_does_not_publish_a_cached_connection_without_a_live_listener() = runBlocking {
+        signIn()
+        val id = "7".repeat(64)
+        val lan = LanClient("127.0.0.1", 1, id, "test", computerId = id)
+        val connectionType = DeviceLinks::class.java.declaredClasses.single { it.simpleName == "Connection" }
+        val cached = connectionType.getDeclaredConstructor(Network::class.java, String::class.java, LanClient::class.java)
+            .apply { isAccessible = true }.newInstance(ShadowNetwork.newInstance(101), YourDevices.current(ctx)!!.own, lan)
+        @Suppress("UNCHECKED_CAST")
+        val cache = DeviceLinks::class.java.getDeclaredField("connections").apply { isAccessible = true }
+            .get(DeviceLinks) as MutableMap<String, Any>
+        cache[id] = cached
+        val settings = Settings(ctx)
+        settings.pcOnNetwork = true
+        val screen = launch(Dispatchers.IO) { DeviceLinks.hold(ctx, onScreen = true) }
+        try {
+            withTimeout(2_000) { while (settings.pcOnNetwork) delay(10) }
+            assertTrue(DeviceLinks.online.value.isEmpty())
+        } finally {
+            screen.cancelAndJoin()
+            DeviceLinks.reset()
         }
     }
 
