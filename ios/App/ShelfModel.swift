@@ -808,8 +808,8 @@ final class ShelfModel: ObservableObject {
         useLegacy: Bool
     ) async throws -> LANEvent {
         if useLegacy {
-            var query: [String: String] = [:]
-            if let cursor = after ?? afterOutbox { query["after"] = cursor }
+            var query = ["wait": String(waitSecs)]
+            if let cursor = afterOutbox ?? after { query["after"] = cursor }
             return try JSONDecoder().decode(LANEvent.self, from: await lan.data("outbox/events", query: query))
         }
         var query = ["wait": String(waitSecs)]
