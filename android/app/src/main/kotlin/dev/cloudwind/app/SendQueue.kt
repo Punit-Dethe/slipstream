@@ -30,6 +30,8 @@ import java.io.File
 import java.io.IOException
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -250,24 +252,28 @@ class SendQueue(private val dir: File) {
         val clientId = UUID.randomUUID().toString()
         val destName = "$id.bin"
         val dest = File(dir, destName)
-        if (!stagedFile.renameTo(dest)) {
-            stagedFile.copyTo(dest, overwrite = true)
-            stagedFile.delete()
+        // A file coming from a failed collection add is still referenced by the shelf queue.
+        // Keep that source intact until the send queue has committed its own copy.
+        val ownedTemp = stagedFile.parentFile == dir && isStageTemp(stagedFile.name)
+        val job = try {
+            if (!ownedTemp || !stagedFile.renameTo(dest)) stagedFile.copyTo(dest)
+            SendJob(
+                id = id,
+                name = SendNaming.sanitize(name),
+                fileNameOnDisk = destName,
+                size = dest.length(),
+                delivery = delivery,
+                createdAt = nowSecs,
+                sha256 = sha256,
+                clientId = clientId,
+                kind = kind,
+                target = target,
+            ).also { saveLocked(current + it) }
+        } catch (e: IOException) {
+            dest.delete()
+            throw e
         }
-        val job = SendJob(
-            id = id,
-            name = SendNaming.sanitize(name),
-            fileNameOnDisk = destName,
-            size = dest.length(),
-            delivery = delivery,
-            createdAt = nowSecs,
-            sha256 = sha256,
-            clientId = clientId,
-            kind = kind,
-            target = target,
-        )
-        val all = current.toMutableList().apply { add(job) }
-        saveLocked(all)
+        stagedFile.delete()
         job
     }
 
@@ -290,13 +296,14 @@ class SendQueue(private val dir: File) {
         for (job in all) {
             if (job.createdAt > 0L && nowSecs - job.createdAt > TTL_SECS) {
                 expired += job
-                fileFor(job).delete()
-                File(dir, "${job.id}.enc").delete()
             } else {
                 kept += job
             }
         }
-        if (expired.isNotEmpty()) saveLocked(kept)
+        if (expired.isNotEmpty()) {
+            saveLocked(kept)
+            for (job in expired) deletePayload(job)
+        }
         return kept to expired
     }
 
@@ -321,16 +328,16 @@ class SendQueue(private val dir: File) {
         }
     }
 
-    /** Deletes orphaned staging temp files and stale encryption temps left behind by process kills. */
+    /** Deletes stale temporary files and unpublished payloads left behind by process kills. */
     fun cleanOrphanTemps(maxAgeMs: Long = 3_600_000L, nowMs: Long = System.currentTimeMillis()): Int = synchronized(LOCK) {
         val files = dir.listFiles() ?: return 0
+        val queued = list().mapTo(HashSet()) { it.fileNameOnDisk }
         var deleted = 0
         for (f in files) {
             if (!f.isFile) continue
             val stale = nowMs - f.lastModified() >= maxAgeMs
-            val isOrphanStage = f.name.startsWith("stage-") && f.name.endsWith(".tmp") && stale
-            val isOrphanEnc = f.name.endsWith(".enc") && stale
-            if ((isOrphanStage || isOrphanEnc) && f.delete()) deleted++
+            val orphan = PAYLOAD_NAME.matches(f.name) && f.name !in queued
+            if (stale && (orphan || isStageTemp(f.name) || f.name.endsWith(".enc") || f.name == MANIFEST_TEMP) && f.delete()) deleted++
         }
         deleted
     }
@@ -424,12 +431,14 @@ class SendQueue(private val dir: File) {
 
     fun remove(jobId: String) = synchronized(LOCK) {
         val all = list()
-        val target = all.firstOrNull { it.id == jobId }
-        if (target != null) {
-            fileFor(target).delete()
-            File(dir, "${jobId}.enc").delete() // Legacy cloud staging file.
-        }
+        val target = all.firstOrNull { it.id == jobId } ?: return@synchronized
         saveLocked(all.filterNot { it.id == jobId })
+        deletePayload(target)
+    }
+
+    private fun deletePayload(job: SendJob) {
+        fileFor(job).delete()
+        File(dir, "${job.id}.enc").delete() // Legacy cloud staging file.
     }
 
     /** Deletes the manifest, every staged payload, and any temp files (called on unpair / revocation). */
@@ -439,16 +448,20 @@ class SendQueue(private val dir: File) {
     }
 
     private fun saveLocked(jobs: List<SendJob>) {
-        val tmp = File(dir, "jobs.tsv.tmp")
-        tmp.writeText(SendNaming.encodeManifest(jobs))
-        if (!tmp.renameTo(manifest)) {
-            manifest.writeText(SendNaming.encodeManifest(jobs))
-            tmp.delete()
+        val tmp = File(dir, MANIFEST_TEMP)
+        try {
+            tmp.writeText(SendNaming.encodeManifest(jobs))
+            Files.move(tmp.toPath(), manifest.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            if (tmp.isFile) tmp.delete()
         }
     }
 
     companion object {
         private val LOCK = Any()
+        private const val MANIFEST_TEMP = "jobs.tsv.tmp"
+        private val PAYLOAD_NAME = Regex("[0-9a-f]{16}\\.bin")
+        private fun isStageTemp(name: String) = name.startsWith("stage-") && name.endsWith(".tmp")
         const val MAX_ITEMS = 100
         const val MAX_TOTAL_BYTES = 2L * 1024L * 1024L * 1024L // 2 GiB
         const val MAX_INLINE_TEXT_BYTES = 1024 * 1024 // 1 MiB (matches PC shelf text limit)
