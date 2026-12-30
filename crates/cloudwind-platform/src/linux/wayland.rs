@@ -66,22 +66,58 @@ pub(super) fn watch(listener: Listener) -> Result<Worker> {
     Worker::start(connection, queue, state)
 }
 
+/// The clipboard as it was at one moment, on a connection that hears about every change since.
+pub(super) struct Observation {
+    connection: Connection,
+    queue: EventQueue<State>,
+    state: State,
+    changes: u32,
+}
+
+pub(super) fn observe() -> Option<Observation> {
+    let (connection, mut queue, mut state) = connect().ok()?;
+    queue.roundtrip(&mut state).ok()?;
+    let changes = state.changes;
+    Some(Observation {
+        connection,
+        queue,
+        state,
+        changes,
+    })
+}
+
+/// Put one entry on the clipboard. With `observed`, only if nothing was copied since.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn write(
     text: Option<&[u8]>,
     html: Option<&[u8]>,
     rtf: Option<&[u8]>,
     files: Option<&[u8]>,
     gnome_files: Option<&[u8]>,
+    png: Option<Vec<u8>>,
+    observed: Option<Observation>,
     transient: bool,
     sensitive: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let mut owner = OWNER.lock().unwrap_or_else(|poison| poison.into_inner());
-    let (connection, mut queue, mut state) = connect()?;
+    let (connection, mut queue, mut state) = match observed {
+        Some(mut seen) => {
+            // The protocol has no conditional write. This asks right before the write, so only a
+            // copy made within the same fraction of a millisecond could still go unnoticed.
+            let current = seen.queue.roundtrip(&mut seen.state).is_ok();
+            if !current || seen.state.finished || seen.state.changes != seen.changes {
+                return Ok(false);
+            }
+            (seen.connection, seen.queue, seen.state)
+        }
+        None => connect()?,
+    };
     state.text = text.map(<[u8]>::to_vec);
     state.html = html.filter(|b| !b.is_empty()).map(<[u8]>::to_vec);
     state.rtf = rtf.filter(|b| !b.is_empty()).map(<[u8]>::to_vec);
     state.files = files.map(<[u8]>::to_vec);
     state.gnome_files = gnome_files.map(<[u8]>::to_vec);
+    state.png = png;
     let qh = queue.handle();
     let types = [
         Some(OWN),
@@ -94,6 +130,7 @@ pub(super) fn write(
         state.rtf.as_ref().map(|_| APP_RTF),
         state.files.as_ref().map(|_| FILES),
         state.gnome_files.as_ref().map(|_| GNOME_FILES),
+        state.png.as_ref().map(|_| PNG),
     ];
     match &state.protocol {
         Protocol::Ext(manager, device) => {
@@ -116,7 +153,7 @@ pub(super) fn write(
         return Err(error("Wayland compositor rejected clipboard ownership"));
     }
     *owner = Some(Worker::start(connection, queue, state)?);
-    Ok(())
+    Ok(true)
 }
 
 enum Protocol {
@@ -133,6 +170,8 @@ enum Protocol {
 struct State {
     protocol: Protocol,
     offers: HashMap<ObjectId, Vec<String>>,
+    /// How often the clipboard has changed on this connection.
+    changes: u32,
     sequence: u32,
     listener: Option<Listener>,
     text: Option<Vec<u8>>,
@@ -140,6 +179,7 @@ struct State {
     rtf: Option<Vec<u8>>,
     files: Option<Vec<u8>>,
     gnome_files: Option<Vec<u8>>,
+    png: Option<Vec<u8>>,
     finished: bool,
     /// Report the primary selection instead of the clipboard (one-shot reads).
     primary: bool,
@@ -184,6 +224,7 @@ fn connect() -> Result<(Connection, EventQueue<State>, State)> {
         State {
             protocol,
             offers: HashMap::new(),
+            changes: 0,
             sequence: 0,
             listener: None,
             text: None,
@@ -191,6 +232,7 @@ fn connect() -> Result<(Connection, EventQueue<State>, State)> {
             rtf: None,
             files: None,
             gnome_files: None,
+            png: None,
             finished: false,
             primary: false,
             excluded: false,
@@ -276,6 +318,9 @@ macro_rules! data_control {
         impl Dispatch<$device::$device_type, ()> for State {
             fn event(state: &mut Self, _: &$device::$device_type, event: $device::Event, _: &(),
                 conn: &Connection, _: &QueueHandle<Self>) {
+                if matches!(event, $device::Event::Selection { .. }) {
+                    state.changes = state.changes.wrapping_add(1);
+                }
                 match event {
                     $device::Event::DataOffer { id } => { state.offers.insert(id.id(), Vec::new()); }
                     $device::Event::Selection { id: Some(offer) } if !state.primary => {
@@ -324,6 +369,7 @@ macro_rules! data_control {
                             TEXT | "text/plain" => state.text.as_deref(),
                             HTML => state.html.as_deref(),
                             RTF | APP_RTF => state.rtf.as_deref(),
+                            PNG => state.png.as_deref(),
                             SENSITIVE => Some(&b"secret"[..]),
                             _ => None,
                         };

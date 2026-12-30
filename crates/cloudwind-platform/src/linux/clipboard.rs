@@ -437,16 +437,35 @@ pub(crate) fn set_clipboard_secret_mixed(text: Option<&str>, paths: &[PathBuf]) 
 
 struct ClipboardObservation {
     token: u64,
-    conn: RustConnection,
-    screen: usize,
-    owner: Window,
+    seen: Seen,
+}
+
+enum Seen {
+    X11 {
+        conn: RustConnection,
+        screen: usize,
+        owner: Window,
+    },
+    Wayland(super::wayland::Observation),
 }
 
 static OBSERVATION: Mutex<Option<ClipboardObservation>> = Mutex::new(None);
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
+/// `None` on a Wayland desktop that does not show its clipboard to background programs (GNOME).
 pub(crate) fn clipboard_token() -> Option<u64> {
-    if is_wayland() { return None; }
+    let seen = if is_wayland() {
+        Seen::Wayland(super::wayland::observe()?)
+    } else {
+        observe_x11()?
+    };
+    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    *OBSERVATION.lock().unwrap_or_else(|error| error.into_inner()) =
+        Some(ClipboardObservation { token, seen });
+    Some(token)
+}
+
+fn observe_x11() -> Option<Seen> {
     let (conn, screen) = x11rb::connect(None).ok()?;
     let root = conn.setup().roots[screen].root;
     let atom = conn.intern_atom(false, b"CLIPBOARD").ok()?.reply().ok()?.atom;
@@ -456,17 +475,13 @@ pub(crate) fn clipboard_token() -> Option<u64> {
         | x11rb::protocol::xfixes::SelectionEventMask::SELECTION_WINDOW_DESTROY
         | x11rb::protocol::xfixes::SelectionEventMask::SELECTION_CLIENT_CLOSE).ok()?.check().ok()?;
     let owner = conn.get_selection_owner(atom).ok()?.reply().ok()?.owner;
-    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
-    *OBSERVATION.lock().unwrap_or_else(|error| error.into_inner()) =
-        Some(ClipboardObservation { token, conn, screen, owner });
-    Some(token)
+    Some(Seen::X11 { conn, screen, owner })
 }
 
 pub(crate) fn write_peer_clipboard(
     expected: u64, text: Option<&str>, html: Option<&[u8]>, rtf: Option<&[u8]>,
     paths: &[PathBuf], png: Option<&Path>,
 ) -> Result<bool> {
-    if is_wayland() { return Ok(false); }
     let png = png.map(std::fs::read).transpose()?;
     set_selection(text, html, rtf, paths, png, Some(expected), false, false)
 }
@@ -503,7 +518,34 @@ fn set_selection(
             Some(encode_gnome_copied_files(&raw_paths)),
         )
     };
-    if is_wayland() {
+    let observed = match expected {
+        Some(expected) => {
+            let mut observation = OBSERVATION.lock().unwrap_or_else(|error| error.into_inner());
+            if observation.as_ref().is_none_or(|o| o.token != expected) {
+                return Ok(false);
+            }
+            Some(observation.take().expect("checked clipboard token").seen)
+        }
+        None => None,
+    };
+    let observed = match observed {
+        Some(Seen::Wayland(seen)) => {
+            return super::wayland::write(
+                text.as_deref(),
+                html.as_deref(),
+                rtf.as_deref(),
+                files.as_deref(),
+                gnome_files.as_deref(),
+                png,
+                Some(seen),
+                transient,
+                sensitive,
+            )
+        }
+        Some(Seen::X11 { conn, screen, owner }) => Some((conn, screen, owner)),
+        None => None,
+    };
+    if observed.is_none() && is_wayland() {
         // GNOME can bridge the X11 selection to native Wayland clients when XWayland is present.
         // Keep background capture unavailable in that session.
         match super::wayland::write(
@@ -512,19 +554,18 @@ fn set_selection(
             rtf.as_deref(),
             files.as_deref(),
             gnome_files.as_deref(),
+            None,
+            None,
             transient,
             sensitive,
         ) {
             Err(crate::PlatformError::Unsupported(_)) if std::env::var_os("DISPLAY").is_some() => {}
-            result => return result.map(|_| true),
+            result => return result,
         }
     }
     let mut owner = OWNER.lock().unwrap_or_else(|poison| poison.into_inner());
-    let (conn, index, prior) = if let Some(expected) = expected {
-        let mut observation = OBSERVATION.lock().unwrap_or_else(|error| error.into_inner());
-        if observation.as_ref().is_none_or(|o| o.token != expected) { return Ok(false); }
-        let observation = observation.take().expect("checked clipboard token");
-        (observation.conn, observation.screen, Some(observation.owner))
+    let (conn, index, prior) = if let Some((conn, screen, owner)) = observed {
+        (conn, screen, Some(owner))
     } else {
         let (conn, index) = x11rb::connect(None).map_err(error)?;
         (conn, index, None)
