@@ -177,6 +177,9 @@ fn store_received(
     item: NewItem,
     rich: RichFormats,
 ) -> Result<Option<(Item, Vec<ShelfEvent>)>> {
+    let Some(uid) = super::library_sync::live_clip_uid(conn, uid)? else {
+        return Ok(None);
+    };
     if let Some(mut known) = query_one(conn, "WHERE sync_uid = ?1", &[&uid])? {
         if known.secret_concealed || known.secret_kind.is_some() {
             return Ok(None);
@@ -196,7 +199,7 @@ fn store_received(
         let events = vec![ShelfEvent::Changed(known.id.clone())];
         return Ok(Some((known, events)));
     }
-    let mut item = insert_row_with_uid(conn, item, None, None, Some(uid), false)?;
+    let mut item = insert_row_with_uid(conn, item, None, None, Some(&uid), false)?;
     let events: Vec<_> = stored_events(&item, true, false).collect();
     if let Some(key) = crate::dedupe_key(&item.payload) {
         remember_echo(conn, &key, super::sync::now_ms()).db()?;

@@ -987,6 +987,7 @@ impl<S: ObjectStore> FileHandle<S> {
                 if let Some(part) = &part {
                     let _ = fs::remove_file(part);
                 }
+                shelf.cloud_clear_file_error(&item.sha256, false)?;
                 return Ok(true);
             }
             let lan = self.inner.lan.lock().unwrap().clone();
@@ -998,6 +999,7 @@ impl<S: ObjectStore> FileHandle<S> {
                 if let Some(part) = &part {
                     let _ = fs::remove_file(part);
                 }
+                shelf.cloud_clear_file_error(&item.sha256, false)?;
                 return Ok(true);
             }
             if !allowed() {

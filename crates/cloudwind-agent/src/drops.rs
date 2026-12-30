@@ -74,6 +74,8 @@ pub struct DropItem {
     favorite_only_save: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exported_to: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery_key: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -404,6 +406,35 @@ impl DropStore {
         sha256: &str,
         at: u64,
     ) -> Result<DropItem> {
+        self.place_received(
+            receive_dir, tmp, name, mode, source, modified, sha256, at, None,
+        )
+    }
+
+    pub(crate) fn placed_delivery(&self, key: &str, now: u64, ttl: u64) -> Option<String> {
+        self.items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|entry| {
+                entry.delivery_key.as_deref() == Some(key)
+                    && now < entry.received_at.saturating_add(ttl)
+            })
+            .map(|entry| entry.id.clone())
+    }
+
+    pub(crate) fn place_received(
+        &self,
+        receive_dir: &Path,
+        tmp: &Path,
+        name: &str,
+        mode: DropMode,
+        source: &str,
+        modified: Option<u64>,
+        sha256: &str,
+        at: u64,
+        delivery_key: Option<String>,
+    ) -> Result<DropItem> {
         let _mutation = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
         let mut events = Vec::new();
         let r = self.place_locked(
@@ -415,6 +446,7 @@ impl DropStore {
             modified,
             sha256,
             at,
+            delivery_key,
             &mut events,
         );
         self.notify(events);
@@ -432,6 +464,7 @@ impl DropStore {
         modified: Option<u64>,
         sha256: &str,
         at: u64,
+        delivery_key: Option<String>,
         events: &mut Vec<DropEvent>,
     ) -> Result<DropItem> {
         let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
@@ -465,6 +498,7 @@ impl DropStore {
             favorite_keep: false,
             favorite_only_save: false,
             exported_to: None,
+            delivery_key,
         };
         cloudwind_core::origin::mark_received(tmp);
         let pruned = self.commit_move(&mut items, tmp, &entry, modified)?;

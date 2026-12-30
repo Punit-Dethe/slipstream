@@ -1246,9 +1246,23 @@ impl<A: Login> Service<A> {
                 if let Err(err) = result {
                     if !run.cancelled.load(Ordering::Relaxed) {
                         state.blocked = true;
-                        if let Some(auth) = &service.auth {
-                            if io_kind(&err) == Some(io::ErrorKind::NotConnected) {
+                        if io_kind(&err) == Some(io::ErrorKind::NotConnected) {
+                            if let Some(auth) = &service.auth {
                                 auth.sign_in_again();
+                            }
+                            if !deleting {
+                                if let Some(rt) = service.runtime.upgrade() {
+                                    rt.record_error("Sign in to Google again to resume cloud backup.".into());
+                                    if let Some(ui) = rt.shelf_ui.get() {
+                                        ui.capture_feedback(crate::shelf_runtime::CaptureFeedback {
+                                            target: None,
+                                            target_name: String::new(),
+                                            result: crate::shelf_runtime::CaptureResult::Failed(
+                                                "Sign in to Google again".into(),
+                                            ),
+                                        });
+                                    }
+                                }
                             }
                         }
                         state.snapshot.activity = if deleting {

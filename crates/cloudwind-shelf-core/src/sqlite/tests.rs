@@ -2826,3 +2826,53 @@ fn the_schema_takes_little_memory() {
     assert_eq!(result, 0);
     assert!((1..400 * 1024).contains(&now), "{now} bytes");
 }
+
+#[test]
+#[ignore = "the orphan scan must skip blob directories with an active writer"]
+fn orphan_scan_preserves_an_active_blob_publication_past_the_grace_period() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = on_disk(dir.path());
+    // Treat the unpublished directory as old without actually blocking a writer for an hour.
+    let (path, ()) = store
+        .publish_blob(store.shelf_dir(), "active.bin", |file| {
+            store.collect_orphan_blobs(Duration::ZERO)?;
+            file.write_all(b"still active")?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(fs::read(path).unwrap(), b"still active");
+}
+
+#[test]
+#[ignore = "owned file deletion must wait until its SQLite change is durable"]
+fn losing_an_uncheckpointed_delete_does_not_restore_a_row_without_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open_in_state_dir(dir.path()).unwrap();
+    let bytes = b"saved before the power loss";
+    let path = store.write_owned_file("saved.bin", bytes, false).unwrap();
+    let item = store
+        .insert(NewItem::from_file(
+            Lane::Clipboard,
+            &path,
+            bytes.len() as u64,
+            "application/octet-stream",
+            None,
+            Origin::pc(None),
+            1,
+        ))
+        .unwrap();
+    store
+        .lock()
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    let durable_db = dir.path().join("durable.db");
+    std::fs::copy(dir.path().join(super::DB_FILE_NAME), &durable_db).unwrap();
+
+    store.delete(&item.id).unwrap();
+    let recovered = SqliteStore::open(&durable_db, store.shelf_dir()).unwrap();
+    let item = recovered.get(&item.id).unwrap();
+    let Payload::File { path, .. } = item.payload else {
+        panic!("expected a saved file");
+    };
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}

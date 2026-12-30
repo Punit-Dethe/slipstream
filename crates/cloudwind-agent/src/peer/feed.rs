@@ -109,6 +109,8 @@ pub(super) struct Page {
     pub cursor: String,
     #[serde(default)]
     pub reset: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    more: bool,
     #[serde(default)]
     pub entries: Vec<Entry>,
     /// Only a group observed on a caught-up connection can be live.
@@ -389,28 +391,39 @@ impl SyncFeed {
             .peer_feed_window(after, now)
             .map_err(local_error)?;
         let mut groups = Vec::new();
+        let mut cursor = window.cursor.clone();
         if let Some((peer, policy)) = self.current_sender(id) {
-            let mut bytes = 1024_u64;
-            for group in window.positions.chunk_by(|a, b| a.group == b.group).rev() {
+            let mut bytes = 1024;
+            let entry_bytes = |entry: &Entry| {
+                // Inline text can JSON-escape to six bytes per input byte.
+                (1024
+                    + 6 * entry.text.as_ref().map_or(0, String::len)
+                    + entry.formats.html.as_ref().map_or(0, String::len)
+                    + entry.formats.rtf.as_ref().map_or(0, String::len)) as u64
+            };
+            for group in window.positions.chunk_by(|a, b| a.group == b.group) {
                 let mut entries: Vec<_> = group
                     .iter()
                     .filter_map(|p| self.page_entry(&peer, &policy, p, now))
                     .collect();
                 let size = entries.len();
-                let mut group_bytes = 0;
                 for (index, entry) in entries.iter_mut().enumerate() {
                     entry.group_size = size;
                     entry.group_index = index;
-                    // Inline text can JSON-escape to six bytes per input byte.
-                    group_bytes += 1024
-                        + 6 * entry.text.as_ref().map_or(0, String::len)
-                        + entry.formats.html.as_ref().map_or(0, String::len)
-                        + entry.formats.rtf.as_ref().map_or(0, String::len);
                 }
-                bytes += group_bytes as u64;
-                if bytes > JSON_LIMIT || entries.is_empty() && self.current_sender(id).is_none() {
+                let mut group_bytes = entries.iter().map(entry_bytes).sum::<u64>();
+                if group_bytes > JSON_LIMIT - 1024 {
+                    // Formats are optional. Prefer the complete copy over an oversized reply.
+                    for entry in &mut entries {
+                        entry.formats = Formats::default();
+                    }
+                    group_bytes = entries.iter().map(entry_bytes).sum();
+                }
+                if bytes + group_bytes > JSON_LIMIT {
+                    cursor.seq = group[0].seq - 1;
                     break;
                 }
+                bytes += group_bytes;
                 if !entries.is_empty() {
                     groups.push(entries);
                 }
@@ -423,6 +436,7 @@ impl SyncFeed {
                 cursor: after
                     .map_or_else(|| format!("{}.0", window.cursor.epoch), ToString::to_string),
                 reset: false,
+                more: false,
                 entries: Vec::new(),
                 live_group: None,
                 outbox: self.outbox_state(id).0,
@@ -433,16 +447,18 @@ impl SyncFeed {
         for entry in groups.iter_mut().flatten() {
             entry.age_ms = entry.age_ms.saturating_add(elapsed);
         }
-        let live_group = (caught_up && !window.reset)
-            .then(|| groups.first()?.first())
+        let more = cursor.seq < window.cursor.seq;
+        let live_group = (caught_up && !window.reset && !more)
+            .then(|| groups.last()?.first())
             .flatten()
             .filter(|entry| entry.age_ms <= LIVE_MS)
             .map(|entry| entry.group.clone());
         Ok(Page {
             v: PROTOCOL,
-            cursor: window.cursor.to_string(),
+            cursor: cursor.to_string(),
             reset: window.reset,
-            entries: groups.into_iter().rev().flatten().collect(),
+            more,
+            entries: groups.into_iter().flatten().collect(),
             live_group,
             outbox: self.outbox_state(id).0,
             library: self.library_tip(id),
@@ -507,6 +523,7 @@ impl SyncFeed {
                     v: PROTOCOL,
                     cursor: after.map_or_else(String::new, ToString::to_string),
                     reset: false,
+                    more: false,
                     entries: Vec::new(),
                     live_group: None,
                     outbox: has_outbox,
@@ -655,7 +672,8 @@ impl SyncFeed {
                 continue;
             };
             let mut offset = want.offsets.get(&wanted).copied().unwrap_or(0);
-            if offset >= blob.size {
+            // The receiver can have all the bytes without having committed the item yet.
+            if offset > blob.size {
                 offset = 0;
             }
             if blob.reader.seek(SeekFrom::Start(offset)).is_err() {
@@ -684,7 +702,7 @@ impl SyncFeed {
                 return Err(protocol_error());
             }
         }
-        Ok(cursor.as_ref() == Some(&next))
+        Ok(!page.more && cursor.as_ref() == Some(&next))
     }
 
     fn pull(&self, conn: &dyn PeerConn) -> Result<(), PeerError> {
@@ -733,7 +751,7 @@ impl SyncFeed {
                 library.pull(conn, tip)?;
                 library_after = Some(tip.clone());
             }
-            caught_up = clips;
+            caught_up = clips && !page.more;
             if clips {
                 self.apply_page(&peer.id, page)?;
             }
@@ -891,6 +909,7 @@ impl PeerFeed for SyncFeed {
                             entries: offer.entries,
                             live_group: offer.live_group,
                             reset: false,
+                            more: false,
                             outbox: false,
                             library: None,
                         },

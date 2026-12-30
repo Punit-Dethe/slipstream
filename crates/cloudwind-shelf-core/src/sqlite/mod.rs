@@ -3006,8 +3006,9 @@ impl ItemStore for SqliteStore {
         let res = (|| {
             let bytes = self.preview_size(thumb);
             let thumb = thumb.map(path_str).transpose()?;
-            let conn = self.lock();
-            let n = conn
+            let mut conn = self.lock();
+            let tx = conn.transaction().db()?;
+            let n = tx
                 .execute(
                     "UPDATE items SET thumb = ?1, thumb_bytes = ?3 WHERE id = ?2",
                     params![thumb, id.0, bytes],
@@ -3016,6 +3017,10 @@ impl ItemStore for SqliteStore {
             if n == 0 {
                 return Err(ShelfError::ItemNotFound(id.0.clone()));
             }
+            if thumb.is_some() {
+                cloud_sync::queue_thumbnail(&tx, &id.0)?;
+            }
+            tx.commit().db()?;
             self.emit([ShelfEvent::Changed(id.clone())]);
             Ok(())
         })();

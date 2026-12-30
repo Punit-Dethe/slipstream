@@ -163,6 +163,20 @@ pub(super) fn migrate_dirty_triggers(tx: &rusqlite::Transaction<'_>) -> Result<(
     .db()
 }
 
+/// A thumbnail generated after the file reached Drive still needs a file pass.
+pub(super) fn queue_thumbnail(conn: &rusqlite::Connection, item_id: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO cloud_dirty(kind, uid, version)
+         SELECT r.kind, r.uid, hex(randomblob(8)) FROM items i
+         JOIN cloud_rows r ON r.kind = 1 AND r.uid = i.sync_uid
+         WHERE i.id = ?1 AND r.hash IS NOT NULL
+         ON CONFLICT(kind, uid) DO UPDATE SET version = excluded.version",
+        [item_id],
+    )
+    .db()?;
+    Ok(())
+}
+
 /// A row this device publishes is done once its own current record is in Drive. The merged record
 /// can stay different for good: another device may name a removed membership this one withholds.
 pub(super) fn migrate_own_coverage(tx: &rusqlite::Transaction<'_>) -> Result<()> {

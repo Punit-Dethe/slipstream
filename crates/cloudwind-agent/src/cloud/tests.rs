@@ -784,6 +784,28 @@ fn initial_private_protected_and_concealed_values_never_reach_store() {
 }
 
 #[test]
+fn thumbnail_generated_after_the_file_backup_is_uploaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let movie = video(&a, &cat(&a, "Shared"), b"movie data");
+    let thumb_key = format!("{THUMB}{:x}", Sha256::digest(b"movie data"));
+    let mut engine = computer(a.clone(), &cloud, 1);
+    assert_eq!(flush(&mut engine).backed_up, 1);
+    flush(&mut engine); // Consume the file publication's Drive change before the preview exists.
+    assert!(!cloud.keys().contains(&thumb_key));
+
+    let thumb = a
+        .write_owned_file("preview.png", b"late preview", true)
+        .unwrap();
+    a.set_thumb(&movie.id, Some(&thumb)).unwrap();
+    engine.tick(Tick::default()).unwrap();
+    engine.file_handle().wait_idle();
+
+    assert!(cloud.keys().contains(&thumb_key));
+}
+
+#[test]
 fn blob_limits_thumbnail_and_ranges() {
     let dir = tempfile::tempdir().unwrap();
     let cloud = Fake::default();
@@ -1276,9 +1298,12 @@ fn sha_checked_download_tries_lan_first_and_can_outlive_its_ticket() {
     });
     flush(&mut cb);
     let uid = b.cloud_next_record(1, "").unwrap().unwrap().uid;
+    let pending = b.cloud_pending_item(&uid).unwrap().unwrap();
+    b.cloud_file_error(&pending.sha256, false, cloud.now(), false)
+        .unwrap();
     let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     cb.set_lan_files(Some(Arc::new(Lan {
-        shelf: b,
+        shelf: b.clone(),
         attempts: attempts.clone(),
     })));
     let ticket = cb.fetch_now([uid.clone()]);
@@ -1286,6 +1311,7 @@ fn sha_checked_download_tries_lan_first_and_can_outlive_its_ticket() {
     cb.file_handle().wait_idle();
     assert_eq!(attempts.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert!(cb.file_availability(&uid).unwrap().unwrap().here);
+    assert_eq!(b.cloud_file_error_state(&pending.sha256, false).unwrap(), None);
     assert_eq!(
         cb.item_backup_state(&uid).unwrap(),
         Some(BackupState::BackedUp)

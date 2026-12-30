@@ -60,43 +60,66 @@ pub(crate) fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
 /// Load the PC's certificate, creating it on first use. It never changes unless deleted.
 pub fn load_or_create_identity(dir: &Path) -> Result<Identity> {
     let (cp, kp) = (dir.join("lan-cert.pem"), dir.join("lan-key.pem"));
-    if cp.exists() && kp.exists() {
-        let cert_pem = fs::read_to_string(&cp)?;
-        let digest = Sha256::digest(pem_to_der(&cert_pem)?);
-        return Ok(Identity {
-            cert_pem,
-            key_pem: fs::read_to_string(&kp)?,
-            fingerprint: format!("{digest:x}"),
-        });
+    let path = dir.join("lan-identity.json");
+    let identity = match File::open(&path) {
+        Ok(file) => serde_json::from_reader::<_, SavedIdentity>(file)?.validate()?,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(dir)?;
+            let saved = if cp.try_exists()? && kp.try_exists()? {
+                SavedIdentity {
+                    cert_pem: fs::read_to_string(&cp)?,
+                    key_pem: fs::read_to_string(&kp)?,
+                }
+            } else {
+                let ck = rcgen::generate_simple_self_signed(vec!["cloudwind.local".to_string()])?;
+                SavedIdentity {
+                    cert_pem: ck.cert.pem(),
+                    key_pem: ck.signing_key.serialize_pem(),
+                }
+            };
+            // Keep both halves in one private file so interrupted writes cannot change the pin.
+            let mut file = tempfile::NamedTempFile::new_in(dir)?;
+            serde_json::to_writer(&mut file, &saved)?;
+            let identity = saved.validate()?;
+            file.as_file().sync_all()?;
+            match file.persist_noclobber(&path) {
+                Ok(_) => {
+                    #[cfg(unix)]
+                    File::open(dir)?.sync_all()?;
+                    identity
+                }
+                Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => {
+                    serde_json::from_reader::<_, SavedIdentity>(File::open(&path)?)?.validate()?
+                }
+                Err(err) => return Err(err.error.into()),
+            }
+        }
+        Err(err) => return Err(err.into()),
+    };
+    // Local tools also read the public certificate on its own.
+    if fs::read_to_string(&cp).ok().as_deref() != Some(&identity.cert_pem) {
+        let _ = fs::write(&cp, &identity.cert_pem);
     }
-    fs::create_dir_all(dir)?;
-    let ck = rcgen::generate_simple_self_signed(vec!["cloudwind.local".to_string()])?;
-    let (cert_pem, key_pem) = (ck.cert.pem(), ck.signing_key.serialize_pem());
-    let digest = Sha256::digest(ck.cert.der().as_ref());
-    fs::write(&cp, &cert_pem)?;
-    write_private(&kp, key_pem.as_bytes())?;
-    Ok(Identity {
-        cert_pem,
-        key_pem,
-        fingerprint: format!("{digest:x}"),
-    })
+    Ok(identity)
 }
 
-fn write_private(path: &Path, data: &[u8]) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        f.write_all(data)?;
+#[derive(Serialize, Deserialize)]
+struct SavedIdentity {
+    cert_pem: String,
+    key_pem: String,
+}
+
+impl SavedIdentity {
+    fn validate(self) -> Result<Identity> {
+        let digest = Sha256::digest(pem_to_der(&self.cert_pem)?);
+        let identity = Identity {
+            cert_pem: self.cert_pem,
+            key_pem: self.key_pem,
+            fingerprint: format!("{digest:x}"),
+        };
+        crate::lan_http::tls_config(&identity)?;
+        Ok(identity)
     }
-    #[cfg(not(unix))]
-    fs::write(path, data)?;
-    Ok(())
 }
 
 // ---- protocol types --------------------------------------------------------------------------
@@ -321,6 +344,19 @@ impl Drop for Flight<'_> {
 }
 
 impl Lan {
+    fn file_receipt(&self, device_id: &str, client_id: &str, now: u64) -> Option<String> {
+        self.quick_receipts
+            .lookup(device_id, client_id, now)
+            .map(|receipt| receipt.drop_id)
+            .or_else(|| {
+                self.drops.as_ref()?.placed_delivery(
+                    &drop_transfer_key(device_id, Some(client_id), ""),
+                    now,
+                    QUICK_IDEMPOTENCY_TTL_SECS,
+                )
+            })
+    }
+
     pub fn new(state: Arc<State>, key: &LibraryKey) -> Self {
         let receipts_path = state.lan_dir.join("quick_ids.json");
         let quick_receipts = QuickReceiptStore::load(receipts_path);
@@ -729,8 +765,7 @@ impl Lan {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| valid_client_id(s));
-            if client_id.is_some_and(|id| self.quick_receipts.lookup(device_id, id, now).is_some())
-            {
+            if client_id.is_some_and(|id| self.file_receipt(device_id, id, now).is_some()) {
                 r.have.push(it.id.clone());
                 continue;
             }
@@ -880,7 +915,7 @@ impl Lan {
             if !valid_client_id(cid) {
                 bail!("bad client_id");
             }
-            if let Some(existing) = self.quick_receipts.lookup(device_id, cid, now) {
+            if let Some(drop_id) = self.file_receipt(device_id, cid, now) {
                 #[cfg(feature = "shelf")]
                 if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
                     if let Some(update) =
@@ -891,7 +926,7 @@ impl Lan {
                 }
                 return Ok(Received::DropStored {
                     path: None,
-                    drop_id: existing.drop_id,
+                    drop_id,
                     duplicate: true,
                 });
             }
@@ -902,9 +937,7 @@ impl Lan {
         let Some(flight) = self.acquire(flight_key, Some(drop_key.clone())) else {
             return Ok(Received::Busy);
         };
-        if let Some(existing) =
-            clean_client_id.and_then(|cid| self.quick_receipts.lookup(device_id, cid, now))
-        {
+        if let Some(drop_id) = clean_client_id.and_then(|cid| self.file_receipt(device_id, cid, now)) {
             #[cfg(feature = "shelf")]
             if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
                 if let Some(update) =
@@ -915,7 +948,7 @@ impl Lan {
             }
             return Ok(Received::DropStored {
                 path: None,
-                drop_id: existing.drop_id,
+                drop_id,
                 duplicate: true,
             });
         }
@@ -1075,15 +1108,26 @@ impl Lan {
         if let (Some(marker), Some(tracker)) = (&drop_marker, self.incoming_batches()) {
             tracker.begin_batched_place(marker.clone(), Instant::now());
         }
-        let drop_source = if device_id.starts_with("peer:") {
-            device_name
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("direct")
+        let drop_source = device_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("direct");
+        let placed = if let Some(cid) = clean_client_id {
+            drops.place_received(
+                &recv_dir,
+                &part,
+                name,
+                mode,
+                drop_source,
+                modified,
+                sha256,
+                now,
+                Some(drop_transfer_key(device_id, Some(cid), "")),
+            )
         } else {
-            "direct"
+            drops.place(&recv_dir, &part, name, mode, drop_source, modified, sha256)
         };
-        let entry = match drops.place(&recv_dir, &part, name, mode, drop_source, modified, sha256) {
+        let entry = match placed {
             Ok(entry) => entry,
             Err(err) => {
                 #[cfg(feature = "shelf")]
@@ -2223,8 +2267,7 @@ impl Lan {
     }
 
     pub(crate) fn has_quick_receipt(&self, device_id: &str, client_id: &str) -> bool {
-        self.quick_receipts
-            .lookup(device_id, client_id, crate::paired_devices::now_secs())
+        self.file_receipt(device_id, client_id, crate::paired_devices::now_secs())
             .is_some()
     }
 
@@ -2355,14 +2398,14 @@ impl Lan {
         let now = crate::paired_devices::now_secs();
         let batch_item_key = crate::incoming_batch::upload_item_key(Some(cid), sha256);
 
-        if let Some(existing) = self.quick_receipts.lookup(device_id, cid, now) {
+        if let Some(drop_id) = self.file_receipt(device_id, cid, now) {
             let _ = fs::remove_file(part);
             if let Some(b) = batch {
                 self.incoming_batch_item_done(device_id, b.id, &batch_item_key, size);
             }
             return Ok(Received::DropStored {
                 path: None,
-                drop_id: existing.drop_id,
+                drop_id,
                 duplicate: true,
             });
         }
@@ -2372,14 +2415,14 @@ impl Lan {
             return Ok(Received::Busy);
         };
 
-        if let Some(existing) = self.quick_receipts.lookup(device_id, cid, now) {
+        if let Some(drop_id) = self.file_receipt(device_id, cid, now) {
             let _ = fs::remove_file(part);
             if let Some(b) = batch {
                 self.incoming_batch_item_done(device_id, b.id, &batch_item_key, size);
             }
             return Ok(Received::DropStored {
                 path: None,
-                drop_id: existing.drop_id,
+                drop_id,
                 duplicate: true,
             });
         }
@@ -2414,7 +2457,7 @@ impl Lan {
                 trimmed
             }
         };
-        let entry = match drops.place(
+        let entry = match drops.place_received(
             &recv_dir,
             part,
             name,
@@ -2422,6 +2465,8 @@ impl Lan {
             drop_source,
             None,
             sha256,
+            now,
+            Some(drop_transfer_key(device_id, Some(cid), "")),
         ) {
             Ok(entry) => entry,
             Err(err) => {
@@ -3046,6 +3091,88 @@ mod tests {
                 path: Some(recv.join("big.bin"))
             }
         );
+    }
+
+    #[test]
+    fn saved_identity_survives_loss_of_its_public_certificate_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = load_or_create_identity(dir.path()).unwrap();
+        fs::remove_file(dir.path().join("lan-cert.pem")).unwrap();
+
+        let reopened = load_or_create_identity(dir.path()).unwrap();
+        assert_eq!(reopened.fingerprint, original.fingerprint);
+        assert!(crate::lan_http::tls_config(&reopened).is_ok());
+    }
+
+    #[test]
+    fn quick_file_retry_after_crash_before_receipt_reuses_the_existing_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("state");
+        let state = Arc::new(State::load(&state_dir).unwrap());
+        let recv = dir.path().join("received");
+        let key = LibraryKey::generate();
+        let upload = |lan: &Lan| {
+            let data = b"quick file already saved before the crash";
+            lan.receive_for_device(
+                "dev-a",
+                &sha(data),
+                data.len() as u64,
+                0,
+                "once.dat",
+                Some("quick"),
+                Some("job-1"),
+                None,
+                crate::paired_devices::now_secs(),
+                &mut Cursor::new(data),
+            )
+            .unwrap()
+        };
+        let lan = Lan::new(state.clone(), &key)
+            .with_drops(Arc::new(DropStore::load(&state_dir).unwrap()), recv.clone());
+        let Received::DropStored { drop_id, .. } = upload(&lan) else {
+            panic!("file was never placed");
+        };
+        drop(lan);
+        fs::remove_file(state.lan_dir.join("quick_ids.json")).unwrap();
+
+        let drops = Arc::new(DropStore::load(&state_dir).unwrap());
+        let restarted = Lan::new(state, &key).with_drops(drops.clone(), recv);
+        assert_eq!(
+            upload(&restarted),
+            Received::DropStored {
+                path: None,
+                drop_id,
+                duplicate: true,
+            },
+        );
+        assert_eq!(drops.quick_count(86_400), 1);
+    }
+
+    #[test]
+    fn quick_file_keeps_its_authenticated_phone_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("state");
+        let state = Arc::new(State::load(&state_dir).unwrap());
+        let drops = Arc::new(DropStore::load(&state_dir).unwrap());
+        let lan = Lan::new(state, &LibraryKey::generate())
+            .with_drops(drops.clone(), dir.path().join("received"));
+        let bytes = b"file from the authenticated phone";
+        lan.receive_for_device_with_origin(
+            "phone-a",
+            Some("Pixel 8"),
+            &sha(bytes),
+            bytes.len() as u64,
+            0,
+            "sample.dat",
+            Some("quick"),
+            Some("job-1"),
+            None,
+            None,
+            crate::paired_devices::now_secs(),
+            &mut Cursor::new(bytes),
+        )
+        .unwrap();
+        assert_eq!(drops.items()[0].source, "Pixel 8");
     }
 
     #[test]
