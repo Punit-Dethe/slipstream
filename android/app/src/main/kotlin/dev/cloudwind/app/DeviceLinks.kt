@@ -80,9 +80,16 @@ internal object DeviceLinks {
     /** The computers this phone has a connection to. */
     val online: StateFlow<Set<String>> = _online
 
-    private fun publish(ctx: Context?) {
-        _online.value = connections.keys.toSet()
-        ctx?.let { Settings(it).pcOnNetwork = connections.isNotEmpty() }
+    @Synchronized private fun publish(ctx: Context?) {
+        val online = if (holders == 0) emptySet() else links.values.asSequence()
+            .filter { it.heardFromComputer && connections[it.id]?.client === it.lan }
+            .mapTo(HashSet()) { it.id }
+        _online.value = online
+        ctx?.let {
+            val settings = Settings(it)
+            val connected = online.isNotEmpty()
+            if (settings.pcOnNetwork != connected) settings.pcOnNetwork = connected
+        }
     }
 
     // ==================== Finding computers ====================
@@ -300,6 +307,7 @@ internal object DeviceLinks {
                 if (holders == 0) {
                     hub?.cancel()
                     hub = null
+                    publish(app)
                 }
             }
         }
@@ -328,6 +336,7 @@ internal object DeviceLinks {
                             invokeOnCompletion {
                                 mine.remove(link.id, link)
                                 links.remove(link.id, link)
+                                publish(ctx)
                                 nudge()
                             }
                         }
@@ -372,6 +381,8 @@ internal object DeviceLinks {
     private class Link(private val ctx: Context, val lan: LanClient) {
         val id = lan.computerId!!
         @Volatile var job: Job? = null
+        @Volatile var heardFromComputer = false
+            private set
         @Volatile private var parked: Socket? = null
         private val pull = AtomicBoolean(true)
         private val collections = Channel<Unit>(Channel.CONFLATED)
@@ -409,16 +420,18 @@ internal object DeviceLinks {
                         waitSecs = if (before == null) 0 else EVENT_WAIT_SECS, onSocket = { parked = it },
                     )
                 } catch (_: LanEventListenerBusy) {
+                    heard()
                     delay(5_000)
                     continue
                 } catch (_: OutboxUnsupported) {
                     // A computer without events is asked now and then.
+                    heard()
                     pull.set(true)
                     tell()
                     delay(MISSING_MS)
                     continue
                 }
-                connections[id]?.checkedAt = SystemClock.elapsedRealtime()
+                heard()
                 val news = before == null || next.hasShelf || next.shelf_cursor != before.shelf_cursor
                 val offers = before == null || next.hasOutbox || next.outbox_generation != before.outbox_generation
                 if (news) {
@@ -428,6 +441,15 @@ internal object DeviceLinks {
                 if (offers) outbox.trySend(Unit)
                 if (before != null && SystemClock.elapsedRealtime() - started < 1_000) delay(if (news || offers) 250 else 3_000)
                 event = next
+            }
+        }
+
+        private fun heard() {
+            val connection = connections[id]?.takeIf { it.client === lan } ?: return
+            connection.checkedAt = SystemClock.elapsedRealtime()
+            if (!heardFromComputer) {
+                heardFromComputer = true
+                publish(ctx)
             }
         }
 

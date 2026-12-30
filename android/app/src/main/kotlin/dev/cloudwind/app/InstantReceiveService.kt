@@ -71,7 +71,7 @@ class InstantReceiveService : Service() {
             ServiceCompat.startForeground(
                 this,
                 NOTIFICATION_ID,
-                buildNotification(this, connected = settings.pcOnNetwork),
+                buildNotification(this, connected = if (SecureStore(this).hasGroup()) DeviceLinks.online.value.isNotEmpty() else settings.pcOnNetwork),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
             )
         } catch (e: RuntimeException) {

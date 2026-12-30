@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.SystemClock
 import androidx.work.Configuration
@@ -21,6 +22,7 @@ import dev.cloudwind.core.FakeDrive
 import dev.cloudwind.core.Field
 import dev.cloudwind.core.HubConnector
 import dev.cloudwind.core.HubSocket
+import dev.cloudwind.core.LanClient
 import dev.cloudwind.core.LanRevoked
 import dev.cloudwind.core.LibraryCollection
 import dev.cloudwind.core.LibraryContent
@@ -446,6 +448,29 @@ class CloudBackupTest {
         assertEquals("Cloud backup couldn't finish. Slipstream will try again.", state.status)
         assertEquals("Couldn't connect to Google sign-in. Try again.",
             CloudBackup.message(GoogleNetworkException(IOException()), internetValidated = true))
+    }
+
+    @Test fun reopening_does_not_publish_a_cached_connection_without_a_live_listener() = runBlocking {
+        signIn()
+        val id = "7".repeat(64)
+        val lan = LanClient("127.0.0.1", 1, id, "test", computerId = id)
+        val connectionType = DeviceLinks::class.java.declaredClasses.single { it.simpleName == "Connection" }
+        val cached = connectionType.getDeclaredConstructor(Network::class.java, String::class.java, LanClient::class.java)
+            .apply { isAccessible = true }.newInstance(ShadowNetwork.newInstance(101), YourDevices.current(ctx)!!.own, lan)
+        @Suppress("UNCHECKED_CAST")
+        val cache = DeviceLinks::class.java.getDeclaredField("connections").apply { isAccessible = true }
+            .get(DeviceLinks) as MutableMap<String, Any>
+        cache[id] = cached
+        val settings = Settings(ctx)
+        settings.pcOnNetwork = true
+        val screen = launch(Dispatchers.IO) { DeviceLinks.hold(ctx, onScreen = true) }
+        try {
+            withTimeout(2_000) { while (settings.pcOnNetwork) delay(10) }
+            assertTrue(DeviceLinks.online.value.isEmpty())
+        } finally {
+            screen.cancelAndJoin()
+            DeviceLinks.reset()
+        }
     }
 
     @Test fun queuedBackupWaitsForTheUserAfterGoogleAccessIsLost() {

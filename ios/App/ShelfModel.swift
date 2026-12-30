@@ -4,6 +4,22 @@ import Network
 import SwiftUI
 import UIKit
 
+struct PhoneNetworkPath: Equatable {
+    let status: NWPath.Status
+    let interfaces: [String]
+    let subnets: [Subnet]
+    let wifi: Bool
+
+    init(status: NWPath.Status, interfaces: [String], subnets: [Subnet], wifi: Bool) {
+        self.status = status
+        self.interfaces = interfaces.sorted()
+        self.subnets = subnets.sorted { ($0.address, $0.mask) < ($1.address, $1.mask) }
+        self.wifi = wifi
+    }
+
+    var hasLocal: Bool { status == .satisfied && !interfaces.isEmpty }
+}
+
 @MainActor
 final class ShelfModel: ObservableObject {
     @Published private(set) var pairing: Pairing?
@@ -95,7 +111,7 @@ final class ShelfModel: ObservableObject {
 
     private var pathMonitor: NWPathMonitor?
     private let pathQueue = DispatchQueue(label: "app.slipstream.ios.net")
-    private var lastPathSignature: String?
+    private var lastPath: PhoneNetworkPath?
 
     let demo: String?
 
@@ -344,19 +360,15 @@ final class ShelfModel: ObservableObject {
 
     private func startNetworkMonitor() {
         guard active, demo == nil, pathMonitor == nil else { return }
-        lastPathSignature = nil
+        lastPath = nil
         let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [weak self] path in
-            let localInterfaces = path.availableInterfaces
-                .filter { $0.type == .wifi || $0.type == .wiredEthernet }
-                .map(\.name)
-                .sorted()
-                .joined(separator: ",")
-            let signature = "\(path.status)-\(localInterfaces)"
-            let hasLocal = path.status == .satisfied && !localInterfaces.isEmpty
-            let wifi = path.status == .satisfied && path.usesInterfaceType(.wifi)
-            Task { @MainActor [weak self] in
-                self?.handleNetworkPath(signature: signature, hasLocal: hasLocal, wifi: wifi)
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            let interfaces = path.availableInterfaces.filter { $0.type == .wifi || $0.type == .wiredEthernet }.map(\.name)
+            let next = PhoneNetworkPath(status: path.status, interfaces: interfaces, subnets: Subnet.interfaces(),
+                                        wifi: path.status == .satisfied && path.usesInterfaceType(.wifi))
+            Task { @MainActor [weak self, weak monitor] in
+                guard let self, let monitor, self.pathMonitor === monitor else { return }
+                self.handleNetworkPath(next)
             }
         }
         pathMonitor = monitor
@@ -367,17 +379,17 @@ final class ShelfModel: ObservableObject {
         pathMonitor?.pathUpdateHandler = nil
         pathMonitor?.cancel()
         pathMonitor = nil
-        lastPathSignature = nil
+        lastPath = nil
     }
 
-    private func handleNetworkPath(signature: String, hasLocal: Bool, wifi: Bool) {
+    private func handleNetworkPath(_ path: PhoneNetworkPath) {
         guard active else { return }
-        let changedWiFi = cloud.wifi != wifi
-        cloud.wifi = wifi
-        let previous = lastPathSignature
-        lastPathSignature = signature
-        if changedWiFi && wifi { cloud.localChange() }
-        guard previous != nil, previous != signature else { return }
+        let changedWiFi = cloud.wifi != path.wifi
+        cloud.wifi = path.wifi
+        let previous = lastPath
+        lastPath = path
+        if changedWiFi && path.wifi { cloud.localChange() }
+        guard previous != nil, previous != path else { return }
         cloud.networkChanged()
         guard pairing != nil else { return }
         if usesGroup {
@@ -392,7 +404,7 @@ final class ShelfModel: ObservableObject {
             lan?.session.invalidateAndCancel()
             lan = nil
             restart()
-        } else if hasLocal {
+        } else if path.hasLocal {
             if loop != nil {
                 wakeWait?()
             } else {
@@ -1102,6 +1114,8 @@ final class ShelfModel: ObservableObject {
         let ids = Set(members.map(\.id))
         for id in Array(links.keys) where !ids.contains(id) {
             links.removeValue(forKey: id)?.cancel()
+            linkPolls.removeValue(forKey: id)?.cancel()
+            linkWakes.removeValue(forKey: id)?.cancel()
             groupLAN.removeValue(forKey: id)?.session.invalidateAndCancel()
             deviceStates[id] = nil
         }
@@ -1249,7 +1263,7 @@ final class ShelfModel: ObservableObject {
         }
         linkWakes[id] = wait
         await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
-        linkWakes[id] = nil
+        if !Task.isCancelled { linkWakes[id] = nil }
     }
 
     func removeDevice(_ id: String) {

@@ -1,4 +1,5 @@
 import CryptoKit
+import Network
 import Security
 import XCTest
 @testable import Slipstream
@@ -143,6 +144,13 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(candidates.prefix(2).map(Subnet.format), ["192.168.7.1", "192.168.7.19"])
         XCTAssertFalse(candidates.contains(address))
         XCTAssertNil(Subnet.parse("192.168.01.10"))
+    }
+
+    func testAChangedWifiAddressChangesThePathWithoutRenamingTheInterface() throws {
+        let first = Subnet(address: try XCTUnwrap(Subnet.parse("192.168.1.5")), mask: 0xffffff00)
+        let second = Subnet(address: try XCTUnwrap(Subnet.parse("192.168.1.6")), mask: 0xffffff00)
+        XCTAssertNotEqual(PhoneNetworkPath(status: .satisfied, interfaces: ["en0"], subnets: [first], wifi: true),
+                          PhoneNetworkPath(status: .satisfied, interfaces: ["en0"], subnets: [second], wifi: true))
     }
 
     func testShelfFullSnapshotThenDeletedCategory() throws {
