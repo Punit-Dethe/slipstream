@@ -634,6 +634,12 @@ fn revocation_stops_cloud_and_restores_lan_only_files() {
         rt.item_files.read().unwrap().as_ref().unwrap(),
         &service.lan_only
     ));
+    assert!(rt.snapshot(0, Vec::new()).recent.iter().any(|event| {
+        event.message == "Sign in to Google again to resume cloud backup."
+    }));
+    service.action(Action::SignIn).unwrap();
+    wait_for(|| service.snapshot().activity == Activity::UpToDate);
+    assert_eq!(service.snapshot().account, Account::SignedIn);
 }
 
 #[test]
