@@ -60,43 +60,66 @@ pub(crate) fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
 /// Load the PC's certificate, creating it on first use. It never changes unless deleted.
 pub fn load_or_create_identity(dir: &Path) -> Result<Identity> {
     let (cp, kp) = (dir.join("lan-cert.pem"), dir.join("lan-key.pem"));
-    if cp.exists() && kp.exists() {
-        let cert_pem = fs::read_to_string(&cp)?;
-        let digest = Sha256::digest(pem_to_der(&cert_pem)?);
-        return Ok(Identity {
-            cert_pem,
-            key_pem: fs::read_to_string(&kp)?,
-            fingerprint: format!("{digest:x}"),
-        });
+    let path = dir.join("lan-identity.json");
+    let identity = match File::open(&path) {
+        Ok(file) => serde_json::from_reader::<_, SavedIdentity>(file)?.validate()?,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(dir)?;
+            let saved = if cp.try_exists()? && kp.try_exists()? {
+                SavedIdentity {
+                    cert_pem: fs::read_to_string(&cp)?,
+                    key_pem: fs::read_to_string(&kp)?,
+                }
+            } else {
+                let ck = rcgen::generate_simple_self_signed(vec!["cloudwind.local".to_string()])?;
+                SavedIdentity {
+                    cert_pem: ck.cert.pem(),
+                    key_pem: ck.signing_key.serialize_pem(),
+                }
+            };
+            // Keep both halves in one private file so interrupted writes cannot change the pin.
+            let mut file = tempfile::NamedTempFile::new_in(dir)?;
+            serde_json::to_writer(&mut file, &saved)?;
+            let identity = saved.validate()?;
+            file.as_file().sync_all()?;
+            match file.persist_noclobber(&path) {
+                Ok(_) => {
+                    #[cfg(unix)]
+                    File::open(dir)?.sync_all()?;
+                    identity
+                }
+                Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => {
+                    serde_json::from_reader::<_, SavedIdentity>(File::open(&path)?)?.validate()?
+                }
+                Err(err) => return Err(err.error.into()),
+            }
+        }
+        Err(err) => return Err(err.into()),
+    };
+    // Local tools also read the public certificate on its own.
+    if fs::read_to_string(&cp).ok().as_deref() != Some(&identity.cert_pem) {
+        let _ = fs::write(&cp, &identity.cert_pem);
     }
-    fs::create_dir_all(dir)?;
-    let ck = rcgen::generate_simple_self_signed(vec!["cloudwind.local".to_string()])?;
-    let (cert_pem, key_pem) = (ck.cert.pem(), ck.signing_key.serialize_pem());
-    let digest = Sha256::digest(ck.cert.der().as_ref());
-    fs::write(&cp, &cert_pem)?;
-    write_private(&kp, key_pem.as_bytes())?;
-    Ok(Identity {
-        cert_pem,
-        key_pem,
-        fingerprint: format!("{digest:x}"),
-    })
+    Ok(identity)
 }
 
-fn write_private(path: &Path, data: &[u8]) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        f.write_all(data)?;
+#[derive(Serialize, Deserialize)]
+struct SavedIdentity {
+    cert_pem: String,
+    key_pem: String,
+}
+
+impl SavedIdentity {
+    fn validate(self) -> Result<Identity> {
+        let digest = Sha256::digest(pem_to_der(&self.cert_pem)?);
+        let identity = Identity {
+            cert_pem: self.cert_pem,
+            key_pem: self.key_pem,
+            fingerprint: format!("{digest:x}"),
+        };
+        crate::lan_http::tls_config(&identity)?;
+        Ok(identity)
     }
-    #[cfg(not(unix))]
-    fs::write(path, data)?;
-    Ok(())
 }
 
 // ---- protocol types --------------------------------------------------------------------------
@@ -3046,6 +3069,17 @@ mod tests {
                 path: Some(recv.join("big.bin"))
             }
         );
+    }
+
+    #[test]
+    fn saved_identity_survives_loss_of_its_public_certificate_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = load_or_create_identity(dir.path()).unwrap();
+        fs::remove_file(dir.path().join("lan-cert.pem")).unwrap();
+
+        let reopened = load_or_create_identity(dir.path()).unwrap();
+        assert_eq!(reopened.fingerprint, original.fingerprint);
+        assert!(crate::lan_http::tls_config(&reopened).is_ok());
     }
 
     #[test]
