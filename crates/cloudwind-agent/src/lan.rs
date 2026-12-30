@@ -344,6 +344,19 @@ impl Drop for Flight<'_> {
 }
 
 impl Lan {
+    fn file_receipt(&self, device_id: &str, client_id: &str, now: u64) -> Option<String> {
+        self.quick_receipts
+            .lookup(device_id, client_id, now)
+            .map(|receipt| receipt.drop_id)
+            .or_else(|| {
+                self.drops.as_ref()?.placed_delivery(
+                    &drop_transfer_key(device_id, Some(client_id), ""),
+                    now,
+                    QUICK_IDEMPOTENCY_TTL_SECS,
+                )
+            })
+    }
+
     pub fn new(state: Arc<State>, key: &LibraryKey) -> Self {
         let receipts_path = state.lan_dir.join("quick_ids.json");
         let quick_receipts = QuickReceiptStore::load(receipts_path);
@@ -752,8 +765,7 @@ impl Lan {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| valid_client_id(s));
-            if client_id.is_some_and(|id| self.quick_receipts.lookup(device_id, id, now).is_some())
-            {
+            if client_id.is_some_and(|id| self.file_receipt(device_id, id, now).is_some()) {
                 r.have.push(it.id.clone());
                 continue;
             }
@@ -903,7 +915,7 @@ impl Lan {
             if !valid_client_id(cid) {
                 bail!("bad client_id");
             }
-            if let Some(existing) = self.quick_receipts.lookup(device_id, cid, now) {
+            if let Some(drop_id) = self.file_receipt(device_id, cid, now) {
                 #[cfg(feature = "shelf")]
                 if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
                     if let Some(update) =
@@ -914,7 +926,7 @@ impl Lan {
                 }
                 return Ok(Received::DropStored {
                     path: None,
-                    drop_id: existing.drop_id,
+                    drop_id,
                     duplicate: true,
                 });
             }
@@ -925,9 +937,7 @@ impl Lan {
         let Some(flight) = self.acquire(flight_key, Some(drop_key.clone())) else {
             return Ok(Received::Busy);
         };
-        if let Some(existing) =
-            clean_client_id.and_then(|cid| self.quick_receipts.lookup(device_id, cid, now))
-        {
+        if let Some(drop_id) = clean_client_id.and_then(|cid| self.file_receipt(device_id, cid, now)) {
             #[cfg(feature = "shelf")]
             if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
                 if let Some(update) =
@@ -938,7 +948,7 @@ impl Lan {
             }
             return Ok(Received::DropStored {
                 path: None,
-                drop_id: existing.drop_id,
+                drop_id,
                 duplicate: true,
             });
         }
@@ -1106,7 +1116,22 @@ impl Lan {
         } else {
             "direct"
         };
-        let entry = match drops.place(&recv_dir, &part, name, mode, drop_source, modified, sha256) {
+        let placed = if let Some(cid) = clean_client_id {
+            drops.place_received(
+                &recv_dir,
+                &part,
+                name,
+                mode,
+                drop_source,
+                modified,
+                sha256,
+                now,
+                Some(drop_transfer_key(device_id, Some(cid), "")),
+            )
+        } else {
+            drops.place(&recv_dir, &part, name, mode, drop_source, modified, sha256)
+        };
+        let entry = match placed {
             Ok(entry) => entry,
             Err(err) => {
                 #[cfg(feature = "shelf")]
@@ -2246,8 +2271,7 @@ impl Lan {
     }
 
     pub(crate) fn has_quick_receipt(&self, device_id: &str, client_id: &str) -> bool {
-        self.quick_receipts
-            .lookup(device_id, client_id, crate::paired_devices::now_secs())
+        self.file_receipt(device_id, client_id, crate::paired_devices::now_secs())
             .is_some()
     }
 
@@ -2378,14 +2402,14 @@ impl Lan {
         let now = crate::paired_devices::now_secs();
         let batch_item_key = crate::incoming_batch::upload_item_key(Some(cid), sha256);
 
-        if let Some(existing) = self.quick_receipts.lookup(device_id, cid, now) {
+        if let Some(drop_id) = self.file_receipt(device_id, cid, now) {
             let _ = fs::remove_file(part);
             if let Some(b) = batch {
                 self.incoming_batch_item_done(device_id, b.id, &batch_item_key, size);
             }
             return Ok(Received::DropStored {
                 path: None,
-                drop_id: existing.drop_id,
+                drop_id,
                 duplicate: true,
             });
         }
@@ -2395,14 +2419,14 @@ impl Lan {
             return Ok(Received::Busy);
         };
 
-        if let Some(existing) = self.quick_receipts.lookup(device_id, cid, now) {
+        if let Some(drop_id) = self.file_receipt(device_id, cid, now) {
             let _ = fs::remove_file(part);
             if let Some(b) = batch {
                 self.incoming_batch_item_done(device_id, b.id, &batch_item_key, size);
             }
             return Ok(Received::DropStored {
                 path: None,
-                drop_id: existing.drop_id,
+                drop_id,
                 duplicate: true,
             });
         }
@@ -2437,7 +2461,7 @@ impl Lan {
                 trimmed
             }
         };
-        let entry = match drops.place(
+        let entry = match drops.place_received(
             &recv_dir,
             part,
             name,
@@ -2445,6 +2469,8 @@ impl Lan {
             drop_source,
             None,
             sha256,
+            now,
+            Some(drop_transfer_key(device_id, Some(cid), "")),
         ) {
             Ok(entry) => entry,
             Err(err) => {
@@ -3080,6 +3106,50 @@ mod tests {
         let reopened = load_or_create_identity(dir.path()).unwrap();
         assert_eq!(reopened.fingerprint, original.fingerprint);
         assert!(crate::lan_http::tls_config(&reopened).is_ok());
+    }
+
+    #[test]
+    fn quick_file_retry_after_crash_before_receipt_reuses_the_existing_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("state");
+        let state = Arc::new(State::load(&state_dir).unwrap());
+        let recv = dir.path().join("received");
+        let key = LibraryKey::generate();
+        let upload = |lan: &Lan| {
+            let data = b"quick file already saved before the crash";
+            lan.receive_for_device(
+                "dev-a",
+                &sha(data),
+                data.len() as u64,
+                0,
+                "once.dat",
+                Some("quick"),
+                Some("job-1"),
+                None,
+                crate::paired_devices::now_secs(),
+                &mut Cursor::new(data),
+            )
+            .unwrap()
+        };
+        let lan = Lan::new(state.clone(), &key)
+            .with_drops(Arc::new(DropStore::load(&state_dir).unwrap()), recv.clone());
+        let Received::DropStored { drop_id, .. } = upload(&lan) else {
+            panic!("file was never placed");
+        };
+        drop(lan);
+        fs::remove_file(state.lan_dir.join("quick_ids.json")).unwrap();
+
+        let drops = Arc::new(DropStore::load(&state_dir).unwrap());
+        let restarted = Lan::new(state, &key).with_drops(drops.clone(), recv);
+        assert_eq!(
+            upload(&restarted),
+            Received::DropStored {
+                path: None,
+                drop_id,
+                duplicate: true,
+            },
+        );
+        assert_eq!(drops.quick_count(86_400), 1);
     }
 
     #[test]
