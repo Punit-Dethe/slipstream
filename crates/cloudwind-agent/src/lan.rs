@@ -1108,14 +1108,10 @@ impl Lan {
         if let (Some(marker), Some(tracker)) = (&drop_marker, self.incoming_batches()) {
             tracker.begin_batched_place(marker.clone(), Instant::now());
         }
-        let drop_source = if device_id.starts_with("peer:") {
-            device_name
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("direct")
-        } else {
-            "direct"
-        };
+        let drop_source = device_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("direct");
         let placed = if let Some(cid) = clean_client_id {
             drops.place_received(
                 &recv_dir,
@@ -3150,6 +3146,33 @@ mod tests {
             },
         );
         assert_eq!(drops.quick_count(86_400), 1);
+    }
+
+    #[test]
+    fn quick_file_keeps_its_authenticated_phone_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("state");
+        let state = Arc::new(State::load(&state_dir).unwrap());
+        let drops = Arc::new(DropStore::load(&state_dir).unwrap());
+        let lan = Lan::new(state, &LibraryKey::generate())
+            .with_drops(drops.clone(), dir.path().join("received"));
+        let bytes = b"file from the authenticated phone";
+        lan.receive_for_device_with_origin(
+            "phone-a",
+            Some("Pixel 8"),
+            &sha(bytes),
+            bytes.len() as u64,
+            0,
+            "sample.dat",
+            Some("quick"),
+            Some("job-1"),
+            None,
+            None,
+            crate::paired_devices::now_secs(),
+            &mut Cursor::new(bytes),
+        )
+        .unwrap();
+        assert_eq!(drops.items()[0].source, "Pixel 8");
     }
 
     #[test]
