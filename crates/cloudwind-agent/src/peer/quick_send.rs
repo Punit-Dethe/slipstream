@@ -822,7 +822,7 @@ impl PeerQuickSend {
                 self.push_text_item(conn, &device_id, &item)?
             };
             if ok {
-                let _ = self.outbox.ack(&device_id, &item.id);
+                self.outbox.ack(&device_id, &item.id).map_err(local_error)?;
                 delivered = true;
             }
         }
@@ -1650,6 +1650,24 @@ mod tests {
         assert_eq!(fs::read(&b.drops.items()[0].path).unwrap(), payload);
         assert_eq!(b.quick_items().len(), 2);
         assert!(b.quick_items().iter().all(|it| it.origin.device == "Studio"));
+    }
+
+    #[test]
+    fn failed_push_ack_leaves_the_outbox_retryable_without_reporting_progress() {
+        let (a, b) = pair();
+        let conn = LoopbackConn::new(&a, &b);
+        a.enqueue(&b, vec![Outgoing::Text("sent once".into())]);
+        let blocked = a.dir.path().join("state").join("outbox").join("queue.tmp");
+        fs::create_dir(&blocked).unwrap();
+
+        assert!(a.quick_send.push_once(&*conn).is_err());
+        assert!(a.outbox.has_pending_for(&peer_device_id(&b.peer.id)));
+        assert_eq!(b.quick_items().len(), 1);
+
+        fs::remove_dir(blocked).unwrap();
+        assert!(a.quick_send.push_once(&*conn).unwrap());
+        assert!(!a.outbox.has_pending_for(&peer_device_id(&b.peer.id)));
+        assert_eq!(b.quick_items().len(), 1);
     }
 
     #[test]
