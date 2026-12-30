@@ -38,6 +38,7 @@ class OutboxLogicTest {
         assertEquals("scan.pdf" to "application/pdf", ReceivedNaming.resolve("scan", "application/pdf"))
         // unknown everything: still saved, as a generic file
         assertEquals("blob" to "application/octet-stream", ReceivedNaming.resolve("blob", "not a mime"))
+        assertEquals("LICENSE" to "application/octet-stream", ReceivedNaming.resolve("LICENSE", "application/octet-stream", mimeToExt = { "bin" }))
         assertEquals("data.xyz" to "chemical/x-xyz", ReceivedNaming.resolve("data.xyz", null, extToMime = { if (it == "xyz") "chemical/x-xyz" else null }))
     }
 

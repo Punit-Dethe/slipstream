@@ -145,7 +145,7 @@ object SendNaming {
     }
 
     private fun extensionForMime(mimeType: String?): String? {
-        if (mimeType.isNullOrBlank() || mimeType == "*/*") return null
+        if (mimeType.isNullOrBlank() || mimeType == "*/*" || mimeType == "application/octet-stream") return null
         return when (mimeType.lowercase()) {
             "image/jpeg", "image/jpg" -> "jpg"
             "image/png" -> "png"

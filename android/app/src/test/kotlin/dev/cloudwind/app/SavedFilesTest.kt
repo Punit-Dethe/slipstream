@@ -11,6 +11,9 @@ import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore.MediaColumns
 import java.io.File
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -36,6 +39,20 @@ class SavedFilesTest {
     }
 
     private fun cached(text: String) = File(ctx.cacheDir, "cached").apply { writeText(text) }
+
+    @Test fun openingAFileThatIsAlreadyLoadingWaitsForIt() {
+        val loading = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val order = Collections.synchronizedList(mutableListOf<String>())
+        val first = thread { ShelfCache.oneAtATime("a") { loading.countDown(); finish.await(); order += "preview" } }
+        loading.await()
+        assertNull(ShelfCache.oneAtATime("a", { true }) { "both" })
+        assertEquals("other", ShelfCache.oneAtATime("b") { "other" })
+        val second = thread { ShelfCache.oneAtATime("a") { ShelfCache.oneAtATime("a") { order += "opened" } } }
+        finish.countDown()
+        first.join(5_000); second.join(5_000)
+        assertEquals(listOf("preview", "opened"), order)
+    }
 
     @Test fun anOpenedFileOutlivesTheCacheAndIsSavedOnce() {
         val source = cached("plan")

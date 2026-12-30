@@ -67,6 +67,7 @@ object ReceivedNaming {
     /**
      * Final (name, mime). When the name has a recognised extension its MIME wins, so Android never "fixes" the
      * extension behind our back; otherwise the PC's MIME is used and its extension appended.
+     * "Just bytes" says nothing about the file, so its name stays as it is.
      */
     fun resolve(
         rawName: String?,
@@ -79,7 +80,7 @@ object ReceivedNaming {
         val fromExt = ext.takeIf { it.isNotEmpty() }?.let { KNOWN[it] ?: extToMime(it) }
         if (fromExt != null) return name to fromExt
         val given = mime?.trim()?.lowercase()?.takeIf { Regex("^[a-z0-9.+-]+/[a-z0-9.+-]+$").matches(it) && it != "*/*" }
-        if (given != null && ext.isEmpty()) {
+        if (given != null && given != "application/octet-stream" && ext.isEmpty()) {
             val add = KNOWN.entries.firstOrNull { it.value == given }?.key ?: mimeToExt(given)
             if (add != null) return sanitize("$name.$add") to given
         }
