@@ -174,7 +174,10 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         vm.commitPendingDelete()
         // Turning the phone does not count as leaving.
-        if (!isChangingConfigurations) vm.closeLocked()
+        if (!isChangingConfigurations) {
+            vm.closeLocked()
+            vm.finishDownloads()
+        }
         super.onStop()
     }
 

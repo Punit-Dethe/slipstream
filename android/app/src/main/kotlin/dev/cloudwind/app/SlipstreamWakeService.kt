@@ -45,10 +45,14 @@ internal fun wakeStartStrategy(highPriority: Boolean, fgBudgetRemainingMs: Long)
 /**
  * What to do after one outbox drain during a wake: stop when the queue was handled (or someone
  * else is handling it, or pairing is gone); retry while the PC isn't reachable yet (Wi-Fi coming
- * back from Doze) until [windowLeftMs] runs out.
+ * back from Doze) or a download broke off, until [windowLeftMs] runs out.
  */
 internal fun wakeReceiveStep(outcome: OutboxReceiver.Outcome, windowLeftMs: Long): WakeStep = when (outcome) {
-    is OutboxReceiver.Outcome.Checked,
+    is OutboxReceiver.Outcome.Checked -> when {
+        !outcome.unfinished -> WakeStep.DONE
+        windowLeftMs > 0 -> WakeStep.RETRY
+        else -> WakeStep.GIVE_UP
+    }
     OutboxReceiver.Outcome.Busy,
     OutboxReceiver.Outcome.Revoked,
     OutboxReceiver.Outcome.Unpaired,
@@ -56,6 +60,17 @@ internal fun wakeReceiveStep(outcome: OutboxReceiver.Outcome, windowLeftMs: Long
     OutboxReceiver.Outcome.Stopped -> WakeStep.GIVE_UP
     OutboxReceiver.Outcome.OffNetwork,
     OutboxReceiver.Outcome.PcNotFound -> if (windowLeftMs > 0) WakeStep.RETRY else WakeStep.GIVE_UP
+}
+
+/**
+ * Whether the background worker tries again. Something is known to wait, but a computer that stays away
+ * is not looked for all day: it wakes the phone when it is back, and so does opening the app.
+ */
+internal fun receiveAgain(outcome: OutboxReceiver.Outcome, attempts: Int): Boolean = when (outcome) {
+    OutboxReceiver.Outcome.Stopped -> true
+    is OutboxReceiver.Outcome.Checked -> outcome.unfinished
+    OutboxReceiver.Outcome.PcNotFound, OutboxReceiver.Outcome.OffNetwork -> attempts < 6
+    else -> false
 }
 
 /**

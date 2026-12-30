@@ -398,7 +398,13 @@ internal object DeviceLinks {
                     launch { try { awaitCancellation() } finally { runCatching { parked?.close() } } }
                     launch { for (turn in collections) exchangeCollections() }
                     launch { for (turn in outbox) receiveOutbox() }
-                    waitForEvents()
+                    try {
+                        waitForEvents()
+                    } catch (e: IOException) {
+                        // First of all, or a file that is still being read keeps this link, and with it the next one, waiting.
+                        invalidate(lan, ctx)
+                        throw e
+                    }
                 }
             } catch (e: LanRevoked) {
                 RevocationHandler.handleRevoked(ctx, e)
@@ -421,6 +427,12 @@ internal object DeviceLinks {
                     )
                 } catch (_: LanEventListenerBusy) {
                     heard()
+                    if (before == null) {
+                        // An older computer still holds the request of a lost connection. What waits there need not.
+                        pull.set(true)
+                        tell()
+                        outbox.trySend(Unit)
+                    }
                     delay(5_000)
                     continue
                 } catch (_: OutboxUnsupported) {
@@ -491,6 +503,7 @@ internal object DeviceLinks {
                 val outcome = OutboxDrainLoop.drain(shouldStop = { !context.isActive }) {
                     receiver.check(0, shouldStop = { !context.isActive }, connection = lan)
                 }.lastOutcome
+                if (outcome == OutboxReceiver.Outcome.Stopped) OutboxScheduler.checkSoon(ctx)
                 when (outcome) {
                     is OutboxReceiver.Outcome.Checked -> if (outcome.received > 0 || outcome.offered <= outcome.deferred) return
                     OutboxReceiver.Outcome.Busy -> Unit

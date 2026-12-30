@@ -280,7 +280,7 @@ object OutboxPolling {
     fun nextDelayMs(outcome: OutboxReceiver.Outcome, prevMs: Long, elapsedMs: Long): Long = when (outcome) {
         is OutboxReceiver.Outcome.Checked -> when {
             outcome.received > 0 -> 0L
-            outcome.offered > outcome.deferred -> (prevMs * 2).coerceIn(15 * SEC, 5 * 60 * SEC) // stuck items: retry slowly
+            outcome.offered > outcome.deferred -> (prevMs * 2).coerceIn(3 * SEC, 5 * 60 * SEC) // broken off or stuck: soon, then slower
             // Only big files waiting for the user's "Download" tap (which schedules its own check): the PC
             // answers at once while they're listed, so rest long instead of re-asking.
             outcome.offered > 0 -> 5 * 60 * SEC

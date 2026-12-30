@@ -23,6 +23,10 @@ class SlipstreamWakeServiceTest {
     }
 
     @Test fun unreachablePcIsRetriedOnlyWithinTheWindow() {
+        val brokenOff = OutboxReceiver.Outcome.Checked(offered = 1, received = 0)
+        assertEquals("a download that broke off is not done", WakeStep.RETRY, wakeReceiveStep(brokenOff, windowLeftMs = 1))
+        assertEquals("the worker goes on with it", WakeStep.GIVE_UP, wakeReceiveStep(brokenOff, windowLeftMs = 0))
+        assertEquals("waits for a tap", WakeStep.DONE, wakeReceiveStep(OutboxReceiver.Outcome.Checked(1, 0, 0, deferred = 1), windowLeftMs = 1))
         assertEquals(WakeStep.RETRY, wakeReceiveStep(OutboxReceiver.Outcome.PcNotFound, windowLeftMs = 1))
         assertEquals(WakeStep.RETRY, wakeReceiveStep(OutboxReceiver.Outcome.OffNetwork, windowLeftMs = 5_000))
         assertEquals(WakeStep.GIVE_UP, wakeReceiveStep(OutboxReceiver.Outcome.PcNotFound, windowLeftMs = 0))

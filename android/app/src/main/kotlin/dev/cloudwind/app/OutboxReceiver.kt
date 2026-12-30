@@ -17,6 +17,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import dev.cloudwind.core.LanClient
@@ -339,7 +340,10 @@ class OutboxReceiver(context: Context) {
             val received: Int,
             val acknowledged: Int = received,
             val deferred: Int = 0,
-        ) : Outcome
+        ) : Outcome {
+            /** Something the PC offered is not here yet, such as a file whose download broke off. */
+            val unfinished: Boolean get() = offered > acknowledged + deferred
+        }
     }
 
     fun check(
@@ -810,14 +814,22 @@ object OutboxScheduler {
     fun checkSoon(context: Context) {
         // Without a computer there is nobody to ask.
         if (YourDevices.current(context)?.reachable?.isEmpty() == true) return
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            NOW, ExistingWorkPolicy.APPEND_OR_REPLACE,
+        val work = WorkManager.getInstance(context)
+        // One that only rests between attempts must not hold this one up.
+        val running = runCatching { work.getWorkInfosForUniqueWork(NOW).get() }.getOrNull().orEmpty().any { it.state == WorkInfo.State.RUNNING }
+        work.enqueueUniqueWork(
+            NOW, if (running) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE,
             OneTimeWorkRequestBuilder<OutboxWorker>()
                 .setConstraints(constraints())
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build(),
         )
+    }
+
+    /** The app is leaving the screen, and with it goes whatever was receiving. */
+    fun finishDownloads(context: Context) {
+        if (OutboxStore(context).partialIds().isNotEmpty()) checkSoon(context)
     }
 
     fun cancel(context: Context) {
@@ -895,7 +907,7 @@ class OutboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             if (shelfOutcome == ShelfSyncManager.Outcome.Revoked) return@withContext Result.success()
         }
         val pendingShelfRetry = shelfOutcome is ShelfSyncManager.Outcome.Synced && shelfOutcome.pendingRemaining > 0
-        // Stopped mid-file, or pending shelf edits the PC couldn't take yet: retry with exponential backoff.
-        if (outcome == OutboxReceiver.Outcome.Stopped || pendingShelfRetry) Result.retry() else Result.success()
+        // Broken off mid-file, or pending shelf edits the PC couldn't take yet: retry with exponential backoff.
+        if (receiveAgain(outcome, runAttemptCount) || pendingShelfRetry) Result.retry() else Result.success()
     }
 }
