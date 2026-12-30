@@ -954,6 +954,74 @@ fn library_tip_wakes_library_only_poll_and_routes_collection_blobs() {
 }
 
 #[test]
+fn a_new_copy_does_not_wait_for_the_collections() {
+    /// Notes what was on the clipboard whenever the collections were read.
+    struct Slow(Arc<Clipboard>, Mutex<Vec<usize>>);
+    impl LibraryFeed for Slow {
+        fn tip(&self, _: &Peer) -> Option<String> {
+            None
+        }
+        fn pull(&self, _: &dyn PeerConn, tip: &str) -> Result<(), PeerError> {
+            lock(&self.1).push(lock(&self.0.writes).len());
+            if tip == "epoch.2" {
+                return Err(PeerError::Stopped);
+            }
+            Ok(())
+        }
+        fn handle(&self, _: &Peer, _: &str, _: &mut Request<'_>) -> bool {
+            unreachable!()
+        }
+    }
+
+    let (mut a, mut b) = pair();
+    let tip = Arc::new(Library(Mutex::new("epoch.1".into())));
+    Arc::get_mut(&mut a.feed).unwrap().library = Some(tip.clone());
+    let library = Arc::new(Slow(b.clip.clone(), Mutex::default()));
+    Arc::get_mut(&mut b.feed).unwrap().library = Some(library.clone());
+    for host in [&a, &b] {
+        lock(&host.settings).collections = true;
+        lock(&host.known).sync_collections = true;
+    }
+    let conn = Connection::new(&b, &a);
+    thread::scope(|scope| {
+        let pull = scope.spawn(|| b.feed.pull(&conn));
+        let start = Instant::now();
+        while lock(&library.1).is_empty() || lock(&a.feed.listeners).is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::sleep(Duration::from_millis(100));
+        *lock(&tip.0) = "epoch.2".into();
+        a.file("report.bin", &[7; 90_000], false);
+        assert!(matches!(pull.join().unwrap(), Err(PeerError::Stopped)));
+    });
+    assert_eq!(*lock(&library.1), [0, 1]);
+    assert_eq!(lock(&b.clip.writes)[0].files.len(), 1);
+}
+
+#[test]
+fn what_is_copied_while_a_page_waits_its_turn_stays() {
+    let (a, b) = pair();
+    let conn = Connection::new(&b, &a);
+    pull_clip(&b, &conn, true);
+    let after = b.store.peer_receive_cursor(&a.id.id).unwrap();
+    a.text("from the other computer");
+    let page = conn.page(&after.map(|c| c.to_string()), true);
+    assert!(page.live_group.is_some());
+    let busy = b.feed.receive.source(&a.id.id);
+    thread::scope(|scope| {
+        let guard = lock(&busy);
+        let apply = scope.spawn(|| b.feed.apply_page(&a.id.id, page));
+        thread::sleep(Duration::from_millis(200));
+        b.clip.token.fetch_add(1, Ordering::AcqRel);
+        drop(guard);
+        apply.join().unwrap().unwrap();
+    });
+    assert_eq!(b.history().len(), 1);
+    assert!(lock(&b.clip.writes).is_empty());
+}
+
+#[test]
 fn a_failed_library_push_retries_while_the_incoming_poll_stays_open() {
     use std::sync::mpsc;
 

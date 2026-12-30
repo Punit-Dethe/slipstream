@@ -752,13 +752,17 @@ impl SyncFeed {
             if page.outbox {
                 conn.outbox_ready();
             }
-            if let (Some(library), Some(tip)) = (library, page.library.as_ref()) {
-                library.pull(conn, tip)?;
-                library_after = Some(tip.clone());
-            }
+            // A new copy goes first. Reading the collections can take as long as a large file, and
+            // would fetch the files of this very copy a first time.
+            let tip = page.library.clone();
             caught_up = clips && !page.more;
             if clips {
                 self.apply_page(&peer.id, page)?;
+                self.download_pending(conn)?;
+            }
+            if let (Some(library), Some(tip)) = (library, tip) {
+                library.pull(conn, &tip)?;
+                library_after = Some(tip);
             }
         }
         Ok(())

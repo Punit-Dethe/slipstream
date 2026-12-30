@@ -118,7 +118,7 @@ impl Drop for Slot<'_> {
 }
 
 impl ReceiveState {
-    fn source(&self, id: &str) -> Arc<Mutex<()>> {
+    pub(super) fn source(&self, id: &str) -> Arc<Mutex<()>> {
         lock(&self.sources)
             .entry(id.to_owned())
             .or_default()
@@ -242,12 +242,26 @@ impl SyncFeed {
     }
 
     pub(super) fn apply_page(&self, source: &str, page: Page) -> Result<(), PeerError> {
+        let token = self.arrival_token(&page);
         let guard = self.receive.source(source);
         let _serial = lock(&guard);
-        self.apply_serial(source, page)
+        self.apply_serial(source, page, token)
     }
 
-    fn apply_serial(&self, source: &str, page: Page) -> Result<(), PeerError> {
+    /// What is on the clipboard as a live copy arrives. Taken before waiting for anything, so that
+    /// whatever is copied here from now on counts as newer.
+    fn arrival_token(&self, page: &Page) -> Option<u64> {
+        (page.live_group.is_some() && !page.reset && self.policy().settings.write_clipboard)
+            .then(|| self.clipboard.token())
+            .flatten()
+    }
+
+    fn apply_serial(
+        &self,
+        source: &str,
+        page: Page,
+        token: Option<u64>,
+    ) -> Result<(), PeerError> {
         let cursor = FeedCursor::parse(&page.cursor).ok_or_else(protocol_error)?;
         if page.v != PROTOCOL || !groups_valid(&page.entries, cursor.seq) {
             return Err(protocol_error());
@@ -282,9 +296,6 @@ impl SyncFeed {
                     .last()
                     .is_some_and(|last| last.group == *group && last.age_ms <= LIVE_MS)
         });
-        let token = candidate
-            .filter(|_| settings.write_clipboard)
-            .and_then(|_| self.clipboard.token());
         let mut eligible_live = candidate.is_some();
         for entry in page.entries.iter().filter(|entry| entry.seq > after) {
             let live = candidate == Some(entry.group.as_str());
@@ -464,9 +475,10 @@ impl SyncFeed {
         if !valid_hex(source, 64) || self.receiver(source).is_none() {
             return Ok(None);
         }
+        let token = self.arrival_token(&page);
         let guard = self.receive.source(source);
         let _serial = lock(&guard);
-        self.apply_serial(source, page)?;
+        self.apply_serial(source, page, token)?;
         let cursor = self
             .store
             .peer_receive_cursor(source)
