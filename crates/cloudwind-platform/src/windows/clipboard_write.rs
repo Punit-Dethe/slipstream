@@ -248,6 +248,11 @@ pub(crate) fn write_peer_clipboard(
         for pixel in image.rgba.chunks_exact_mut(4) { pixel.swap(0, 2); }
         dib.append(&mut image.rgba);
         formats.push((CF_DIBV5.0.into(), dib));
+        // Browsers and picture programs look for this one, which keeps the transparency.
+        let png_format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+        if png_format != 0 {
+            formats.push((png_format, std::fs::read(path)?));
+        }
     }
     if formats.is_empty() { return Ok(false); }
     write_formats_if_current(formats, Some(expected))
@@ -282,11 +287,13 @@ fn write_formats_if_current(formats: impl IntoIterator<Item = (u32, Vec<u8>)>, e
         }
         .map_err(os_error("CreateWindowExW (clipboard owner)"))?,
     );
+    // Nobody waits for a copy from another computer, and another program may be busy with the last one.
+    let patience = if expected.is_some() { 100 } else { 4 };
     let mut attempts = 0;
     let _open = loop {
         match unsafe { OpenClipboard(Some(owner.0)) } {
             Ok(()) => break OpenClipboardGuard,
-            Err(err) if attempts == 4 => return Err(os_error("OpenClipboard")(err)),
+            Err(err) if attempts == patience => return Err(os_error("OpenClipboard")(err)),
             Err(_) => {
                 attempts += 1;
                 thread::sleep(Duration::from_millis(5));

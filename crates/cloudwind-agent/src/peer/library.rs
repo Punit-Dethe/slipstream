@@ -245,6 +245,7 @@ impl LibrarySync {
                 }
                 match self.store.apply_library_push(&peer.id, &page) {
                     Ok(want) => {
+                        self.discard_unwanted_parts();
                         let permitted = page
                             .items
                             .iter()
@@ -309,6 +310,7 @@ impl LibrarySync {
                 }
                 cursor = Some(page.cursor);
             }
+            self.discard_unwanted_parts();
         }
         let mut last = String::new();
         loop {
@@ -454,6 +456,26 @@ impl LibrarySync {
     fn parts(&self, peer: &str) -> PathBuf {
         let key = format!("{:x}", Sha256::digest(peer.as_bytes()));
         self.store.shelf_dir().join("library-parts").join(key)
+    }
+
+    /// What was cut off while its item was deleted or replaced elsewhere is not asked for again.
+    fn discard_unwanted_parts(&self) {
+        let Ok(dirs) = fs::read_dir(self.store.shelf_dir().join("library-parts")) else {
+            return;
+        };
+        let hashes: std::collections::BTreeSet<String> = dirs
+            .flatten()
+            .filter_map(|dir| fs::read_dir(dir.path()).ok())
+            .flat_map(|files| files.flatten())
+            .filter_map(|file| {
+                let name = file.file_name().into_string().ok()?;
+                let hash = name.strip_suffix(".part")?;
+                Some(hash.strip_suffix("-push").unwrap_or(hash).to_owned())
+            })
+            .collect();
+        for hash in hashes {
+            self.discard_completed_parts(&hash);
+        }
     }
 
     pub(crate) fn discard_completed_parts(&self, hash: &str) {

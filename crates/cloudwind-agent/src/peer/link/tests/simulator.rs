@@ -1139,7 +1139,6 @@ fn partial_from_first_source_is_removed_when_a_second_source_finishes() {
 }
 
 #[test]
-#[ignore = "pending partial cleanup on file deletion needs ownership across deletion and transfer paths"]
 fn file_deleted_during_interruption_releases_partial() {
     let nodes = pair();
     let [a, b] = &nodes;

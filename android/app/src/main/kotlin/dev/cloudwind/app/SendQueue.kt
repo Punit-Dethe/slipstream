@@ -13,6 +13,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import dev.cloudwind.core.Crypto
@@ -935,13 +936,22 @@ internal class SendRunner(
 object SendScheduler {
     private const val WORK_NAME = "cloudwind-send-to-pc"
 
-    fun enqueueBackground(context: Context) {
+    fun enqueueBackground(context: Context) = enqueue(context, ExistingWorkPolicy.APPEND_OR_REPLACE)
+
+    /** What waits is sent now. The rest between attempts may have grown to hours while the computer was off. */
+    fun computerAnswers(context: Context) {
+        val rests = runCatching { WorkManager.getInstance(context).getWorkInfosForUniqueWork(WORK_NAME).get() }.getOrNull().orEmpty()
+            .filterNot { it.state.isFinished }
+        if (rests.isNotEmpty() && rests.none { it.state == WorkInfo.State.RUNNING }) enqueue(context, ExistingWorkPolicy.REPLACE)
+    }
+
+    private fun enqueue(context: Context, policy: ExistingWorkPolicy) {
         val req = OneTimeWorkRequestBuilder<SendWorker>()
             .setConstraints(Device.localNetworkConstraints())
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .setBackoffCriteria(BackoffPolicy.LINEAR, 1, TimeUnit.MINUTES)
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, policy, req)
     }
 
     fun cancel(context: Context) {

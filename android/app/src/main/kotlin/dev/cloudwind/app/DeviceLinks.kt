@@ -356,7 +356,7 @@ internal object DeviceLinks {
                     visible > 0 -> MISSING_VISIBLE_MS
                     else -> MISSING_MS
                 }
-                if (waitForNews(ctx, network, missing.takeIf { alone }, pause)) attempt = 0
+                if (waitForNews(ctx, network, missing.takeIf { alone || visible > 0 }, pause)) attempt = 0
             }
         } catch (e: LanRevoked) {
             RevocationHandler.handleRevoked(ctx, e)
@@ -365,7 +365,7 @@ internal object DeviceLinks {
         }
     }
 
-    /** Computers announce themselves when they wake up. Listening for that is only worth it when none is linked. */
+    /** Computers announce themselves when they wake up. Listening for that is only worth it when none is linked or somebody looks. */
     private suspend fun waitForNews(ctx: Context, network: Network, listenFor: Set<String>?, pause: Long): Boolean {
         val browser = listenFor?.let { ids ->
             browse(ctx, network, ids) { id, endpoint -> if (hints.put(id, endpoint) != endpoint) nudge() }
@@ -450,6 +450,7 @@ internal object DeviceLinks {
             if (!heardFromComputer) {
                 heardFromComputer = true
                 publish(ctx)
+                SendScheduler.computerAnswers(ctx)
             }
         }
 

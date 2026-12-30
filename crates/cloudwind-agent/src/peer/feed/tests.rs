@@ -529,6 +529,38 @@ fn push_and_pull_apply_each_sequence_once_and_do_not_echo() {
 }
 
 #[test]
+fn the_same_thing_copied_again_after_something_else_goes_out() {
+    let (a, b) = pair();
+    let pull = Connection::new(&b, &a);
+    let back = Connection::new(&a, &b);
+    pull_clip(&b, &pull, false);
+    a.text("first");
+    pull_clip(&b, &pull, true);
+    b.text("first");
+    assert!(back.page(&None, false).entries.is_empty());
+    std::thread::sleep(Duration::from_millis(2_100));
+    a.text("second");
+    pull_clip(&b, &pull, true);
+    b.text("first");
+    assert_eq!(back.page(&None, false).entries.len(), 1);
+}
+
+#[test]
+fn a_received_file_keeps_its_name() {
+    let (a, b) = pair();
+    let pull = Connection::new(&b, &a);
+    pull_clip(&b, &pull, false);
+    let long = format!("{}.pdf", "Quarterly report ".repeat(5).trim());
+    for name in ["Company plan.pdf", long.as_str()] {
+        a.file(name, name.as_bytes(), false);
+        pull_clip(&b, &pull, true);
+        b.feed.download_pending(&pull).unwrap();
+        let received = b.history().remove(0);
+        assert!(matches!(&received.payload, Payload::File { name: got, .. } if got == name), "{:?}", received.payload);
+    }
+}
+
+#[test]
 fn push_finalizes_a_full_part_left_before_the_receiver_committed() {
     let (a, b) = pair();
     let pull = Connection::new(&b, &a);

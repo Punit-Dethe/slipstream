@@ -646,7 +646,6 @@ fn pending_file_is_searchable_and_keeps_its_place_and_edits() {
 }
 
 #[test]
-#[ignore = "completing from a live clip needs to reuse the stamped library projection"]
 fn live_clip_body_completes_a_matching_pending_library_card() {
     use crate::sqlite::peer_feed::{FeedCursor, PendingClip};
 

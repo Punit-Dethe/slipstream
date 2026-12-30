@@ -371,7 +371,7 @@ class OutboxClientTest {
             val first = lan.events()
             assertTrue(first.isLegacy)
             assertEquals("7", first.generation)
-            assertEquals(listOf("/lan/v1/events?wait=45", "/lan/v1/outbox/events"), seenPaths.toList())
+            assertEquals(listOf("/lan/v1/events?wait=45", "/lan/v1/outbox/events?wait=45"), seenPaths.toList())
 
             gen = 8
             val second = lan.events(after = "7")
@@ -379,7 +379,7 @@ class OutboxClientTest {
             assertEquals("8", second.generation)
             // Cached fallback: second call goes directly to /lan/v1/outbox/events without probing /lan/v1/events again.
             assertEquals(
-                listOf("/lan/v1/events?wait=45", "/lan/v1/outbox/events", "/lan/v1/outbox/events?after=7"),
+                listOf("/lan/v1/events?wait=45", "/lan/v1/outbox/events?wait=45", "/lan/v1/outbox/events?wait=45&after=7"),
                 seenPaths.toList(),
             )
         }

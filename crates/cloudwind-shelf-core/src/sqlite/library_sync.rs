@@ -1096,6 +1096,49 @@ pub(super) fn fold_extra(conn: &Connection, extra: &str, kept: &str) -> Result<O
     Ok(Some(item))
 }
 
+/// Gives the item `uid` the verified file it waits for. `None` when it does not wait for this one.
+pub(super) fn complete_waiting(
+    conn: &Connection,
+    uid: &str,
+    hash: &str,
+    path: &Path,
+    events: &mut Vec<ShelfEvent>,
+    removed: &mut Vec<PathBuf>,
+) -> Result<Option<bool>> {
+    let waits = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM library_pending WHERE uid = ?1)",
+            [uid],
+            |r| r.get::<_, bool>(0),
+        )
+        .db()?;
+    if !waits {
+        return Ok(None);
+    }
+    let current = fields(conn, ITEM, uid)?;
+    let content = get::<LibraryContent>(&current, "content")?;
+    if deleted(&current)
+        || withdrawn(&current)
+        || content.as_ref().and_then(|s| s.v.sha256.as_deref()) != Some(hash)
+    {
+        return Ok(None);
+    }
+    let before = events.len();
+    conn.execute_batch("UPDATE library_state SET applying = 1;")
+        .db()?;
+    let still_pending = project_item(conn, uid, &current, Some((hash, path)), events, removed)?;
+    if !still_pending {
+        conn.execute("DELETE FROM library_pending WHERE uid = ?1", [uid])
+            .db()?;
+    }
+    conn.execute_batch("UPDATE library_state SET applying = 0;")
+        .db()?;
+    if events.len() > before {
+        mark_revision(conn, ITEM, uid, false)?;
+    }
+    Ok(Some(!still_pending))
+}
+
 fn fold_extras(
     conn: &Connection,
     events: &mut Vec<ShelfEvent>,
@@ -3377,45 +3420,13 @@ impl SqliteStore {
             let mut conn = self.lock();
             let tx = conn.transaction().db()?;
             let uid = canonical(&tx, ITEM, &pending.uid)?;
-            let pending_exists = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM library_pending WHERE uid = ?1)",
-                    [&uid],
-                    |r| r.get::<_, bool>(0),
-                )
-                .db()?;
-            if !pending_exists {
-                return Ok((false, false));
-            }
-            let current = fields(&tx, ITEM, &uid)?;
-            if deleted(&current) || withdrawn(&current) {
-                return Ok((false, false));
-            }
-            let content = get::<LibraryContent>(&current, "content")?;
-            if content.as_ref().and_then(|s| s.v.sha256.as_ref()) != Some(&hash) {
-                return Ok((false, false));
-            }
             let mut events = Vec::new();
             let mut removed = Vec::new();
-            tx.execute_batch("UPDATE library_state SET applying = 1;")
-                .db()?;
-            let still_pending = project_item(
-                &tx,
-                &uid,
-                &current,
-                Some((&hash, &path)),
-                &mut events,
-                &mut removed,
-            )?;
-            if !still_pending {
-                tx.execute("DELETE FROM library_pending WHERE uid = ?1", [&uid])
-                    .db()?;
-            }
-            tx.execute_batch("UPDATE library_state SET applying = 0;")
-                .db()?;
-            if !events.is_empty() {
-                mark_revision(&tx, ITEM, &uid, false)?;
-            }
+            let Some(complete) =
+                complete_waiting(&tx, &uid, &hash, &path, &mut events, &mut removed)?
+            else {
+                return Ok((false, false));
+            };
             let keep_path = tx
                 .query_row(
                     "SELECT EXISTS (SELECT 1 FROM items WHERE file_path = ?1)",
@@ -3434,7 +3445,7 @@ impl SqliteStore {
             if !events.is_empty() {
                 self.emit(events);
             }
-            Ok((!still_pending, keep_path))
+            Ok((complete, keep_path))
         })();
         if !matches!(result, Ok((_, true))) {
             self.discard_blob(&path);

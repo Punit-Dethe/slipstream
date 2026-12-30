@@ -232,36 +232,7 @@ fn text_item(peer: &Peer, entry: &Entry, text: &str, now: u64) -> Option<NewItem
 }
 
 fn safe_name(entry: &Entry) -> String {
-    let name: String = entry
-        .name
-        .as_deref()
-        .unwrap_or("clipboard-file")
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("")
-        .chars()
-        .filter(|ch| !cloudwind_core::origin::is_direction_control(*ch))
-        .take(60)
-        .map(|ch| {
-            if ch.is_control() || "<>:\"/\\|?*".contains(ch) {
-                '_'
-            } else {
-                ch
-            }
-        })
-        .collect();
-    let name = name.trim_matches([' ', '.']);
-    if name.is_empty() {
-        return "clipboard-file".into();
-    }
-    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
-    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || stem.starts_with("COM")
-        || stem.starts_with("LPT")
-    {
-        return format!("_{name}");
-    }
-    name.to_owned()
+    crate::files::safe_name(entry.name.as_deref().unwrap_or("clipboard-file"))
 }
 
 impl SyncFeed {

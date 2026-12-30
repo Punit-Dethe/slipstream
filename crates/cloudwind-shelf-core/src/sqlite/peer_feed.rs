@@ -161,12 +161,24 @@ fn receive_cursor(conn: &Connection, source: &str) -> rusqlite::Result<Option<Fe
     .optional()
 }
 
+const ECHO_MS: u64 = 30_000;
+
 fn remember_echo(conn: &Connection, key: &str, now: u64) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM peer_echo WHERE expires_ms <= ?1", [now])?;
+    forget_echoes(conn, now)?;
     conn.execute(
         "INSERT INTO peer_echo VALUES (?1, ?2)
         ON CONFLICT(key) DO UPDATE SET expires_ms = excluded.expires_ms",
-        params![key, now + 30_000],
+        params![key, now + ECHO_MS],
+    )?;
+    Ok(())
+}
+
+/// Only what arrived last can echo. Once something else was copied, the same thing again is a new
+/// copy. What belongs to one copy arrives within moments and stays together.
+fn forget_echoes(conn: &Connection, now: u64) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM peer_echo WHERE expires_ms <= ?1",
+        [now + ECHO_MS - 2_000],
     )?;
     Ok(())
 }
@@ -184,6 +196,28 @@ fn store_received(
         if known.secret_concealed || known.secret_kind.is_some() {
             return Ok(None);
         }
+        let mut events = Vec::new();
+        if known.payload.is_pending() {
+            // The library announced this file before its bytes came with the clipboard.
+            if let crate::Payload::File {
+                path,
+                sha256: Some(hash),
+                ..
+            } = &item.payload
+            {
+                super::library_sync::complete_waiting(
+                    conn,
+                    &uid,
+                    hash,
+                    path,
+                    &mut events,
+                    &mut Vec::new(),
+                )?;
+                if let Some(complete) = query_one(conn, "WHERE sync_uid = ?1", &[&uid])? {
+                    known = complete;
+                }
+            }
+        }
         if item.created_at >= known.created_at {
             known.created_at = item.created_at;
             let order = next_order(conn)?;
@@ -196,7 +230,7 @@ fn store_received(
         if let Some(key) = crate::dedupe_key(&item.payload) {
             remember_echo(conn, &key, super::sync::now_ms()).db()?;
         }
-        let events = vec![ShelfEvent::Changed(known.id.clone())];
+        events.push(ShelfEvent::Changed(known.id.clone()));
         return Ok(Some((known, events)));
     }
     let mut item = insert_row_with_uid(conn, item, None, None, Some(&uid), false)?;
@@ -258,6 +292,7 @@ fn append_capture(
         }
     }
     if appended > 0 {
+        forget_echoes(conn, now).db()?;
         // Prune entire groups, including any group straddling the count boundary.
         conn.execute(
             "DELETE FROM peer_feed WHERE seq <= COALESCE((
