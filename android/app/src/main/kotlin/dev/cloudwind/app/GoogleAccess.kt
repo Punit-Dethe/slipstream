@@ -25,6 +25,7 @@ import java.util.concurrent.TimeoutException
 
 /** Either a token, or a screen of Google to show first. Neither when the user closed that screen. */
 internal class Grant(val token: String? = null, val ask: PendingIntent? = null)
+internal class GoogleNetworkException(cause: Throwable) : IOException(cause)
 
 /** Access to the user's Google Drive. Tests have their own. All calls can take a while. */
 internal interface GoogleAccess {
@@ -82,7 +83,7 @@ internal class PlayAccess(private val ctx: Context) : GoogleAccess {
     }
 
     private fun failed(cause: Throwable?): Grant {
-        if ((cause as? ApiException)?.statusCode == CommonStatusCodes.NETWORK_ERROR) throw IOException(cause)
+        if ((cause as? ApiException)?.statusCode == CommonStatusCodes.NETWORK_ERROR) throw GoogleNetworkException(cause)
         val status = (cause as? ApiException)?.statusCode
         val reason = signInFailure(status, cause?.message) ?: return Grant()
         // Only the status and the kind of failure: never a token or the account.

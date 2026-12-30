@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.SystemClock
 import android.util.Log
 import androidx.work.BackoffPolicy
@@ -241,8 +242,8 @@ internal class CloudBackup(
                 screen = grant.ask
                 if (grant.token != null) begin(grant.token)
             } catch (e: IOException) {
-                val offline = e !is CloudException && message(e) == OFFLINE
-                _state.update { it.copy(status = if (offline) TRY_AGAIN else message(e)) }
+                val status = message(e, internetValidated())
+                _state.update { it.copy(status = if (status == OFFLINE) TRY_AGAIN else status) }
             } finally {
                 _state.update { it.copy(busy = screen != null) }
             }
@@ -523,7 +524,7 @@ internal class CloudBackup(
                         }
                     }
                     try {
-                        hub.follow(networkChanges(), look = { keys ->
+                        hub.follow(networkChanges().map { it.network?.networkHandle ?: -1L }, look = { keys ->
                             if (keys.isEmpty()) ask()
                             else {
                                 schedule.hint(keys)
@@ -552,7 +553,14 @@ internal class CloudBackup(
         }
         launch { DeviceLinks.online.drop(1).collect { nudges.trySend(Unit) } }
         // The hub notices this too, but only once there is one.
-        launch { networkChanges().drop(1).collect { if (it != -1L) ask() } }
+        launch {
+            networkChanges().drop(1).collect {
+                if (it.network != null && it.validated != false) {
+                    session?.engine?.networkChanged()
+                    ask()
+                }
+            }
+        }
         launch {
             // At once, without waiting for a request that is on its way.
             try { awaitCancellation() } finally {
@@ -585,16 +593,37 @@ internal class CloudBackup(
         }
     }
 
+    private data class InternetPath(val network: Network?, val validated: Boolean?, val unmetered: Boolean?)
+
     private fun networkChanges() = callbackFlow {
         val manager = ctx.getSystemService(ConnectivityManager::class.java)
+        // The callback serializes updates. Send the initial sample before registering it.
+        var current = manager.activeNetwork
+        fun update(network: Network?, capabilities: NetworkCapabilities?) {
+            trySend(InternetPath(network, capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)))
+        }
+        update(current, current?.let(manager::getNetworkCapabilities))
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { trySend(network.networkHandle) }
-            override fun onLost(network: Network) { trySend(manager.activeNetwork?.networkHandle ?: -1L) }
+            override fun onAvailable(network: Network) {
+                if (network != current) { current = network; update(network, null) }
+            }
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                if (network == current) update(network, networkCapabilities)
+            }
+            override fun onLost(network: Network) {
+                if (network == current) { current = null; update(null, null) }
+            }
         }
         val registered = runCatching { manager.registerDefaultNetworkCallback(callback) }.isSuccess
-        trySend(manager.activeNetwork?.networkHandle ?: -1L)
         awaitClose { if (registered) runCatching { manager.unregisterNetworkCallback(callback) } }
     }.distinctUntilChanged()
+
+    private fun internetValidated(): Boolean {
+        val manager = ctx.getSystemService(ConnectivityManager::class.java)
+        return manager.activeNetwork?.let(manager::getNetworkCapabilities)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    }
 
     fun sendMembership(list: DeviceList) { groupHub?.flushMembership(list) }
 
@@ -632,7 +661,7 @@ internal class CloudBackup(
 
     /** Reads and tells everything but files. Returns why it failed. */
     private fun pass(current: Session, foreground: Boolean, stop: () -> Boolean): IOException? = guarded(current) {
-        if (schedule.started()) _state.update { it.copy(status = SYNCING) }
+        if (schedule.started()) _state.update { if (it.signInAgain) it else it.copy(status = SYNCING) }
         val until = { stop() || current.ended || setAside() }
         YourDevices.refreshOwn(ctx)
         var failure: IOException? = null
@@ -675,7 +704,7 @@ internal class CloudBackup(
     private fun done(current: Session, result: CloudStatus) {
         if (current.ended) return
         _state.update {
-            it.copy(status = cloudStatusText(result), signInAgain = false, waiting = result.waiting, everywhere = current.releases,
+            if (current.ended || it.signInAgain) it else it.copy(status = cloudStatusText(result), waiting = result.waiting, everywhere = current.releases,
                 files = current.engine.count())
         }
     }
@@ -688,13 +717,16 @@ internal class CloudBackup(
         RevocationHandler.handleRevoked(ctx, e)
         e
     } catch (e: IOException) {
-        schedule.failed()
         val reason = (e as? CloudException)?.reason
         if (!current.ended && reason != Reason.STOPPED) {
+            schedule.failed()
             val refused = (e as? CloudException)?.takeIf { it.status == 403 }
             if (refused != null) Log.w(TAG, "not synced: Drive refused with 403 ${refused.detail}")
             else Log.d(TAG, "not synced: ${reason ?: e.javaClass.simpleName}")
-            _state.update { it.copy(status = message(e), signInAgain = reason in ONLY_THE_USER) }
+            val status = message(e, internetValidated())
+            _state.update {
+                if (current.ended || it.signInAgain) it else it.copy(status = status, signInAgain = reason in ONLY_THE_USER)
+            }
         }
         e
     }
@@ -725,7 +757,9 @@ internal class CloudBackup(
         try {
             current.engine.fetch(sha256, size, part, { stop() || current.ended || setAside() })
         } catch (e: CloudException) {
-            if (e.reason in ONLY_THE_USER) _state.update { it.copy(status = message(e), signInAgain = true) }
+            if (e.reason in ONLY_THE_USER) _state.update {
+                if (current.ended || it.signInAgain) it else it.copy(status = message(e), signInAgain = true)
+            }
             throw e
         }
     }
@@ -776,8 +810,12 @@ internal class CloudBackup(
             cancelUniqueWork(LARGE)
         }
 
-        internal fun message(e: IOException): String = when ((e as? CloudException)?.reason) {
-            null -> e.message?.takeIf { it.startsWith("Update Slipstream") || it.startsWith("Couldn't") } ?: OFFLINE
+        internal fun message(e: IOException, internetValidated: Boolean = false): String = when ((e as? CloudException)?.reason) {
+            null -> e.message?.takeIf { it.startsWith("Update Slipstream") || it.startsWith("Couldn't") } ?: when {
+                !internetValidated -> OFFLINE
+                e is GoogleNetworkException -> "Couldn't connect to Google sign-in. Try again."
+                else -> "Cloud backup couldn't finish. Slipstream will try again."
+            }
             Reason.SIGN_IN -> SIGN_IN_AGAIN
             Reason.PERMISSION -> "Allow Slipstream to access its files in Google Drive to turn on cloud backup."
             Reason.NOT_REGISTERED -> "This version of Slipstream isn't set up for Google sign-in yet."

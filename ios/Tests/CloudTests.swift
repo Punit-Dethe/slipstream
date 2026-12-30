@@ -322,6 +322,22 @@ final class CloudTests: XCTestCase {
         XCTAssertEqual(result.overLimit, 1)
     }
 
+    func testNewNetworkRetriesFileBeforeTheOldDeadline() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let (library, hashes) = try makeFiles(root, count: 1, bytes: 2048)
+        let engine = try CloudEngine(store: library, drive: fake.store(), account: "account")
+        _ = try await engine.sync()
+        fake.failedBlob = hashes[0]
+        let failed = try await engine.backupFiles(wifi: true)
+        XCTAssertFalse(failed.blobs.contains(hashes[0]))
+
+        fake.failedBlob = nil
+        await engine.networkChanged()
+        let recovered = try await engine.backupFiles(wifi: true)
+        XCTAssertTrue(recovered.blobs.contains(hashes[0]))
+    }
+
     func testSignOutDuringAnUploadKeepsTheOnlyCopyOnThePhone() async throws {
         let root = try directory()
         let fake = try FakeDrive(root: root)
