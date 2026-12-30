@@ -505,9 +505,10 @@ class LanClient(
         }
 
         // Fallback for older PCs that only expose `/lan/v1/outbox/events?after=<gen>`.
-        val legacyAfter = after?.takeIf { it.isNotBlank() } ?: afterOutbox?.takeIf { it.isNotBlank() }
-        val legacyQuery = legacyAfter?.let { "?after=${ShelfSync.urlEncode(it)}" }.orEmpty()
-        val r = http.exchange("GET", "/lan/v1/outbox/events$legacyQuery", auth, readTimeoutMs = maxOf(timeoutMs, 75_000))
+        val legacyAfter = afterOutbox?.takeIf { it.isNotBlank() } ?: after?.takeIf { it.isNotBlank() }
+        val legacyQuery = "?wait=$w" + legacyAfter?.let { "&after=${ShelfSync.urlEncode(it)}" }.orEmpty()
+        val r = http.exchange("GET", "/lan/v1/outbox/events$legacyQuery", auth,
+            readTimeoutMs = maxOf(timeoutMs, 75_000), onSocket = onSocket)
         val body = r.text()
         return parseEventResponse(r, body)
     }

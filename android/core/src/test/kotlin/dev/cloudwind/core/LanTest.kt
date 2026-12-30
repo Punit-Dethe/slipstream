@@ -196,6 +196,27 @@ class LanQuickSendIdempotencyTest {
     }
 
     @Test
+    fun legacy_event_requests_preserve_the_wait_and_socket_callback() {
+        val queries = java.util.concurrent.LinkedBlockingQueue<String>()
+        val pc = startPc { ex, _ ->
+            if (ex.requestURI.path == "/lan/v1/events") {
+                ex.reply(404, """{"error":"not_found"}""")
+            } else {
+                queries.add(ex.requestURI.rawQuery.orEmpty())
+                ex.reply(200, """{"v":1,"generation":"2"}""")
+            }
+        }
+        LanClient("127.0.0.1", pc.port, pc.pin, token).use { lan ->
+            assertEquals("2", lan.events(waitSecs = 0).generation)
+            assertEquals("wait=0", queries.remove())
+            var socketSeen = false
+            assertEquals("2", lan.events(afterOutbox = "2", after = "combined", waitSecs = 3, onSocket = { socketSeen = true }).generation)
+            assertEquals(setOf("after=2", "wait=3"), queries.remove().split('&').toSet())
+            assertTrue(socketSeen)
+        }
+    }
+
+    @Test
     fun plan_and_put_send_client_id_and_parse_duplicate_replay_as_stored() {
         val data = "hello quick send".toByteArray()
         val sha = Crypto.hex(java.security.MessageDigest.getInstance("SHA-256").digest(data))
