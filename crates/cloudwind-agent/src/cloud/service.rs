@@ -265,6 +265,10 @@ impl LanFiles for Lan {
             })
             .unwrap_or(0)
     }
+
+    fn discard_completed_parts(&self, hash: &str) {
+        self.library.discard_completed_parts(hash);
+    }
 }
 
 struct Job {

@@ -140,6 +140,11 @@ impl LibrarySync {
         self.store.library_tip().ok()
     }
 
+    #[cfg(test)]
+    pub(crate) fn transfers_idle(&self) -> bool {
+        lock(&self.transfers).is_empty()
+    }
+
     fn permitted(&self, peer: &Peer) -> Option<u64> {
         peer.sync_collections
             .then(|| (self.max_bytes)(peer))
@@ -451,6 +456,32 @@ impl LibrarySync {
         self.store.shelf_dir().join("library-parts").join(key)
     }
 
+    pub(crate) fn discard_completed_parts(&self, hash: &str) {
+        let root = self.store.shelf_dir().join("library-parts");
+        let Ok(dirs) = fs::read_dir(root) else {
+            return;
+        };
+        let transfers = lock(&self.transfers);
+        if !matches!(self.store.library_blob_is_pending(hash), Ok(false)) {
+            return;
+        }
+        let names = [format!("{hash}.part"), format!("{hash}-push.part")];
+        for dir in dirs
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|ty| ty.is_dir()))
+        {
+            for name in &names {
+                let path = dir.path().join(name);
+                if let Some(revoked) = transfers.get(&path) {
+                    // The transfer owns the open file. Let its guard unlink it.
+                    revoked.store(true, Ordering::Release);
+                } else {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+    }
+
     fn begin_transfer<'a>(&'a self, path: &'a Path) -> Result<Option<Transfer<'a>>, PeerError> {
         let mut transfers = lock(&self.transfers);
         if transfers.contains_key(path) {
@@ -552,6 +583,10 @@ impl LibrarySync {
         let Some(transfer) = self.begin_transfer(&path)? else {
             return Ok(Download::Busy);
         };
+        // A different route can finish between listing the pending files and opening a part.
+        if !self.store.library_blob_is_pending(&item.sha256).map_err(storage)? {
+            return Ok(Download::Done);
+        }
         let mut offset = path.metadata().map_or(0, |m| m.len());
         if offset > item.size {
             fs::remove_file(&path).map_err(PeerError::Offline)?;
@@ -601,7 +636,7 @@ impl LibrarySync {
             |_| {},
         )? {
             BlobPart::Complete(mut blob) => {
-                let _guard = lock(&self.transfers);
+                let guard = lock(&self.transfers);
                 if allowed() {
                     self.store
                         .library_complete(item, &mut blob)
@@ -609,6 +644,9 @@ impl LibrarySync {
                     drop(blob);
                     fs::remove_file(&path).map_err(PeerError::Offline)?;
                 }
+                drop(guard);
+                drop(transfer);
+                self.discard_completed_parts(&item.sha256);
                 Ok(Download::Done)
             }
             BlobPart::Partial(_) => Err(PeerError::Offline(io::Error::from(
@@ -710,6 +748,10 @@ impl LibraryFeed for LibrarySync {
                 req.close_after();
                 return Ok(423);
             };
+            if !self.store.library_blob_is_pending(hash).map_err(storage)? {
+                req.close_after();
+                return Ok(404);
+            }
             let allowed =
                 || transfer.active() && self.permitted(peer).is_some_and(|max| size <= max);
             if !allowed() {
@@ -718,7 +760,7 @@ impl LibraryFeed for LibrarySync {
             }
             let result = receive_blob_part(&path, offset, size, hash, req, allowed, |_| {})?;
             if let BlobPart::Complete(mut file) = result {
-                let _guard = lock(&self.transfers);
+                let guard = lock(&self.transfers);
                 if !allowed() {
                     req.close_after();
                     return Ok(403);
@@ -726,6 +768,9 @@ impl LibraryFeed for LibrarySync {
                 let applied = self.accept_blob(peer, hash, size, &mut file)?;
                 drop(file);
                 fs::remove_file(&path).map_err(PeerError::Offline)?;
+                drop(guard);
+                drop(transfer);
+                self.discard_completed_parts(hash);
                 return Ok(if applied { 200 } else { 404 });
             }
             match result {

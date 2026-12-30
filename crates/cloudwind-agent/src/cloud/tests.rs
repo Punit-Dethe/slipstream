@@ -11,6 +11,8 @@ use super::{
     *,
 };
 
+pub(crate) use hub::tests::FakeHub;
+
 type Computer = Engine<Fake, Box<dyn Fn() -> i64>>;
 
 fn shelf(dir: &Path, device: u64) -> Arc<SqliteStore> {
@@ -203,6 +205,35 @@ fn connect_hub(
         .unwrap();
     connection.socket().set_room(room);
     connection
+}
+
+pub(crate) struct TestHub(hub::Hub);
+
+impl TestHub {
+    pub(crate) fn online(&self, device: &str) -> bool {
+        self.0.socket().online(device)
+    }
+}
+
+pub(crate) fn attach_test_hub<S: ObjectStore, C: Fn() -> i64>(
+    engine: &mut Engine<S, C>,
+    server: &FakeHub,
+    cloud: &Fake,
+    device: &str,
+    shelf: Arc<SqliteStore>,
+) -> TestHub {
+    let hub = connect_hub(&server.url, cloud, "simulator-account", device, shelf);
+    engine.attach_hub(hub.socket().clone());
+    TestHub(hub)
+}
+
+pub(crate) fn simulator_file_parts<S, C>(engine: &Engine<S, C>) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(engine.cache.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "part"))
+        .collect()
 }
 
 #[test]

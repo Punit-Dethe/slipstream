@@ -3343,6 +3343,19 @@ impl SqliteStore {
         Ok(pending)
     }
 
+    /// Whether any sender still owes us a copy of this content.
+    pub fn library_blob_is_pending(&self, hash: &str) -> Result<bool> {
+        self.lock()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM library_pending p JOIN library_fields f
+                 ON f.kind = 1 AND f.uid = p.uid AND f.field = 'content'
+                 WHERE json_extract(f.value, '$.sha256') = ?1)",
+                [hash],
+                |row| row.get(0),
+            )
+            .db()
+    }
+
     /// Writes and verifies an owned payload before projecting it. A concurrent edit can make
     /// the download obsolete while it is being streamed.
     pub fn library_complete(
