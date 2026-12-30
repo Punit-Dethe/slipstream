@@ -210,17 +210,22 @@ fn phone_outbox_over_pinned_tls() {
         .unwrap();
     assert_eq!(heartbeat, snapshot);
     assert!(heartbeat_start.elapsed() >= Duration::from_secs(1));
-    let event_req = request("GET", &event_path);
-    let event = thread::spawn(move || event_req.call().unwrap().into_json::<Value>().unwrap());
+    // The phone lost its network: this request stays parked here.
+    let lost_req = request("GET", &event_path);
+    let lost = thread::spawn(move || lost_req.call());
     let start = Instant::now();
     while outbox.event_waiters() != 1 {
         assert!(start.elapsed() < Duration::from_secs(3));
         thread::sleep(Duration::from_millis(5));
     }
+    // It connects again and is heard at once, in place of the older request.
+    let event_req = request("GET", &event_path);
+    let event = thread::spawn(move || event_req.call().unwrap().into_json::<Value>().unwrap());
     assert!(matches!(
-        request("GET", &event_path).call(),
+        lost.join().unwrap(),
         Err(ureq::Error::Status(409, _))
     ));
+    assert_eq!(outbox.event_waiters(), 1);
 
     // While the two polls are held, the third responds promptly and Send to PC still works.
     let start = Instant::now();

@@ -198,6 +198,8 @@ struct Ticket {
     size: u64,
     /// `(delivery_state, bytes_transferred_or_staged)`.
     progress: Mutex<(Delivery, u64)>,
+    /// Where a download last broke off, so one that never gets further is not asked for forever.
+    cut_at: AtomicU64,
 }
 
 impl Ticket {
@@ -206,7 +208,15 @@ impl Ticket {
             id,
             size,
             progress: Mutex::new((initial, 0)),
+            cut_at: AtomicU64::new(0),
         })
+    }
+
+    /// A download ended at `offset`. True when it is unfinished, still wanted and got further than
+    /// the last one that broke off.
+    fn broke_off(&self, offset: u64) -> bool {
+        let wanted = self.progress.lock().unwrap_or_else(|e| e.into_inner()).0 == Delivery::Sending;
+        wanted && offset < self.size && self.cut_at.swap(offset, Ordering::Relaxed) < offset
     }
 
     fn staged(&self, bytes: u64) {
@@ -434,7 +444,9 @@ struct State {
     shelf_cursor: Option<String>,
     last_shelf_change: Option<Instant>,
     revoked_epoch: u64,
-    event_devices: HashSet<String>,
+    /// The poll each device waits with, by its number.
+    event_devices: HashMap<String, u64>,
+    last_event_poll: u64,
     max_items_per_device: usize,
     max_bytes_per_device: u64,
 }
@@ -1229,7 +1241,8 @@ impl Outbox {
             shelf_cursor: None,
             last_shelf_change: None,
             revoked_epoch: 0,
-            event_devices: HashSet::new(),
+            event_devices: HashMap::new(),
+            last_event_poll: 0,
             max_items_per_device: MAX_ITEMS_PER_DEVICE,
             max_bytes_per_device: MAX_BYTES_PER_DEVICE,
         };
@@ -1510,7 +1523,7 @@ impl Outbox {
     /// listener parked right now.
     pub(crate) fn has_event_listener(&self, device_id: &str) -> bool {
         let state = self.lock();
-        state.event_devices.contains(device_id)
+        state.event_devices.contains_key(device_id)
             || state.waiter_devices.get(device_id).copied().unwrap_or(0) > 0
     }
 
@@ -1683,6 +1696,8 @@ impl Outbox {
 
     /// Combined Instant Receive long-poll covering both per-device outbox enqueues and PC shared
     /// category changes, with trailing burst coalescing (150 ms trailing, 1 s max).
+    /// A device listens once. A newer poll ends the older one, which can stay parked here long
+    /// after the phone has changed its network or closed the app.
     pub(crate) fn event(
         &self,
         device: &str,
@@ -1693,10 +1708,15 @@ impl Outbox {
         is_active: impl Fn() -> bool,
     ) -> Option<EventReply> {
         let mut state = self.lock();
-        if state.event_devices.len() >= EVENT_LIMIT || state.event_devices.contains(device) {
+        if state.event_devices.len() >= EVENT_LIMIT && !state.event_devices.contains_key(device) {
             return None;
         }
-        state.event_devices.insert(device.to_owned());
+        state.last_event_poll += 1;
+        let poll = state.last_event_poll;
+        if state.event_devices.insert(device.to_owned(), poll).is_some() {
+            self.inner.ready.notify_all();
+        }
+        let replaced = |s: &State| s.event_devices.get(device) != Some(&poll);
         let start_revoked = state.revoked_epoch;
         let start_outbox_gen = state.outbox_generation_for(device);
         let start_shelf_gen = state.shelf_generation;
@@ -1718,6 +1738,7 @@ impl Outbox {
                 .ready
                 .wait_timeout_while(state, wait, |s| {
                     !has_changed(s)
+                        && !replaced(s)
                         && is_active()
                         && s.revoked_epoch == start_revoked
                         && !self.inner.stop.load(Ordering::Acquire)
@@ -1736,7 +1757,10 @@ impl Outbox {
         if changed_now && !wait.is_zero() {
             let hard_deadline = Instant::now() + COALESCE_MAX;
             loop {
-                if state.revoked_epoch != start_revoked || self.inner.stop.load(Ordering::Acquire) {
+                if replaced(&state)
+                    || state.revoked_epoch != start_revoked
+                    || self.inner.stop.load(Ordering::Acquire)
+                {
                     break;
                 }
                 let Some(latest) = state.latest_change_at(device) else {
@@ -1756,6 +1780,9 @@ impl Outbox {
             }
         }
 
+        if replaced(&state) {
+            return None;
+        }
         state.event_devices.remove(device);
 
         let generation = state.generation_for(device);
@@ -2426,10 +2453,17 @@ impl Outbox {
         let sha256 = entry.item.sha256.clone();
         drop(state);
         ticket.served(offset);
+        let ready = self
+            .inner
+            .ready_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let body = DownloadReader {
             reader,
             ticket,
             offset,
+            ready: ready.map(|hook| (hook, device_id.to_owned())),
         };
         Ok(Download::Body {
             body,
@@ -2457,6 +2491,18 @@ pub(crate) struct DownloadReader {
     reader: Box<dyn Read + Send>,
     ticket: Arc<Ticket>,
     offset: u64,
+    /// Wakes the phone again if it lost the connection halfway and has gone to sleep.
+    ready: Option<(ReadyHook, String)>,
+}
+
+impl Drop for DownloadReader {
+    fn drop(&mut self) {
+        if let Some((hook, device)) = self.ready.take() {
+            if self.ticket.broke_off(self.offset) {
+                hook(&device);
+            }
+        }
+    }
 }
 
 impl Read for DownloadReader {
@@ -2587,6 +2633,34 @@ mod tests {
             .unwrap()
             .items
             .is_empty());
+    }
+
+    #[test]
+    fn a_download_that_breaks_off_wakes_the_phone_while_it_gets_further() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shelf-file");
+        fs::write(&path, b"a long photo").unwrap();
+        let outbox = Outbox::open(dir.path()).unwrap();
+        outbox.enqueue_for(&dev("dev-a"), vec![file(&path, "a.jpg")]).unwrap();
+        outbox.wait_staging_idle();
+        let id = outbox.list("dev-a", Duration::ZERO).unwrap().items[0].id.clone();
+        let woken = Arc::new(Mutex::new(Vec::new()));
+        let sink = woken.clone();
+        outbox.set_ready_hook(Some(Arc::new(move |dev: &str| sink.lock().unwrap().push(dev.to_owned()))));
+        let read = |range: Option<&str>, bytes: usize| {
+            let Download::Body { mut body, .. } = outbox.download("dev-a", &id, range).unwrap() else {
+                panic!("queued copy should be readable");
+            };
+            body.read_exact(&mut vec![0; bytes]).unwrap();
+        };
+        read(None, 4);
+        assert_eq!(*woken.lock().unwrap(), ["dev-a"]);
+        read(None, 4);
+        assert_eq!(woken.lock().unwrap().len(), 1, "no further than before");
+        read(Some("bytes=4-"), 3);
+        assert_eq!(woken.lock().unwrap().len(), 2);
+        read(Some("bytes=7-"), 5);
+        assert_eq!(woken.lock().unwrap().len(), 2, "complete");
     }
 
     #[test]
