@@ -575,6 +575,13 @@ pub(super) fn migrate_category_switches(conn: &mut Connection) -> Result<()> {
         super::schema::set_meta(&tx, ALL, "1").db()?;
         tx.commit().db()?;
     }
+    const EXTRAS: &str = "library_extras_v1";
+    if super::schema::get_meta(conn, EXTRAS).db()?.is_none() {
+        let tx = conn.transaction().db()?;
+        settle_extras(&tx)?;
+        super::schema::set_meta(&tx, EXTRAS, "1").db()?;
+        tx.commit().db()?;
+    }
     conn.execute_batch(&format!(
         "CREATE TRIGGER IF NOT EXISTS library_all_first_private AFTER INSERT ON library_fields
          WHEN {LOCAL} AND new.kind = 1 AND new.field = 'all' AND new.value = 'true'
@@ -770,6 +777,43 @@ pub(super) fn seed_private_all_item(conn: &Connection, item_id: &str, uid: &str)
         capture_member(&target, &id, "'all'", "0")
     ))
     .db()
+}
+
+/// Joining two items used to leave one of the rows behind without an identity the others know: a
+/// second copy that never synced. One like that goes into the item it equals, or becomes an item.
+fn settle_extras(tx: &Transaction<'_>) -> Result<()> {
+    let extras: Vec<(String, Option<String>)> = {
+        let mut q = tx
+            .prepare(
+                "SELECT id, (SELECT kept.id FROM items kept
+                             JOIN library_objects o ON o.kind = 1 AND o.uid = kept.sync_uid
+                             WHERE kept.dedupe_key = items.dedupe_key AND kept.id != items.id
+                               AND kept.lane = 'clipboard' AND kept.hidden_from_history = 0
+                             ORDER BY kept.seq LIMIT 1)
+                 FROM items WHERE lane = 'clipboard' AND hidden_from_history = 0
+                   AND secret_kind IS NULL AND secret_concealed = 0
+                   AND grain_dictation_id IS NULL AND desktop_peer = 0 AND sync_uid IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM library_objects
+                                   WHERE kind = 1 AND uid = items.sync_uid)",
+            )
+            .db()?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).db()?;
+        rows.collect::<rusqlite::Result<_>>().db()?
+    };
+    for (extra, kept) in extras {
+        let folded = match kept {
+            Some(kept) => super::library_sync::fold_extra(tx, &extra, &kept)?.is_some(),
+            None => false,
+        };
+        if !folded {
+            tx.execute(
+                "UPDATE items SET hidden_from_history = 0 WHERE id = ?1",
+                [&extra],
+            )
+            .db()?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn stamp_all_true(tx: &Transaction<'_>, uid: &str) -> Result<()> {

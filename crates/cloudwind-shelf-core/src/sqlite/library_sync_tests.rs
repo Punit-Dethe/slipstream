@@ -77,6 +77,86 @@ fn merges_fields_and_memberships_without_echo() {
     assert_eq!(b.sync_item(&remote.id).unwrap().categories.len(), 2);
 }
 
+fn rows_and_unknown(s: &SqliteStore) -> (i64, i64) {
+    s.lock()
+        .query_row(
+            "SELECT count(*), COALESCE(sum(sync_uid NOT IN (SELECT uid FROM library_objects)), 0)
+             FROM items",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
+/// Two devices that copied the same thing, then file both copies in the same collection.
+#[test]
+fn joining_two_copies_leaves_one_that_every_device_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let ideas = cat(&a, "Ideas");
+    transfer(&a, &b, "a", 50);
+    let there = b.categories()[0].id.clone();
+    let copy = |s: &SqliteStore, at: u64| {
+        s.insert_with_status(
+            NewItem::from_text(Lane::Clipboard, "same", Origin::pc(None), at),
+            false,
+        )
+        .unwrap()
+        .0
+    };
+    let first = copy(&a, crate::now_secs() - 500);
+    let second = copy(&b, crate::now_secs());
+    transfer(&a, &b, "a", 50);
+    assert_eq!(rows_and_unknown(&b), (2, 0));
+    a.add_category(&first.id, &ideas).unwrap();
+    b.add_category(&second.id, &there).unwrap();
+    transfer(&a, &b, "a", 50);
+    transfer(&b, &a, "b", 50);
+    transfer(&a, &b, "a", 50);
+    for s in [&a, &b] {
+        assert_eq!(rows_and_unknown(s), (1, 0));
+    }
+    assert_eq!(visible(&b).created_at, second.created_at);
+    assert_eq!(visible(&a).payload, visible(&b).payload);
+}
+
+/// What an earlier version left behind.
+#[test]
+fn copies_left_without_an_identity_are_settled_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shelf.db");
+    let blobs = dir.path().join("blobs");
+    {
+        let s = SqliteStore::open(&path, &blobs).unwrap();
+        for (text, at) in [("kept", 100), ("extra", 200), ("alone", 300)] {
+            s.insert_with_status(
+                NewItem::from_text(Lane::Clipboard, text, Origin::pc(None), at),
+                false,
+            )
+            .unwrap();
+        }
+        s.lock()
+            .execute_batch(
+                "UPDATE library_state SET applying = 1;
+                 UPDATE items SET text = 'kept',
+                     dedupe_key = (SELECT dedupe_key FROM items WHERE text = 'kept')
+                     WHERE text = 'extra';
+                 UPDATE items SET sync_uid = 'gone' || seq WHERE created_at IN (200, 300);
+                 UPDATE library_state SET applying = 0;
+                 DELETE FROM meta WHERE key = 'library_extras_v1';",
+            )
+            .unwrap();
+        assert_eq!(rows_and_unknown(&s), (3, 2));
+    }
+    let s = SqliteStore::open(&path, &blobs).unwrap();
+    assert_eq!(rows_and_unknown(&s), (2, 0));
+    let sent = s.library_changes(None, 50).unwrap();
+    assert!(sent.items.iter().any(|item| item
+        .content
+        .as_ref()
+        .is_some_and(|c| c.v.text.as_deref() == Some("alone"))));
+}
+
 #[test]
 fn first_merge_aliases_three_deep_with_reordered_pages() {
     let dir = tempfile::tempdir().unwrap();

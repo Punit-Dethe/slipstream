@@ -974,13 +974,19 @@ fn join_identity(
                     events.push(ShelfEvent::Removed(ItemId(old_id)));
                 }
                 Some(_) => {
-                    // Keep the extra local row as History. Private memberships and the owned file
-                    // still belong to it. The canonical row gets all replicated memberships.
+                    // The canonical row gets all replicated memberships. Private ones and the
+                    // owned file stay with this one, which goes when it has nothing of its own
+                    // and the canonical row is complete.
                     let retained = private_memberships(conn, &old_id)?;
                     remove_memberships(conn, &old_id, &retained)?;
                     conn.execute(
                         "UPDATE items SET sync_uid = lower(hex(randomblob(16))) WHERE id = ?1",
                         [&old_id],
+                    )
+                    .db()?;
+                    conn.execute(
+                        "INSERT OR IGNORE INTO temp.library_extra(id, uid) VALUES (?1, ?2)",
+                        params![old_id, uid],
                     )
                     .db()?;
                     events.push(ShelfEvent::Changed(ItemId(old_id)));
@@ -1046,6 +1052,76 @@ fn join_identity(
             != 0;
     }
     Ok(Some((uid, changed)))
+}
+
+/// Whether the item `extra` can go because `kept` is the same one for every device. The kept item
+/// takes its place in the order when it is the older of the two.
+pub(super) fn fold_extra(conn: &Connection, extra: &str, kept: &str) -> Result<Option<Item>> {
+    let foldable: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM items extra, items kept
+                 WHERE extra.id = ?1 AND kept.id = ?2 AND kept.ptype != 'pending_file'
+                   AND extra.lane = kept.lane AND extra.sealed = kept.sealed
+                   AND extra.grain_dictation_id IS NULL AND extra.desktop_peer = 0
+                   AND (extra.sealed != 0
+                        OR (extra.secret_kind IS NULL AND extra.secret_concealed = 0))
+                   AND NOT EXISTS (SELECT 1 FROM item_categories WHERE item_id = extra.id))",
+            [extra, kept],
+            |r| r.get(0),
+        )
+        .db()?;
+    if !foldable {
+        return Ok(None);
+    }
+    let Some(item) = query_one(conn, "WHERE id = ?1", &[&extra])? else {
+        return Ok(None);
+    };
+    conn.execute(
+        "UPDATE items SET (created_at, refreshed_order) =
+             (SELECT created_at, COALESCE(refreshed_order, seq) FROM items WHERE id = ?1)
+         WHERE id = ?2 AND (created_at, COALESCE(refreshed_order, seq)) <
+             (SELECT created_at, COALESCE(refreshed_order, seq) FROM items WHERE id = ?1)",
+        [extra, kept],
+    )
+    .db()?;
+    conn.execute("DELETE FROM items WHERE id = ?1", [extra])
+        .db()?;
+    Ok(Some(item))
+}
+
+fn fold_extras(
+    conn: &Connection,
+    events: &mut Vec<ShelfEvent>,
+    removed: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let extras: Vec<(String, String)> = {
+        let mut q = conn
+            .prepare_cached("SELECT id, uid FROM temp.library_extra")
+            .db()?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).db()?;
+        rows.collect::<rusqlite::Result<_>>().db()?
+    };
+    if extras.is_empty() {
+        return Ok(());
+    }
+    for (extra, uid) in extras {
+        let Some(kept) = local_id(conn, ITEM, &canonical(conn, ITEM, &uid)?)? else {
+            continue;
+        };
+        if let Some(item) = fold_extra(conn, &extra, &kept)? {
+            if let Payload::File { path, .. } = item.payload {
+                removed.push(path);
+            }
+            removed.extend(item.thumb);
+            if let Some(link) = item.link_meta {
+                removed.extend(link.image.into_iter().chain(link.favicon));
+            }
+            events.push(ShelfEvent::Removed(item.id));
+            events.push(ShelfEvent::Changed(ItemId(kept)));
+        }
+    }
+    conn.execute("DELETE FROM temp.library_extra", []).db()?;
+    Ok(())
 }
 
 fn private_memberships(conn: &Connection, id: &str) -> Result<BTreeSet<String>> {
@@ -2874,6 +2950,8 @@ impl SqliteStore {
         let tx = conn.transaction().db()?;
         tx.execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS library_project (uid TEXT PRIMARY KEY) WITHOUT ROWID;
+             CREATE TEMP TABLE IF NOT EXISTS library_extra (id TEXT PRIMARY KEY, uid TEXT) WITHOUT ROWID;
+             DELETE FROM temp.library_extra;
              UPDATE library_state SET applying = 1;",
         )
         .db()?;
@@ -3143,6 +3221,7 @@ impl SqliteStore {
             )
             .db()?;
         }
+        fold_extras(&tx, &mut events, &mut removed)?;
         tx.execute_batch("UPDATE library_state SET applying = 0;")
             .db()?;
         if lan == Some(true) {
