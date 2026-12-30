@@ -5,8 +5,6 @@ import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.IOException
-import java.net.Inet6Address
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
@@ -78,7 +76,7 @@ internal class HubWebSocket(
 
     /** An address of a kind the network only pretends to carry must not use up all the time. */
     private fun dial(port: Int) {
-        val addresses = InetAddress.getAllByName(url.host).sortedBy { it is Inet6Address }
+        val addresses = dialable(url.host)
         for ((n, address) in addresses.withIndex()) try {
             return tcp.connect(InetSocketAddress(address, port), TIMEOUT / 3)
         } catch (error: IOException) {

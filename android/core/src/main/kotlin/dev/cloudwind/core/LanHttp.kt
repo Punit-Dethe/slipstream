@@ -7,11 +7,25 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
+
+/**
+ * The addresses of [host] worth trying, IPv4 first and then in turn. Many a home network hands out IPv6 addresses
+ * and carries nothing on them, so a host is only out of reach when the other kind fails too.
+ */
+internal fun dialable(host: String): List<InetAddress> = inTurn(InetAddress.getAllByName(host).asList())
+
+internal fun inTurn(addresses: List<InetAddress>): List<InetAddress> {
+    val (six, four) = addresses.partition { it is Inet6Address }
+    return (0 until 2).flatMap { listOfNotNull(four.getOrNull(it), six.getOrNull(it)) }
+}
 
 /**
  * A small HTTP/1.1 client for the LAN link, over the pinned TLS socket factory. It replaces HttpsURLConnection,
@@ -33,6 +47,7 @@ internal class LanHttp(
     private val openSocket: () -> Socket = { Socket() },
     /** Gets the refused authorization and the reply; returns a new one if the request is worth repeating. */
     private val renewAuth: ((refused: String, reply: String) -> String?)? = null,
+    private val resolve: (String) -> List<InetAddress> = ::dialable,
 ) : Closeable {
     private val idle = ArrayDeque<Conn>()
 
@@ -65,11 +80,26 @@ internal class LanHttp(
     }
 
     private fun connect(): Conn {
-        val raw = openSocket()
+        val addresses = resolve(host)
+        var refused: IOException? = null
+        for (address in addresses) {
+            val raw = openSocket()
+            try {
+                raw.tcpNoDelay = true
+                raw.keepAlive = true
+                raw.connect(InetSocketAddress(address, port), if (addresses.size == 1) connectTimeoutMs else connectTimeoutMs / 3)
+            } catch (e: IOException) {
+                try { raw.close() } catch (_: IOException) {}
+                refused = e
+                continue
+            }
+            return secured(raw)
+        }
+        throw refused ?: UnknownHostException(host)
+    }
+
+    private fun secured(raw: Socket): Conn {
         try {
-            raw.tcpNoDelay = true
-            raw.keepAlive = true
-            raw.connect(InetSocketAddress(host, port), connectTimeoutMs)
             raw.soTimeout = readTimeoutMs
             val s = factory.createSocket(raw, host, port, true) as SSLSocket
             try {
