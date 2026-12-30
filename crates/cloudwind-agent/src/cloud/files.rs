@@ -28,6 +28,8 @@ pub trait LanFiles: Send + Sync {
     fn epoch(&self) -> u64 {
         0
     }
+    /// Release partial LAN copies once the same blob has arrived from the store.
+    fn discard_completed_parts(&self, _hash: &str) {}
 }
 
 /// Files of shared items that may not be on this computer, whatever route brings them. The shelf
@@ -1049,6 +1051,9 @@ impl<S: ObjectStore> FileHandle<S> {
                     let complete = shelf.library_complete(item, &mut file)?;
                     drop(file);
                     fs::remove_file(part)?;
+                    if let Some(lan) = &lan {
+                        lan.discard_completed_parts(&item.sha256);
+                    }
                     shelf.cloud_mark_blob(&key, 1)?;
                     shelf.cloud_clear_file_error(&item.sha256, false)?;
                     return Ok(complete || shelf.cloud_file_here(item)?);
