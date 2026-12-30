@@ -33,7 +33,7 @@ use crate::{lan_http::Request, shelf_runtime::BatchTransferUpdate};
 
 const PROGRESS_THRESHOLD: u64 = 8 << 20;
 const MAX_DOWNLOADS: usize = 3;
-const MAX_FAILURES: u32 = 5;
+const MAX_CORRUPT_ATTEMPTS: u32 = 5;
 
 pub(crate) trait ClipboardWriter: Send + Sync {
     fn token(&self) -> Option<u64>;
@@ -371,33 +371,32 @@ impl SyncFeed {
         if previous.is_some_and(|c| c.epoch != cursor.epoch) {
             self.clean_parts(source, None);
         }
-        let accepted = !items.is_empty() || !pending.is_empty();
-        if accepted {
-            *newest = None;
-            if let Some((group, token)) = candidate
-                .zip(token)
-                .filter(|_| eligible_live && settings.write_clipboard && !present.is_empty())
-            {
-                let mut live = LiveGroup {
-                    source: source.to_owned(),
-                    group: group.to_owned(),
-                    token,
-                    outstanding: present,
-                    items: BTreeMap::new(),
-                };
-                for (seq, item) in items {
-                    if live.outstanding.remove(&seq) {
-                        let kind = page
-                            .entries
-                            .iter()
-                            .find(|entry| entry.seq == seq)
-                            .map_or(ClipKind::Text, |entry| entry.kind);
-                        live.items.insert(seq, (kind, item));
-                    }
+        if let Some((group, token)) = candidate.zip(token).filter(|_| {
+            eligible_live
+                && !present.is_empty()
+                && items.iter().filter(|(seq, _)| present.contains(seq)).count()
+                    + pending.iter().filter(|clip| present.contains(&clip.seq)).count()
+                    == present.len()
+        }) {
+            let mut live = LiveGroup {
+                source: source.to_owned(),
+                group: group.to_owned(),
+                token,
+                outstanding: present,
+                items: BTreeMap::new(),
+            };
+            for (seq, item) in items {
+                if live.outstanding.remove(&seq) {
+                    let kind = page
+                        .entries
+                        .iter()
+                        .find(|entry| entry.seq == seq)
+                        .map_or(ClipKind::Text, |entry| entry.kind);
+                    live.items.insert(seq, (kind, item));
                 }
-                *newest = Some(live);
-                self.write_if_complete(&mut newest);
             }
+            *newest = Some(live);
+            self.write_if_complete(&mut newest);
         }
         drop(newest);
         self.register_progress(&peer, &page.entries, &pending);
@@ -696,10 +695,13 @@ impl SyncFeed {
         entry: &Entry,
         result: Result<Transfer, PeerError>,
     ) -> Result<Transfer, PeerError> {
-        let failed = matches!(result, Err(PeerError::Offline(_)) | Ok(Transfer::Corrupt));
-        if matches!(result, Ok(Transfer::Gone)) || (failed && p.failures + 1 >= MAX_FAILURES) {
+        // The cursor already advanced. Ordinary I/O failures must leave the pending row and
+        // its usable prefix intact so the next connection can still receive the item.
+        let corrupt = matches!(result, Ok(Transfer::Corrupt));
+        if matches!(result, Ok(Transfer::Gone)) || (corrupt && p.failures + 1 >= MAX_CORRUPT_ATTEMPTS)
+        {
             self.drop_pending(source, cursor, p, entry)?;
-        } else if failed {
+        } else if corrupt {
             self.store
                 .fail_peer_blob(source, p.seq, false)
                 .map_err(local_error)?;

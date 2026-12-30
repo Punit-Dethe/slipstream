@@ -529,6 +529,27 @@ fn push_and_pull_apply_each_sequence_once_and_do_not_echo() {
 }
 
 #[test]
+fn push_finalizes_a_full_part_left_before_the_receiver_committed() {
+    let (a, b) = pair();
+    let pull = Connection::new(&b, &a);
+    let push = Connection::new(&a, &b);
+    let bytes = b"verified bytes retained before receiver restart";
+    a.file("resume.dat", bytes, false);
+    let page = pull.page(&None, false);
+    let cursor = FeedCursor::parse(&page.cursor).unwrap();
+    let seq = page.entries[0].seq;
+    b.feed.apply_page(&a.id.id, page).unwrap();
+
+    let dir = b.store.shelf_dir().join("peer-parts").join(&a.id.id);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{}.{seq}.part", cursor.epoch)), bytes).unwrap();
+
+    a.feed.push_step(&push, &mut None, false).unwrap();
+    assert!(b.store.peer_pending(&a.id.id).unwrap().is_empty());
+    assert_eq!(b.history().len(), 1);
+}
+
+#[test]
 fn journal_resumes_after_restart_and_interruption_and_discards_corruption() {
     let (a, b) = pair();
     let conn = Connection::new(&b, &a);
@@ -553,12 +574,82 @@ fn journal_resumes_after_restart_and_interruption_and_discards_corruption() {
     *lock(&conn.fault) = Fault::Corrupt;
     assert!(restarted.download_pending(&conn).is_err());
     assert_eq!(&*lock(&conn.ranges), &[26_000]);
-    assert_eq!(reopened.peer_pending(&a.id.id).unwrap()[0].failures, 2);
+    assert_eq!(reopened.peer_pending(&a.id.id).unwrap()[0].failures, 1);
     *lock(&conn.fault) = Fault::None;
     restarted.download_pending(&conn).unwrap();
     assert!(reopened.peer_pending(&a.id.id).unwrap().is_empty());
     assert_eq!(reopened.list(&Query::Lane(Lane::Clipboard), 20, 0).len(), 2);
     assert!(lock(&b.clip.writes).is_empty());
+}
+
+#[test]
+fn repeatedly_interrupted_clip_resumes_at_the_saved_offset() {
+    let (a, b) = pair();
+    let conn = Connection::new(&b, &a);
+    a.file("interrupted.dat", &vec![42; 200_000], false);
+    b.feed.apply_page(&a.id.id, conn.page(&None, false)).unwrap();
+
+    *lock(&conn.fault) = Fault::Cut;
+    for _ in 0..5 {
+        assert!(b.feed.download_pending(&conn).is_err());
+    }
+    assert_eq!(b.store.peer_pending(&a.id.id).unwrap().len(), 1);
+    *lock(&conn.fault) = Fault::None;
+    b.feed.download_pending(&conn).unwrap();
+    assert_eq!(lock(&conn.ranges).last().copied(), Some(130_000));
+    assert!(b.store.peer_pending(&a.id.id).unwrap().is_empty());
+    assert_eq!(b.history().len(), 1);
+}
+
+#[test]
+fn history_catch_up_from_another_source_keeps_the_live_file_eligible() {
+    let (a, b) = pair();
+    let c = Host::new(peer('c', "Other PC"), b.id.clone());
+    let sources = [a.id.clone(), c.id.clone()];
+    let feed = SyncFeed::new(
+        b.store.clone(),
+        || FeedPolicy {
+            settings: DeviceSyncSettings::default(),
+            capture: CapturePolicy::default(),
+        },
+        move |id| sources.iter().find(|peer| peer.id == id).cloned(),
+        b.clip.clone(),
+        || panic!("small files are shelf-owned"),
+        |_| {},
+        |_| false,
+    );
+    let from_a = Connection::new(&b, &a);
+    feed.apply_page(&a.id.id, from_a.page(&None, false)).unwrap();
+    a.file("live.dat", b"live file", false);
+    let live = from_a.page(&feed.cursor_for(&a.id.id), true);
+    assert!(live.live_group.is_some());
+    feed.apply_page(&a.id.id, live).unwrap();
+
+    c.text("catch-up from the other computer");
+    let from_c = Connection::new(&b, &c);
+    feed.apply_page(&c.id.id, from_c.page(&None, false)).unwrap();
+    feed.download_pending(&from_a).unwrap();
+    let writes = lock(&b.clip.writes);
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].files.len(), 1);
+    assert_eq!(fs::read(&writes[0].files[0]).unwrap(), b"live file");
+}
+
+#[test]
+fn byte_limited_clip_feed_leaves_undelivered_groups_for_the_next_page() {
+    let (a, b) = pair();
+    let conn = Connection::new(&b, &a);
+    let initial = conn.page(&None, false);
+    let body = "text ".repeat(12_000);
+    for i in 0..26 {
+        a.text(&format!("{i} {body}"));
+    }
+    let first = conn.page(&Some(initial.cursor), false);
+    assert!(!first.entries.is_empty() && first.entries.len() < 26);
+    let second = conn.page(&Some(first.cursor), false);
+    assert_eq!(first.entries.len() + second.entries.len(), 26);
+    assert_eq!(first.entries[0].seq, 1);
+    assert_eq!(second.entries.last().unwrap().seq, 26);
 }
 
 #[test]
