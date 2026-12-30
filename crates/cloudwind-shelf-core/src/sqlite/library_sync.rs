@@ -341,6 +341,13 @@ fn canonical(conn: &Connection, kind: i64, uid: &str) -> Result<String> {
         .unwrap_or_else(|| uid.to_owned()))
 }
 
+/// Clipboard copies use the library identity, but carry no stamped library action.
+pub(super) fn live_clip_uid(conn: &Connection, uid: &str) -> Result<Option<String>> {
+    let uid = canonical(conn, ITEM, uid)?;
+    let current = fields(conn, ITEM, &uid)?;
+    Ok((!deleted(&current) && !withdrawn(&current)).then_some(uid))
+}
+
 fn private(conn: &Connection, uid: &str) -> Result<bool> {
     if uid == "all" {
         return Ok(super::schema::get_meta(conn, "library_all_private")

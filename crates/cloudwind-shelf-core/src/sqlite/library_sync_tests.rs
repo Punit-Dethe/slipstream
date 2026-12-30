@@ -112,6 +112,51 @@ fn first_merge_aliases_three_deep_with_reordered_pages() {
 }
 
 #[test]
+fn late_clip_feed_cannot_restore_a_deleted_library_item() {
+    use crate::sqlite::peer_feed::FeedCursor;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let original = text(&a, &cat(&a, "Ideas"), "deleted shared text");
+    let uid = snap(&a).items[0].uid.clone();
+    a.delete(&original.id).unwrap();
+    transfer(&a, &b, "a", 500);
+
+    let cursor = FeedCursor::parse("00000000000000000000000000000000.1").unwrap();
+    let old_copy = NewItem::from_text(Lane::Clipboard, "deleted shared text", Origin::device("A"), 1);
+    let received = b
+        .commit_peer_feed("a", &cursor, vec![(1, uid, old_copy, Default::default())], &[])
+        .unwrap();
+
+    assert!(received.is_empty());
+    assert!(b.is_empty());
+    assert!(b.peer_receive_cursor("a").unwrap() == Some(cursor));
+}
+
+#[test]
+fn clip_feed_refreshes_the_canonical_library_item_for_an_alias() {
+    use crate::sqlite::peer_feed::FeedCursor;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    text(&a, &cat(&a, "Ideas"), "same shared text");
+    text(&b, &cat(&b, "Ideas"), "same shared text");
+    transfer(&a, &b, "a", 500);
+    let saved = snap(&b).items.pop().unwrap();
+    let alias = saved.aliases[0].clone();
+
+    let cursor = FeedCursor::parse("00000000000000000000000000000000.1").unwrap();
+    let copy = NewItem::from_text(Lane::Clipboard, "same shared text", Origin::device("A"), 1);
+    let id = b.list(&Query::All, 1, 0)[0].id.clone();
+    let received = b
+        .commit_peer_feed("a", &cursor, vec![(1, alias, copy, Default::default())], &[])
+        .unwrap();
+
+    assert_eq!(received[0].1.id, id);
+    assert_eq!(b.len(), 1);
+}
+
+#[test]
 fn newer_edit_or_add_resurrects_and_category_delete_keeps_content() {
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
@@ -518,6 +563,38 @@ fn pending_file_is_searchable_and_keeps_its_place_and_edits() {
     assert_eq!(find().custom_title.as_deref(), Some("My PDF"));
     assert!(!find().payload.is_pending());
     assert_eq!(b.list(&Query::Category(second), 10, 0)[0].id, pending.id);
+}
+
+#[test]
+#[ignore = "completing from a live clip needs to reuse the stamped library projection"]
+fn live_clip_body_completes_a_matching_pending_library_card() {
+    use crate::sqlite::peer_feed::{FeedCursor, PendingClip};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    owned_clip(&a, &cat(&a, "Files"), true);
+    transfer(&a, &b, "a", 500);
+    let card = visible(&b);
+    let pending = b.library_pending("a", "", 1).unwrap().pop().unwrap();
+    assert!(card.payload.is_pending());
+    b.update_item(&card.id, None, Some(Some("Keep this title".into())))
+        .unwrap();
+
+    let cursor = FeedCursor::parse("00000000000000000000000000000000.1").unwrap();
+    let clip = PendingClip { seq: 1, sha: pending.sha256.clone(), entry: Vec::new(), failures: 0 };
+    b.commit_peer_feed("a", &cursor, Vec::new(), &[clip]).unwrap();
+    let (path, hash) = b
+        .write_owned_file_from("saved.pdf", &mut &b"verified file bytes"[..], pending.size)
+        .unwrap();
+    let received = NewItem::from_file(
+        Lane::Clipboard, path, pending.size, "application/pdf", Some(hash), Origin::device("A"), 1,
+    );
+    b.finish_peer_blob("a", 1, &pending.uid, received, Default::default()).unwrap();
+
+    let card = b.get(&card.id).unwrap();
+    assert!(!card.payload.is_pending());
+    assert_eq!(card.custom_title.as_deref(), Some("Keep this title"));
+    assert!(b.library_pending("a", "", 1).unwrap().is_empty());
 }
 
 #[test]
