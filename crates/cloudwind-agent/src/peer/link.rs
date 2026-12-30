@@ -114,6 +114,18 @@ impl Entry {
             connection: Weak::new(),
         }
     }
+
+    fn inbound_recent(&self) -> bool {
+        self.inbound.is_some_and(|last| last.elapsed() < HEARTBEAT)
+    }
+
+    fn current_state(&self) -> PeerState {
+        if self.state == PeerState::Connected && !self.dial_ok && !self.inbound_recent() {
+            PeerState::Offline
+        } else {
+            self.state
+        }
+    }
 }
 
 #[derive(Default)]
@@ -404,7 +416,7 @@ impl PeerManager {
             .lock()
             .unwrap()
             .values()
-            .filter(|entry| entry.state == PeerState::Connected && entry.remote.collections)
+            .filter(|entry| entry.current_state() == PeerState::Connected && entry.remote.collections)
             .filter_map(|entry| {
                 entry
                     .connection
@@ -756,7 +768,7 @@ impl PeerManager {
             os: record.os,
             kind: Kind::Computer,
             legacy: false,
-            state: entry.map_or(PeerState::Offline, |entry| entry.state),
+            state: entry.map_or(PeerState::Offline, Entry::current_state),
             last_seen: entry.map_or(record.last_seen, |entry| entry.seen.max(record.last_seen)),
             allow_send: record.allow_send,
             allow_receive: record.allow_receive,
@@ -839,7 +851,7 @@ impl PeerManager {
         let Some(entry) = entries.get_mut(&peer.id) else {
             return;
         };
-        let before = entry.state;
+        let before = entry.current_state();
         entry.seen = now;
         let mut remote_changed = false;
         if let Some(hello) = hello {
@@ -872,7 +884,7 @@ impl PeerManager {
                 }
             }
         }
-        let changed = before != entry.state || remote_changed;
+        let changed = before != entry.current_state() || remote_changed;
         drop(entries);
         if changed {
             self.notify();
@@ -1284,7 +1296,7 @@ impl PeerManager {
         {
             return;
         }
-        let recent = entry.inbound.is_some_and(|last| last.elapsed() < HEARTBEAT);
+        let recent = entry.inbound_recent();
         let attempt =
             if entry.bye && matches!(attempt, AttemptState::Connecting | AttemptState::Connected) {
                 AttemptState::Offline

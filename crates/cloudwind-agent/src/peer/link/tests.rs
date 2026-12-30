@@ -311,6 +311,22 @@ fn local_routing_persists_settings_and_rejects_foreign_origin() {
 }
 
 #[test]
+fn an_inbound_only_link_expires_when_devices_status_is_read() {
+    let a = Agent::new("First", false);
+    let b = Agent::new("Second", false);
+    let record = a.pair(&b);
+    {
+        let mut entries = a.manager.entries.lock().unwrap();
+        let entry = entries.get_mut(&record.id).unwrap();
+        // Model a firewall: the connection evidence is solely the previous inbound request.
+        entry.state = PeerState::Connected;
+        entry.dial_ok = false;
+        entry.inbound = Some(Instant::now() - HEARTBEAT - Duration::from_millis(1));
+    }
+    assert_eq!(a.manager.view(&record).state, PeerState::Offline);
+}
+
+#[test]
 fn state_backoff_and_endpoint_order() {
     assert_eq!(
         next_state(false, AttemptState::Connected, true),
