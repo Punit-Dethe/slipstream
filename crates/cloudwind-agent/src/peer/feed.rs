@@ -148,7 +148,8 @@ pub(crate) trait LibraryFeed: Send + Sync {
     fn push(&self, _conn: &dyn PeerConn) -> Result<(), PeerError> { Ok(()) }
     fn upload(&self, _peer: &Peer, _hash: &str, _req: &mut Request<'_>) -> bool { false }
     fn forget(&self, _peer: &str) {}
-
+    /// This content came with the clipboard. What the collections had loaded of it can go.
+    fn arrived(&self, _hash: &str) {}
 }
 
 pub(crate) struct FeedPolicy {
@@ -169,7 +170,7 @@ pub(crate) struct SyncFeed {
     outbox: Box<dyn Fn(&str) -> bool + Send + Sync>,
     outbox_gen: Option<Box<dyn Fn(&str) -> Option<u64> + Send + Sync>>,
     signaled_outbox: Mutex<HashMap<String, u64>>,
-    library: Option<Arc<dyn LibraryFeed>>,
+    pub(super) library: Option<Arc<dyn LibraryFeed>>,
     policy_generation: AtomicU64,
     listeners: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub(super) receive: ReceiveState,

@@ -871,6 +871,9 @@ impl SyncFeed {
         };
         drop(file);
         let _ = fs::remove_file(part);
+        if let Some(library) = &self.library {
+            library.arrived(&p.sha);
+        }
         let mut newest = lock(&self.receive.newest);
         if let Some(live) = newest
             .as_mut()

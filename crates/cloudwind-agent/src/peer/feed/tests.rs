@@ -8,6 +8,7 @@ use cloudwind_shelf_core::{
     capture::{execute_peer_capture, CaptureFile, CaptureImage, CaptureInput, CaptureOutcome},
     ItemStore, Lane, NewItem, Origin, Query, SourceApp,
 };
+use sha2::{Digest, Sha256};
 use std::{fs, sync::atomic::AtomicU64, thread};
 
 #[derive(Default)]
@@ -997,6 +998,28 @@ fn a_new_copy_does_not_wait_for_the_collections() {
     });
     assert_eq!(*lock(&library.1), [0, 1]);
     assert_eq!(lock(&b.clip.writes)[0].files.len(), 1);
+}
+
+#[test]
+fn a_file_that_came_with_the_clipboard_leaves_no_half_from_the_collections() {
+    let (a, mut b) = pair();
+    let library = crate::peer::library::LibrarySync::new(b.store.clone(), &b.id.id, |_| Some(u64::MAX));
+    Arc::get_mut(&mut b.feed).unwrap().library = Some(Arc::new(library.unwrap()));
+    let bytes = [7; 90_000];
+    a.file("report.bin", &bytes, false);
+    // The collections had begun with the same file when their connection was replaced.
+    let hash = format!("{:x}", Sha256::digest(bytes));
+    let parts = b.store.shelf_dir().join("library-parts").join("other");
+    fs::create_dir_all(&parts).unwrap();
+    let (half, unrelated) = (parts.join(format!("{hash}.part")), parts.join("0.part"));
+    fs::write(&half, &bytes[..50_000]).unwrap();
+    fs::write(&unrelated, "x").unwrap();
+    let conn = Connection::new(&b, &a);
+    pull_clip(&b, &conn, false);
+    b.feed.download_pending(&conn).unwrap();
+    assert_eq!(b.history().len(), 1);
+    assert!(!half.exists());
+    assert!(unrelated.exists());
 }
 
 #[test]
