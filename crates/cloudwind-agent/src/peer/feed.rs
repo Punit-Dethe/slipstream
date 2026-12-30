@@ -490,10 +490,15 @@ impl SyncFeed {
         let cancelled = Arc::new(AtomicBool::new(false));
         {
             let mut listeners = lock(&self.listeners);
-            if listeners.len() >= LISTENERS || listeners.contains_key(id) {
+            if listeners.len() >= LISTENERS && !listeners.contains_key(id) {
                 return Ok(None);
             }
-            listeners.insert(id.to_owned(), cancelled.clone());
+            // The older poll of a device that has connected again only holds a dead connection.
+            if let Some(older) = listeners.insert(id.to_owned(), cancelled.clone()) {
+                older.store(true, Ordering::Release);
+                drop(listeners);
+                self.store.wake_peer_feed();
+            }
         }
         let _listener = Listener {
             feed: self,

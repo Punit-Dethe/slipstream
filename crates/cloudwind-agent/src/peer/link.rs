@@ -43,7 +43,7 @@ pub(crate) struct PeerManager {
     pub(super) feed: Arc<dyn PeerFeed>,
     local: Mutex<Local>,
     entries: Mutex<BTreeMap<String, Entry>>,
-    polls: Mutex<HashSet<String>>,
+    polls: Mutex<BTreeMap<String, Arc<()>>>,
     outbox: OnceLock<Weak<crate::outbox::Outbox>>,
     quick_send: OnceLock<Arc<super::quick_send::PeerQuickSend>>,
     change_hook: Mutex<Option<ChangeHook>>,
@@ -224,11 +224,18 @@ pub(super) struct View {
 pub(super) struct PollSlot<'a> {
     manager: &'a PeerManager,
     id: &'a str,
+    owner: Arc<()>,
 }
 
 impl Drop for PollSlot<'_> {
     fn drop(&mut self) {
-        self.manager.polls.lock().unwrap().remove(self.id);
+        let mut polls = self.manager.polls.lock().unwrap();
+        if polls
+            .get(self.id)
+            .is_some_and(|owner| Arc::ptr_eq(owner, &self.owner))
+        {
+            polls.remove(self.id);
+        }
     }
 }
 
@@ -905,12 +912,20 @@ impl PeerManager {
         self.notify();
     }
 
+    /// A device listens once. A newer poll means that it gave up the older one, which can stay
+    /// parked here long after its connection has gone.
     pub(super) fn poll_slot<'a>(&'a self, id: &'a str) -> Option<PollSlot<'a>> {
         let mut polls = self.polls.lock().unwrap();
-        if polls.len() >= super::PARKED_POLLS || !polls.insert(id.into()) {
+        if polls.len() >= super::PARKED_POLLS && !polls.contains_key(id) {
             return None;
         }
-        Some(PollSlot { manager: self, id })
+        let owner = Arc::new(());
+        polls.insert(id.into(), owner.clone());
+        Some(PollSlot {
+            manager: self,
+            id,
+            owner,
+        })
     }
 
     fn browsing(&self) -> bool {
