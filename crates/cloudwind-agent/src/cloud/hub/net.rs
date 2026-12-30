@@ -22,6 +22,29 @@ const WAKE: Token = Token(0);
 const SOCKET: Token = Token(1);
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(12);
 
+/// Run `job`, but stop waiting for it at the deadline. On a network without internet a name lookup
+/// alone takes 20 seconds or more, and nothing can interrupt it.
+fn within<T: Send + 'static>(
+    deadline: Instant,
+    cancelled: impl Fn() -> bool,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (sender, receiver) = flume::bounded(1);
+    std::thread::Builder::new()
+        .name("hub-lookup".into())
+        .stack_size(256 * 1024)
+        .spawn(move || drop(sender.send(job())))
+        .ok()?;
+    loop {
+        let until = deadline.min(Instant::now() + Duration::from_millis(250));
+        match receiver.recv_deadline(until) {
+            Ok(value) => return Some(value),
+            Err(flume::RecvTimeoutError::Timeout) if Instant::now() < deadline && !cancelled() => {}
+            Err(_) => return None,
+        }
+    }
+}
+
 pub(crate) struct Poller {
     pub poll: Poll,
     events: Events,
@@ -82,7 +105,13 @@ impl Poller {
             .unwrap_or(if url.scheme() == "wss" { 443 } else { 80 });
         let mut stream = None;
         // An address of a kind the network only pretends to carry must not use up all the time.
-        let mut addresses: Vec<_> = (host, port).to_socket_addrs().ok()?.collect();
+        let name = (host.to_owned(), port);
+        let mut addresses: Vec<_> = match host.parse::<std::net::IpAddr>() {
+            Ok(ip) => vec![(ip, port).into()],
+            Err(_) => within(deadline, &cancelled, move || {
+                name.to_socket_addrs().map(Iterator::collect).ok()
+            })??,
+        };
         addresses.sort_by_key(|address| address.is_ipv6());
         for (index, address) in addresses.into_iter().enumerate() {
             let until = deadline.min(Instant::now() + TIMEOUT / 3);
@@ -244,5 +273,20 @@ impl Write for Stream {
             Self::Plain(tcp) => tcp.flush(),
             Self::Tls(tls) => tls.flush(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_lookup_without_an_answer_does_not_outlast_the_deadline() {
+        let start = Instant::now();
+        let slow = || std::thread::sleep(Duration::from_secs(5));
+        assert!(within(start + Duration::from_millis(300), || false, slow).is_none());
+        assert!(within(start + Duration::from_secs(5), || true, slow).is_none());
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert_eq!(within(start + Duration::from_secs(5), || false, || 7), Some(7));
     }
 }
