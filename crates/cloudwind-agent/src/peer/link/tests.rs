@@ -271,6 +271,28 @@ fn reconnects_after_peer_restarts_at_new_endpoint() {
 }
 
 #[test]
+fn a_computer_whose_program_was_killed_is_not_shown_connected() {
+    let a = Agent::new("First", true);
+    let b = Agent::new("Second", true);
+    let peer = a.pair(&b);
+    let state = || a.manager.entries.lock().unwrap()[&peer.id].current_state();
+    wait_until(|| state() == PeerState::Connected);
+    drop(b);
+    wait_until(|| state() == PeerState::Offline);
+
+    // The same without its goodbye: the last thing heard was an ordinary call.
+    {
+        let mut entries = a.manager.entries.lock().unwrap();
+        let entry = entries.get_mut(&peer.id).unwrap();
+        entry.bye = false;
+        entry.inbound = Some(Instant::now());
+        entry.state = PeerState::Connected;
+    }
+    a.manager.wake_link(&peer.id, false);
+    wait_until(|| state() == PeerState::Offline);
+}
+
+#[test]
 fn local_routing_persists_settings_and_rejects_foreign_origin() {
     let agent = Agent::new("First", false);
     let config = agent._dir.as_ref().unwrap().path().join("agent.json");

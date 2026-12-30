@@ -1155,6 +1155,11 @@ impl PeerManager {
                 Err(LinkError::Peer(PeerError::Stopped)) => continue,
                 Err(LinkError::Peer(PeerError::NeedsPairing)) => AttemptState::NeedsPairing,
                 Err(LinkError::Incompatible) => AttemptState::Incompatible,
+                // Where the link worked before nobody listens any more: the program has ended, even
+                // if it called here a moment ago and had no time to say goodbye.
+                Err(LinkError::Peer(ref error)) if last_dialed.is_some() && nobody_listens(error) => {
+                    AttemptState::Gone
+                }
                 _ => AttemptState::Offline,
             };
             self.publish_state(id, control, attempt);
@@ -1337,6 +1342,9 @@ impl PeerManager {
             .is_some_and(|worker| Arc::ptr_eq(&worker.control, control))
         {
             return;
+        }
+        if matches!(attempt, AttemptState::Gone) {
+            entry.inbound = None;
         }
         let recent = entry.inbound_recent();
         let attempt =
@@ -1595,10 +1603,15 @@ fn dial(addresses: &[SocketAddr], id: &str, stop: &Arc<Stop>) -> Result<Client, 
                 return Ok(client);
             }
             Err(PeerError::NeedsPairing) => (),
+            Err(_) if nobody_listens(&error) => (),
             Err(other) => error = other,
         }
     }
     Err(error)
+}
+
+fn nobody_listens(error: &PeerError) -> bool {
+    matches!(error, PeerError::Offline(error) if error.kind() == io::ErrorKind::ConnectionRefused)
 }
 
 enum LinkError {
@@ -1617,6 +1630,7 @@ enum AttemptState {
     Connecting,
     Connected,
     Offline,
+    Gone,
     NeedsPairing,
     Incompatible,
 }
@@ -1631,7 +1645,7 @@ fn next_state(enabled: bool, attempt: AttemptState, inbound_recent: bool) -> Pee
         AttemptState::Connected => PeerState::Connected,
         _ if inbound_recent => PeerState::Connected,
         AttemptState::Connecting => PeerState::Connecting,
-        AttemptState::Offline => PeerState::Offline,
+        AttemptState::Offline | AttemptState::Gone => PeerState::Offline,
     }
 }
 
