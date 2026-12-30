@@ -3,7 +3,10 @@ package dev.cloudwind.core
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -142,6 +145,54 @@ class LanQuickSendIdempotencyTest {
         responseHeaders.add("Content-Type", "application/json")
         sendResponseHeaders(code, bytes.size.toLong())
         responseBody.use { it.write(bytes) }
+    }
+
+    @Test
+    fun closing_a_lan_client_interrupts_a_parked_event_and_rejects_new_sockets() {
+        val parked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val pc = startPc { ex, _ ->
+            parked.countDown()
+            if (release.await(10, TimeUnit.SECONDS)) ex.reply(200, """{"v":1,"generation":"1"}""")
+        }
+        val lan = LanClient("127.0.0.1", pc.port, pc.pin, token)
+        val waiting = FutureTask { runCatching { lan.events(waitSecs = 50) }.exceptionOrNull() }
+        Thread(waiting).apply { isDaemon = true; start() }
+        try {
+            assertTrue(parked.await(5, TimeUnit.SECONDS))
+            lan.close()
+            assertTrue(waiting.get(2, TimeUnit.SECONDS) is IOException)
+            assertFailsWith<IOException> { lan.events(waitSecs = 0) }
+        } finally {
+            release.countDown()
+            lan.close()
+        }
+    }
+
+    @Test
+    fun resting_the_socket_pool_leaves_active_exchanges_and_future_requests_usable() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val pc = startPc { ex, _ ->
+            if (ex.requestURI.path == "/waiting") {
+                started.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+            }
+            ex.reply(200, "ok")
+        }
+        val headers = listOf("Authorization" to "Bearer $token")
+        LanHttp("127.0.0.1", pc.port, LanClient.pinnedSslSocketFactory(pc.pin), 2_000, 5_000).use { http ->
+            val waiting = FutureTask { http.exchange("GET", "/waiting", headers).text() }
+            Thread(waiting).apply { isDaemon = true; start() }
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                http.rest()
+            } finally {
+                release.countDown()
+            }
+            assertEquals("ok", waiting.get(5, TimeUnit.SECONDS))
+            assertEquals("ok", http.exchange("GET", "/again", headers).text())
+        }
     }
 
     @Test
