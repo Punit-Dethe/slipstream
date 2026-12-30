@@ -38,7 +38,7 @@ struct FakeNetwork {
     forwarded: Mutex<Vec<String>>,
 }
 
-pub(in crate::cloud) struct FakeHub {
+pub(crate) struct FakeHub {
     network: Arc<FakeNetwork>,
     thread: Option<JoinHandle<()>>,
     pub url: Url,

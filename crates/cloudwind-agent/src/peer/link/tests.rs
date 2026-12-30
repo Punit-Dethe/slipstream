@@ -10,6 +10,8 @@ use zeroize::Zeroizing;
 
 use crate::peer::discovery::Nearby;
 
+mod simulator;
+
 struct Agent {
     manager: Arc<PeerManager>,
     identity: lan::Identity,
@@ -17,7 +19,7 @@ struct Agent {
     worker: Option<JoinHandle<()>>,
     phones: Arc<PairedDevices>,
     outbox: Arc<crate::outbox::Outbox>,
-    _dir: Arc<TempDir>,
+    _dir: Option<Arc<TempDir>>,
 }
 
 impl Agent {
@@ -117,7 +119,7 @@ impl Agent {
             worker: Some(worker),
             phones,
             outbox,
-            _dir: dir,
+            _dir: Some(dir),
         }
     }
 
@@ -133,10 +135,16 @@ impl Agent {
     fn pair(&self, peer: &Self) -> Record {
         let card = peer.open_card();
         let code = card["code"].as_str().unwrap();
+        let record = self.pair_at(code, peer.address());
+        peer.manager.add.close(&peer.manager);
+        record
+    }
+
+    fn pair_at(&self, code: &str, endpoint: SocketAddr) -> Record {
         let preview = serde_json::to_value(
             self.manager
                 .add
-                .enter(&self.manager, code, Some(peer.address()))
+                .enter(&self.manager, code, Some(endpoint))
                 .unwrap_or_else(|err| panic!("{}", err.error)),
         )
         .unwrap();
@@ -146,7 +154,6 @@ impl Agent {
             .add
             .finish(&self.manager, session)
             .unwrap_or_else(|err| panic!("{}", err.error));
-        peer.manager.add.close(&peer.manager);
         self.manager.store.get(&id).unwrap()
     }
 
@@ -236,7 +243,7 @@ fn reconnects_after_peer_restarts_at_new_endpoint() {
     let b = Agent::new("Second", false);
     let peer = a.pair(&b);
     let old = b.address();
-    let dir = b._dir.clone();
+    let dir = b._dir.as_ref().unwrap().clone();
     wait_until(|| a.manager.entries.lock().unwrap()[&peer.id].state == PeerState::Connected);
     drop(b);
 
@@ -266,11 +273,11 @@ fn reconnects_after_peer_restarts_at_new_endpoint() {
 #[test]
 fn local_routing_persists_settings_and_rejects_foreign_origin() {
     let agent = Agent::new("First", false);
-    let config = agent._dir.path().join("agent.json");
+    let config = agent._dir.as_ref().unwrap().path().join("agent.json");
     crate::ensure_default_config(&config).unwrap();
     let runtime = Arc::new(Runtime::new(
         Some(config.clone()),
-        agent._dir.path().into(),
+        agent._dir.as_ref().unwrap().path().into(),
         3600,
         agent.address().port(),
         0,
@@ -281,7 +288,7 @@ fn local_routing_persists_settings_and_rejects_foreign_origin() {
     assert!(runtime.peers.set(agent.manager.clone()).is_ok());
     let server = crate::web::start_open().unwrap();
     let address = server.addr();
-    let drops = Arc::new(crate::drops::DropStore::load(agent._dir.path()).unwrap());
+    let drops = Arc::new(crate::drops::DropStore::load(agent._dir.as_ref().unwrap().path()).unwrap());
     let worker = {
         let rt = runtime.clone();
         let srv = server.clone();
@@ -959,7 +966,7 @@ fn group_merge_preview_precedes_commit_and_restart_preserves_membership() {
     c.manager.add.close(&c.manager);
     assert_eq!(b.manager.members.list().len(), 4);
     assert_eq!(c.manager.members.list().len(), 4);
-    let dir = c._dir.clone();
+    let dir = c._dir.as_ref().unwrap().clone();
     let id = c.identity.fingerprint.clone();
     drop(c);
     let c = Agent::with_dir(dir, "127.0.0.1", "Third", false, false, None);
@@ -1482,7 +1489,7 @@ fn google_first_devices_transfer_files_live_clipboard_and_quick_send_directly_ov
             worker: Some(worker),
             phones,
             outbox,
-            _dir: dir,
+            _dir: Some(dir),
         };
         (agent, store, library, clips, quick)
     };

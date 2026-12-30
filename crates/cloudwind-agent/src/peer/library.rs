@@ -140,6 +140,11 @@ impl LibrarySync {
         self.store.library_tip().ok()
     }
 
+    #[cfg(test)]
+    pub(crate) fn transfers_idle(&self) -> bool {
+        lock(&self.transfers).is_empty()
+    }
+
     fn permitted(&self, peer: &Peer) -> Option<u64> {
         peer.sync_collections
             .then(|| (self.max_bytes)(peer))

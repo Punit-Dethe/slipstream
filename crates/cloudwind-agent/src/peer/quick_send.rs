@@ -114,6 +114,13 @@ pub(crate) struct PeerQuickSend {
 }
 
 impl PeerQuickSend {
+    #[cfg(test)]
+    pub(crate) fn transfers_idle(&self) -> bool {
+        let pulling = lock(&self.pulls).values().any(|slot| slot.running);
+        let pushing = lock(&self.pushes).values().any(|slot| slot.running);
+        !pulling && !pushing
+    }
+
     pub(crate) fn new(
         lan: Arc<Lan>,
         outbox: Arc<Outbox>,
