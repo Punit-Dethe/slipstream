@@ -596,6 +596,38 @@ fn a_replaced_link_keeps_the_clipboard_live() {
 }
 
 #[test]
+fn a_link_that_fails_after_connecting_does_not_spin() {
+    #[derive(Default)]
+    struct Failing(AtomicU64);
+    impl PeerFeed for Failing {
+        fn run(&self, _: Arc<dyn PeerConn>) -> Result<(), PeerError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(PeerError::Offline(io::Error::other("no space")))
+        }
+        fn handle(&self, _: &Peer, _: &str, _: &mut lan_http::Request<'_>) -> bool {
+            false
+        }
+        fn cursor_for(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn forget(&self, _: &str) {}
+        fn settings_changed(&self) {}
+    }
+    let computer = |name| {
+        let feed = Arc::new(Failing::default());
+        let dir = Arc::new(TempDir::new().unwrap());
+        let agent = Agent::with_feed(dir, "127.0.0.1", name, true, false, None, feed.clone());
+        (agent, feed)
+    };
+    let (a, first) = computer("Studio");
+    let (b, second) = computer("Laptop");
+    a.pair(&b);
+    thread::sleep(Duration::from_secs(3));
+    let runs = first.0.load(Ordering::Relaxed) + second.0.load(Ordering::Relaxed);
+    assert!((2..=16).contains(&runs), "{runs} attempts in 3 seconds");
+}
+
+#[test]
 fn paired_managers_deliver_live_history_and_clipboard_over_loopback() {
     use cloudwind_shelf_core::{ItemStore, Lane, Query};
 
