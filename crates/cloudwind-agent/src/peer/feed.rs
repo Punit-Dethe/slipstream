@@ -148,7 +148,8 @@ pub(crate) trait LibraryFeed: Send + Sync {
     fn push(&self, _conn: &dyn PeerConn) -> Result<(), PeerError> { Ok(()) }
     fn upload(&self, _peer: &Peer, _hash: &str, _req: &mut Request<'_>) -> bool { false }
     fn forget(&self, _peer: &str) {}
-
+    /// This content came with the clipboard. What the collections had loaded of it can go.
+    fn arrived(&self, _hash: &str) {}
 }
 
 pub(crate) struct FeedPolicy {
@@ -169,7 +170,7 @@ pub(crate) struct SyncFeed {
     outbox: Box<dyn Fn(&str) -> bool + Send + Sync>,
     outbox_gen: Option<Box<dyn Fn(&str) -> Option<u64> + Send + Sync>>,
     signaled_outbox: Mutex<HashMap<String, u64>>,
-    library: Option<Arc<dyn LibraryFeed>>,
+    pub(super) library: Option<Arc<dyn LibraryFeed>>,
     policy_generation: AtomicU64,
     listeners: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub(super) receive: ReceiveState,
@@ -490,10 +491,15 @@ impl SyncFeed {
         let cancelled = Arc::new(AtomicBool::new(false));
         {
             let mut listeners = lock(&self.listeners);
-            if listeners.len() >= LISTENERS || listeners.contains_key(id) {
+            if listeners.len() >= LISTENERS && !listeners.contains_key(id) {
                 return Ok(None);
             }
-            listeners.insert(id.to_owned(), cancelled.clone());
+            // The older poll of a device that has connected again only holds a dead connection.
+            if let Some(older) = listeners.insert(id.to_owned(), cancelled.clone()) {
+                older.store(true, Ordering::Release);
+                drop(listeners);
+                self.store.wake_peer_feed();
+            }
         }
         let _listener = Listener {
             feed: self,
@@ -747,13 +753,17 @@ impl SyncFeed {
             if page.outbox {
                 conn.outbox_ready();
             }
-            if let (Some(library), Some(tip)) = (library, page.library.as_ref()) {
-                library.pull(conn, tip)?;
-                library_after = Some(tip.clone());
-            }
+            // A new copy goes first. Reading the collections can take as long as a large file, and
+            // would fetch the files of this very copy a first time.
+            let tip = page.library.clone();
             caught_up = clips && !page.more;
             if clips {
                 self.apply_page(&peer.id, page)?;
+                self.download_pending(conn)?;
+            }
+            if let (Some(library), Some(tip)) = (library, tip) {
+                library.pull(conn, &tip)?;
+                library_after = Some(tip);
             }
         }
         Ok(())

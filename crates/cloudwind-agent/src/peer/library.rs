@@ -484,16 +484,15 @@ impl LibrarySync {
             return;
         };
         let transfers = lock(&self.transfers);
-        if !matches!(self.store.library_blob_is_pending(hash), Ok(false)) {
-            return;
-        }
         let names = [format!("{hash}.part"), format!("{hash}-push.part")];
-        for dir in dirs
+        let parts: Vec<_> = dirs
             .flatten()
             .filter(|entry| entry.file_type().is_ok_and(|ty| ty.is_dir()))
-        {
-            for name in &names {
-                let path = dir.path().join(name);
+            .flat_map(|dir| names.iter().map(move |name| dir.path().join(name)))
+            .filter(|path| transfers.contains_key(path) || path.exists())
+            .collect();
+        if !parts.is_empty() && matches!(self.store.library_blob_is_pending(hash), Ok(false)) {
+            for path in parts {
                 if let Some(revoked) = transfers.get(&path) {
                     // The transfer owns the open file. Let its guard unlink it.
                     revoked.store(true, Ordering::Release);
@@ -727,6 +726,10 @@ impl LibrarySync {
 }
 
 impl LibraryFeed for LibrarySync {
+    fn arrived(&self, hash: &str) {
+        self.discard_completed_parts(hash);
+    }
+
     fn tip(&self, peer: &Peer) -> Option<String> {
         self.permitted(peer)?;
         self.tip()

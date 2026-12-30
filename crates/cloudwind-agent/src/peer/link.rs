@@ -29,6 +29,8 @@ use super::{
 const HEARTBEAT: Duration = Duration::from_secs(60);
 const NETWORK_TICK: Duration = Duration::from_secs(5);
 const CONTROL_IDLE: Duration = Duration::from_secs(3);
+/// A link that lasted this long was good. What ended it says nothing about the next one.
+const STEADY: Duration = Duration::from_secs(5);
 const MAX_ADDRESSES: usize = 8;
 
 type ChangeHook = Arc<dyn Fn() + Send + Sync>;
@@ -43,7 +45,7 @@ pub(crate) struct PeerManager {
     pub(super) feed: Arc<dyn PeerFeed>,
     local: Mutex<Local>,
     entries: Mutex<BTreeMap<String, Entry>>,
-    polls: Mutex<HashSet<String>>,
+    polls: Mutex<BTreeMap<String, Arc<()>>>,
     outbox: OnceLock<Weak<crate::outbox::Outbox>>,
     quick_send: OnceLock<Arc<super::quick_send::PeerQuickSend>>,
     change_hook: Mutex<Option<ChangeHook>>,
@@ -132,6 +134,8 @@ impl Entry {
 struct Signal {
     ending: bool,
     wake: bool,
+    /// This computer changed something, as opposed to the other one merely calling.
+    urgent: bool,
     attempt: Option<Arc<Stop>>,
 }
 
@@ -148,6 +152,7 @@ impl Control {
             return None;
         }
         signal.wake = false;
+        signal.urgent = false;
         let stop = Arc::new(Stop::default());
         signal.attempt = Some(stop.clone());
         Some(stop)
@@ -156,6 +161,7 @@ impl Control {
     fn wake(&self, interrupt: bool, ending: bool) {
         let mut signal = self.signal.lock().unwrap();
         signal.wake = true;
+        signal.urgent |= interrupt || ending;
         signal.ending |= ending;
         if interrupt {
             if let Some(attempt) = signal.attempt.take() {
@@ -172,6 +178,16 @@ impl Control {
             .unwrap()
             .0
             .wake
+    }
+
+    /// Like `wait`, but calls from the other computer do not cut it short.
+    fn hold_off(&self, duration: Duration) -> bool {
+        let signal = self.signal.lock().unwrap();
+        self.changed
+            .wait_timeout_while(signal, duration, |signal| !signal.urgent)
+            .unwrap()
+            .0
+            .urgent
     }
 }
 
@@ -224,11 +240,18 @@ pub(super) struct View {
 pub(super) struct PollSlot<'a> {
     manager: &'a PeerManager,
     id: &'a str,
+    owner: Arc<()>,
 }
 
 impl Drop for PollSlot<'_> {
     fn drop(&mut self) {
-        self.manager.polls.lock().unwrap().remove(self.id);
+        let mut polls = self.manager.polls.lock().unwrap();
+        if polls
+            .get(self.id)
+            .is_some_and(|owner| Arc::ptr_eq(owner, &self.owner))
+        {
+            polls.remove(self.id);
+        }
     }
 }
 
@@ -924,12 +947,20 @@ impl PeerManager {
         self.notify();
     }
 
+    /// A device listens once. A newer poll means that it gave up the older one, which can stay
+    /// parked here long after its connection has gone.
     pub(super) fn poll_slot<'a>(&'a self, id: &'a str) -> Option<PollSlot<'a>> {
         let mut polls = self.polls.lock().unwrap();
-        if polls.len() >= super::PARKED_POLLS || !polls.insert(id.into()) {
+        if polls.len() >= super::PARKED_POLLS && !polls.contains_key(id) {
             return None;
         }
-        Some(PollSlot { manager: self, id })
+        let owner = Arc::new(());
+        polls.insert(id.into(), owner.clone());
+        Some(PollSlot {
+            manager: self,
+            id,
+            owner,
+        })
     }
 
     fn browsing(&self) -> bool {
@@ -1116,8 +1147,10 @@ impl PeerManager {
                 break;
             };
             self.publish_state(id, control, AttemptState::Connecting);
+            let mut opened = None;
             let result = match dial(&self.endpoints(&record), id, &stop) {
                 Ok(client) => {
+                    opened = Some(Instant::now());
                     last_dialed = Some(client.address);
                     let conn = Arc::new(Connection {
                         manager: self.clone(),
@@ -1127,7 +1160,7 @@ impl PeerManager {
                         self_ref: OnceLock::new(),
                     });
                     let _ = conn.self_ref.set(Arc::downgrade(&conn));
-                    self.connected(control, &record, conn, &mut failures)
+                    self.connected(control, &record, conn)
                 }
                 Err(error) => Err(LinkError::Peer(error)),
             };
@@ -1141,16 +1174,32 @@ impl PeerManager {
                 Err(LinkError::Peer(PeerError::Stopped)) => continue,
                 Err(LinkError::Peer(PeerError::NeedsPairing)) => AttemptState::NeedsPairing,
                 Err(LinkError::Incompatible) => AttemptState::Incompatible,
+                // Where the link worked before nobody listens any more: the program has ended, even
+                // if it called here a moment ago and had no time to say goodbye.
+                Err(LinkError::Peer(ref error)) if last_dialed.is_some() && nobody_listens(error) => {
+                    AttemptState::Gone
+                }
                 _ => AttemptState::Offline,
             };
             self.publish_state(id, control, attempt);
+            let refused = opened.is_some_and(|at| at.elapsed() < STEADY);
+            if opened.is_some() && !refused {
+                failures = 0;
+            }
             let jitter = rand::thread_rng().gen_range(80..=120);
             let retry = if matches!(result, Err(LinkError::Peer(PeerError::AwaitingApproval))) {
                 Duration::from_secs(60)
             } else {
-                backoff(failures, jitter)
+                backoff(failures.min(if refused { 4 } else { u32::MAX }), jitter)
             };
-            failures = if control.wait(retry) {
+            // Both computers retry. When each one's attempt cut the other's wait short, a link that
+            // fails right after connecting would spin until the sign-in limit locked both out.
+            let woken = if refused && matches!(attempt, AttemptState::Offline) {
+                control.hold_off(retry)
+            } else {
+                control.wait(retry)
+            };
+            failures = if woken {
                 0
             } else {
                 failures.saturating_add(1)
@@ -1180,7 +1229,6 @@ impl PeerManager {
         control: &Arc<Control>,
         record: &Record,
         conn: Arc<Connection>,
-        failures: &mut u32,
     ) -> Result<(), LinkError> {
         self.exchange_members(&conn.client)?;
         if self.members.set_aside(&record.id) {
@@ -1237,7 +1285,6 @@ impl PeerManager {
             if remote.collections {
                 self.collection_links_epoch.fetch_add(1, Ordering::Relaxed);
             }
-            *failures = 0;
             let _qs_guard = self.quick_send.get().map(|qs| {
                 let peer_conn: Arc<dyn PeerConn> = conn.clone();
                 qs.on_connected(peer_conn.clone());
@@ -1314,6 +1361,9 @@ impl PeerManager {
             .is_some_and(|worker| Arc::ptr_eq(&worker.control, control))
         {
             return;
+        }
+        if matches!(attempt, AttemptState::Gone) {
+            entry.inbound = None;
         }
         let recent = entry.inbound_recent();
         let attempt =
@@ -1572,10 +1622,15 @@ fn dial(addresses: &[SocketAddr], id: &str, stop: &Arc<Stop>) -> Result<Client, 
                 return Ok(client);
             }
             Err(PeerError::NeedsPairing) => (),
+            Err(_) if nobody_listens(&error) => (),
             Err(other) => error = other,
         }
     }
     Err(error)
+}
+
+fn nobody_listens(error: &PeerError) -> bool {
+    matches!(error, PeerError::Offline(error) if error.kind() == io::ErrorKind::ConnectionRefused)
 }
 
 enum LinkError {
@@ -1594,6 +1649,7 @@ enum AttemptState {
     Connecting,
     Connected,
     Offline,
+    Gone,
     NeedsPairing,
     Incompatible,
 }
@@ -1608,7 +1664,7 @@ fn next_state(enabled: bool, attempt: AttemptState, inbound_recent: bool) -> Pee
         AttemptState::Connected => PeerState::Connected,
         _ if inbound_recent => PeerState::Connected,
         AttemptState::Connecting => PeerState::Connecting,
-        AttemptState::Offline => PeerState::Offline,
+        AttemptState::Offline | AttemptState::Gone => PeerState::Offline,
     }
 }
 

@@ -271,6 +271,28 @@ fn reconnects_after_peer_restarts_at_new_endpoint() {
 }
 
 #[test]
+fn a_computer_whose_program_was_killed_is_not_shown_connected() {
+    let a = Agent::new("First", true);
+    let b = Agent::new("Second", true);
+    let peer = a.pair(&b);
+    let state = || a.manager.entries.lock().unwrap()[&peer.id].current_state();
+    wait_until(|| state() == PeerState::Connected);
+    drop(b);
+    wait_until(|| state() == PeerState::Offline);
+
+    // The same without its goodbye: the last thing heard was an ordinary call.
+    {
+        let mut entries = a.manager.entries.lock().unwrap();
+        let entry = entries.get_mut(&peer.id).unwrap();
+        entry.bye = false;
+        entry.inbound = Some(Instant::now());
+        entry.state = PeerState::Connected;
+    }
+    a.manager.wake_link(&peer.id, false);
+    wait_until(|| state() == PeerState::Offline);
+}
+
+#[test]
 fn local_routing_persists_settings_and_rejects_foreign_origin() {
     let agent = Agent::new("First", false);
     let config = agent._dir.as_ref().unwrap().path().join("agent.json");
@@ -499,68 +521,140 @@ fn mdns_socket_can_start() {
     manager.shutdown();
 }
 
-#[test]
-fn paired_managers_deliver_live_history_and_clipboard_over_loopback() {
-    use crate::peer::{
-        feed::{now_ms, FeedPolicy, SyncFeed},
-        receive::{ClipboardGroup, ClipboardWriter},
-    };
-    use cloudwind_shelf_core::{
-        capture::{execute_peer_capture, CaptureInput, CapturePolicy},
-        sqlite::SqliteStore,
-        ItemStore, Lane, Query,
-    };
+#[derive(Default)]
+struct Clipboard(Mutex<Vec<(String, Instant)>>);
 
-    #[derive(Default)]
-    struct Clipboard(Mutex<Vec<(String, Instant)>>);
-
-    impl ClipboardWriter for Clipboard {
-        fn token(&self) -> Option<u64> {
-            Some(self.0.lock().unwrap().len() as u64)
-        }
-
-        fn write(&self, expected: u64, group: &ClipboardGroup) -> bool {
-            let mut writes = self.0.lock().unwrap();
-            if writes.len() as u64 != expected {
-                return false;
-            }
-            if let Some(text) = &group.text {
-                writes.push((text.clone(), Instant::now()));
-            }
-            true
-        }
+impl crate::peer::receive::ClipboardWriter for Clipboard {
+    fn token(&self) -> Option<u64> {
+        Some(self.0.lock().unwrap().len() as u64)
     }
 
-    let computer = |name: &str| {
-        let dir = Arc::new(TempDir::new().unwrap());
-        let store = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
-        let clipboard = Arc::new(Clipboard::default());
-        let manager = Arc::new(OnceLock::<Weak<PeerManager>>::new());
-        let lookup = manager.clone();
-        let settings = manager.clone();
-        let receive_dir = dir.path().join("received");
-        let feed = Arc::new(SyncFeed::new(
-            store.clone(),
-            move || FeedPolicy {
-                settings: settings
-                    .get()
-                    .and_then(Weak::upgrade)
-                    .map_or_else(DeviceSyncSettings::default, |manager| manager.settings()),
-                capture: CapturePolicy::default(),
-            },
-            move |id| lookup.get()?.upgrade()?.feed_peer(id),
-            clipboard.clone(),
-            move || receive_dir.clone(),
-            |_| {},
-            |_| false,
-        ));
-        let agent = Agent::with_feed(dir, "127.0.0.1", name, true, false, None, feed.clone());
-        assert!(manager.set(Arc::downgrade(&agent.manager)).is_ok());
-        (agent, store, feed, clipboard)
-    };
+    fn write(&self, expected: u64, group: &crate::peer::receive::ClipboardGroup) -> bool {
+        let mut writes = self.0.lock().unwrap();
+        if writes.len() as u64 != expected {
+            return false;
+        }
+        if let Some(text) = &group.text {
+            writes.push((text.clone(), Instant::now()));
+        }
+        true
+    }
+}
 
-    let (a, source, feed, _) = computer("Studio");
-    let (b, target, receiver, clipboard) = computer("Laptop");
+fn clipboard_computer(
+    name: &str,
+) -> (
+    Agent,
+    Arc<cloudwind_shelf_core::sqlite::SqliteStore>,
+    Arc<crate::peer::feed::SyncFeed>,
+    Arc<Clipboard>,
+) {
+    use crate::peer::feed::{FeedPolicy, SyncFeed};
+    use cloudwind_shelf_core::{capture::CapturePolicy, sqlite::SqliteStore};
+
+    let dir = Arc::new(TempDir::new().unwrap());
+    let store = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let clipboard = Arc::new(Clipboard::default());
+    let manager = Arc::new(OnceLock::<Weak<PeerManager>>::new());
+    let lookup = manager.clone();
+    let settings = manager.clone();
+    let receive_dir = dir.path().join("received");
+    let feed = Arc::new(SyncFeed::new(
+        store.clone(),
+        move || FeedPolicy {
+            settings: settings
+                .get()
+                .and_then(Weak::upgrade)
+                .map_or_else(DeviceSyncSettings::default, |manager| manager.settings()),
+            capture: CapturePolicy::default(),
+        },
+        move |id| lookup.get()?.upgrade()?.feed_peer(id),
+        clipboard.clone(),
+        move || receive_dir.clone(),
+        |_| {},
+        |_| false,
+    ));
+    let agent = Agent::with_feed(dir, "127.0.0.1", name, true, false, None, feed.clone());
+    assert!(manager.set(Arc::downgrade(&agent.manager)).is_ok());
+    (agent, store, feed, clipboard)
+}
+
+fn copy_text(store: &cloudwind_shelf_core::sqlite::SqliteStore, text: &str) {
+    use cloudwind_shelf_core::capture::{execute_peer_capture, CaptureInput, CapturePolicy};
+    execute_peer_capture(
+        store,
+        CaptureInput {
+            text: Some(text.into()),
+            ..Default::default()
+        },
+        &CapturePolicy {
+            enabled: true,
+            ..Default::default()
+        },
+        crate::peer::feed::now_ms(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_replaced_link_keeps_the_clipboard_live() {
+    let (a, source, feed, _) = clipboard_computer("Studio");
+    let (b, _target, receiver, clipboard) = clipboard_computer("Laptop");
+    a.pair(&b);
+    let (id_a, id_b) = (&a.identity.fingerprint, &b.identity.fingerprint);
+    let listening = || receiver.cursor_for(id_a).is_some() && feed.has_listener(id_b);
+    wait_until(listening);
+
+    // A third computer that joins, a new address or changed settings replace the link. Its old
+    // poll stays parked here because nothing tells this side that the connection has gone.
+    for round in 0..5 {
+        b.manager.wake_link(id_a, true);
+        a.manager.wake_link(id_b, true);
+        thread::sleep(Duration::from_millis(400));
+        let text = format!("copy {round}");
+        copy_text(&source, &text);
+        wait_until(|| clipboard.0.lock().unwrap().iter().any(|(got, _)| *got == text));
+    }
+}
+
+#[test]
+fn a_link_that_fails_after_connecting_does_not_spin() {
+    #[derive(Default)]
+    struct Failing(AtomicU64);
+    impl PeerFeed for Failing {
+        fn run(&self, _: Arc<dyn PeerConn>) -> Result<(), PeerError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(PeerError::Offline(io::Error::other("no space")))
+        }
+        fn handle(&self, _: &Peer, _: &str, _: &mut lan_http::Request<'_>) -> bool {
+            false
+        }
+        fn cursor_for(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn forget(&self, _: &str) {}
+        fn settings_changed(&self) {}
+    }
+    let computer = |name| {
+        let feed = Arc::new(Failing::default());
+        let dir = Arc::new(TempDir::new().unwrap());
+        let agent = Agent::with_feed(dir, "127.0.0.1", name, true, false, None, feed.clone());
+        (agent, feed)
+    };
+    let (a, first) = computer("Studio");
+    let (b, second) = computer("Laptop");
+    a.pair(&b);
+    thread::sleep(Duration::from_secs(3));
+    let runs = first.0.load(Ordering::Relaxed) + second.0.load(Ordering::Relaxed);
+    assert!((2..=16).contains(&runs), "{runs} attempts in 3 seconds");
+}
+
+#[test]
+fn paired_managers_deliver_live_history_and_clipboard_over_loopback() {
+    use cloudwind_shelf_core::{ItemStore, Lane, Query};
+
+    let (a, source, feed, _) = clipboard_computer("Studio");
+    let (b, target, receiver, clipboard) = clipboard_computer("Laptop");
     a.pair(&b);
     wait_until(|| {
         receiver.cursor_for(&a.identity.fingerprint).is_some()
@@ -568,19 +662,7 @@ fn paired_managers_deliver_live_history_and_clipboard_over_loopback() {
     });
 
     let began = Instant::now();
-    execute_peer_capture(
-        &source,
-        CaptureInput {
-            text: Some("live loopback sample".into()),
-            ..Default::default()
-        },
-        &CapturePolicy {
-            enabled: true,
-            ..Default::default()
-        },
-        now_ms(),
-    )
-    .unwrap();
+    copy_text(&source, "live loopback sample");
     wait_until(|| !clipboard.0.lock().unwrap().is_empty());
     let writes = clipboard.0.lock().unwrap();
     assert_eq!(writes.len(), 1);
