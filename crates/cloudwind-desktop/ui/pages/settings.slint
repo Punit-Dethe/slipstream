@@ -101,7 +101,7 @@ export global SettingsState {
     in-out property <bool> show-previews: true;
     in-out property <bool> clipboard-capture: false;
     in-out property <bool> keep-grain-out-of-all: true;
-    in-out property <string> clipboard-max-items: "500";
+    in-out property <string> clipboard-max-items: "1000";
     in-out property <string> clipboard-max-days: "15";
     in-out property <bool> detect-secrets: true;
     in-out property <bool> require-auth-for-secrets: true;
@@ -1652,7 +1652,7 @@ export component SettingsPage inherits Rectangle {
                         VerticalLayout {
                             SettingRow {
                                 title: "Retention limit";
-                                subtitle: "Starred items and collections are never removed";
+                                subtitle: "The days are for files and pictures. Text stays until the item limit, unless you choose fewer than 15 days. Starred items and collections are never removed.";
                                 HorizontalLayout {
                                     spacing: 8px;
                                     alignment: end;
@@ -1660,7 +1660,7 @@ export component SettingsPage inherits Rectangle {
                                         label: "Items to keep";
                                         width: 66px;
                                         text <=> SettingsState.clipboard-max-items;
-                                        placeholder: "500";
+                                        placeholder: "1000";
                                         accepted(_) => { SettingsState.save-clipboard-retention(SettingsState.clipboard-max-items, SettingsState.clipboard-max-days); }
                                     }
                                     Text {

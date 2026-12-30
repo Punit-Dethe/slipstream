@@ -992,7 +992,7 @@ mod tests {
         assert_eq!(clamp_hover_open_delay_ms(9_999), MAX_HOVER_OPEN_DELAY_MS);
         assert!(!s.clipboard_capture && !s.link_preview_opt_in);
         assert_eq!(s.hotkey, "Ctrl+Shift+V");
-        assert_eq!(s.retention.clipboard_max_items, 500);
+        assert_eq!(s.retention.clipboard_max_items, 1_000);
         let p: ShelfSettings = serde_json::from_str(
             r#"{"hotkey":"Alt+Space","retention":{"clipboard_max_items":10}}"#,
         )

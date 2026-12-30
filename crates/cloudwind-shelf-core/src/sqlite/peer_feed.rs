@@ -273,7 +273,8 @@ fn append_capture(
         let mut insert = conn.prepare_cached("
             INSERT INTO peer_feed(group_id, captured_ms, item_id, bitmap, remote, file_modified)
             SELECT ?1, ?2, id, ?3, ?4, ?5 FROM items
-            WHERE id = ?6 AND lane = 'clipboard' AND origin_device = 'pc' AND desktop_peer = 0
+            WHERE id = ?6 AND lane = 'clipboard'
+              AND (ptype != 'file' OR (origin_device = 'pc' AND desktop_peer = 0))
               AND saved_from IS NULL AND grain_dictation_id IS NULL AND hidden_from_history = 0
               AND secret_kind IS NULL AND secret_concealed = 0
               AND NOT EXISTS (SELECT 1 FROM peer_echo WHERE key = items.dedupe_key AND expires_ms > ?2)
@@ -496,7 +497,8 @@ impl SqliteStore {
             return Ok(None);
         };
         let Some(item) = query_one(&conn,
-            "WHERE id = ?1 AND lane = 'clipboard' AND origin_device = 'pc' AND desktop_peer = 0
+            "WHERE id = ?1 AND lane = 'clipboard'
+               AND (ptype != 'file' OR (origin_device = 'pc' AND desktop_peer = 0))
              AND saved_from IS NULL AND hidden_from_history = 0 AND secret_kind IS NULL AND secret_concealed = 0",
             &[&id.0])? else { return Ok(None); };
         let mut formats = RichFormats::default();

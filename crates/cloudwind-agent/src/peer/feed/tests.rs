@@ -543,6 +543,15 @@ fn the_same_thing_copied_again_after_something_else_goes_out() {
     pull_clip(&b, &pull, true);
     b.text("first");
     assert_eq!(back.page(&None, false).entries.len(), 1);
+    // It is one card on both computers, moved to the top.
+    lock(&a.clip.writes).clear();
+    pull_clip(&a, &back, true);
+    for host in [&a, &b] {
+        let texts: Vec<_> = (host.history().iter())
+            .map(|item| item.payload.as_text().unwrap().to_owned())
+            .collect();
+        assert_eq!(texts, ["first", "second"]);
+    }
 }
 
 #[test]

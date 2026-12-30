@@ -406,6 +406,25 @@ impl PeerManager {
         Some(peer)
     }
 
+    /// Whether a connected computer takes this one's copies right now.
+    #[cfg(feature = "shelf")]
+    pub(crate) fn clipboard_reaches_computer(&self) -> bool {
+        let connected: Vec<String> = self
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, entry)| {
+                entry.current_state() == PeerState::Connected && entry.remote.accepts
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        connected.iter().any(|id| {
+            self.feed_peer(id)
+                .is_some_and(|peer| peer.is_computer() && peer.allow_send)
+        })
+    }
+
     #[cfg(feature = "shelf")]
     pub(crate) fn collection_links_epoch(&self) -> u64 {
         self.collection_links_epoch.load(Ordering::Relaxed)

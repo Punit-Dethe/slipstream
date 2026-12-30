@@ -123,8 +123,9 @@ impl SqliteStore {
             .query_row(
                 "SELECT MIN(created_at) FROM items
                  WHERE lane = 'clipboard' AND favorite = 0 AND hidden_from_history = 0 AND saved_from IS NULL
-                   AND secret_concealed = 0 AND created_at >= 0",
-                [],
+                   AND secret_concealed = 0 AND created_at >= 0
+                   AND (ptype IN ('file', 'pending_file') OR ?1)",
+                [policy.text_ages()],
                 |row| row.get(0),
             )
             .ok()

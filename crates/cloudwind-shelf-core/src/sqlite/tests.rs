@@ -355,12 +355,13 @@ fn fill_clipboard(s: &SqliteStore, n: usize) -> Vec<Item> {
 }
 
 #[test]
-fn exactly_500_kept_501_evicts_oldest() {
+fn the_item_limit_evicts_the_oldest() {
     let d = tempfile::tempdir().unwrap();
     let s = mem(d.path());
-    let items = fill_clipboard(&s, 500);
+    let limit = RetentionPolicy::default().clipboard_max_items;
+    let items = fill_clipboard(&s, limit);
     assert_eq!(s.sweep(NOW, &RetentionPolicy::default()), 0);
-    assert_eq!(s.len(), 500);
+    assert_eq!(s.len(), limit);
 
     let newest = s.insert(clip("newest", NOW + 1)).unwrap();
     let rx = s.subscribe();
@@ -368,13 +369,13 @@ fn exactly_500_kept_501_evicts_oldest() {
     assert_eq!(
         drain(&rx),
         vec![
-            ShelfEvent::Removed(items[499].id.clone()),
+            ShelfEvent::Removed(items[limit - 1].id.clone()),
             ShelfEvent::CountsChanged
         ]
     );
-    assert!(s.get(&items[499].id).is_none());
+    assert!(s.get(&items[limit - 1].id).is_none());
     assert!(s.get(&newest.id).is_some());
-    assert_eq!(s.counts().clipboard, 500);
+    assert_eq!(s.counts().clipboard as usize, limit);
 }
 
 #[test]
@@ -405,7 +406,7 @@ fn ten_thousand_history_rows_prune_in_bounded_batches() {
             .into_iter()
             .filter(|item| ids.contains(&item.id))
             .count();
-        assert_eq!(removed, 9_500);
+        assert_eq!(removed, 9_000);
         start.elapsed()
     };
     let mut slowest = Duration::ZERO;
@@ -419,8 +420,8 @@ fn ten_thousand_history_rows_prune_in_bounded_batches() {
             break;
         }
     }
-    assert_eq!(store.len(), 500);
-    assert_eq!(batches, 9_500_usize.div_ceil(RETENTION_BATCH));
+    assert_eq!(store.len(), 1_000);
+    assert_eq!(batches, 9_000_usize.div_ceil(RETENTION_BATCH));
     eprintln!("10k history: old lock-held selection and matching {baseline:?}; slowest new batch {slowest:?}");
 }
 
@@ -429,16 +430,25 @@ fn fifteen_day_boundary() {
     let d = tempfile::tempdir().unwrap();
     let s = mem(d.path());
     let max = DEFAULT_CLIPBOARD_MAX_AGE_SECS;
-    let young = s.insert(clip("young", NOW - max + 1)).unwrap();
-    let edge = s.insert(clip("edge", NOW - max)).unwrap();
-    let old = s.insert(clip("old", NOW - max - 1)).unwrap();
+    let file = |name: &str, at| s.insert(file_item(Path::new(name), None, at)).unwrap();
+    let young = file("/young.png", NOW - max + 1);
+    let edge = file("/edge.png", NOW - max);
+    let old = file("/old.png", NOW - max - 1);
+    let text = s.insert(clip("text outlives files", NOW - 3 * max)).unwrap();
     assert_eq!(s.sweep(NOW, &RetentionPolicy::default()), 2);
     assert!(s.get(&young.id).is_some());
     assert!(s.get(&edge.id).is_none(), "age == max expires");
     assert!(s.get(&old.id).is_none());
     // One second later the young item reaches the boundary too.
     assert_eq!(s.sweep(NOW + 1, &RetentionPolicy::default()), 1);
-    assert!(s.is_empty());
+    assert_eq!(s.len(), 1);
+    // Somebody who asks for a shorter history gets that for text too.
+    let short = RetentionPolicy {
+        clipboard_max_age_secs: max - DAY,
+        ..Default::default()
+    };
+    assert_eq!(s.sweep(NOW, &short), 1);
+    assert!(s.get(&text.id).is_none());
 }
 
 #[test]
@@ -459,14 +469,18 @@ fn retention_keeps_favorites_and_category_files() {
     s.set_category(&q_cat.id, Some("p".into())).unwrap();
     // The old categorized item expires from All but stays in the category.
     fill_clipboard(&s, 500);
-    assert_eq!(s.sweep(NOW, &RetentionPolicy::default()), 1);
+    let short = RetentionPolicy {
+        clipboard_max_age_secs: 14 * DAY,
+        ..Default::default()
+    };
+    assert_eq!(s.sweep(NOW, &short), 1);
     assert!(s.get(&in_cat.id).unwrap().hidden_from_history);
     for id in [&fav.id, &in_cat.id, &later_fav.id, &q_fav.id, &q_cat.id] {
         assert!(s.get(id).is_some());
     }
     // Un-favoriting makes it eligible again.
     s.set_favorite(&later_fav.id, false).unwrap();
-    assert_eq!(s.sweep(NOW, &RetentionPolicy::default()), 1);
+    assert_eq!(s.sweep(NOW, &short), 1);
     assert!(s.get(&later_fav.id).is_none());
 }
 
@@ -780,11 +794,12 @@ fn history_refresh_respects_lane_collection_origin_and_file_name() {
             100,
         ))
         .unwrap();
+    // The same text from another device is the same card. Quick Send and collections keep theirs.
     let (history, inserted) = store.insert_with_status(clip("same", 101), true).unwrap();
-    assert!(inserted);
+    assert!(!inserted);
+    assert_eq!(history.id, phone.id);
     assert_ne!(history.id, quick.id);
     assert_ne!(history.id, categorized.id);
-    assert_ne!(history.id, phone.id);
     let (bumped, inserted) = store.insert_with_status(clip("same", 102), true).unwrap();
     assert!(!inserted);
     assert_eq!(bumped.id, history.id);

@@ -937,3 +937,35 @@ fn collection_keep_out_of_all_hides_shortcut_captures_from_history() {
     assert_eq!(in_all[0].id, normal_res[0].item.id);
     drop(shortcut);
 }
+
+#[test]
+fn a_copy_that_stays_behind_is_named_and_others_are_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Holiday");
+    std::fs::create_dir(&folder).unwrap();
+    let small = dir.path().join("small.txt");
+    std::fs::write(&small, b"small").unwrap();
+    let store = SqliteStore::open_in_state_dir(dir.path()).unwrap();
+    let policy = CapturePolicy { enabled: true, max_text_bytes: 16, ..Default::default() };
+    let capture = |input| execute_owned_capture(&store, &store, input, &policy, now_secs()).unwrap();
+    let files = |path: &Path| CaptureInput {
+        files: vec![CaptureFile::from_disk(path)],
+        ..Default::default()
+    };
+    let mut sync = cloudwind_shelf_core::DeviceSyncSettings { enabled: true, ..Default::default() };
+
+    let long = capture(text_input("longer than sixteen bytes"));
+    assert_eq!(LeftOut::of(&long, &sync, || false), Some(LeftOut::Text));
+    let (holiday, text) = (capture(files(&folder)), capture(files(&small)));
+    assert_eq!(LeftOut::of(&holiday, &sync, || true), Some(LeftOut::Folder));
+    assert_eq!(LeftOut::of(&holiday, &sync, || false), None);
+    assert_eq!(LeftOut::of(&text, &sync, || panic!("only asked when needed")), None);
+    let mut large = text.clone();
+    let CaptureOutcome::Stored(items) = &mut large else { panic!("stored") };
+    let Payload::File { size, .. } = &mut items[0].item.payload else { panic!("file") };
+    *size = sync.max_file_bytes() + 1;
+    assert_eq!(LeftOut::of(&large, &sync, || true), Some(LeftOut::File));
+    // Somebody who keeps files here on purpose is not told about it.
+    sync.files = false;
+    assert_eq!(LeftOut::of(&holiday, &sync, || true), None);
+}

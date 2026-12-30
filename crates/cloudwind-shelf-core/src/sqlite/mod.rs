@@ -1876,7 +1876,8 @@ impl SqliteStore {
                     SELECT seq FROM items
                     WHERE lane = 'clipboard' AND favorite = 0 AND hidden_from_history = 0 AND saved_from IS NULL
                         AND secret_concealed = 0
-                        AND (created_at <= ?3 OR (created_at, id) <= (SELECT created_at, id FROM cutoff))
+                        AND ((created_at <= ?3 AND (ptype IN ('file', 'pending_file') OR ?7))
+                            OR (created_at, id) <= (SELECT created_at, id FROM cutoff))
                     ORDER BY created_at, id LIMIT ?4
                  )
                  SELECT id, file_path, thumb, link_image FROM (
@@ -1896,7 +1897,8 @@ impl SqliteStore {
                         age_cutoff,
                         RETENTION_BATCH,
                         if now < 0 { i64::MAX } else { now },
-                        i64::MIN
+                        i64::MIN,
+                        policy.text_ages()
                     ],
                     read_eviction,
                 )
@@ -2476,6 +2478,8 @@ fn insert_or_refresh(
             // window.
             let history =
                 refresh_history && item.lane == Lane::Clipboard && item.category.is_none();
+            // The same text from another device is the same card, wherever it is copied next.
+            let anywhere = history && item.payload.as_text().is_some();
             // Signed storage wraps once within the u64 time domain.
             let time = if history {
                 "?6 = ?6 AND ?7 = ?7 ORDER BY created_at DESC, seq DESC"
@@ -2488,7 +2492,8 @@ fn insert_or_refresh(
                 tx,
                 &format!(
                     "WHERE dedupe_key = ?1 AND lane = ?2 AND category IS ?3
-                          AND origin_device = ?4 AND file_name IS ?5 AND desktop_peer = ?8
+                          AND file_name IS ?5
+                          AND (?9 OR (origin_device = ?4 AND desktop_peer = ?8))
                           AND grain_dictation_id IS NULL AND secret_concealed = 0
                           AND NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 1
                               AND uid = items.sync_uid AND field = 'local:private') AND {time}"
@@ -2502,6 +2507,7 @@ fn insert_or_refresh(
                     &lo,
                     &hi,
                     &item.origin.desktop_peer,
+                    &anywhere,
                 ],
             )? {
                 if refresh_history

@@ -31,12 +31,14 @@ use std::{
 use cloudwind_platform::ClipboardSnapshot;
 use cloudwind_shelf_core::{
     capture::{
-        execute_owned_capture, execute_owned_capture_in_category, CaptureFile, CaptureImage, CaptureInput, CaptureOutcome},
+        execute_owned_capture, execute_owned_capture_in_category, CaptureFile, CaptureImage, CaptureInput, CaptureOutcome,
+        SkipReason,
+    },
     linkmeta::{log_host, sqlite_image_writer, LinkEvent, LinkPreviewConfig, LinkPreviewer},
     now_secs,
     sqlite::{SqliteStore, ThumbnailJob},
     thumbs::{decode_preview_image, RequestStatus, ThumbCache, Thumbnail},
-    CapturePolicy, Item, ItemId, ItemStore, Payload, Query, ShelfEvent, DEFAULT_PAUSE_HOTKEY,
+    CapturePolicy, CategoryId, Item, ItemId, ItemStore, Payload, Query, ShelfEvent, DEFAULT_PAUSE_HOTKEY,
 };
 
 use crate::{
@@ -128,8 +130,59 @@ impl Default for ServiceOptions {
     }
 }
 
+/// A copy that was not kept, or that other computers do not get.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeftOut {
+    Text,
+    Picture,
+    Folder,
+    File,
+}
+
+impl LeftOut {
+    /// The same note stays away this long, so repeated copies do not nag.
+    const QUIET: Duration = Duration::from_secs(60 * 60);
+
+    /// `reaches` tells whether another computer takes this one's copies. It is only asked when
+    /// a copied file or folder would stay behind.
+    fn of(
+        outcome: &CaptureOutcome,
+        sync: &cloudwind_shelf_core::DeviceSyncSettings,
+        reaches: impl FnOnce() -> bool,
+    ) -> Option<Self> {
+        let items = match outcome {
+            CaptureOutcome::Skipped(SkipReason::TextTooLarge { .. }) => return Some(Self::Text),
+            CaptureOutcome::Skipped(SkipReason::ImageTooLarge { .. }) => {
+                return Some(Self::Picture)
+            }
+            CaptureOutcome::Skipped(_) => return None,
+            CaptureOutcome::Stored(items) | CaptureOutcome::Partial { items, .. } => items,
+        };
+        if !sync.enabled || !sync.files {
+            return None;
+        }
+        let left_out = items.iter().find_map(|result| match &result.item.payload {
+            Payload::File { path, .. } if Path::new(path).is_dir() => Some(Self::Folder),
+            Payload::File { size, .. } if *size > sync.max_file_bytes() => Some(Self::File),
+            _ => None,
+        })?;
+        reaches().then_some(left_out)
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::Text => "Copied text is too long to keep",
+            Self::Picture => "Copied picture is too large to keep",
+            Self::Folder => "Folders are not sent to your other computers",
+            Self::File => "File is too large for your other computers",
+        }
+    }
+}
+
 struct Shared {
     runtime: Arc<Runtime>,
+    /// When each [`LeftOut`] note was last shown.
+    left_out_shown: Mutex<[Option<std::time::Instant>; 4]>,
     store: Arc<SqliteStore>,
     capture_paused: AtomicBool,
     gate: CaptureGate,
@@ -237,6 +290,7 @@ impl ShelfServices {
         let wake = Wake::new();
         let shared = Arc::new(Shared {
             runtime,
+            left_out_shown: Mutex::default(),
             store,
             capture_paused: AtomicBool::new(false),
             gate: CaptureGate::default(),
@@ -556,6 +610,7 @@ impl Shared {
                         crate::peer::feed::publish_capture(&self.store, items, remote, bitmap, captured_ms);
                     }
                 }
+                self.note_left_out(&outcome);
                 match &outcome {
                     CaptureOutcome::Stored(items) => {
                         #[cfg(windows)]
@@ -582,6 +637,36 @@ impl Shared {
                 None
             }
         }
+    }
+
+    /// A quiet note when a copy was too large to keep, or stays on this computer although live
+    /// copies are on.
+    fn note_left_out(&self, outcome: &CaptureOutcome) {
+        let sync = self.runtime.with_shelf_settings(|s| s.device_sync.clone());
+        let reaches = || {
+            self.store.category_shared(&CategoryId("all".into())) != Some(false)
+                && (self.runtime.peers.get())
+                    .is_some_and(|peers| peers.clipboard_reaches_computer())
+        };
+        let Some(left_out) = LeftOut::of(outcome, &sync, reaches) else {
+            return;
+        };
+        let Some(ui) = self.runtime.shelf_ui.get() else {
+            return;
+        };
+        {
+            let mut shown = self.left_out_shown.lock().unwrap_or_else(|e| e.into_inner());
+            let last = &mut shown[left_out as usize];
+            if last.is_some_and(|at| at.elapsed() < LeftOut::QUIET) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        ui.capture_feedback(crate::shelf_runtime::CaptureFeedback {
+            target: None,
+            target_name: String::new(),
+            result: crate::shelf_runtime::CaptureResult::Failed(left_out.message().into()),
+        });
     }
 
     fn set_stack_collector(&self, collector: Option<StackCollector>) {
