@@ -612,7 +612,17 @@ fn set_selection(
             }
         };
         match event {
-            Event::SelectionClear(_) => return Err(error("selection ownership ended")),
+            Event::SelectionClear(_) => {
+                // The server hands this window's id to the next program that starts, and the
+                // watcher would take that program's copy for our own.
+                let _ = OWNED_WINDOW.compare_exchange(
+                    window,
+                    NONE,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                return Err(error("selection ownership ended"));
+            }
             Event::SelectionRequest(request) if request.selection == atoms.CLIPBOARD => {
                 let property = if request.property == NONE {
                     request.target
