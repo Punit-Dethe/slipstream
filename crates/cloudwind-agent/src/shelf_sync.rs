@@ -458,6 +458,12 @@ fn store_error(e: ShelfError) -> SyncReply {
     }
 }
 
+/// `<cursor of /shelf/changes>/<tip of the library>`. The first half stands still when an item is only in All,
+/// so a device that takes the library must be woken by the second.
+fn change_cursor(store: &SqliteStore) -> String {
+    format!("{}/{}", store.sync_cursor(), store.library_tip().unwrap_or_default())
+}
+
 impl ShelfSync {
     pub(crate) fn new(api: Arc<AgentShelfApi>, store: Arc<SqliteStore>) -> Arc<Self> {
         let wake = Arc::new(Wake {
@@ -468,7 +474,7 @@ impl ShelfSync {
         let (events, _overflow) = store.subscribe_bounded_with_wake(|| {});
         let pump = Arc::downgrade(&wake);
         let pump_store = Arc::downgrade(&store);
-        let initial_cursor = store.sync_cursor();
+        let initial_cursor = change_cursor(&store);
         let _ = std::thread::Builder::new()
             .name("shelf-sync-wake".into())
             .stack_size(64 * 1024)
@@ -479,7 +485,7 @@ impl ShelfSync {
                     *w.generation.lock().unwrap_or_else(|e| e.into_inner()) += 1;
                     w.cv.notify_all();
                     if let Some(st) = pump_store.upgrade() {
-                        let cur = st.sync_cursor();
+                        let cur = change_cursor(&st);
                         if cur != last_cursor {
                             last_cursor = cur.clone();
                             let hook = w
@@ -529,13 +535,13 @@ impl ShelfSync {
             .clone()
     }
 
-    /// Current shared-category sync cursor (`<epoch>.<rev>`).
+    /// What a parked listener compares, see [`change_cursor`].
     pub(crate) fn current_cursor(&self) -> String {
-        self.store.sync_cursor()
+        change_cursor(&self.store)
     }
 
     /// Register a callback invoked by the existing `shelf-sync-wake` pump thread whenever a
-    /// shared category (or an item in a shared category) changes. Zero extra threads.
+    /// shared category, an item in one or an item in All changes. Zero extra threads.
     pub(crate) fn on_shared_change(&self, hook: impl Fn(String) + Send + Sync + 'static) {
         *self
             .wake

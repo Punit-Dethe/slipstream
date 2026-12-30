@@ -470,6 +470,14 @@ impl State {
             .insert(device_id.to_owned(), Instant::now());
     }
 
+    /// A device either gives back what it got here or, with the older protocol, names its own
+    /// cursor of `/shelf/changes`, which is only the first half.
+    fn shelf_moved_since(&self, seen: &str) -> bool {
+        self.shelf_cursor.as_deref().is_some_and(|now| {
+            if seen.contains('/') { now != seen } else { now.split('/').next() != Some(seen) }
+        })
+    }
+
     fn latest_change_at(&self, device_id: &str) -> Option<Instant> {
         match (
             self.last_outbox_change.get(device_id).copied(),
@@ -1652,14 +1660,18 @@ impl Outbox {
         }
     }
 
-    /// Record a shared-category change from `ShelfSync` and wake parked Instant Receive listeners.
+    /// Record a change of shared categories or All from `ShelfSync` and wake parked Instant Receive listeners.
     pub(crate) fn notify_shelf_changed(&self, cursor: String) {
         let mut state = self.lock();
         if state.shelf_cursor.as_deref() == Some(cursor.as_str()) {
             return;
         }
+        // The generation belongs to the older protocol, which knows nothing of what is only in All.
+        let before = state.shelf_cursor.as_deref().and_then(|c| c.split('/').next());
+        if before != cursor.split('/').next() {
+            state.shelf_generation = state.shelf_generation.wrapping_add(1);
+        }
         state.shelf_cursor = Some(cursor);
-        state.shelf_generation = state.shelf_generation.wrapping_add(1);
         state.last_shelf_change = Some(Instant::now());
         self.inner.ready.notify_all();
     }
@@ -1696,8 +1708,7 @@ impl Outbox {
                 |a| s.generation_seed.wrapping_add(s.outbox_generation_for(device)) != a,
             );
             outbox_changed
-                || since_shelf
-                    .is_some_and(|c| s.shelf_cursor.as_deref().is_some_and(|cur| cur != c))
+                || since_shelf.is_some_and(|c| s.shelf_moved_since(c))
         };
 
         let already_changed = !is_snapshot && has_changed(&state);
@@ -1759,7 +1770,7 @@ impl Outbox {
                 .map_or(outbox_generation != start_outbox_gen, |a| a != outbox_token);
             let mut shelf_changed = since_shelf.map_or(
                 state.shelf_generation != start_shelf_gen,
-                |c| shelf_cursor.as_deref().is_some_and(|cur| cur != c),
+                |c| state.shelf_moved_since(c),
             );
             // If the change already occurred before we entered `event()` and `since_shelf` wasn't
             // supplied, attribute using the most recent plane timestamps / pending queue state.

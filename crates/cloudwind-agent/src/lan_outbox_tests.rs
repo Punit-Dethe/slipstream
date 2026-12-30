@@ -1282,6 +1282,36 @@ fn instant_receive_events_wake_on_shared_category_changes_and_coalesce_bursts() 
     assert_eq!(missed["kind"], "shelf");
     assert_eq!(missed["kinds"], json!(["shelf"]));
 
+    // 5. A device of the group also has All: what is only copied on the PC wakes it at once.
+    let seen = missed["shelf_cursor"].as_str().unwrap().to_owned();
+    let outbox1 = missed["outbox_generation"].as_str().unwrap().to_owned();
+    let parked = {
+        let client = client.clone();
+        let url = format!("{base}/events?after_outbox={outbox1}&since_shelf={seen}&wait=8");
+        let auth = auth.clone();
+        thread::spawn(move || {
+            client.get(&url).set("Authorization", &auth).call().unwrap().into_json::<Value>().unwrap()
+        })
+    };
+    let wait_park = Instant::now();
+    while outbox.event_waiters() != 1 {
+        assert!(wait_park.elapsed() < Duration::from_secs(2));
+        thread::sleep(Duration::from_millis(5));
+    }
+    let copied = Instant::now();
+    api.store()
+        .insert(NewItem::from_text(
+            Lane::Clipboard,
+            "copied on the PC",
+            Origin::device("PC"),
+            outbox::now_secs(),
+        ))
+        .unwrap();
+    let told = parked.join().unwrap();
+    assert!(copied.elapsed() < Duration::from_secs(4), "took {:?}", copied.elapsed());
+    assert_eq!(told["kinds"], json!(["shelf"]));
+    assert_ne!(told["shelf_cursor"], seen.as_str());
+
     outbox.shutdown();
     runtime.request_shutdown();
     lan_server.unblock();
