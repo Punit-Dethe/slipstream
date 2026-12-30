@@ -583,6 +583,28 @@ fn journal_resumes_after_restart_and_interruption_and_discards_corruption() {
 }
 
 #[test]
+fn a_journaled_clip_file_keeps_its_history_time_when_it_resumes() {
+    let (a, b) = pair();
+    let conn = Connection::new(&b, &a);
+    a.file("delayed.dat", b"clipboard file", false);
+    let mut page = conn.page(&None, false);
+    page.entries[0].age_ms = 0;
+    b.feed.apply_page(&a.id.id, page).unwrap();
+    let committed_before = now_ms() / 1_000;
+    let wait = 1_000 - now_ms() % 1_000;
+    thread::sleep(Duration::from_millis(wait + 5));
+
+    let reopened = Arc::new(SqliteStore::open_in_state_dir(b.dir.path()).unwrap());
+    let feed = Host::make_feed(
+        &reopened, &b.known, &b.settings, &b.clip, &b.progress, b.dir.path(),
+    );
+    feed.download_pending(&conn).unwrap();
+
+    let saved = reopened.list(&Query::Lane(Lane::Clipboard), 1, 0);
+    assert!(saved[0].created_at <= committed_before);
+}
+
+#[test]
 fn repeatedly_interrupted_clip_resumes_at_the_saved_offset() {
     let (a, b) = pair();
     let conn = Connection::new(&b, &a);

@@ -318,11 +318,10 @@ impl SyncFeed {
         for entry in page.entries.iter().filter(|entry| entry.seq > after) {
             let live = candidate == Some(entry.group.as_str());
             let accepted = size(entry).is_some_and(|size| entry.kind.allowed(&settings, size));
+            let captured_ms = now.saturating_sub(entry.age_ms);
             if accepted {
                 if let Some(text) = &entry.text {
-                    if let Some(item) =
-                        text_item(&peer, entry, text, now.saturating_sub(entry.age_ms))
-                    {
+                    if let Some(item) = text_item(&peer, entry, text, captured_ms) {
                         texts.push((
                             entry.seq,
                             entry.uid.clone(),
@@ -339,7 +338,11 @@ impl SyncFeed {
                         seq: entry.seq,
                         sha: sha.clone(),
                         failures: 0,
-                        entry: serde_json::to_vec(entry).map_err(local_error)?,
+                        entry: serde_json::to_vec(&StoredClip {
+                            entry,
+                            captured_ms: Some(captured_ms),
+                        })
+                        .map_err(local_error)?,
                     });
                     if live {
                         present.insert(entry.seq);
@@ -507,9 +510,9 @@ impl SyncFeed {
         let pending = self.store.peer_pending(source).map_err(local_error)?;
         self.clean_parts(source, Some((&cursor, &pending)));
         for p in pending {
-            let entry = pending_entry(&p)?;
-            if !self.pending_allowed(source, &entry) {
-                self.drop_pending(source, &cursor, &p, &entry)?;
+            let clip = pending_entry(&p)?;
+            if !self.pending_allowed(source, &clip.entry) {
+                self.drop_pending(source, &cursor, &p, &clip.entry)?;
                 continue;
             }
             if want.sequences.contains_key(&p.sha) {
@@ -568,9 +571,10 @@ impl SyncFeed {
         else {
             return Ok(Transfer::Gone);
         };
-        let entry = pending_entry(p)?;
-        if req.method == "DELETE" || !self.pending_allowed(source, &entry) {
-            self.drop_pending(source, &cursor, p, &entry)?;
+        let clip = pending_entry(p)?;
+        let entry = &clip.entry;
+        if req.method == "DELETE" || !self.pending_allowed(source, entry) {
+            self.drop_pending(source, &cursor, p, entry)?;
             return Ok(Transfer::Gone);
         }
         let size = query(&req.query, "size").and_then(|v| v.parse::<u64>().ok());
@@ -584,8 +588,8 @@ impl SyncFeed {
         {
             return Ok(Transfer::Gone);
         }
-        let result = self.transfer(source, &cursor, p, &entry, offset.unwrap_or(0), req);
-        self.record_result(source, &cursor, p, &entry, result)
+        let result = self.transfer(source, &cursor, p, &clip, offset.unwrap_or(0), req);
+        self.record_result(source, &cursor, p, entry, result)
     }
 
     pub(super) fn download_pending(&self, conn: &dyn PeerConn) -> Result<(), PeerError> {
@@ -610,9 +614,10 @@ impl SyncFeed {
             if conn.stopped() || self.receiver(&source).is_none() {
                 break;
             }
-            let entry = pending_entry(&p)?;
-            if !self.pending_allowed(&source, &entry) {
-                self.drop_pending(&source, &cursor, &p, &entry)?;
+            let clip = pending_entry(&p)?;
+            let entry = &clip.entry;
+            if !self.pending_allowed(&source, entry) {
+                self.drop_pending(&source, &cursor, &p, entry)?;
                 continue;
             }
             let Some(_slot) = self.receive.slot() else {
@@ -627,7 +632,7 @@ impl SyncFeed {
             }
             let result = (|| {
                 if size != 0 && offset == size {
-                    return self.transfer(&source, &cursor, &p, &entry, offset, &mut io::empty());
+                    return self.transfer(&source, &cursor, &p, &clip, offset, &mut io::empty());
                 }
                 let route = format!("peer/blob/{}?seq={}", p.sha, p.seq);
                 let response = conn.request_range(&route, offset, BLOB_IDLE)?;
@@ -659,7 +664,7 @@ impl SyncFeed {
                     &source,
                     &cursor,
                     &p,
-                    &entry,
+                    &clip,
                     offset,
                     &mut ReadFn(&mut checked),
                 )
@@ -671,7 +676,7 @@ impl SyncFeed {
                 other => other,
             };
             if matches!(
-                self.record_result(&source, &cursor, &p, &entry, result)?,
+                self.record_result(&source, &cursor, &p, entry, result)?,
                 Transfer::Corrupt
             ) {
                 return Err(PeerError::Offline(io::ErrorKind::UnexpectedEof.into()));
@@ -737,10 +742,11 @@ impl SyncFeed {
         source: &str,
         cursor: &FeedCursor,
         p: &PendingClip,
-        entry: &Entry,
+        clip: &StoredClip<Entry>,
         offset: u64,
         body: &mut dyn Read,
     ) -> Result<Transfer, PeerError> {
+        let entry = &clip.entry;
         let size = entry.size.ok_or_else(protocol_error)?;
         let part = self.part(source, &cursor.epoch, p.seq);
         fs::create_dir_all(self.part_dir(source)).map_err(local_error)?;
@@ -768,7 +774,10 @@ impl SyncFeed {
         };
         file.rewind().map_err(local_error)?;
         let mut published = None;
-        let created_at = now_ms().saturating_sub(entry.age_ms) / 1_000;
+        let captured_ms = clip
+            .captured_ms
+            .unwrap_or_else(|| now_ms().saturating_sub(entry.age_ms));
+        let created_at = captured_ms / 1_000;
         let item = if entry.kind.is_file() {
             let name = safe_name(entry);
             let mime = if entry.kind == ClipKind::Image {
@@ -845,7 +854,7 @@ impl SyncFeed {
             {
                 return Ok(Transfer::Gone);
             }
-            let Some(item) = text_item(&peer, entry, &text, created_at * 1_000) else {
+            let Some(item) = text_item(&peer, entry, &text, captured_ms) else {
                 return Ok(Transfer::Gone);
             };
             item
@@ -1052,7 +1061,16 @@ pub(crate) fn receive_blob_part(
     Ok(BlobPart::Complete(file))
 }
 
-fn pending_entry(p: &PendingClip) -> Result<Entry, PeerError> {
+#[derive(Serialize, Deserialize)]
+struct StoredClip<T> {
+    #[serde(flatten)]
+    entry: T,
+    // The wire age is relative to receipt, so persist the estimated capture time with the journal.
+    #[serde(default)]
+    captured_ms: Option<u64>,
+}
+
+fn pending_entry(p: &PendingClip) -> Result<StoredClip<Entry>, PeerError> {
     serde_json::from_slice(&p.entry).map_err(|_| protocol_error())
 }
 
