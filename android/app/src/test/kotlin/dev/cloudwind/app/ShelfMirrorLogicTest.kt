@@ -21,6 +21,14 @@ class ShelfMirrorLogicTest {
     private fun cat(id: String, name: String, order: Int = 0) =
         ShelfCategory(id = id, name = name, color = "#0A84FF", order = order, updated = 1000L)
 
+    @Test
+    fun equal_collection_positions_sort_by_sync_id_like_the_computer() {
+        val first = cat("11111111111111111111111111111111", "Zebra", 1000)
+        val second = cat("22222222222222222222222222222222", "Apple", 1000)
+        assertEquals(listOf(first, second), listOf(second, first).sortedWith(ShelfLists.collectionOrder))
+        assertEquals(listOf(first, second), ShelfLists.updated(listOf(second), listOf(first), emptySet(), ShelfLists.collectionOrder, ShelfCategory::id))
+    }
+
     private fun item(
         id: String,
         catId: String,
