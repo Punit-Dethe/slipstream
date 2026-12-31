@@ -19,7 +19,7 @@ pub use drop_in::{drag_over, drop_pending, forget_dead_drag};
 pub use xdnd::{attach_display, set_ui_runner, DragWatch};
 
 pub use x11::{
-    accept_keyboard, edge_strips, has_keyboard, last_pointer, place,
+    edge_strips, has_keyboard, last_pointer, place,
     pointer_over_strip, prepare_window, raise,
     release_display, release_keyboard, sample_pick_keys, sample_pointer, set_pointer_over_shelf,
     take_keyboard, window_id, xdnd_active, Input, PointerSample, PointerWatch, X11Inputs,
@@ -58,8 +58,10 @@ pub fn wayland_windows() -> bool {
 
 /// The desktop does not manage the shelf's windows (X11 override-redirect): they stay exactly
 /// where we put them, above panels, on every workspace, out of the dock and the window switcher.
+///
+/// KDE on Wayland never gives such a window the keyboard. There they are managed like a panel.
 pub fn unmanaged_windows() -> bool {
-    !wayland_windows()
+    !wayland_windows() && !(wayland_session() && kde_desktop())
 }
 
 /// The clipboard goes through the compositor's data-control protocol. Desktops without it
@@ -72,8 +74,16 @@ fn wayland_clipboard() -> bool {
 
 /// GNOME, or a desktop built on it that keeps its shortcuts the same way (Ubuntu).
 pub fn gnome_desktop() -> bool {
+    desktop_is("gnome")
+}
+
+pub fn kde_desktop() -> bool {
+    desktop_is("kde")
+}
+
+fn desktop_is(wanted: &str) -> bool {
     std::env::var("XDG_CURRENT_DESKTOP")
-        .is_ok_and(|names| names.split(':').any(|name| name.eq_ignore_ascii_case("gnome")))
+        .is_ok_and(|names| names.split(':').any(|name| name.eq_ignore_ascii_case(wanted)))
 }
 
 /// The desktop asks for less motion (GNOME's "Animation Effects" switched off).

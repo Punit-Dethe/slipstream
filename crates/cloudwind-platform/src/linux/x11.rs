@@ -501,7 +501,7 @@ pub fn prepare_window(window: u32) -> Result<()> {
     })
 }
 
-pub fn accept_keyboard(window: u32) -> Result<()> {
+fn accept_keyboard(window: u32) -> Result<()> {
     with_display(|conn, _, _| {
         let hint = u32::from(AtomEnum::WM_HINTS);
         let reply = conn
@@ -525,11 +525,16 @@ pub fn accept_keyboard(window: u32) -> Result<()> {
     })
 }
 
-/// Give the keyboard to one of our windows. The desktop does not manage them
-/// ([`crate::linux::unmanaged_windows`]), so nobody else does it for us. `false` while the window
-/// is not on the screen yet.
+/// Give the keyboard to one of our windows. When the desktop does not manage them
+/// ([`crate::linux::unmanaged_windows`]) nobody else does it for us, otherwise it is asked to.
+/// `false` while the window is not on the screen yet.
 pub fn take_keyboard(window: u32) -> Result<bool> {
-    with_display(|conn, _, _| {
+    let managed = !crate::linux::unmanaged_windows();
+    if managed {
+        accept_keyboard(window)?;
+    }
+    with_display(|conn, index, atoms| {
+        let root = conn.setup().roots[index].root;
         let shown = conn
             .get_window_attributes(window)
             .map_err(error)?
@@ -537,7 +542,20 @@ pub fn take_keyboard(window: u32) -> Result<bool> {
             .map_err(error)?
             .map_state
             == MapState::VIEWABLE;
-        if shown {
+        if shown && managed {
+            // As a pager asks: the user opened the shelf just now, whatever window was in use.
+            let ask = ClientMessageEvent::new(
+                32,
+                window,
+                atoms._NET_ACTIVE_WINDOW,
+                [2, x11rb::CURRENT_TIME, 0, 0, 0],
+            );
+            let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+            conn.send_event(false, root, mask, ask)
+                .map_err(error)?
+                .check()
+                .map_err(error)?;
+        } else if shown {
             conn.set_input_focus(InputFocus::PARENT, window, x11rb::CURRENT_TIME)
                 .map_err(error)?
                 .check()

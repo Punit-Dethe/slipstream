@@ -36,7 +36,7 @@ use cloudwind_shelf_ui::{
 use raw_window_handle::HasWindowHandle;
 use winit::platform::{
     startup_notify::WindowAttributesExtStartupNotify, wayland::EventLoopBuilderExtWayland,
-    x11::WindowAttributesExtX11,
+    x11::{WindowAttributesExtX11, WindowType},
 };
 use winit::window::ActivationToken;
 use winit::{
@@ -97,6 +97,8 @@ pub(crate) fn select_backend() -> Result<()> {
                 attrs,
                 linux::unmanaged_windows(),
             );
+            // For a desktop that manages the window: like its own panel, without a frame.
+            let attrs = WindowAttributesExtX11::with_x11_window_type(attrs, vec![WindowType::Dock]);
             WindowAttributesExtWayland::with_name(attrs, "app.slipstream.agent", "slipstream")
                 .with_active(false)
                 .with_decorations(false)
@@ -409,11 +411,36 @@ impl Host {
             return Ok(snapshot);
         }
         if linux::wayland_session() {
-            if patch.changes_open_hotkey() {
-                anyhow::bail!("Change this shortcut in your desktop's global shortcut settings");
+            if !linux::kde_desktop() {
+                if patch.changes_open_hotkey() {
+                    anyhow::bail!(
+                        "Change this shortcut in your desktop's global shortcut settings"
+                    );
+                }
+                // Portal bindings are fixed slots; their keys live in the desktop's settings.
+                let snapshot = self.runtime.update_settings_checked(patch, |_| Ok(()))?;
+                self.refresh_inputs();
+                return Ok(snapshot);
             }
-            // Portal bindings are fixed slots; their keys live in the desktop's settings.
-            let snapshot = self.runtime.update_settings_checked(patch, |_| Ok(()))?;
+            let offered = |settings: &cloudwind_shelf_core::ShelfSettings| {
+                let (wanted, _) = shortcuts::wanted(settings, true, |_| String::new());
+                portal_bindings(&self.runtime, &wanted, &settings.portal_capture_slots)
+            };
+            let before = offered(&self.runtime.shelf_settings());
+            let runtime = self.runtime.clone();
+            let snapshot = self.runtime.update_settings_checked(patch, |next| {
+                let (_, problems) = shortcuts::wanted(next, true, |id| {
+                    shortcuts::collection_name(&runtime, id).unwrap_or_default()
+                });
+                problems.into_iter().next().map_or(Ok(()), |it| Err(anyhow::anyhow!(it)))
+            })?;
+            let after = offered(&self.runtime.shelf_settings());
+            self.portal.borrow_mut().take();
+            *self.input_config.borrow_mut() = None;
+            super::linux_portal::forget_on_kde(before.into_iter().filter_map(|old| {
+                let kept = after.iter().any(|new| new.id == old.id && new.trigger == old.trigger);
+                (!kept).then_some(old.id)
+            }));
             self.refresh_inputs();
             return Ok(snapshot);
         }
@@ -517,20 +544,18 @@ impl Host {
             let failed = self.runtime.clone();
             let ui = ui.clone();
             let portal = Portal::start(
-                (!gnome).then(|| portal_bindings(&self.runtime, config)),
+                (!gnome).then(|| portal_bindings(&self.runtime, &config.shortcuts, &config.slots)),
                 move |activation| match activation {
                     Activation::Open(token) => {
                         let _ = slint::invoke_from_event_loop(move || {
                             with_host(|host| {
-                                if host.visibility.is_open() {
-                                    host.report(host.focus(true));
-                                } else {
+                                if !host.visibility.is_open() {
                                     ACTIVATION.with_borrow_mut(|slot| {
                                         *slot = token.map(ActivationToken::from_raw)
                                     });
-                                    host.report(host.show(ShowReason::Hotkey));
                                 }
-                            })
+                            });
+                            dispatch(Command::Show(ShowReason::Hotkey));
                         });
                     }
                     Activation::Shortcut(id) => {
@@ -919,7 +944,7 @@ impl Host {
 
     fn focus_changed(&self, focused: bool) {
         // Taking the keyboard ourselves makes a late "lost" arrive after it. Ask how it really is.
-        let focused = if linux::unmanaged_windows() {
+        let focused = if !linux::wayland_windows() {
             self.has_keyboard()
         } else {
             focused
@@ -1501,9 +1526,9 @@ impl Host {
         self.visibility.open();
         // As on Windows: a shelf that somebody opened gets the keyboard, one that opens by itself
         // does not. Hovering starts in the search field.
-        // A window the desktop manages gets it from there (`focus_changed`).
+        // A Wayland window gets it from the desktop (`focus_changed`).
         let keyboard = match reason {
-            _ if !linux::unmanaged_windows() => None,
+            _ if linux::wayland_windows() => None,
             ShowReason::Hover(_) => Some(true),
             ShowReason::Hotkey => Some(false),
             _ => None,
@@ -1678,7 +1703,7 @@ impl Host {
         if let Some(controller) = self.controller.borrow().as_ref() {
             self.arrival_timer.stop();
             let ui = controller.window();
-            if linux::unmanaged_windows() {
+            if !linux::wayland_windows() {
                 self.take_keyboard(search, 40);
                 return Ok(());
             }
@@ -1699,8 +1724,8 @@ impl Host {
         })
     }
 
-    /// The desktop does not manage the shelf's window, so it takes the keyboard itself, as soon as
-    /// the window is on the screen.
+    /// The desktop does not give the keyboard to the shelf's X11 window by itself. Take it, or ask
+    /// for it, as soon as the window is on the screen.
     fn take_keyboard(&self, search: bool, tries: u32) {
         let Some(controller) = self.controller.borrow().clone() else {
             return;
@@ -1868,10 +1893,12 @@ fn window_id(ui: &ShelfWindow) -> Option<u32> {
 /// settings (`preferred_trigger` is only a suggestion). Besides open / pause / capture /
 /// screenshot there are [`PORTAL_CAPTURE_SLOTS`](cloudwind_shelf_core::PORTAL_CAPTURE_SLOTS)
 /// capture slots whose collection is picked in Settings.
-fn portal_bindings(runtime: &Runtime, config: &InputConfig) -> Vec<PortalBinding> {
+///
+/// Desktops ask the user about every one of them, so only those in use are offered. Hyprland asks
+/// nothing and lists what an app offers for its own configuration file.
+fn portal_bindings(runtime: &Runtime, wanted: &[Wanted], slots: &[String]) -> Vec<PortalBinding> {
     let spec_of = |binding: &Binding| {
-        config
-            .shortcuts
+        wanted
             .iter()
             .find(|wanted| &wanted.binding == binding)
             .map(|wanted| wanted.spec.clone())
@@ -1934,8 +1961,7 @@ fn portal_bindings(runtime: &Runtime, config: &InputConfig) -> Vec<PortalBinding
         trigger: spec_of(&Binding::Action(ShortcutAction::PasteLatestRemote)),
     });
     for slot in 0..cloudwind_shelf_core::PORTAL_CAPTURE_SLOTS {
-        let name = config
-            .slots
+        let name = slots
             .get(slot)
             .filter(|id| !id.is_empty())
             .and_then(|id| shortcuts::collection_name(runtime, &CategoryId(id.clone())))
@@ -1946,6 +1972,12 @@ fn portal_bindings(runtime: &Runtime, config: &InputConfig) -> Vec<PortalBinding
             trigger: None,
         });
     }
+    let hyprland = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|v| v.contains("Hyprland"));
+    let used = |slot: &str| {
+        let index = slot.strip_prefix("capture-").and_then(|n| n.parse::<usize>().ok());
+        index.is_some_and(|n| slots.get(n - 1).is_some_and(|id| !id.is_empty()))
+    };
+    bindings.retain(|it| hyprland || it.trigger.is_some() || used(&it.id));
     bindings
 }
 
