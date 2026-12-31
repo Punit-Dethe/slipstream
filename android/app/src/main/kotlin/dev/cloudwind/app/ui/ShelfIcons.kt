@@ -189,7 +189,7 @@ internal fun putShelfThumbInCacheForTest(key: String, bmp: ImageBitmap) {
 }
 
 /** A larger picture than the thumbnail, for the cards in Recent, when the file is on this phone anyway. */
-private const val LARGE_PIXELS = 800
+private const val LARGE_PIXELS = 640
 
 @Composable
 internal fun rememberLargePicture(item: ShelfItem, find: suspend (ShelfItem) -> File?): ImageBitmap? {

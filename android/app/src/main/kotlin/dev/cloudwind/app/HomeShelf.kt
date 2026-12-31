@@ -2,7 +2,6 @@ package dev.cloudwind.app
 
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfItem
-import dev.cloudwind.core.ShelfSync
 
 /**
  * What the home page shows of the library: the newest items and the counts.
@@ -50,12 +49,6 @@ data class HomeShelf(
                 val category = categories[id] ?: return@all item.inAll
                 !category.locked
             }
-        }
-
-        fun hasPicture(item: ShelfItem): Boolean = item.has_thumb && when (item.clipType) {
-            ShelfSync.KIND_IMAGE, CLIP_VIDEO -> true
-            ShelfSync.KIND_LINK -> item.image_kind == "preview"
-            else -> false
         }
     }
 }

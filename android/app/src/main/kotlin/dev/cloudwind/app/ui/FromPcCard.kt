@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -198,44 +199,46 @@ internal fun PendingOutboxDownload.asClip(source: String) = ShelfItem(
 
 /** Something large that waits on the computer until it is asked for. */
 @Composable
-internal fun PendingCard(entry: PendingOutboxDownload, onOpen: () -> Unit, onDownload: () -> Unit, modifier: Modifier = Modifier) {
+internal fun PendingCard(entry: PendingOutboxDownload, onOpen: () -> Unit, onDownload: () -> Unit, modifier: Modifier = Modifier, small: Boolean = false) {
     val col = CwTheme.colors
     val family = remember(entry.name, entry.mime) { classifyFileFamily(entry.name, entry.mime) }
+    val inset = if (small) 11.dp else 13.dp
+    val glyph = Modifier.size(if (small) 26.dp else 38.dp)
     CardText {
         Column(
             modifier = modifier
                 .fillMaxWidth()
-                .height(CardHeight * cardTextScale())
+                .then(if (small) Modifier.fillMaxHeight() else Modifier.height(CardHeight * cardTextScale()))
                 .springClickable(pressedScale = 0.975f, onClick = onOpen)
                 .clip(RoundedCornerShape(CardRadius))
                 .background(col.bgCard)
-                .padding(start = 13.dp, top = 13.dp),
+                .padding(start = inset, top = inset),
         ) {
-            Box(Modifier.weight(1f).fillMaxWidth().padding(end = 13.dp), contentAlignment = Alignment.Center) {
-                if (fileClipType(entry.mime, entry.name) == CLIP_VIDEO) KindIcon(CLIP_VIDEO, col.ink2, Modifier.size(38.dp))
-                else FileCardGlyph(family, Modifier.size(38.dp))
+            Box(Modifier.weight(1f).fillMaxWidth().padding(end = inset), contentAlignment = Alignment.Center) {
+                if (fileClipType(entry.mime, entry.name) == CLIP_VIDEO) KindIcon(CLIP_VIDEO, col.ink2, glyph)
+                else FileCardGlyph(family, glyph)
             }
             Text(
                 text = entry.name,
-                fontSize = 14.5.sp,
-                lineHeight = 18.5.sp,
+                fontSize = if (small) 12.5.sp else 14.5.sp,
+                lineHeight = if (small) 16.sp else 18.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = col.ink1,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(end = 13.dp),
+                modifier = Modifier.padding(end = inset),
             )
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = if (entry.approved) "Waiting…" else formatBytes(entry.size),
-                    fontSize = 12.sp,
+                    fontSize = if (small) 11.5.sp else 12.sp,
                     color = col.ink2,
                     maxLines = 1,
                     modifier = Modifier.weight(1f),
                 )
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(if (small) 40.dp else 48.dp)
                         .springClickable(pressedScale = 0.9f, onClick = onDownload)
                         .semantics(mergeDescendants = true) {
                             contentDescription = if (entry.approved) "Retry download" else "Download ${entry.name}"
@@ -244,10 +247,10 @@ internal fun PendingCard(entry: PendingOutboxDownload, onOpen: () -> Unit, onDow
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
-                        Modifier.size(30.dp).clip(CircleShape).background(if (entry.approved) col.bgElevated else col.accent),
+                        Modifier.size(if (small) 24.dp else 30.dp).clip(CircleShape).background(if (entry.approved) col.bgElevated else col.accent),
                         contentAlignment = Alignment.Center,
                     ) {
-                        DownloadArrowIcon(if (entry.approved) col.ink2 else col.onAccent, Modifier.size(15.dp))
+                        DownloadArrowIcon(if (entry.approved) col.ink2 else col.onAccent, Modifier.size(if (small) 12.dp else 15.dp))
                     }
                 }
             }

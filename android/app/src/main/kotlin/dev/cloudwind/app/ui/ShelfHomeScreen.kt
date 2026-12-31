@@ -4,12 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -20,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -40,7 +41,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -66,6 +66,10 @@ import java.io.File
 
 private val Margin = 16.dp
 private val Gap = 10.dp
+/** Two and a half of them fit on a phone, so that the row shows that it goes on. */
+private val StoryWidth = 140.dp
+private val StoryHeight = 186.dp
+private val SmallCard = 108.dp
 
 /** The first page: what came last, what was sent to this phone, the collections and the types. */
 @Composable
@@ -98,8 +102,7 @@ fun ShelfHomeScreen(
 
     BoxWithConstraints(Modifier.fillMaxSize().background(col.bgApp)) {
         val width = maxWidth
-        val columns = if (LocalDensity.current.fontScale > 1.5f) (width / 280.dp).toInt().coerceAtLeast(1)
-        else ((width - Margin * 2 + Gap) / (142.dp + Gap)).toInt().coerceAtLeast(2)
+        val columns = ((width - Margin * 2 + Gap) / (138.dp * cardTextScale() + Gap)).toInt().coerceAtLeast(1)
         val places = remember(shelf, ui.shelfCategories, ui.lockedOpen, ui.sharedCollections) { places(ui, shelf) }
 
         LazyColumn(
@@ -125,7 +128,7 @@ fun ShelfHomeScreen(
                 SectionTitle("Recent", top = 20.dp) { onOpenClips(ClipsFilter.All) }
                 if (shelf.recent.isEmpty()) QuietNote("What you copy or add on your devices appears here.") {
                     HistoryGridTabIcon(col.ink2, Modifier.size(21.dp))
-                } else RecentRow(shelf.recent, ui, width, recentState, onSelectClip, onRequestThumb, onLocalPicture)
+                } else RecentRow(shelf.recent, ui, recentState, onSelectClip, onRequestThumb, onLocalPicture)
             }
 
             item(key = "received") {
@@ -295,23 +298,20 @@ private fun UpdateNote(pcName: String) {
 private fun RecentRow(
     recent: List<ShelfItem>,
     ui: UiState,
-    width: Dp,
     state: LazyListState,
     onSelectClip: (ShelfItem) -> Unit,
     onRequestThumb: (String) -> Unit,
     onLocalPicture: suspend (ShelfItem) -> File?,
 ) {
-    val card = if (recent.size == 1) (width - Margin * 2).coerceAtMost(460.dp) else ((width - Margin * 2) * 0.72f).coerceAtMost(290.dp)
-    // A few words alone do not need the room of a picture.
-    val height = if (recent.size == 1 && !HomeShelf.hasPicture(recent.first())) 168.dp else 248.dp
+    val scale = cardTextScale()
     // Something new comes into view at the front.
     val first = recent.first().id
     LaunchedEffect(first) { if (state.firstVisibleItemIndex <= 1) state.scrollToItem(0) }
     LazyRow(
         state = state,
-        modifier = Modifier.fillMaxWidth().height((height * cardTextScale()).coerceAtMost(350.dp)),
+        modifier = Modifier.fillMaxWidth().height(StoryHeight * scale),
         contentPadding = PaddingValues(horizontal = Margin),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(Gap),
         flingBehavior = rememberSnapFlingBehavior(state, SnapPosition.Start),
     ) {
         items(recent, key = { it.id }) { item ->
@@ -321,9 +321,9 @@ private fun RecentRow(
                 thumbPath = ui.shelfThumbPaths[item.id],
                 onClick = { onSelectClip(item) },
                 inCloud = item.sha256 in ui.onlyInCloud,
-                large = true,
+                size = CardSize.STORY,
                 original = onLocalPicture,
-                modifier = Modifier.width(card),
+                modifier = Modifier.width(StoryWidth * scale),
             )
         }
     }
@@ -338,15 +338,16 @@ private fun RequestThumb(item: ShelfItem, ui: UiState, onRequestThumb: (String) 
 private fun ReceivedRow(ui: UiState, actions: HomeActions, onReceived: (String) -> Unit, onPending: (String) -> Unit) {
     val source = ui.droppedFrom
     val state = rememberLazyListState()
-    val card = 152.dp * cardTextScale().coerceAtMost(1.3f)
+    val card = SmallCard * cardTextScale()
     LazyRow(
         state = state,
+        modifier = Modifier.fillMaxWidth().height(card),
         contentPadding = PaddingValues(horizontal = Margin),
         horizontalArrangement = Arrangement.spacedBy(Gap),
         flingBehavior = rememberSnapFlingBehavior(state, SnapPosition.Start),
     ) {
         items(ui.pendingFromPc, key = { "pending-${it.id}" }) { entry ->
-            PendingCard(entry, onOpen = { onPending(entry.id) }, onDownload = { actions.downloadFromPc(entry) }, modifier = Modifier.width(card))
+            PendingCard(entry, onOpen = { onPending(entry.id) }, onDownload = { actions.downloadFromPc(entry) }, modifier = Modifier.width(card), small = true)
         }
         items(ui.fromPc, key = { "received-${it.id}" }) { entry ->
             ClipGridCard(
@@ -355,6 +356,7 @@ private fun ReceivedRow(ui: UiState, actions: HomeActions, onReceived: (String) 
                 mediaUri = entry.uri,
                 onClick = { onReceived(entry.id) },
                 modifier = Modifier.width(card),
+                size = CardSize.SMALL,
             )
         }
     }
@@ -394,12 +396,12 @@ private fun PlaceTile(
     val spoken = when {
         place.filter == null -> place.name
         locked -> "${place.name}, ${if (lockedOpen) "Unlocked" else "Locked"}"
-        else -> "${place.name}, ${if (place.count == 1) "1 item" else "${place.count} items"}"
+        else -> "${place.name}, ${items(place.count)}"
     }
     CardText {
-        Column(
+        Row(
             modifier = modifier
-                .height(92.dp * cardTextScale())
+                .height(62.dp * cardTextScale())
                 .springClickable(pressedScale = 0.975f, onLongClick = onLongClick, onLongClickLabel = "Collection settings", onClick = onClick)
                 .semantics(mergeDescendants = true) {
                     contentDescription = spoken
@@ -407,31 +409,41 @@ private fun PlaceTile(
                 }
                 .clip(RoundedCornerShape(CardRadius))
                 .background(col.bgCard)
-                .padding(horizontal = 14.dp, vertical = 13.dp)
+                .padding(start = 14.dp, end = 10.dp)
                 .clearAndSetSemantics { },
-            verticalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                val icon = Modifier.size(26.dp)
+            // The drawings fill their squares differently; like this they look equally large.
+            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
                 when {
-                    locked -> if (lockedOpen) SecretUnlockedIcon(icon) else SecretLockIcon(icon)
-                    place.filter == null -> PlusIcon(col.ink2, icon.padding(2.dp))
-                    else -> PlaceIcon(place, icon)
+                    locked -> if (lockedOpen) SecretUnlockedIcon(Modifier.requiredSize(25.dp)) else SecretLockIcon(Modifier.requiredSize(25.dp))
+                    place.filter == null -> PlusIcon(col.ink2, Modifier.requiredSize(24.dp))
+                    else -> PlaceIcon(place, Modifier.requiredSize(24.dp))
                 }
-                if (!locked && place.count > 0) Text(place.count.toString(), fontSize = 14.sp, lineHeight = 20.sp, color = col.ink2)
             }
-            Text(
-                text = place.name,
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.1).sp,
-                color = col.ink1,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                val counted = !locked && place.filter != null
+                Text(
+                    text = place.name,
+                    fontSize = 15.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.1).sp,
+                    color = col.ink1,
+                    maxLines = if (counted) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (counted) Text(items(place.count), fontSize = 12.5.sp, lineHeight = 16.sp, color = col.ink2, maxLines = 1)
+            }
         }
     }
+}
+
+private fun items(count: Int) = when (count) {
+    0 -> "Empty"
+    1 -> "1 item"
+    else -> "$count items"
 }
 
 @Composable
@@ -450,11 +462,10 @@ private val TYPES = listOf(
     ShelfSync.KIND_TEXT, ShelfSync.KIND_LINK, ShelfSync.KIND_IMAGE, CLIP_VIDEO, ShelfSync.KIND_FILE, ShelfSync.KIND_COLOR, ShelfSync.KIND_CODE,
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TypeChips(counts: Map<String, Int>, onOpen: (String) -> Unit) {
     val col = CwTheme.colors
-    FlowRow(Modifier.padding(horizontal = Margin), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Margin), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (kind in TYPES) {
             val count = counts[kind] ?: continue
             Box(
@@ -462,7 +473,7 @@ private fun TypeChips(counts: Map<String, Int>, onOpen: (String) -> Unit) {
                     .heightIn(min = 48.dp)
                     .springClickable { onOpen(kind) }
                     .semantics(mergeDescendants = true) {
-                        contentDescription = "${kindLabel(kind)}, $count"
+                        contentDescription = "${kindLabel(kind)}, ${items(count)}"
                         role = Role.Button
                     },
                 contentAlignment = Alignment.Center,
@@ -479,7 +490,6 @@ private fun TypeChips(counts: Map<String, Int>, onOpen: (String) -> Unit) {
                 ) {
                     KindIcon(kind, col.ink2, Modifier.size(16.dp))
                     Text(kindLabel(kind), fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = col.ink1)
-                    Text(count.toString(), fontSize = 13.sp, color = col.ink2)
                 }
             }
         }

@@ -8,6 +8,7 @@ import android.graphics.Path
 import android.graphics.Shader
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -69,18 +70,22 @@ class HomePicturesTest {
     @Test fun home_largest_text_small() = home(sample(), small.copy(fontScale = 2f, screenHeight = 5200))
     @Test fun home_older_computer() = home(empty.copy(shelfUnsupported = true, pcName = "Studio PC"))
 
-    /** Every kind as the large card. */
+    /** Every kind as it is in Recent. */
+
     @Test fun recent_kinds_light() = kinds(false)
     @Test fun recent_kinds_dark() = kinds(true)
 
-    private fun kinds(dark: Boolean) = picture(phone.copy(screenHeight = 5400), dark) {
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+    private fun kinds(dark: Boolean) = picture(dark = dark) {
         val ui = sample()
-        androidx.compose.foundation.layout.Column(
-            Modifier.fillMaxSize().padding(16.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.fillMaxSize().padding(16.dp),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
         ) {
-            for (item in ui.shelfItems.filter { it.id in listOf("photo", "text", "link", "code", "color", "video") }) dev.cloudwind.app.ui.ClipGridCard(
-                item = item, thumbPath = ui.shelfThumbPaths[item.id], onClick = {}, large = true, inCloud = item.id == "video",
-                modifier = Modifier.weight(1f),
+            for (item in ui.shelfItems.filter { it.id in listOf("photo", "text", "link", "code", "color", "video", "note", "file") }) dev.cloudwind.app.ui.ClipGridCard(
+                item = item, thumbPath = ui.shelfThumbPaths[item.id], onClick = {}, size = dev.cloudwind.app.ui.CardSize.STORY, inCloud = item.id == "video",
+                modifier = Modifier.size(140.dp, 186.dp),
             )
         }
     }

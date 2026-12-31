@@ -73,13 +73,21 @@ internal fun CardText(content: @Composable () -> Unit) {
 internal val CardRadius = 18.dp
 internal val CardHeight = 168.dp
 
-/** Sizes of the same card: small in a grid or a row, large in Recent. */
-private class CardSizes(val large: Boolean) {
-    val radius = if (large) 24.dp else CardRadius
-    val inset = if (large) 18.dp else 13.dp
-    val glyph = if (large) 54.dp else 38.dp
+/** The same card in Recent, in a grid and in the row of dropped things. */
+enum class CardSize { STORY, GRID, SMALL }
+
+private class CardSizes(val size: CardSize) {
+    val story = size == CardSize.STORY
+    fun <T> of(story: T, grid: T, small: T): T = when (size) {
+        CardSize.STORY -> story
+        CardSize.GRID -> grid
+        CardSize.SMALL -> small
+    }
+
+    val inset = of(13.dp, 13.dp, 11.dp)
+    val glyph = of(38.dp, 38.dp, 28.dp)
     val title = TextStyle(
-        fontSize = if (large) 17.5.sp else 14.5.sp, lineHeight = if (large) 22.5.sp else 18.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp,
+        fontSize = of(14.sp, 14.5.sp, 12.5.sp), lineHeight = of(18.sp, 18.5.sp, 16.sp), fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp,
     )
 }
 
@@ -96,15 +104,15 @@ fun ClipGridCard(
     mediaUri: String? = null,
     inCloud: Boolean = false,
     picture: ByteArray? = null,
-    large: Boolean = false,
-    /** Finds the original of a picture on this phone, for a large card. */
+    size: CardSize = CardSize.GRID,
+    /** Finds the original of a picture on this phone, for a card in Recent. */
     original: (suspend (ShelfItem) -> File?)? = null,
 ) {
     val col = CwTheme.colors
-    val sizes = remember(large) { CardSizes(large) }
+    val sizes = remember(size) { CardSizes(size) }
     val kind = item.clipType
-    val shape = RoundedCornerShape(sizes.radius)
-    val sharp = if (large && kind == ShelfSync.KIND_IMAGE && original != null) rememberLargePicture(item, original) else null
+    val shape = RoundedCornerShape(CardRadius)
+    val sharp = if (sizes.story && kind == ShelfSync.KIND_IMAGE && original != null) rememberLargePicture(item, original) else null
     val shown = if (kind == CLIP_PROTECTED) null
     else sharp ?: rememberShelfThumb(path = thumbPath, mediaUri = mediaUri, data = picture)
     val favicon = kind == ShelfSync.KIND_LINK && shown != null && isLinkFavicon(item.image_kind, shown.width, shown.height)
@@ -115,7 +123,7 @@ fun ClipGridCard(
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .then(if (large) Modifier.fillMaxHeight() else Modifier.height(CardHeight * cardTextScale()))
+                .then(if (size == CardSize.GRID) Modifier.height(CardHeight * cardTextScale()) else Modifier.fillMaxHeight())
                 .springClickable(pressedScale = 0.975f, onClick = onClick)
                 .semantics(mergeDescendants = true) {
                     contentDescription = spoken
@@ -127,7 +135,9 @@ fun ClipGridCard(
                 .then(if (covered) Modifier.border(0.5.dp, col.ink1.copy(alpha = 0.08f), shape) else Modifier),
         ) {
             Box(Modifier.fillMaxSize().clearAndSetSemantics { }) {
-                val card = Card(item, sizes, marked = inCloud || item.favorite)
+                // Recent stays free of signs, but for the star.
+                val away = inCloud && !sizes.story
+                val card = Card(item, sizes, marked = away || item.favorite)
                 when (kind) {
                     CLIP_PROTECTED -> card.Protected()
                     ShelfSync.KIND_COLOR -> card.Swatch()
@@ -138,16 +148,16 @@ fun ClipGridCard(
                     else -> card.Words()
                 }
                 Row(
-                    modifier = Modifier.align(Alignment.TopEnd).padding(if (large) 14.dp else 9.dp),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(if (sizes.story) 8.dp else 9.dp),
                     horizontalArrangement = Arrangement.spacedBy(if (covered) 6.dp else 0.dp),
                 ) {
-                    if (inCloud) Mark(large, covered) { tint, size -> CloudIcon(tint, size) }
-                    if (item.favorite) Mark(large, covered) { tint, size -> StarIcon(tint, filled = true, modifier = size) }
+                    if (away) Mark(sizes, covered) { tint, icon -> CloudIcon(tint, icon) }
+                    if (item.favorite) Mark(sizes, covered) { tint, icon -> StarIcon(tint, filled = true, modifier = icon) }
                 }
                 if (PendingShelfOp.isPendingId(item.id)) Box(
                     Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(if (large) 18.dp else 12.dp)
+                        .padding(12.dp)
                         .size(8.dp)
                         .clip(CircleShape)
                         .background(col.amberSolid)
@@ -160,8 +170,8 @@ fun ClipGridCard(
 
 /** A small sign in the corner. On a picture it needs something dark behind it. */
 @Composable
-private fun Mark(large: Boolean, covered: Boolean, icon: @Composable (Color, Modifier) -> Unit) {
-    val size = if (large) 32.dp else 24.dp
+private fun Mark(sizes: CardSizes, covered: Boolean, icon: @Composable (Color, Modifier) -> Unit) {
+    val size = if (sizes.story) 20.dp else 24.dp
     Box(
         Modifier.size(size).then(if (covered) Modifier.clip(CircleShape).background(Color(0xB3141416)) else Modifier),
         contentAlignment = Alignment.Center,
@@ -182,7 +192,6 @@ private fun spokenCard(item: ShelfItem, kind: String, inCloud: Boolean): String 
 }
 
 private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolean) {
-    val large = sizes.large
     val customTitle = clean(item.custom_title)
 
     @Composable
@@ -191,7 +200,7 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
     @Composable
     fun Picture(picture: ImageBitmap, video: Boolean) = Titled(customTitle, lines = 1) {
         Image(picture, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        if (video) PlayBadge(if (large) 52.dp else 38.dp, Modifier.align(Alignment.Center))
+        if (video) PlayBadge(sizes.of(34.dp, 38.dp, 28.dp), Modifier.align(Alignment.Center))
     }
 
     @Composable
@@ -204,10 +213,10 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
         if (picture == null || favicon) return IconCard(title, site) {
             if (picture != null) Image(
                 picture, contentDescription = null, contentScale = ContentScale.Fit,
-                modifier = Modifier.size(sizes.glyph).clip(RoundedCornerShape(if (large) 13.dp else 9.dp)),
+                modifier = Modifier.size(sizes.glyph).clip(RoundedCornerShape(sizes.glyph / 4)),
             ) else WebsiteGlobeIcon(Modifier.size(sizes.glyph))
         }
-        Titled(title, lines = if (large) 2 else 1, site) {
+        Titled(title, lines = if (sizes.story) 2 else 1, site) {
             Image(picture, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
     }
@@ -241,8 +250,7 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
                 text = hex.uppercase(),
                 style = when {
                     customTitle != null -> sizes.title.copy(fontWeight = FontWeight.Normal)
-                    large -> sizes.title.copy(fontSize = 24.sp, lineHeight = 29.sp, letterSpacing = (-0.5).sp)
-                    else -> sizes.title.copy(fontSize = 16.sp)
+                    else -> sizes.title.copy(fontSize = sizes.of(15.5.sp, 16.sp, 13.5.sp))
                 },
                 color = if (customTitle != null) ink.copy(alpha = 0.8f) else ink,
                 maxLines = 1,
@@ -255,7 +263,7 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
     fun Code() {
         val col = CwTheme.colors
         val code = (item.text ?: item.title ?: item.name ?: "").trim()
-        val line = if (large) 19.sp else 16.5.sp
+        val line = sizes.of(15.5.sp, 16.5.sp, 14.sp)
         Writing {
             BoxWithConstraints(
                 Modifier
@@ -271,7 +279,7 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
                 val text = remember(code, col.isDark, lines) { highlightCode(code, isDark = col.isDark, maxLines = lines, maxLineChars = 96) }
                 Text(
                     text = text,
-                    fontSize = if (large) 13.sp else 11.5.sp,
+                    fontSize = sizes.of(11.sp, 11.5.sp, 10.sp),
                     lineHeight = line,
                     fontFamily = FontFamily.Monospace,
                     maxLines = lines,
@@ -285,14 +293,14 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
     @Composable
     fun Words() {
         val col = CwTheme.colors
-        val body = (item.text ?: item.title ?: item.name ?: "").trim().take(if (large) 900 else 360)
-        val rich = if (!item.isRichTextClip) null else remember(item.rich_html, col.isDark, large) {
-            parseRichHtmlToAnnotatedString(item.rich_html, col.isDark, col.ink1, maxBlocks = if (large) 14 else 7, baseSize = if (large) 17f else 14f)
+        val body = (item.text ?: item.title ?: item.name ?: "").trim().take(360)
+        val rich = if (!item.isRichTextClip) null else remember(item.rich_html, col.isDark, sizes) {
+            parseRichHtmlToAnnotatedString(item.rich_html, col.isDark, col.ink1, maxBlocks = 9, baseSize = sizes.of(14f, 14f, 12.5f))
         }
         Writing {
             if (rich != null) Text(
                 text = rich,
-                lineHeight = if (large) 24.sp else 19.sp,
+                lineHeight = sizes.of(19.sp, 19.sp, 17.sp),
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) else Text(
@@ -310,15 +318,14 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
         val length = if ('\n' in text) maxOf(text.length, 90) else text.length
         fun style(size: Double, line: Double, weight: FontWeight, spacing: Double = 0.0) =
             TextStyle(fontSize = size.sp, lineHeight = line.sp, fontWeight = weight, letterSpacing = spacing.sp)
-        return if (large) when {
-            length <= 44 -> style(24.0, 30.0, FontWeight.SemiBold, -0.5)
-            length <= 120 -> style(20.0, 26.5, FontWeight.Medium, -0.3)
-            length <= 240 -> style(17.0, 24.0, FontWeight.Normal, -0.1)
-            else -> style(15.5, 22.0, FontWeight.Normal)
-        } else when {
-            length <= 26 -> style(19.0, 24.0, FontWeight.SemiBold, -0.3)
-            length <= 64 -> style(16.0, 21.5, FontWeight.Medium, -0.1)
-            else -> style(14.0, 19.5, FontWeight.Normal)
+        return when (sizes.size) {
+            CardSize.STORY -> if (length <= 60) style(15.5, 21.0, FontWeight.Medium, -0.1) else style(14.0, 19.0, FontWeight.Normal)
+            CardSize.GRID -> when {
+                length <= 26 -> style(19.0, 24.0, FontWeight.SemiBold, -0.3)
+                length <= 64 -> style(16.0, 21.5, FontWeight.Medium, -0.1)
+                else -> style(14.0, 19.5, FontWeight.Normal)
+            }
+            CardSize.SMALL -> style(12.5, 17.0, if (length <= 60) FontWeight.Medium else FontWeight.Normal)
         }
     }
 
@@ -327,10 +334,10 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
     @Composable
     private fun Writing(body: @Composable ColumnScope.() -> Unit) {
         // Leaves the corner to the marks.
-        val end = sizes.inset + if (marked) (if (large) 16.dp else 12.dp) else 0.dp
+        val end = sizes.inset + if (marked) 12.dp else 0.dp
         Column(
             Modifier.fillMaxSize().padding(start = sizes.inset, top = sizes.inset, end = end, bottom = sizes.inset),
-            verticalArrangement = Arrangement.spacedBy(if (large) 12.dp else 7.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             if (customTitle != null) Text(customTitle, style = sizes.title, color = CwTheme.colors.ink1, maxLines = 1, overflow = TextOverflow.Ellipsis)
             body()
@@ -342,7 +349,7 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
         Column(Modifier.fillMaxSize().padding(sizes.inset)) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { icon() }
             if (site != null) Site(site)
-            Text(title, style = sizes.title, color = CwTheme.colors.ink1, maxLines = if (site != null && !large) 1 else 2, overflow = TextOverflow.Ellipsis)
+            Text(title, style = sizes.title, color = CwTheme.colors.ink1, maxLines = if (site != null && !sizes.story) 1 else 2, overflow = TextOverflow.Ellipsis)
         }
     }
 
@@ -351,7 +358,7 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
     private fun Titled(title: String?, lines: Int, site: String? = null, picture: @Composable BoxScope.() -> Unit) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth(), content = picture)
-            if (title != null) Column(Modifier.padding(horizontal = sizes.inset, vertical = if (large) 14.dp else 10.dp)) {
+            if (title != null) Column(Modifier.padding(horizontal = sizes.inset, vertical = 10.dp)) {
                 if (site != null) Site(site)
                 Text(title, style = sizes.title, color = CwTheme.colors.ink1, maxLines = lines, overflow = TextOverflow.Ellipsis)
             }
@@ -361,16 +368,16 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
     /** Where a link leads, above its title. */
     @Composable
     private fun Site(site: String) = Row(
-        Modifier.padding(bottom = if (large) 4.dp else 2.dp),
+        Modifier.padding(bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        WebsiteGlobeIcon(Modifier.size(if (large) 14.dp else 12.dp), strokeScale = 1.25f)
+        WebsiteGlobeIcon(Modifier.size(12.dp), strokeScale = 1.25f)
         Text(
             text = site,
             color = CwTheme.colors.ink2,
-            fontSize = if (large) 13.5.sp else 12.sp,
-            lineHeight = if (large) 18.sp else 16.sp,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
