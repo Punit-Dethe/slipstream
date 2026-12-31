@@ -11,6 +11,8 @@ const ARRIVAL_TIME: Duration = Duration::from_millis(2500);
 const LEAVE_GRACE: Duration = Duration::from_millis(250);
 /// How soon after a press in another app its drag begins, or the press was just a click.
 const DRAG_START_TIME: Duration = Duration::from_millis(350);
+/// Time to come back for another card after one was dragged to another app.
+const NEXT_CARD_TIME: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub(super) struct DropState {
@@ -24,6 +26,9 @@ pub(super) struct DropState {
     press_timer: Timer,
     /// The shelf was open before the drag began.
     was_open: Cell<bool>,
+    /// A card of ours is being dragged.
+    own_drag: Cell<bool>,
+    left_timer: Timer,
 }
 
 impl Host {
@@ -44,7 +49,29 @@ impl Host {
         self.drops.guard.borrow_mut().take();
         self.drops.at.set(None);
         self.drops.saving.set(false);
+        self.drops.own_drag.set(false);
+        self.drops.left_timer.stop();
         self.keyboard_is_back();
+    }
+
+    /// The app that got a card may have taken the keyboard with it (KDE). A click elsewhere is
+    /// then not heard on a Wayland desktop, and the shelf would stay open.
+    fn close_when_left(&self, time: Duration) {
+        self.drops.left_timer.start(TimerMode::SingleShot, time, || {
+            with_host(|host| {
+                if !host.visibility.is_open() || host.has_keyboard() && !host.hover_open.get() {
+                    return;
+                }
+                let over_shelf = linux::sample_pointer().is_ok_and(|sample| {
+                    host.bounds.get().is_some_and(|bounds| bounds.contains(sample.point))
+                });
+                if over_shelf || !host.can_dismiss() {
+                    host.close_when_left(Duration::from_secs(1));
+                } else {
+                    host.report(host.hide());
+                }
+            });
+        });
     }
 
     pub(super) fn keyboard_is_back(&self) {
@@ -127,6 +154,12 @@ impl Host {
     /// While the shelf is open: scroll the collections under a resting drag, and notice an app
     /// that vanished in the middle of one.
     pub(super) fn drag_tick(&self) {
+        let own_drag = self.controller.borrow().as_ref().is_some_and(|c| c.is_dragging());
+        if self.drops.own_drag.replace(own_drag) && !own_drag && linux::wayland_session() {
+            // The next movement over the shelf says so again.
+            linux::set_pointer_over_shelf(false);
+            self.close_when_left(NEXT_CARD_TIME);
+        }
         let Some(at) = self.drops.at.get() else {
             return;
         };

@@ -38,6 +38,8 @@ X11 and a Wayland version. Not every app was tried on every desktop.
 | Escape on KDE left the drag hanging until the pointer came back | Ends within about half a second (6 of 6) | Plasma 6.6 |
 | The shelf closed the moment another app was pressed, before the drag began | Waits 350 ms for a drag | GNOME, KDE |
 | Closing the shelf in the middle of a drag could crash | Fixed | GNOME |
+| On KDE the shelf stayed open after a card went to another app, and a click elsewhere did not close it | Closes after 3 seconds, unless the pointer is back on it for another card | Plasma 6.6 |
+| On KDE the shelf appeared in the middle for a moment, and sometimes in the taskbar | Appears in its place and stays out of the taskbar | Plasma 6.6 |
 
 ## Limits
 
@@ -50,7 +52,6 @@ X11 and a Wayland version. Not every app was tried on every desktop.
 | KDE: Escape while the card is still over the shelf or an X11 app does nothing; if the pointer then goes to a Wayland app, the drag hangs until it is back | KDE takes the key and tells nobody |
 | KDE 5.27: every second drag into a GTK Wayland app is lost | The same with a plain GTK X11 app, 6 of 6. Not on Plasma 6 |
 | GNOME: right after our app starts, the second card in a row can still be lost | The helper window's place is known only after the first drag over an app |
-| KDE: the shelf sometimes shows in the taskbar (1 of 8 openings) | Though it asks not to. Not a drag matter, seen on the way |
 
 ## For the owner to decide
 
