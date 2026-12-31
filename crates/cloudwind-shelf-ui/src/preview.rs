@@ -1203,7 +1203,7 @@ fn decode_favicon(path: &Path) -> io::Result<Thumbnail> {
 }
 
 fn decode_platform_thumbnail(path: &Path, side: u32) -> io::Result<Thumbnail> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         if let Ok(image) = cloudwind_platform::shell_thumbnail(path, side) {
             let (w, h) = (image.width, image.height);
@@ -1320,7 +1320,7 @@ fn missing() -> io::Error {
 }
 
 fn media_facts(path: &Path) -> Option<MediaFacts> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         cloudwind_platform::media_info(path).map(|m| MediaFacts {
             width: m.width,
@@ -1328,7 +1328,7 @@ fn media_facts(path: &Path) -> Option<MediaFacts> {
             duration_ms: m.duration_ms,
         })
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = path;
         None

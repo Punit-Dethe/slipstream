@@ -118,7 +118,11 @@ impl Default for ServiceOptions {
                     {
                         Ok(Thumbnail::try_from(shell.thumbnail(path, max)?)?)
                     }
-                    #[cfg(not(windows))]
+                    #[cfg(target_os = "linux")]
+                    {
+                        Ok(Thumbnail::try_from(cloudwind_platform::shell_thumbnail(path, max)?)?)
+                    }
+                    #[cfg(not(any(windows, target_os = "linux")))]
                     {
                         Ok(cloudwind_shelf_core::thumbs::decode_thumbnail(path, max)?)
                     }

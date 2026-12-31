@@ -520,7 +520,8 @@ pub fn register_global_hotkey(spec: &str, cb: Box<dyn Fn() + Send>) -> Result<Ho
 
 /// Thumbnail for a file, at most `max` pixels on the long side.
 /// On Windows, use Explorer's thumbnail providers (including video posters), then try image
-/// decoding. On other platforms, use image decoding alone. A file without a picture is an error.
+/// decoding. On Linux, decode images, then use the desktop's thumbnail cache and programs. On macOS,
+/// use image decoding alone. A file without a picture is an error.
 /// Call from a background thread, as both Shell extraction and decoding can block.
 pub fn shell_thumbnail(path: &Path, max: u32) -> Result<Image> {
     if max == 0 {
@@ -528,6 +529,9 @@ pub fn shell_thumbnail(path: &Path, max: u32) -> Result<Image> {
             "thumbnail size must be > 0".into(),
         ));
     }
+    #[cfg(target_os = "linux")]
+    return linux::shell_thumbnail(path, max);
+    #[cfg(not(target_os = "linux"))]
     imp::shell_thumbnail(path, max)
 }
 
@@ -540,9 +544,12 @@ pub struct MediaInfo {
 }
 
 /// Frame size and duration of a media file without decoding it (Windows property store:
-/// `System.Video.FrameWidth` / `FrameHeight` and `System.Media.Duration`). `None` when the OS
-/// knows neither, and always on other platforms. Call from a background thread.
+/// `System.Video.FrameWidth` / `FrameHeight` and `System.Media.Duration`, the file's own header on
+/// Linux). `None` when neither is known, and always on macOS. Call from a background thread.
 pub fn media_info(path: &Path) -> Option<MediaInfo> {
+    #[cfg(target_os = "linux")]
+    return linux::media_info(path);
+    #[cfg(not(target_os = "linux"))]
     imp::media_info(path)
 }
 
