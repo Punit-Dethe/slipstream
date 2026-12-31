@@ -620,6 +620,31 @@ fn old_deleted_and_protected_payloads_leave_every_cloud_object() {
 }
 
 #[test]
+fn deletions_are_not_counted_as_backed_up_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    let c = cat(&a, "Shared");
+    let notes: Vec<_> = (0..5)
+        .map(|n| note(&a, &c, &format!("note {n}")))
+        .collect();
+    let counts = |status: Status| (status.backed_up, status.waiting);
+    assert_eq!(counts(flush(&mut ca)), (5, 0));
+    assert_eq!(counts(flush(&mut cb)), (5, 0));
+    for note in &notes[..3] {
+        a.delete(&note.id).unwrap();
+    }
+    assert_eq!(counts(flush(&mut ca)), (2, 0));
+    assert_eq!(counts(flush(&mut cb)), (2, 0));
+    // A computer that starts with the backup counts the same.
+    let d = shelf(&dir.path().join("d"), 3);
+    assert_eq!(counts(flush(&mut computer(d, &cloud, 3))), (2, 0));
+}
+
+#[test]
 fn drive_withholds_new_payloads_and_preserves_old_objects_and_memberships() {
     let dir = tempfile::tempdir().unwrap();
     let cloud = Fake::default();

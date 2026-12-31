@@ -539,9 +539,13 @@ fn secret_card_title_rename_search_reveal_window_keep_and_auth_hooks() {
     assert!(!ctrl.preview_open());
     assert!(!ctrl.is_secret_revealed_at(&pw.id, Instant::now()));
 
-    // 6. Concealed secrets never auto-expire: sweeping past 30 days evicts only the 1 ordinary
-    //    clipboard item while keeping every concealed secret permanently intact.
-    assert_eq!(store.sweep(NOW + 30 * 86_400, &RetentionPolicy::default()), 1);
+    // 6. Concealed secrets never auto-expire: with a short history, in which text goes by age too,
+    //    only the 1 ordinary clipboard item is evicted.
+    let week = RetentionPolicy {
+        clipboard_max_age_secs: 7 * 86_400,
+        ..Default::default()
+    };
+    assert_eq!(store.sweep(NOW + 30 * 86_400, &week), 1);
     assert!(store.get(&api_key.id).is_some(), "secret must never auto-expire");
     assert!(store.get(&pw.id).is_some(), "secret must never auto-expire");
     assert!(store.get(&tok.id).is_some(), "secret must never auto-expire");

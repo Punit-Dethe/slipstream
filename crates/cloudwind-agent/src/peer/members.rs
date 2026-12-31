@@ -118,7 +118,10 @@ pub(crate) struct Member {
     pub os: String,
     pub key: String,
     pub name: Name,
+    // Android phones up to 0.2.0 leave both out on the hub when they are empty.
+    #[serde(default)]
     pub addrs: Vec<Ipv4Addr>,
+    #[serde(default)]
     pub port: u16,
     pub push: Option<PushRegistration>,
     pub(super) added: Attestation,

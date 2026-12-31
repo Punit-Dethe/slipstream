@@ -196,6 +196,9 @@ class CloudHubTest {
                 val packet = assertNotNull(HubWire.packet(frame))
                 val plain = listOf(from, to).firstNotNullOf { key.open(it, packet.to, packet.b!!) }
                 assertEquals("members", HubWire.note(plain)?.k)
+                for (member in groupJson.parseToJsonElement(plain).jsonObject.getValue("members").jsonArray) {
+                    assertTrue(member.jsonObject.keys.containsAll(listOf("addrs", "port")), "refused by computers up to 0.2.0")
+                }
                 assertFalse(plain.contains("Stays on the local network"))
             }
         } finally {

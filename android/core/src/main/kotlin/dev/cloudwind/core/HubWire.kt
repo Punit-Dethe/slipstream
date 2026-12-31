@@ -69,7 +69,8 @@ internal object HubWire {
         val accounts: Map<String, Field<String?>> = emptyMap(),
         val backup: Boolean = false,
     ) {
-        fun encode() = libraryJson.encodeToString(serializer(), this)
+        /** With [groupJson]: other devices refuse a member without its `addrs` and `port`. */
+        fun encode() = groupJson.encodeToString(serializer(), this)
     }
 
     fun packet(text: String) = runCatching { libraryJson.decodeFromString(Packet.serializer(), text) }.getOrNull()

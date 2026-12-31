@@ -482,6 +482,17 @@ mod tests {
             serde_json::from_slice::<super::super::Payload>(&plain).unwrap(),
             super::super::Payload::Members { backup: false, .. }
         ));
+        // As Android phones up to 0.2.0 send it.
+        let mut short: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+        for member in short["members"].as_array_mut().unwrap() {
+            let member = member.as_object_mut().unwrap();
+            member.remove("addrs").unwrap();
+            member.remove("port").unwrap();
+        }
+        assert!(matches!(
+            serde_json::from_slice::<super::super::Payload>(&serde_json::to_vec(&short).unwrap()),
+            Ok(super::super::Payload::Members { .. })
+        ));
         let local: GroupKey = serde_json::from_value(fixture["local_key"].clone()).unwrap();
         assert!(local.open().is_some());
         let dir = tempfile::tempdir().unwrap();

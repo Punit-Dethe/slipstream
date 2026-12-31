@@ -800,12 +800,20 @@ impl SqliteStore {
         Ok(dropped)
     }
 
+    /// Returns `(backed_up, waiting)` for rows without a file in `bucket`. A deletion is
+    /// kept in the backup too, but it is not an item: it only counts while it waits.
     pub fn cloud_refresh_counts(&self, bucket: u8) -> Result<(u64, u64)> {
         self.lock()
             .query_row(
-                "SELECT count(*), count(*) FILTER (WHERE r.digest IN (c.digest, iif(c.own, c.own_digest, NULL)))
-             FROM cloud_rows r LEFT JOIN cloud_coverage c USING(kind, uid)
-             WHERE r.bucket = ?1 AND r.kind = 1 AND r.hash IS NULL",
+                "WITH rows AS (
+                    SELECT coalesce(r.digest IN (c.digest, iif(c.own, c.own_digest, NULL)), 0) AS backed,
+                        EXISTS (SELECT 1 FROM library_fields f WHERE f.kind = 1 AND f.uid = r.uid
+                            AND f.field = 'deleted' AND f.value = 'true') AS deleted
+                    FROM cloud_rows r LEFT JOIN cloud_coverage c USING(kind, uid)
+                    WHERE r.bucket = ?1 AND r.kind = 1 AND r.hash IS NULL
+                 )
+                 SELECT count(*) FILTER (WHERE backed AND NOT deleted), count(*) FILTER (WHERE NOT backed)
+                 FROM rows",
                 [bucket],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )

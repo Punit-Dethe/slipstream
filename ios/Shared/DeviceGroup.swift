@@ -279,8 +279,9 @@ struct DeviceMember: Codable, Equatable, Identifiable {
         os = try values.decode(String.self, forKey: .os)
         key = try values.decode(String.self, forKey: .key)
         name = try values.decode(Field<String>.self, forKey: .name)
-        addrs = try values.decode([String].self, forKey: .addrs)
-        port = try values.decode(Int.self, forKey: .port)
+        // Android phones up to 0.2.0 leave both out on the hub when they are empty.
+        addrs = try values.decodeIfPresent([String].self, forKey: .addrs) ?? []
+        port = try values.decodeIfPresent(Int.self, forKey: .port) ?? 0
         push = try values.decodeIfPresent(PushRegistration.self, forKey: .push)
         added = try values.decode(Attestation.self, forKey: .added)
         removed = try values.decodeIfPresent(Attestation.self, forKey: .removed)

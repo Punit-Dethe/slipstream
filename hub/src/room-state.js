@@ -141,10 +141,14 @@ export class RoomState {
       JSON.stringify({ t: "hello", v: PROTOCOL_VERSION, now: this.now(), online: Array.from(onlineSet) }),
     );
 
-    if (replaced.length === 0) {
-      const notice = JSON.stringify({ t: "on", id: address });
-      for (const { ws } of others) {
-        if (!this._send(ws, notice)) this._kick(ws, 1011, "send failed");
+    // A device that changed its network comes back before its old connection is known to be dead.
+    // It missed everything sent meanwhile, so the others have to introduce themselves again.
+    const notices = replaced.length === 0 ? ["on"] : ["off", "on"];
+    for (const { ws } of others) {
+      for (const t of notices) {
+        if (this._send(ws, JSON.stringify({ t, id: address }))) continue;
+        this._kick(ws, 1011, "send failed");
+        break;
       }
     }
 
