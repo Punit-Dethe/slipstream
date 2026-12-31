@@ -404,6 +404,22 @@ fn a_collection_is_renamed_in_place() {
     page.rest();
     assert_eq!((state.get_naming().as_str(), page.posts()), ("", vec!["categories/work/rename {\"name\":\"Jobs\"}".to_owned()]));
 
+    // The same with the mouse, which has to let go of the menu before the field is there.
+    state.invoke_open_menu("tab".into(), "cat:work".into(), 80.0, 300.0);
+    page.rest();
+    let position = slint::LogicalPosition::new(150.0, 320.0);
+    let button = slint::platform::PointerEventButton::Left;
+    page.ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+    page.ui.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
+    settle(&page.ui);
+    page.ui.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
+    page.rest();
+    assert_eq!((state.get_naming().as_str(), focus_name(&page.ui).as_str()), ("cat:work", "TextInput Name of the collection"));
+    key(&page.ui, "M");
+    key(&page.ui, Key::Return);
+    page.rest();
+    assert_eq!((state.get_naming().as_str(), page.posts()), ("", vec!["categories/work/rename {\"name\":\"M\"}".to_owned()]));
+
     // Esc leaves the name, a click elsewhere keeps what was typed. Both once.
     rename();
     key(&page.ui, "X");

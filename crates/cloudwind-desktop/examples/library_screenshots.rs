@@ -333,7 +333,7 @@ fn main() -> Result<()> {
     let settings = window.global::<SettingsState>();
     settings.set_cloud_account("signed_in".into());
     settings.set_cloud_enabled(true);
-    settings.set_cloud_activity("Backed up 2 min ago".into());
+    settings.set_cloud_activity("Up to date · 2 min ago".into());
     settings.set_shelf_available(true);
     let (tx, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
     let queue: Queue = Arc::new(Mutex::new(tx));

@@ -1020,12 +1020,13 @@ fn collapsed_note(p: &PeerDevice, kind: &str, connected: bool) -> String {
     parts.join(" · ")
 }
 
+/// A phone's time is only known while Slipstream runs: 0 (or nothing) after a restart, so nothing is said then.
 fn offline_detail(os: &str, last_seen: Option<u64>, now: u64) -> String {
-    match (os.is_empty(), last_seen) {
+    match (os.is_empty(), last_seen.filter(|at| *at > 0)) {
         (false, Some(at)) => format!("{os} · last seen {}", fmt_ago(Some(at), now).to_lowercase()),
-        (false, None) => format!("{os} · not seen yet"),
+        (false, None) => os.to_owned(),
         (true, Some(at)) => format!("Last seen {}", fmt_ago(Some(at), now).to_lowercase()),
-        (true, None) => "Not seen yet".to_owned(),
+        (true, None) => String::new(),
     }
 }
 
@@ -1292,6 +1293,8 @@ mod tests {
         let laptop = &built.devices[3];
         assert_eq!(laptop.status, "Offline");
         assert_eq!(laptop.detail, "Windows · last seen 5 min ago");
+        assert_eq!(offline_detail("Android", Some(0), 1_798_752_829), "Android");
+        assert_eq!(offline_detail("", None, 1000), "");
         assert_eq!(laptop.send_note, "");
         assert_eq!(laptop.note, "Receive clipboard off");
     }
@@ -1386,7 +1389,7 @@ mod tests {
         assert_eq!(label("needs_pairing").0, "Pair again");
         assert_eq!(label("incompatible").1, "Update Slipstream on Mac");
         assert_eq!(label("paused").0, "Sync is off");
-        assert_eq!(label("offline").1, "Not seen yet");
+        assert_eq!(label("offline").1, "");
         assert_eq!(label("account_conflict").0, "Uses another Google account");
     }
 

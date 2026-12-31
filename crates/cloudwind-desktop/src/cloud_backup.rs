@@ -283,7 +283,7 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
         (_, "over_limit") => "Backup is waiting for space or a higher limit.".into(),
         (_, "error") => "Some changes could not sync.".into(),
         (_, "up_to_date") => match snapshot.last_sync {
-            Some(when) => format!("Up to date · checked {}", ago(when)),
+            Some(when) => format!("Up to date · {}", ago(when)),
             None => "Up to date".into(),
         },
         _ => String::new(),
@@ -371,10 +371,8 @@ fn ago_from(when: u64, now: u64) -> String {
     let minutes = now.saturating_sub(when) / 60;
     match minutes {
         0 => "just now".into(),
-        1 => "1 minute ago".into(),
-        2..60 => format!("{minutes} minutes ago"),
-        60..120 => "1 hour ago".into(),
-        120..1440 => format!("{} hours ago", minutes / 60),
+        1..60 => format!("{minutes} min ago"),
+        60..1440 => format!("{} h ago", minutes / 60),
         1440..2880 => "1 day ago".into(),
         _ => format!("{} days ago", minutes / 1440),
     }
@@ -424,10 +422,10 @@ mod tests {
     #[test]
     fn ago_formats_minutes_hours_and_days() {
         assert_eq!(ago_from(1000, 1020), "just now");
-        assert_eq!(ago_from(1000, 1060), "1 minute ago");
-        assert_eq!(ago_from(1000, 1300), "5 minutes ago");
-        assert_eq!(ago_from(1000, 4600), "1 hour ago");
-        assert_eq!(ago_from(1000, 11_800), "3 hours ago");
+        assert_eq!(ago_from(1000, 1060), "1 min ago");
+        assert_eq!(ago_from(1000, 1300), "5 min ago");
+        assert_eq!(ago_from(1000, 4600), "1 h ago");
+        assert_eq!(ago_from(1000, 11_800), "3 h ago");
         assert_eq!(ago_from(1000, 87_400), "1 day ago");
         assert_eq!(ago_from(1000, 260_200), "3 days ago");
     }

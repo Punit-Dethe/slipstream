@@ -526,7 +526,7 @@ fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     settings.set_cloud_enabled(true);
     settings.set_cloud_toggle(true);
     settings.set_cloud_can_sync(true);
-    settings.set_cloud_activity("Up to date · checked 2 minutes ago".into());
+    settings.set_cloud_activity("Up to date · 2 min ago".into());
     settings.set_cloud_activity_tone("green".into());
     settings.set_cloud_backed_up("127 items · 1.4 GB".into());
     settings.set_cloud_free("12.6 GB".into());
@@ -647,7 +647,7 @@ fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
         "Studio Mac",
         "Offline",
         "neutral",
-        "macOS · not seen yet",
+        "macOS",
         "",
     )])));
     s.set_can_leave(true);
@@ -810,7 +810,7 @@ fn long_text_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_cloud_email(format!("{}@example.com", GERMAN.to_lowercase()).into());
     s.set_cloud_enabled(true);
     s.set_cloud_toggle(true);
-    s.set_cloud_activity("Up to date · checked 2 minutes ago".into());
+    s.set_cloud_activity("Up to date · 2 min ago".into());
     s.set_cloud_backed_up("120 items · 9.8 GB · 4 waiting · 3 over the limit".into());
     s.set_cloud_free("0.4 GB".into());
 
@@ -1059,7 +1059,7 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_cloud_enabled(true);
     s.set_cloud_can_sync(true);
     s.set_cloud_toggle(true);
-    s.set_cloud_activity("Up to date · checked 2 minutes ago".into());
+    s.set_cloud_activity("Up to date · 2 min ago".into());
     s.set_cloud_activity_tone("green".into());
     s.set_cloud_backed_up("127 items · 1.4 GB".into());
     s.set_cloud_free("12.6 GB".into());
@@ -1128,7 +1128,7 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_cloud_enabled(true);
     s.set_cloud_can_sync(true);
     s.set_cloud_toggle(true);
-    s.set_cloud_activity("Up to date · checked 2 minutes ago".into());
+    s.set_cloud_activity("Up to date · 2 min ago".into());
     s.set_cloud_activity_tone("green".into());
     s.set_cloud_backed_up("127 items · 1.4 GB".into());
     s.set_cloud_free("12.6 GB".into());
