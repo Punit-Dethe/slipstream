@@ -103,17 +103,24 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     {
         use slint::winit_030::winit::{
-            platform::wayland::WindowAttributesExtWayland, window::Theme,
+            platform::{
+                startup_notify::WindowAttributesExtStartupNotify, wayland::WindowAttributesExtWayland,
+            },
+            window::{ActivationToken, Theme},
         };
         slint::BackendSelector::new()
             .backend_name("winit".into())
             .with_winit_window_attributes_hook(|attrs| {
-                attrs
+                let attrs = attrs
                     .with_decorations(false)
                     .with_resizable(true)
                     .with_title("Slipstream")
                     .with_name("app.slipstream.agent", "slipstream")
-                    .with_theme(Some(Theme::Dark))
+                    .with_theme(Some(Theme::Dark));
+                match RAISE_TOKEN.take() {
+                    Some(token) => attrs.with_activation_token(ActivationToken::from_raw(token)),
+                    None => attrs,
+                }
             })
             .select()?;
     }
@@ -319,7 +326,7 @@ fn main() -> anyhow::Result<()> {
         #[cfg(unix)]
         {
             let weak_act = window.as_weak();
-            _single_guard.install_activate_hook(move |target_page| {
+            _single_guard.install_activate_hook(move |target_page, _token| {
                 let weak = weak_act.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = weak.upgrade() {
@@ -331,6 +338,8 @@ fn main() -> anyhow::Result<()> {
                             titlebar::raise_macos_window(ww);
                             ww.focus_window();
                         });
+                        #[cfg(target_os = "linux")]
+                        raise_wayland_window(&w, _token);
                     }
                 });
             });
@@ -394,6 +403,28 @@ fn main() -> anyhow::Result<()> {
         let _ = api.post_empty("/api/peers/add/cancel");
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    static RAISE_TOKEN: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
+}
+
+/// winit cannot bring a Wayland window to the front. A window that is opened comes to the front,
+/// so ours is closed and opened again, with everything in it as it was.
+#[cfg(target_os = "linux")]
+fn raise_wayland_window(window: &MainWindow, token: Option<String>) {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let behind = window.window().with_winit_window(|w| {
+        !w.has_focus()
+            && matches!(w.window_handle().map(|handle| handle.as_raw()), Ok(RawWindowHandle::Wayland(_)))
+    });
+    if behind == Some(true) {
+        RAISE_TOKEN.set(token);
+        let _ = window.hide();
+        let _ = window.show();
+    }
 }
 
 fn apply_motion_preference(window: &MainWindow) {

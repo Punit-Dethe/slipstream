@@ -78,11 +78,7 @@ pub fn open_desktop(runtime: &Runtime, page: Option<&str>) {
         return;
     }
     let problem = match desktop_exe_near_current() {
-        Some(exe) => match Command::new(&exe)
-            .args(build_launch_args(api_url, page, token_file.as_deref()))
-            .stdin(std::process::Stdio::null())
-            .spawn()
-        {
+        Some(exe) => match start_desktop(&exe, build_launch_args(api_url, page, token_file.as_deref())) {
             Ok(mut child) => {
                 // Reap the child on Unix so closing the desktop window does not leave a zombie.
                 #[cfg(unix)]
@@ -105,6 +101,14 @@ pub fn open_desktop(runtime: &Runtime, page: Option<&str>) {
     };
     eprintln!("warning: {problem}");
     show_launch_problem(problem);
+}
+
+fn start_desktop(exe: &Path, args: Vec<OsString>) -> std::io::Result<std::process::Child> {
+    let mut command = Command::new(exe);
+    command.args(args).stdin(std::process::Stdio::null());
+    #[cfg(all(target_os = "linux", feature = "shelf"))]
+    crate::linux_remote::pass_token(&mut command);
+    command.spawn()
 }
 
 #[cfg(windows)]

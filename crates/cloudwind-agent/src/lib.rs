@@ -16,6 +16,8 @@ mod incoming_batch;
 mod install;
 mod lan;
 mod lan_http;
+#[cfg(all(target_os = "linux", feature = "shelf"))]
+pub mod linux_remote;
 mod linux_tray;
 mod macos_paths;
 mod os_memory;
@@ -1277,7 +1279,14 @@ fn is_suspend_resume_jump(last_wall_s: u64, now_wall_s: u64) -> bool {
 pub fn run_desktop_app() -> Result<()> {
     run_app_action(
         parse_desktop_app_args(std::env::args_os().skip(1))?,
-        try_acquire_single_instance,
+        || {
+            let guard = try_acquire_single_instance();
+            #[cfg(all(target_os = "linux", feature = "shelf"))]
+            if !linux_remote::start(guard.is_some()) {
+                return None;
+            }
+            guard
+        },
     )
 }
 

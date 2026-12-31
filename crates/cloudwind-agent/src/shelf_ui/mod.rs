@@ -82,7 +82,9 @@ impl ShelfUiHandle for SlintShelfUi {
     fn batch_update(&self, update: BatchTransferUpdate) {
         #[cfg(windows)]
         windows::dispatch_batch(update);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        native::dispatch_batch(update);
+        #[cfg(target_os = "macos")]
         let _ = update;
     }
 

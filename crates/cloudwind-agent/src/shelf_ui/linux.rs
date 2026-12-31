@@ -32,7 +32,7 @@ use cloudwind_shelf_ui::{
         winit_030::{winit, EventResult, WinitWindowAccessor},
         ComponentHandle, LogicalSize, PhysicalSize, Timer, TimerMode,
     },
-    PickKeySample, ShelfController, ShelfMode, ShelfWindow, ThemeMode, UiShelfMode,
+    NotchEvent, PickKeySample, ShelfController, ShelfMode, ShelfWindow, ThemeMode, UiShelfMode,
 };
 use raw_window_handle::HasWindowHandle;
 use winit::platform::{
@@ -52,7 +52,7 @@ use super::{
 use crate::{
     runtime::Runtime,
     shelf_api::AgentShelfApi,
-    shelf_runtime::{CaptureFeedback, ShelfUiHandle, ShowReason},
+    shelf_runtime::{BatchTransferUpdate, CaptureFeedback, ShelfUiHandle, ShowReason},
     shortcuts::{self, Binding, Wanted},
 };
 
@@ -182,6 +182,53 @@ pub(super) fn dispatch_feedback(feedback: CaptureFeedback) {
             });
         });
     });
+}
+
+/// Files going from or to your devices while the shelf is closed: how far, and how it ended.
+pub(super) fn dispatch_batch(update: BatchTransferUpdate) {
+    dispatch_notch(match update {
+        BatchTransferUpdate::Progress {
+            batch_id,
+            device,
+            direction,
+            done,
+            total,
+            bytes_done,
+            bytes_total,
+        } => NotchEvent::BatchProgress {
+            batch_id,
+            direction,
+            device,
+            done,
+            total,
+            bytes_done,
+            bytes_total,
+        },
+        BatchTransferUpdate::Complete {
+            batch_id,
+            device,
+            direction,
+            succeeded,
+            total,
+            failed,
+        } => NotchEvent::BatchComplete {
+            batch_id,
+            direction,
+            device,
+            succeeded,
+            total,
+            failed,
+        },
+    });
+}
+
+fn dispatch_notch(event: NotchEvent) {
+    // Native Wayland windows cannot be placed at the top of the screen.
+    if !linux::wayland_windows() {
+        let _ = slint::invoke_from_event_loop(move || {
+            super::notch_presenter::download_notice(event)
+        });
+    }
 }
 
 pub(super) fn dispatch_device_joined(name: String) {
@@ -753,11 +800,9 @@ impl Host {
         controller.set_reduced_motion(linux::reduce_motion());
         // The session's one Paste Stack: it outlives this controller (dropped on every hide).
         controller.set_paste_stack(super::paste_stack_host::shared_stack());
-        controller.on_closed_download(|event| {
-            let _ = slint::invoke_from_event_loop(move || {
-                super::notch_presenter::download_notice(event)
-            });
-        });
+        controller.on_closed_download(dispatch_notch);
+        // A send the shelf was closed on still goes on.
+        controller.on_send_batch(dispatch_notch);
         let ui = controller.window();
         ui.on_request_close(|| SlintShelfUi.hide());
         let runtime = self.runtime.clone();

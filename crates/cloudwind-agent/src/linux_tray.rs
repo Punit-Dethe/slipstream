@@ -6,8 +6,7 @@
 //! works natively through the default Ubuntu AppIndicators extension; on KDE Plasma,
 //! XFCE, Waybar, and Sway, works through their StatusNotifierHost implementations.
 //! On vanilla GNOME without an AppIndicator extension (or headless / openbox sessions),
-//! probes `org.kde.StatusNotifierWatcher` once (plus one short retry for login autostart
-//! races) and exits cleanly so zero tray or `zbus::Connection` threads stay resident.
+//! probes `org.kde.StatusNotifierWatcher` a few times in the first minute and exits cleanly so zero tray or `zbus::Connection` threads stay resident.
 
 #[cfg(all(target_os = "linux", feature = "shelf"))]
 mod imp {
@@ -25,7 +24,12 @@ mod imp {
         Connection, Proxy,
     };
 
-    use crate::{desktop_launch::open_desktop, runtime::Runtime};
+    use crate::{
+        linux_remote::{perform, Request},
+        runtime::Runtime,
+    };
+
+    const ICON: &str = "app.slipstream.agent";
 
     const WATCHER_BUS: &str = "org.kde.StatusNotifierWatcher";
     const WATCHER_PATH: &str = "/StatusNotifierWatcher";
@@ -103,7 +107,7 @@ mod imp {
 
         fn icon_pixmaps(&self) -> Vec<(i32, i32, Vec<u8>)> {
             self.pixmap
-                .get_or_init(|| decode_tray_icon_argb32().into_iter().collect())
+                .get_or_init(|| tray_icon_argb32())
                 .clone()
         }
     }
@@ -117,7 +121,7 @@ mod imp {
 
         #[zbus(property)]
         fn id(&self) -> &str {
-            "app.slipstream.agent"
+            ICON
         }
 
         #[zbus(property)]
@@ -137,7 +141,8 @@ mod imp {
 
         #[zbus(property)]
         fn icon_name(&self) -> &str {
-            "app.slipstream.agent"
+            // GNOME shows three dots for a name the theme does not have, and not the picture.
+            if themed_icon() { ICON } else { "" }
         }
 
         #[zbus(property)]
@@ -196,9 +201,7 @@ mod imp {
         }
 
         fn activate(&self, _x: i32, _y: i32) {
-            if self.has_ui {
-                open_desktop(&self.runtime, Some("library"));
-            }
+            perform(&self.runtime, self.has_ui, Request::Open);
         }
 
         fn secondary_activate(&self, _x: i32, _y: i32) {
@@ -207,6 +210,11 @@ mod imp {
                     ui.toggle();
                 }
             }
+        }
+
+        /// Before a click, from panels that know about it: the opened window may come to the front.
+        fn provide_xdg_activation_token(&self, token: &str) {
+            crate::linux_remote::set_token(token);
         }
 
         fn context_menu(&self, _x: i32, _y: i32) {}
@@ -281,11 +289,7 @@ mod imp {
 
         fn dispatch_click(&self, id: i32) {
             match id {
-                ID_OPEN => {
-                    if self.has_ui {
-                        open_desktop(&self.runtime, Some("library"));
-                    }
-                }
+                ID_OPEN => perform(&self.runtime, self.has_ui, Request::Open),
                 ID_SHELF => {
                     if self.runtime.with_shelf_settings(|s| s.enabled) {
                         if let Some(ui) = self.runtime.shelf_ui.get() {
@@ -293,15 +297,8 @@ mod imp {
                         }
                     }
                 }
-                ID_SEND => {
-                    if self.has_ui {
-                        open_desktop(&self.runtime, Some("send"));
-                    }
-                }
-                ID_QUIT => {
-                    crate::desktop_launch::close_desktop(&self.runtime);
-                    self.runtime.request_shutdown();
-                }
+                ID_SEND => perform(&self.runtime, self.has_ui, Request::Send),
+                ID_QUIT => perform(&self.runtime, self.has_ui, Request::Quit),
                 _ => {}
             }
         }
@@ -429,12 +426,11 @@ mod imp {
         stopped: async_channel::Receiver<()>,
         stop_wait: Arc<(Mutex<bool>, Condvar)>,
     ) {
-        // Probe once; if no StatusNotifierWatcher owns the bus name yet, wait briefly (1.5 s)
-        // in case an autostart session beat the desktop shell's tray extension, then probe once
-        // more. If still absent, drop the D-Bus connection and exit cleanly so zero tray or
-        // zbus::Connection threads remain resident.
+        // After a login the panel (or the extension that shows the icons) can be there later than
+        // we are. Look a few times in the first minute; then drop the D-Bus connection and exit,
+        // so that no tray or zbus::Connection threads remain resident.
         let mut active_conn = None;
-        for attempt in 0..2 {
+        for wait in [1, 3, 10, 30, 0] {
             let probe = future::block_on(future::race(probe_watcher(), async {
                 let _ = stopped.recv().await;
                 Ok(None)
@@ -444,22 +440,21 @@ mod imp {
                     active_conn = Some(conn);
                     break;
                 }
-                Ok(None) => {
-                    if stopped.is_closed() || attempt == 1 {
+                Ok(None) | Err(_) => {
+                    if stopped.is_closed() || wait == 0 {
                         break;
                     }
-                    if wait_or_stopped(&stop_wait, Duration::from_millis(1500)) {
+                    if wait_or_stopped(&stop_wait, Duration::from_secs(wait)) {
                         return;
                     }
                 }
-                Err(_) => break,
             }
         }
 
         let Some(conn) = active_conn else {
             if !stopped.is_closed() {
                 runtime.record_info(
-                    "System tray host not active (GNOME needs the AppIndicator extension); running in background".into(),
+                    "System tray host not active (GNOME needs the AppIndicator extension). Right-click the Slipstream icon in the dock to open or quit".into(),
                 );
                 runtime.note_background_activity();
             }
@@ -525,16 +520,31 @@ mod imp {
         Ok(())
     }
 
-    fn decode_tray_icon_argb32() -> Option<(i32, i32, Vec<u8>)> {
-        let rgba = image::load_from_memory(include_bytes!(
+    /// Whether the desktop finds our icon by its name: not when Slipstream runs from a folder.
+    fn themed_icon() -> bool {
+        let file = format!("icons/hicolor/64x64/apps/{ICON}.png");
+        let dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_default();
+        let dirs = if dirs.is_empty() { "/usr/local/share:/usr/share" } else { &dirs };
+        crate::xdg::data_home().is_some_and(|home| home.join(&file).exists())
+            || std::env::split_paths(dirs).any(|dir| dir.join(&file).exists())
+    }
+
+    /// In the sizes of a panel at 100 % and at 200 %.
+    fn tray_icon_argb32() -> Vec<(i32, i32, Vec<u8>)> {
+        let Ok(image) = image::load_from_memory(include_bytes!(
             "../../../assets/brand/slipstream-icon-64.png"
-        ))
-        .ok()?
-        .resize_exact(32, 32, image::imageops::FilterType::Triangle)
-        .into_rgba8();
-        let (w, h) = rgba.dimensions();
-        let argb = super::rgba_to_argb_network_order(rgba.as_raw());
-        Some((w as i32, h as i32, argb))
+        )) else {
+            return Vec::new();
+        };
+        [24, 48, 64]
+            .into_iter()
+            .map(|size| {
+                let rgba = image
+                    .resize_exact(size, size, image::imageops::FilterType::Triangle)
+                    .into_rgba8();
+                (size as i32, size as i32, super::rgba_to_argb_network_order(rgba.as_raw()))
+            })
+            .collect()
     }
 }
 

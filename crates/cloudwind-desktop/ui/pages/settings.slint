@@ -1715,7 +1715,7 @@ export component SettingsPage inherits Rectangle {
                             Hairline { }
                             SettingRow {
                                 title: "Require authentication";
-                                subtitle: "Verify with system biometrics before revealing secrets";
+                                subtitle: SettingsState.is-linux ? "Ask for your password before revealing secrets" : "Verify with system biometrics before revealing secrets";
                                 ToggleSwitch {
                                     label: "Require authentication";
                                     enabled: SettingsState.detect-secrets;

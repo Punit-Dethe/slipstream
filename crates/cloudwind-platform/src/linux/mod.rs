@@ -2,13 +2,20 @@
 
 mod clipboard;
 pub(crate) use clipboard::{clipboard_token, write_peer_clipboard};
+mod file_dialog;
+pub use file_dialog::{choose_files, FileDialog};
 mod keyring;
+mod media_facts;
 mod paste_watch;
+mod relaunch;
 mod secrets;
+mod thumbs;
+pub(crate) use thumbs::{media_info, shell_thumbnail};
 mod wayland;
 mod x11;
 pub(crate) mod selection;
 
+pub use relaunch::survive_xwayland_restart;
 pub use x11::{accept_keyboard, place, prepare_window, release_display, sample_pick_keys, window_id};
 pub use x11::{sample_pointer, xdnd_active, Input, PointerSample, PointerWatch, X11Inputs};
 

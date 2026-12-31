@@ -29,6 +29,7 @@ install -Dm755 "$target_dir/release/cloudwind-app" "$stage/bin/cloudwind-app"
 install -Dm755 "$target_dir/release/cloudwind-desktop" "$stage/bin/cloudwind-desktop"
 install -Dm644 THIRD_PARTY_LICENSES.md "$stage/share/doc/slipstream/THIRD_PARTY_LICENSES.md"
 install -Dm644 packaging/app.slipstream.agent.desktop "$stage/share/applications/app.slipstream.agent.desktop"
+install -Dm644 packaging/app.slipstream.agent.policy "$stage/share/polkit-1/actions/app.slipstream.agent.policy"
 install -Dm644 assets/brand/slipstream-icon-1024.png "$stage/share/icons/hicolor/1024x1024/apps/app.slipstream.agent.png"
 install -Dm644 assets/brand/slipstream-icon-64.png "$stage/share/icons/hicolor/64x64/apps/app.slipstream.agent.png"
 if command -v convert >/dev/null; then
@@ -46,6 +47,8 @@ if command -v dpkg-deb >/dev/null && command -v dpkg >/dev/null; then
     debroot="$work/deb"
     mkdir -p "$debroot/usr" "$debroot/DEBIAN"
     cp -R "$stage/." "$debroot/usr/"
+    # The oldest C library our programs start with.
+    glibc=$(objdump -T "$stage"/bin/* | sed -n 's/.*GLIBC_\([0-9.]*\).*/\1/p' | sort -Vu | tail -n 1)
     installed_size=$(du -sk "$debroot/usr" | cut -f1)
     cat > "$debroot/DEBIAN/control" <<EOF
 Package: slipstream
@@ -53,13 +56,23 @@ Version: $version
 Architecture: $(dpkg --print-architecture)
 Maintainer: Slipstream Contributors <slipstream@localhost>
 Installed-Size: $installed_size
-Depends: libc6, libgcc-s1, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libx11-6, libx11-xcb1, libxcursor1, libxrandr2, libxi6, libxcb1, libxcb-shape0, libxcb-xfixes0, xdg-utils, ca-certificates
-Recommends: xdg-desktop-portal, libsecret-tools
+Depends: libc6 (>= $glibc), libgcc-s1, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6, xdg-utils, ca-certificates
+Recommends: xdg-desktop-portal, polkitd | policykit-1
 Section: utils
 Priority: optional
 Description: Slipstream clipboard shelf and LAN transfer
  Clipboard history shelf with local LAN file and text transfer between your PC and phone.
 EOF
+    # A removed Slipstream does not go on running. An updated one does, until it is started again.
+    cat > "$debroot/DEBIAN/prerm" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = remove ] && command -v pkill >/dev/null; then
+    pkill -x cloudwind-app || true
+    pkill -f "^/usr/bin/cloudwind-desktop" || true
+fi
+EOF
+    chmod 755 "$debroot/DEBIAN/prerm"
     dpkg-deb --root-owner-group --build "$debroot" "$dist/$name.deb"
     printf '%s\n' "$dist/$name.deb"
 fi

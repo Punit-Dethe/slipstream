@@ -85,7 +85,7 @@ pub use win::install_activate_hook;
 #[cfg(unix)]
 impl SingleInstanceGuard {
     /// Start listening on the Unix socket so secondary launches switch page and focus us.
-    pub fn install_activate_hook(&mut self, on_page: impl Fn(&'static str) + Send + Sync + 'static) {
+    pub fn install_activate_hook(&mut self, on_page: impl Fn(&'static str, Option<String>) + Send + Sync + 'static) {
         self.inner.install_activate_hook(on_page);
     }
 }
@@ -257,7 +257,7 @@ mod unix {
     impl Guard {
         pub(super) fn install_activate_hook(
             &mut self,
-            on_page: impl Fn(&'static str) + Send + Sync + 'static,
+            on_page: impl Fn(&'static str, Option<String>) + Send + Sync + 'static,
         ) {
             let Some(listener) = self.listener.take() else {
                 return;
@@ -273,14 +273,16 @@ mod unix {
                         }
                         if let Ok(mut stream) = conn {
                             let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                            let mut buf = [0u8; 64];
+                            let mut buf = [0u8; 512];
                             if let Ok(n) = stream.read(&mut buf) {
                                 if let Ok(raw) = std::str::from_utf8(&buf[..n]) {
-                                    let trimmed = raw.trim();
+                                    let (page, token) = raw.split_once('\n').unwrap_or((raw, ""));
+                                    let trimmed = page.trim();
+                                    let token = (!token.is_empty()).then(|| token.to_owned());
                                     if trimmed == super::QUIT {
                                         let _ = slint::quit_event_loop();
                                     } else if !trimmed.is_empty() {
-                                        on_page(normalize_page(trimmed));
+                                        on_page(normalize_page(trimmed), token);
                                     }
                                 }
                             }
@@ -351,7 +353,9 @@ mod unix {
                 for _ in 0..20 {
                     if let Ok(mut stream) = UnixStream::connect(&sock_path) {
                         let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
-                        let _ = stream.write_all(normalize_page(page).as_bytes());
+                        // The click that started this one is what lets the window come to the front.
+                        let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
+                        let _ = stream.write_all(format!("{}\n{token}", normalize_page(page)).as_bytes());
                         break;
                     }
                     thread::sleep(Duration::from_millis(25));
@@ -389,7 +393,7 @@ mod unix {
             let mut primary = try_acquire_in_dir(dir.path(), "library")
                 .expect("primary instance acquires lock");
             let (tx, rx) = mpsc::channel();
-            primary.install_activate_hook(move |page| {
+            primary.install_activate_hook(move |page, _| {
                 let _ = tx.send(page);
             });
 

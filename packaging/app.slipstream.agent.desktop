@@ -9,3 +9,16 @@ StartupNotify=false
 StartupWMClass=app.slipstream.agent
 Categories=Utility;
 Keywords=clipboard;shelf;transfer;lan;files;
+Actions=open;send;quit;
+
+[Desktop Action open]
+Name=Open Slipstream
+Exec=cloudwind-app --do open
+
+[Desktop Action send]
+Name=Send…
+Exec=cloudwind-app --do send
+
+[Desktop Action quit]
+Name=Quit
+Exec=cloudwind-app --do quit
