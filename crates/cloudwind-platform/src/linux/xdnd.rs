@@ -1,5 +1,6 @@
 //! What both directions of X11 drag and drop (XDND version 5) share: the atoms, the messages, and
-//! the hook that hands us the messages for winit's windows. It also has the drop strip helper.
+//! the hook that hands us the messages for winit's windows. The strips at the screen edge and
+//! the desktops' helper windows are here too.
 //!
 //! X11 sends drag messages to the program that created the window, which is winit's connection.
 //! winit only understands files, and answers everything else with "not here". `XdndProxy` would
