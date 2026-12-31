@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.graphics.drawable.ColorDrawable
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -32,6 +33,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -76,6 +78,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.view.WindowCompat
+import dev.cloudwind.app.ui.isDark
+import dev.cloudwind.app.ui.rememberAppearance
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -208,10 +214,21 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         setContent {
-            CloudwindTheme(dark = true, dynamic = false) {
-                Surface(Modifier.fillMaxSize(), color = CwTheme.colors.bgApp) {
+            val dark = rememberAppearance().isDark()
+            var splashVisible by remember { mutableStateOf(showBrandSplash) }
+            CloudwindTheme(dark = dark, dynamic = false) {
+                val page = CwTheme.colors.bgApp
+                // The opening is dark. The bars and the window change together with the page that comes after it.
+                LaunchedEffect(dark, splashVisible) {
+                    val light = !dark && !splashVisible
+                    WindowCompat.getInsetsController(window, window.decorView).run {
+                        isAppearanceLightStatusBars = light
+                        isAppearanceLightNavigationBars = light
+                    }
+                    if (!splashVisible) window.setBackgroundDrawable(ColorDrawable(page.toArgb()))
+                }
+                Surface(Modifier.fillMaxSize(), color = page) {
                     val ui by vm.state.collectAsState()
-                    var splashVisible by remember { mutableStateOf(showBrandSplash) }
                     Box(Modifier.fillMaxSize()) {
                         Root(vm, onRequestNotificationsIfNeeded = ::requestReceiveNotificationsIfNeeded)
                         if (splashVisible) {
@@ -229,7 +246,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun CloudwindTheme(
-    dark: Boolean = true,
+    dark: Boolean = false,
     @Suppress("UNUSED_PARAMETER") dynamic: Boolean = false,
     content: @Composable () -> Unit,
 ) {
@@ -391,7 +408,7 @@ fun PairingScreen(
         Spacer(Modifier.height(24.dp))
 
         // Minimalist QR viewfinder emblem
-        PairingQrEmblem(isDark = col.isDark, accent = col.blue)
+        PairingQrEmblem(isDark = col.isDark, accent = col.accent)
 
         Spacer(Modifier.height(28.dp))
 
@@ -456,8 +473,8 @@ fun PairingScreen(
         }
 
         // Primary thumb-zone Scan CTA (high-contrast white on dark, crisp ink on light)
-        val ctaBg = if (col.isDark) Color(0xFFF5F7FA) else Color(0xFF141518)
-        val ctaFg = if (col.isDark) Color(0xFF111317) else Color.White
+        val ctaBg = col.accent
+        val ctaFg = col.onAccent
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -561,7 +578,7 @@ fun PairingScreen(
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = col.blue,
+                        focusedBorderColor = col.accent,
                         unfocusedBorderColor = col.hairline,
                         focusedTextColor = col.ink1,
                         unfocusedTextColor = col.ink1,
@@ -717,6 +734,8 @@ fun ClipboardFirstHost(
     val col = CwTheme.colors
 
     var route by remember { mutableStateOf<MainRoute>(MainRoute.Home) }
+    val homePage = rememberLazyListState()
+    val homeRecent = rememberLazyListState()
     var selectedClipId by remember { mutableStateOf<String?>(null) }
     var movingQuarantined by remember { mutableStateOf<QuarantinedShelfOp?>(null) }
     var editingCategory by remember { mutableStateOf<ShelfCategory?>(null) }
@@ -877,6 +896,12 @@ fun ClipboardFirstHost(
                     showToast("Removed unsynced item", done = true)
                 },
                 onSendFiles = { launchFilePicker(categoryId = null) },
+                onSelectClip = { item -> selectedClipId = item.id },
+                onRequestThumb = vm::requestThumb,
+                onLocalPicture = vm::localPicture,
+                fromPcActions = homeActions,
+                pageState = homePage,
+                recentState = homeRecent,
             )
 
             is MainRoute.Clips -> ClipsGridScreen(
@@ -919,6 +944,8 @@ fun ClipboardFirstHost(
                     },
                 ),
                 onOpenNotifications = homeActions.notificationSettings,
+                appearance = rememberAppearance(),
+                onSetAppearance = { Settings(ctx).appearance = it },
                 onSetInstantReceive = { enabled ->
                     vm.setInstantReceive(enabled)
                     showToast(if (enabled) "Instant Receive on" else "Instant Receive off", done = true)
@@ -1424,9 +1451,10 @@ fun ClipboardFirstHost(
                         text = "Undo",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = col.blue,
+                        color = col.toastInk,
                         modifier = Modifier
                             .clip(CircleShape)
+                            .background(Color(0x2EFFFFFF))
                             .clickable {
                                 if (activeUndo == null) {
                                     toastText = null
@@ -1434,7 +1462,7 @@ fun ClipboardFirstHost(
                                 }
                                 shownUndoAction()
                             }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
                     )
                 }
             }

@@ -6,7 +6,9 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -54,9 +56,12 @@ object CwMotion {
 }
 
 /** Tactile spring press scale (subtle Apple bounce without heavy ripple). */
+@OptIn(ExperimentalFoundationApi::class)
 fun Modifier.springClickable(
     enabled: Boolean = true,
     pressedScale: Float = 0.965f,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
     onClick: () -> Unit,
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
@@ -68,10 +73,12 @@ fun Modifier.springClickable(
     )
     this
         .scale(scale)
-        .clickable(
+        .combinedClickable(
             enabled = enabled,
             interactionSource = interaction,
             indication = null,
+            onLongClickLabel = onLongClickLabel,
+            onLongClick = onLongClick,
             onClick = onClick,
         )
 }
@@ -238,11 +245,11 @@ fun PillPrimaryButton(
 ) {
     val c = CwTheme.colors
     val bg = when {
-        !enabled -> c.blue.copy(alpha = 0.55f)
+        !enabled -> c.accent.copy(alpha = 0.55f)
         calm -> c.fillSecondary
-        else -> c.blue
+        else -> c.accent
     }
-    val fg = (if (calm) c.ink1 else Color.White).let { if (enabled) it else it.copy(alpha = 0.55f) }
+    val fg = (if (calm) c.ink1 else c.onAccent).let { if (enabled) it else it.copy(alpha = 0.55f) }
     Box(
         modifier = modifier
             .widthIn(min = 200.dp)
@@ -279,7 +286,7 @@ fun PillSecondaryButton(
 }
 
 @Composable
-fun TintedBluePill(
+fun TintedPill(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -295,11 +302,11 @@ fun TintedBluePill(
             modifier = Modifier
                 .heightIn(min = 34.dp)
                 .clip(CircleShape)
-                .background(c.blueTint)
+                .background(c.accentTint)
                 .padding(horizontal = 14.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = c.blue, maxLines = 1)
+            Text(text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = c.accent, maxLines = 1)
         }
     }
 }
@@ -309,8 +316,8 @@ fun SheetFullButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    bg: Color = CwTheme.colors.blue,
-    fg: Color = Color.White,
+    bg: Color = CwTheme.colors.accent,
+    fg: Color = CwTheme.colors.onAccent,
     enabled: Boolean = true,
     cornerRadius: Dp = 14.dp,
 ) {

@@ -1,7 +1,7 @@
 package dev.cloudwind.app
 
 import dev.cloudwind.app.ui.ConnectionTone
-import dev.cloudwind.app.ui.connectionButtonContentDescription
+import dev.cloudwind.app.ui.connectionLine
 import dev.cloudwind.app.ui.connectionPopoverModel
 import dev.cloudwind.app.ui.formatLastSyncDateTime
 import dev.cloudwind.core.ConnectionState
@@ -18,13 +18,17 @@ class ConnectionStatusTest {
         ZonedDateTime.of(year, month, day, hour, minute, 0, 0, zone).toInstant().toEpochMilli()
 
     @Test
-    fun content_description_distinguishes_connected_pc_fallback_and_disconnected() {
-        assertEquals("Connected to Studio PC", connectionButtonContentDescription(connected = true, pcName = "Studio PC"))
-        assertEquals("Connected to Studio PC", connectionButtonContentDescription(connected = true, pcName = "  Studio PC  "))
-        assertEquals("Connected to your computer", connectionButtonContentDescription(connected = true, pcName = ""))
-        assertEquals("Connected to your computer", connectionButtonContentDescription(connected = true, pcName = "   "))
-        assertEquals("Not connected", connectionButtonContentDescription(connected = false, pcName = "Studio PC"))
-        assertEquals("Not connected", connectionButtonContentDescription(connected = false, pcName = ""))
+    fun the_line_under_the_name_says_it_once_and_in_short() {
+        fun line(ui: UiState) = connectionLine(connectionPopoverModel(ui, ms(2026, 12, 5, 16, 40), utc, Locale.US))
+        val on = UiState(paired = true, pcOnNetwork = true, pcName = "Studio PC")
+        assertEquals("Studio PC · Connected over Wi-Fi", line(on))
+        assertEquals("Connected", line(on.copy(pcName = "")))
+        assertEquals("Studio PC · Not connected", line(on.copy(pcOnNetwork = false)))
+        assertEquals("Not connected", line(on.copy(pcOnNetwork = false, pcName = "")))
+        assertEquals("Not connected · 1 change waiting", line(on.copy(pcOnNetwork = false, pcName = "", shelfPendingCount = 1)))
+        assertEquals("Workstation in the attic… · Syncing 2 changes…", line(on.copy(pcName = "Workstation in the attic studio", shelfPendingCount = 2)))
+        assertEquals("Update Slipstream on Studio PC", line(on.copy(shelfUnsupported = true)))
+        assertEquals("Connecting to Studio PC…", line(UiState(paired = true, pcName = "Studio PC").withConnectionState(ConnectionState.CONNECTING)))
     }
 
     @Test
@@ -155,9 +159,6 @@ class ConnectionStatusTest {
         assertEquals(ConnectionTone.SYNCING, connecting.tone)
         assertEquals("Reconnect", connecting.actionLabel)
 
-        assertEquals("Connecting to Studio PC", connectionButtonContentDescription(ConnectionState.CONNECTING, "Studio PC"))
-        assertEquals("Connecting to your computer", connectionButtonContentDescription(ConnectionState.CONNECTING, ""))
-        assertEquals("Not connected", connectionButtonContentDescription(ConnectionState.NEEDS_PAIRING, "Studio PC"))
         assertEquals(ConnectionState.NEEDS_PAIRING, UiState().connectionState)
         assertEquals(ConnectionState.OFFLINE, UiState(paired = true).connectionState)
         assertEquals(ConnectionState.CONNECTED, UiState(paired = true, pcOnNetwork = true).connectionState)

@@ -111,6 +111,9 @@ data class UiState(
     /** A protected item with its content, for a minute after the unlock. */
     val revealed: ShelfItem? = null,
 ) {
+    /** The time of the last change, or the clock of the phone. */
+    fun nowMs(): Long = if (nowSecs > 0L) nowSecs * 1000L else System.currentTimeMillis()
+
     /** The item as it can be shown now. */
     fun clip(id: String): ShelfItem? {
         val item = lockedItems.firstOrNull { it.id == id } ?: shelfItems.firstOrNull { it.id == id } ?: return null
@@ -1383,6 +1386,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (item.locked && item.sha256 == null) return@withContext readLocked(item)?.text
         ShelfCache.fetchFullText(getApplication(), item.id, item.size, item.sha256)
     }
+
+    /** The original of a picture, only when it is on this phone. */
+    suspend fun localPicture(item: ShelfItem): java.io.File? = withContext(Dispatchers.IO) { ShelfCache.localFile(getApplication(), item) }
 
     suspend fun isFileHere(item: ShelfItem): Boolean = withContext(Dispatchers.IO) { ShelfCache.isHere(getApplication(), item) }
 

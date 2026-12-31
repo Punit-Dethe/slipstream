@@ -1,6 +1,9 @@
 package dev.cloudwind.app.ui
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +14,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -27,11 +32,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.spring
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -59,15 +61,16 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.toggleableState
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.SecureFlagPolicy
 import dev.cloudwind.app.CLIP_PROTECTED
 import dev.cloudwind.app.CLIP_VIDEO
 import dev.cloudwind.app.CollectionSwitches
@@ -236,7 +239,7 @@ fun ClipDetailContent(
         !canEditCategories -> kindLabel(kind)
         else -> "Collection"
     }
-    val catColor = collectionColor(currentCategory?.color, col.blue)
+    val catColor = collectionColor(currentCategory?.color, col.ink2, col.isDark)
     val isPending = PendingShelfOp.isPendingId(item.id)
     val openAction = onOpen.takeIf { kind == ShelfSync.KIND_LINK || item.isFileClip }
     val resolvedBody = fullText.orEmpty()
@@ -326,7 +329,7 @@ fun ClipDetailContent(
                                     Text("All", fontSize = 15.sp, color = col.ink1)
                                     if (item.inAll) {
                                         Spacer(Modifier.weight(1f))
-                                        CheckSmallIcon(col.blue, Modifier.size(14.dp))
+                                        CheckSmallIcon(col.accent, Modifier.size(14.dp))
                                     }
                                 }
                             },
@@ -351,12 +354,12 @@ fun ClipDetailContent(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.alpha(if (isLast) 0.42f else 1f),
                                 ) {
-                                    FolderFilledIcon(collectionColor(cat.color, col.blue), Modifier.size(16.dp))
+                                    FolderFilledIcon(collectionColor(cat.color, col.ink2, col.isDark), Modifier.size(16.dp))
                                     Text(cat.name, fontSize = 15.sp, color = col.ink1)
                                     if (cat.locked) LockIcon(col.ink3, Modifier.size(13.dp).semantics { contentDescription = "Locked" })
                                     if (isMember) {
                                         Spacer(Modifier.weight(1f))
-                                        CheckSmallIcon(col.blue, Modifier.size(14.dp))
+                                        CheckSmallIcon(col.accent, Modifier.size(14.dp))
                                     }
                                 }
                             },
@@ -441,8 +444,8 @@ fun ClipDetailContent(
 
             ShelfSync.KIND_COLOR -> {
                 val hex = (item.color ?: item.text ?: "#0A84FF").trim().uppercase()
-                val swatch = parseHexColor(hex, col.blue)
-                val ink = contrastInkOn(swatch)
+                val swatch = parseHexColor(hex, col.ink2)
+                val ink = if (useDarkTextOnCardColor(swatch, col.sheetBg)) Color(0xFF111113) else Color.White
                 val r = (swatch.red * 255).toInt()
                 val g = (swatch.green * 255).toInt()
                 val b = (swatch.blue * 255).toInt()
@@ -475,31 +478,25 @@ fun ClipDetailContent(
             }
 
             ShelfSync.KIND_IMAGE, CLIP_VIDEO -> {
+                val shown = rememberShelfThumb(path = thumbPath, mediaUri = mediaUri, data = picture)
+                // The whole picture, unless it is a very long or a very wide one.
+                val shape = shown?.let { (it.width.toFloat() / it.height).coerceIn(0.85f, 2f) } ?: 1.5f
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(228.dp)
+                        .aspectRatio(shape)
                         .clip(RoundedCornerShape(18.dp))
                         .background(col.bgCard)
                         .border(0.5.dp, col.cardBorder, RoundedCornerShape(18.dp))
                         .then(if (openAction != null) Modifier.clickable(onClick = openAction) else Modifier),
                     contentAlignment = Alignment.Center,
                 ) {
-                    ShelfThumbImage(
-                        path = thumbPath,
-                        mediaUri = mediaUri,
-                        data = picture,
-                        modifier = Modifier.fillMaxWidth().height(228.dp),
-                        contentScale = ContentScale.Crop,
-                        placeholder = {
-                            if (kind == ShelfSync.KIND_IMAGE) ArtworkThumbnail(
-                                art = thumbArtForItem(item.name.orEmpty(), "", false, item.id.hashCode().toLong()),
-                                modifier = Modifier.fillMaxWidth().height(228.dp),
-                                cornerRadius = 0.dp,
-                            )
-                        },
-                    )
-                    if (kind == CLIP_VIDEO) VideoPlayBadge()
+                    if (shown != null) {
+                        Image(shown, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        if (kind == CLIP_VIDEO) VideoPlayBadge()
+                    } else {
+                        KindIcon(kind, col.ink3, Modifier.size(46.dp))
+                    }
                 }
                 val titleText = item.custom_title?.takeIf { it.isNotBlank() } ?: item.name?.takeIf { it.isNotBlank() }
                 if (titleText != null) {
@@ -525,13 +522,18 @@ fun ClipDetailContent(
                         .border(0.5.dp, col.cardBorder, RoundedCornerShape(18.dp))
                         .then(if (openAction != null) Modifier.clickable(onClick = openAction) else Modifier),
                 ) {
-                    if (thumbPath != null) {
-                        ShelfThumbImage(
-                            path = thumbPath,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(156.dp),
+                    val shown = rememberShelfThumb(path = thumbPath, data = picture)
+                    if (shown != null) {
+                        if (isLinkFavicon(item.image_kind, shown.width, shown.height)) Image(
+                            shown,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.padding(start = 16.dp, top = 18.dp).size(44.dp).clip(RoundedCornerShape(10.dp)),
+                        ) else Image(
+                            shown,
+                            contentDescription = null,
                             contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxWidth().aspectRatio((shown.width.toFloat() / shown.height).coerceIn(1.3f, 2.1f)),
                         )
                     }
                     Column(
@@ -552,7 +554,7 @@ fun ClipDetailContent(
                         Text(
                             text = url,
                             fontSize = 13.5.sp,
-                            color = if (col.isDark) Color(0xFF6CB4FF) else col.blue,
+                            color = col.ink2,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -654,7 +656,7 @@ fun ClipDetailContent(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             CodeTypeIcon(
-                                tint = if (col.isDark) Color(0xFFC5A4ED) else Color(0xFF8250DF),
+                                tint = col.ink2,
                                 modifier = Modifier.size(13.dp),
                             )
                             Text(
@@ -696,7 +698,7 @@ fun ClipDetailContent(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = col.blue)
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = col.accent)
                                     Text("Loading full snippet…", fontSize = 12.sp, color = col.ink2)
                                 }
                             }
@@ -741,7 +743,7 @@ fun ClipDetailContent(
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         fontFamily = FontFamily.Serif,
-                                        color = if (col.isDark) Color(0xFF6CB4FF) else Color(0xFF0969DA),
+                                        color = col.ink2,
                                     )
                                 }
                                 val headerLabel = item.custom_title?.takeIf { it.isNotBlank() }
@@ -791,7 +793,7 @@ fun ClipDetailContent(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = col.blue)
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = col.accent)
                                     Text("Loading full text…", fontSize = 12.sp, color = col.ink2)
                                 }
                             }
@@ -811,9 +813,7 @@ fun ClipDetailContent(
         ).joinToString(" · ")
         if (metaLine.isNotEmpty() || isPending) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -843,8 +843,8 @@ fun ClipDetailContent(
         }
 
         // ---- Context-Smart Thumb-Zone Action Hierarchy ----
-        val primaryBg = if (col.isDark) Color.White else col.blue
-        val primaryFg = if (col.isDark) Color(0xFF0A0A0C) else Color.White
+        val primaryBg = col.accent
+        val primaryFg = col.onAccent
 
         if (kind == CLIP_PROTECTED) {
             if (onShow != null) SheetFullButton("Show", onClick = onShow, bg = primaryBg, fg = primaryFg)
@@ -1297,7 +1297,7 @@ internal fun CategoryEditorBody(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = col.blue,
+                focusedBorderColor = col.accent,
                 unfocusedBorderColor = col.hairline,
                 focusedTextColor = col.ink1,
                 unfocusedTextColor = col.ink1,
@@ -1316,10 +1316,10 @@ internal fun CategoryEditorBody(
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (isDefault) col.blueTint else col.pillBg)
+                        .background(if (isDefault) col.accentTint else col.pillBg)
                         .border(
                             width = if (isDefault) 1.dp else 0.5.dp,
-                            color = if (isDefault) col.blue else col.cardBorder,
+                            color = if (isDefault) col.accent else col.cardBorder,
                             shape = CircleShape,
                         )
                         .clickable { selectedHex = null }
@@ -1329,7 +1329,7 @@ internal fun CategoryEditorBody(
                         text = "Default",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (isDefault) col.blue else col.ink2,
+                        color = if (isDefault) col.accent else col.ink2,
                     )
                 }
             }
@@ -1354,10 +1354,10 @@ internal fun CategoryEditorBody(
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(collectionDisplayColor(swatch))
+                                    .background(collectionDisplayColor(swatch, col.isDark))
                                     .border(
-                                        width = if (active) 2.5.dp else 0.75.dp,
-                                        color = if (active) Color.White else Color(0x28FFFFFF),
+                                        width = if (active) 2.5.dp else 0.5.dp,
+                                        color = if (active) col.ink1 else col.cardBorder,
                                         shape = CircleShape,
                                     ),
                                 contentAlignment = Alignment.Center,
@@ -1619,7 +1619,7 @@ fun CategoryPickerSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            FolderFilledIcon(collectionColor(cat.color, col.blue), Modifier.size(20.dp))
+                            FolderFilledIcon(collectionColor(cat.color, col.ink2, col.isDark), Modifier.size(20.dp))
                             Text(
                                 text = cat.name,
                                 fontSize = 16.sp,
@@ -1643,8 +1643,8 @@ fun CategoryPickerSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    PlusIcon(col.blue, Modifier.size(15.dp))
-                    Text("New Collection", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = col.blue)
+                    PlusIcon(col.accent, Modifier.size(15.dp))
+                    Text("New Collection", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = col.accent)
                 }
             }
             Spacer(Modifier.height(12.dp))

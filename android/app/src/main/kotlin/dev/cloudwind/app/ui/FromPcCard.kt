@@ -1,14 +1,22 @@
 package dev.cloudwind.app.ui
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -17,14 +25,30 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.cloudwind.app.CLIP_VIDEO
 import dev.cloudwind.app.FromPcAction
 import dev.cloudwind.app.HomeActions
 import dev.cloudwind.app.PendingOutboxDownload
 import dev.cloudwind.app.PushWakeStatus
 import dev.cloudwind.app.ReceivedEntry
 import dev.cloudwind.app.UiState
+import dev.cloudwind.app.fileClipType
+import dev.cloudwind.app.formatBytes
 import dev.cloudwind.core.Outbox
 import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
@@ -38,11 +62,11 @@ fun FromPcCard(ui: UiState, a: HomeActions) {
     var selectedPendingId by remember { mutableStateOf<String?>(null) }
 
     LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
+        columns = GridCells.Adaptive(150.dp),
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (ui.pendingFromPc.isEmpty() && ui.fromPc.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
@@ -55,11 +79,7 @@ fun FromPcCard(ui: UiState, a: HomeActions) {
             }
         }
         items(ui.pendingFromPc, key = { "pending-${it.id}" }) { entry ->
-            ClipGridCard(
-                item = entry.asClip(source),
-                thumbPath = null,
-                onClick = { selectedPendingId = entry.id },
-            )
+            PendingCard(entry, onOpen = { selectedPendingId = entry.id }, onDownload = { a.downloadFromPc(entry) })
         }
         items(ui.fromPc, key = { "received-${it.id}" }) { entry ->
             ClipGridCard(
@@ -84,7 +104,7 @@ fun FromPcCard(ui: UiState, a: HomeActions) {
                             color = col.amber,
                             modifier = Modifier.weight(1f),
                         )
-                        TintedBluePill("Turn On", onClick = a.notificationSettings)
+                        TintedPill("Turn On", onClick = a.notificationSettings)
                     }
                 }
             }
@@ -101,16 +121,26 @@ fun FromPcCard(ui: UiState, a: HomeActions) {
         }
     }
 
-    ui.fromPc.firstOrNull { it.id == selectedReceivedId }?.let { entry ->
+    FromPcSheets(ui, a, selectedReceivedId, selectedPendingId) {
+        selectedReceivedId = null
+        selectedPendingId = null
+    }
+}
+
+/** The sheet of what was chosen among the things sent to this phone. */
+@Composable
+internal fun FromPcSheets(ui: UiState, a: HomeActions, receivedId: String?, pendingId: String?, onDismiss: () -> Unit) {
+    val source = ui.pcName.ifBlank { "Computer" }
+    ui.fromPc.firstOrNull { it.id == receivedId }?.let { entry ->
         val actions = entry.actions
         ClipDetailSheet(
             item = entry.asClip(source),
             categories = emptyList(),
             thumbPath = null,
             mediaUri = entry.uri,
-            onDismiss = { selectedReceivedId = null },
+            onDismiss = onDismiss,
             onDelete = {
-                selectedReceivedId = null
+                onDismiss()
                 a.dismissFromPc(entry)
             },
             removeLabel = "Remove from received history",
@@ -120,22 +150,22 @@ fun FromPcCard(ui: UiState, a: HomeActions) {
         )
     }
 
-    ui.pendingFromPc.firstOrNull { it.id == selectedPendingId }?.let { entry ->
+    ui.pendingFromPc.firstOrNull { it.id == pendingId }?.let { entry ->
         ClipDetailSheet(
             item = entry.asClip(source),
             categories = emptyList(),
             thumbPath = null,
-            onDismiss = { selectedPendingId = null },
+            onDismiss = onDismiss,
             primaryLabel = if (entry.approved) "Retry download" else "Download to phone",
             onCopy = {
-                selectedPendingId = null
+                onDismiss()
                 a.downloadFromPc(entry)
             },
         )
     }
 }
 
-private fun ReceivedEntry.asClip(source: String) = ShelfItem(
+internal fun ReceivedEntry.asClip(source: String) = ShelfItem(
     id = id,
     category = "",
     kind = when (kind) {
@@ -153,7 +183,7 @@ private fun ReceivedEntry.asClip(source: String) = ShelfItem(
     updated = at * 1000L,
 )
 
-private fun PendingOutboxDownload.asClip(source: String) = ShelfItem(
+internal fun PendingOutboxDownload.asClip(source: String) = ShelfItem(
     id = id,
     category = "",
     kind = ShelfSync.KIND_FILE,
@@ -164,3 +194,80 @@ private fun PendingOutboxDownload.asClip(source: String) = ShelfItem(
     created = created * 1000L,
     updated = created * 1000L,
 )
+
+/** Something large that waits on the computer until it is asked for. */
+@Composable
+internal fun PendingCard(entry: PendingOutboxDownload, onOpen: () -> Unit, onDownload: () -> Unit, modifier: Modifier = Modifier) {
+    val col = CwTheme.colors
+    val family = remember(entry.name, entry.mime) { classifyFileFamily(entry.name, entry.mime) }
+    CardText {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(CardHeight * cardTextScale())
+                .springClickable(pressedScale = 0.975f, onClick = onOpen)
+                .clip(RoundedCornerShape(CardRadius))
+                .background(col.bgCard)
+                .padding(start = 13.dp, top = 13.dp),
+        ) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(end = 13.dp), contentAlignment = Alignment.Center) {
+                if (fileClipType(entry.mime, entry.name) == CLIP_VIDEO) KindIcon(CLIP_VIDEO, col.ink2, Modifier.size(38.dp))
+                else FileCardGlyph(family, Modifier.size(38.dp))
+            }
+            Text(
+                text = entry.name,
+                fontSize = 14.5.sp,
+                lineHeight = 18.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = col.ink1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(end = 13.dp),
+            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (entry.approved) "Waiting…" else formatBytes(entry.size),
+                    fontSize = 12.sp,
+                    color = col.ink2,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .springClickable(pressedScale = 0.9f, onClick = onDownload)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = if (entry.approved) "Retry download" else "Download ${entry.name}"
+                            role = Role.Button
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.size(30.dp).clip(CircleShape).background(if (entry.approved) col.bgElevated else col.accent),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        DownloadArrowIcon(if (entry.approved) col.ink2 else col.onAccent, Modifier.size(15.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadArrowIcon(tint: Color, modifier: Modifier) {
+    Canvas(modifier) {
+        val s = size.minDimension / 24f
+        val stroke = Stroke(2.8f * s, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawLine(tint, Offset(12f * s, 3.5f * s), Offset(12f * s, 20f * s), 2.8f * s, StrokeCap.Round)
+        drawPath(
+            Path().apply {
+                moveTo(5f * s, 13.5f * s)
+                lineTo(12f * s, 20.5f * s)
+                lineTo(19f * s, 13.5f * s)
+            },
+            tint,
+            style = stroke,
+        )
+    }
+}

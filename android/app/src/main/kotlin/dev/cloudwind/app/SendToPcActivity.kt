@@ -62,6 +62,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import dev.cloudwind.app.ui.ChevronIcon
 import dev.cloudwind.app.ui.CloudwindDesignTheme
+import dev.cloudwind.app.ui.isDark
+import dev.cloudwind.app.ui.rememberAppearance
 import dev.cloudwind.app.ui.CollectionPalette
 import dev.cloudwind.app.ui.CwTheme
 import dev.cloudwind.app.ui.FolderFilledIcon
@@ -114,13 +116,13 @@ class SendToPcActivity : ComponentActivity() {
                 }
                 val choices = withContext(Dispatchers.IO) { SendTargets.choices(ctx) }
                 if (choices.isEmpty()) send(null) else setContent {
-                    CloudwindDesignTheme(dark = true) {
+                    CloudwindDesignTheme(dark = rememberAppearance().isDark()) {
                         SendTargetHost(choices, onPick = { lifecycleScope.launch { send(it) } }, onDismiss = { finish() })
                     }
                 }
             }
             ShareDestination.CATEGORY -> setContent {
-                CloudwindDesignTheme(dark = true) {
+                CloudwindDesignTheme(dark = rememberAppearance().isDark()) {
                     AddToCategorySheetHost(
                         uris = uris,
                         mimeHint = mimeHint,
@@ -342,7 +344,7 @@ private fun AddToCategorySheetHost(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 ) {
-                                    FolderFilledIcon(collectionColor(cat.color, col.blue), Modifier.size(20.dp))
+                                    FolderFilledIcon(collectionColor(cat.color, col.ink2, col.isDark), Modifier.size(20.dp))
                                     Text(
                                         text = cat.name,
                                         fontSize = 16.sp,
@@ -370,8 +372,8 @@ private fun AddToCategorySheetHost(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            PlusIcon(col.blue, Modifier.size(15.dp))
-                            Text("New collection", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = col.blue)
+                            PlusIcon(col.accent, Modifier.size(15.dp))
+                            Text("New collection", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = col.accent)
                         }
                     }
                 }
@@ -387,7 +389,7 @@ private fun AddToCategorySheetHost(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = col.blue,
+                        focusedBorderColor = col.accent,
                         unfocusedBorderColor = col.hairline,
                         focusedTextColor = col.ink1,
                         unfocusedTextColor = col.ink1,
@@ -419,7 +421,7 @@ private fun AddToCategorySheetHost(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    CircularProgressIndicator(color = col.blue, strokeWidth = 2.5.dp, modifier = Modifier.size(36.dp))
+                    CircularProgressIndicator(color = col.accent, strokeWidth = 2.5.dp, modifier = Modifier.size(36.dp))
                     Text("Adding to ${state.categoryName}…", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
                 }
             }
@@ -430,7 +432,7 @@ private fun AddToCategorySheetHost(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    CircularProgressIndicator(color = col.blue, strokeWidth = 2.5.dp, modifier = Modifier.size(36.dp))
+                    CircularProgressIndicator(color = col.accent, strokeWidth = 2.5.dp, modifier = Modifier.size(36.dp))
                     Text("Sending…", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
                 }
             }

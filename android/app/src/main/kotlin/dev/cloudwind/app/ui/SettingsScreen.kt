@@ -34,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -72,7 +71,7 @@ internal fun pushWakeSettingsFootnote(status: PushWakeStatus, problem: String? =
  *  - Device name (sent on every LAN request as X-Cloudwind-Device-Name)
  *  - Your devices (or the one paired PC) & sync trigger
  *  - Notifications
- *  - Appearance (Dark / Light)
+ *  - Appearance (Light, Dark or Automatic)
  *  - About
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -87,6 +86,8 @@ fun SettingsScreen(
     onSetInstantReceive: (Boolean) -> Unit = {},
     onOpenDevice: (DeviceRow) -> Unit = {},
     cloud: CloudActions = CloudActions(),
+    appearance: Appearance = Appearance.LIGHT,
+    onSetAppearance: (Appearance) -> Unit = {},
 ) {
     val col = CwTheme.colors
     var editingName by remember { mutableStateOf(false) }
@@ -182,7 +183,7 @@ fun SettingsScreen(
                 if (ui.devices.isEmpty()) PairedPcRow(ui, onOpenHomePc) else DeviceRows(ui.devices, onOpenDevice)
                 Hairline(indent = 58.dp)
                 if (alone) {
-                    ActionRow("Scan a Computer's Code", col.blue, !ui.busy, cloud.scan)
+                    ActionRow("Scan a Computer's Code", col.accent, !ui.busy, cloud.scan)
                 } else {
                     Row(
                         modifier = Modifier
@@ -196,7 +197,7 @@ fun SettingsScreen(
                         Text(
                             text = "Sync Now",
                             fontSize = 16.sp,
-                            color = if (!ui.busy) col.blue else col.blue.copy(alpha = 0.42f),
+                            color = if (!ui.busy) col.accent else col.accent.copy(alpha = 0.42f),
                             modifier = Modifier.weight(1f),
                         )
                         val syncInfo = when {
@@ -211,7 +212,7 @@ fun SettingsScreen(
                     }
                     if (ui.devices.isNotEmpty()) {
                         Hairline(indent = 58.dp)
-                        ActionRow("Scan a Computer's Code", col.blue, !ui.busy, cloud.scan)
+                        ActionRow("Scan a Computer's Code", col.accent, !ui.busy, cloud.scan)
                     }
                 }
             }
@@ -244,7 +245,7 @@ fun SettingsScreen(
                     Text(
                         text = "Restore from a copy",
                         fontSize = 16.sp,
-                        color = if (canRestore) col.blue else col.blue.copy(alpha = 0.42f),
+                        color = if (canRestore) col.accent else col.accent.copy(alpha = 0.42f),
                         modifier = Modifier.weight(1f),
                     )
                     ChevronIcon(col.ink3, Modifier.size(12.dp))
@@ -300,16 +301,16 @@ fun SettingsScreen(
                     )
                 }
                 Hairline()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 54.dp)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(11.dp),
                 ) {
-                    Text("Theme", fontSize = 16.sp, color = col.ink1, modifier = Modifier.weight(1f))
-                    Text("Dark", fontSize = 15.5.sp, color = col.ink2)
+                    Text("Appearance", fontSize = 16.sp, color = col.ink1)
+                    SlidingSegmentedControl(
+                        options = Appearance.entries.map { it to it.title },
+                        selected = appearance,
+                        onSelect = onSetAppearance,
+                    )
                 }
             }
         }
@@ -356,7 +357,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = col.blue,
+                        focusedBorderColor = col.accent,
                         unfocusedBorderColor = col.hairline,
                         focusedTextColor = col.ink1,
                         unfocusedTextColor = col.ink1,
@@ -389,7 +390,7 @@ private fun DeviceRows(devices: List<DeviceRow>, onOpen: (DeviceRow) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IosIconTile(col.slateTile) { if (device.computer) PcTileIcon(Color.White) else PhoneTileIcon(Color.White) }
+            IosIconTile(col.bgElevated) { if (device.computer) PcTileIcon(col.ink1) else PhoneTileIcon(col.ink1) }
             Text(
                 text = device.name,
                 fontSize = 16.sp,
@@ -434,7 +435,7 @@ private fun PairedPcRow(ui: UiState, onOpenHomePc: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            IosIconTile(col.slateTile) { PcTileIcon(Color.White) }
+            IosIconTile(col.bgElevated) { PcTileIcon(col.ink1) }
             Text(
                 text = ui.pcName.ifBlank { "Your computer" },
                 fontSize = 16.sp,
@@ -449,7 +450,7 @@ private fun PairedPcRow(ui: UiState, onOpenHomePc: () -> Unit) {
                 fontSize = 15.5.sp,
                 color = when (connState) {
                     ConnectionState.CONNECTED -> col.green
-                    ConnectionState.CONNECTING -> col.blue
+                    ConnectionState.CONNECTING -> col.ink1
                     else -> col.ink2
                 },
             )

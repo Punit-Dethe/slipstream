@@ -16,6 +16,11 @@ class Settings(context: Context) {
     fun removeChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener) =
         sp.unregisterOnSharedPreferenceChangeListener(l)
 
+    /** Light, Dark or Automatic. Light unless the user chose something else. */
+    var appearance: dev.cloudwind.app.ui.Appearance
+        get() = dev.cloudwind.app.ui.Appearance.of(sp.getString("appearance", null))
+        set(v) = sp.edit().putString("appearance", v.key).apply()
+
     /** True once we have requested Android 13+ POST_NOTIFICATIONS permission after pairing. */
     var notificationsPrompted: Boolean
         get() = sp.getBoolean("notifications_prompted", false)

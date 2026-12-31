@@ -2,11 +2,11 @@ package dev.cloudwind.app.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -41,18 +41,19 @@ import dev.cloudwind.app.formatBytes
 /** Bottom clearance added to scrollable lists when a bottom-right FAB is overlaid. */
 val FabScrollClearance = 100.dp
 
-/** Primary circular Quick Send FAB fixed at the bottom-right of the Home screen (P1). */
+/** Quick Send, within reach of the thumb on the home page. */
 @Composable
 fun SendToPcFab(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     SlipstreamFab(
-        contentDescription = "Send files to computer",
+        contentDescription = "Quick Send, send files to computer",
         onClick = onClick,
         modifier = modifier,
+        label = "Quick Send",
     ) {
-        SendPlaneIcon(tint = Color.White, modifier = Modifier.size(25.dp))
+        SendPlaneIcon(tint = CwTheme.colors.onAccent, modifier = Modifier.size(21.dp))
     }
 }
 
@@ -70,7 +71,7 @@ fun AddToCategoryFab(
         onClick = onClick,
         modifier = modifier,
     ) {
-        PlusIcon(tint = Color.White, modifier = Modifier.size(26.dp))
+        PlusIcon(tint = CwTheme.colors.onAccent, modifier = Modifier.size(26.dp))
     }
 }
 
@@ -79,31 +80,34 @@ private fun SlipstreamFab(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    label: String? = null,
     icon: @Composable () -> Unit,
 ) {
     val col = CwTheme.colors
-    Box(
+    Row(
         modifier = modifier
             .navigationBarsPadding()
-            .padding(end = 20.dp, bottom = 20.dp)
-            .size(60.dp)
+            .padding(end = 16.dp, bottom = 16.dp)
+            .then(if (label == null) Modifier.size(60.dp) else Modifier.heightIn(min = 56.dp))
             .shadow(
-                elevation = 10.dp,
+                elevation = 8.dp,
                 shape = CircleShape,
-                ambientColor = Color(0x66000000),
-                spotColor = Color(0x99000000),
+                ambientColor = Color(0x40000000),
+                spotColor = Color(0x59000000),
             )
             .clip(CircleShape)
-            .background(col.blue)
-            .border(0.5.dp, Color(0x38FFFFFF), CircleShape)
+            .background(col.accent)
             .semantics(mergeDescendants = true) {
                 this.contentDescription = contentDescription
                 role = Role.Button
             }
-            .springClickable(pressedScale = 0.93f, onClick = onClick),
-        contentAlignment = Alignment.Center,
+            .springClickable(pressedScale = 0.95f, onClick = onClick)
+            .then(if (label != null) Modifier.padding(start = 20.dp, end = 24.dp) else Modifier),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         icon()
+        if (label != null) Text(label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = col.onAccent, maxLines = 1)
     }
 }
 

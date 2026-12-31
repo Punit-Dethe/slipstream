@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,16 +32,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.cloudwind.app.DeviceRow
 import dev.cloudwind.app.HomeActions
 import dev.cloudwind.app.PendingAccountSwitch
@@ -350,7 +349,7 @@ private fun HomePcSheetContent(
     CenteredSheetHeader(
         title = pcTitle,
         subtitle = statusSub,
-        icon = { SheetIconBadge(col.slateTile) { PcTileIcon(Color.White, Modifier.size(30.dp)) } },
+        icon = { SheetIconBadge(col.bgElevated) { PcTileIcon(col.ink1, Modifier.size(30.dp)) } },
     )
 
     if (!ui.pcHost.isNullOrBlank()) {
@@ -393,8 +392,8 @@ private fun DeviceSheetContent(device: DeviceRow, cloud: Boolean, onDismiss: () 
         title = device.name,
         subtitle = device.stateText,
         icon = {
-            SheetIconBadge(col.slateTile) {
-                if (device.computer) PcTileIcon(Color.White, Modifier.size(30.dp)) else PhoneTileIcon(Color.White, Modifier.size(30.dp))
+            SheetIconBadge(col.bgElevated) {
+                if (device.computer) PcTileIcon(col.ink1, Modifier.size(30.dp)) else PhoneTileIcon(col.ink1, Modifier.size(30.dp))
             }
         },
     )
@@ -427,7 +426,7 @@ private fun DeviceSheetContent(device: DeviceRow, cloud: Boolean, onDismiss: () 
                     text = "Open Google Account",
                     onClick = { runCatching { links.openUri("https://myaccount.google.com/connections") } },
                     bg = col.sheetSurface,
-                    fg = col.blue,
+                    fg = col.accent,
                 )
             }
             SheetFullButton(text = if (device.thisPhone) "Leave" else "Remove", onClick = onRemove, bg = col.redTint, fg = col.red)
