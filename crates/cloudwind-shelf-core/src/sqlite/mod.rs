@@ -551,6 +551,22 @@ impl<'a> Cols<'a> {
     }
 }
 
+/// Whether the library in `state_dir` holds an item or a collection; `None` if there is no
+/// library or it cannot be read. Changes nothing.
+pub fn library_has_content(state_dir: &Path) -> Option<bool> {
+    let conn = Connection::open_with_flags(
+        state_dir.join(DB_FILE_NAME),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM items) OR EXISTS(SELECT 1 FROM categories)",
+        [],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
 impl SqliteStore {
     /// Open (or create) `<state_dir>/shelf.db` with the shelf folder `<state_dir>/shelf/`.
     pub fn open_in_state_dir(state_dir: &Path) -> Result<Self> {

@@ -249,6 +249,20 @@ fn default_config_path() -> Result<PathBuf> {
     }
 }
 
+/// Whether `--config` names a profile of its own. On Linux the entry for the start at login
+/// may name the usual file too, and that must open the usual library.
+fn is_custom_config(config: Option<&Path>) -> bool {
+    let Some(config) = config else {
+        return false;
+    };
+    !cfg!(target_os = "linux")
+        || !default_config_path().is_ok_and(|usual| same_file(config, &usual))
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 fn config_path(cli: &Cli) -> Result<PathBuf> {
     if let Some(p) = &cli.config {
         return Ok(p.clone());
@@ -1313,7 +1327,7 @@ fn run_app_action(
     let Some(_single_guard) = acquire() else {
         return Ok(());
     };
-    let custom_config = config.is_some();
+    let custom_config = is_custom_config(config.as_deref());
     let path = config.map_or_else(default_config_path, Ok)?;
     if !custom_config {
         ensure_default_config(&path)?;
@@ -1400,7 +1414,7 @@ pub fn run_cli() -> Result<()> {
             no_tray,
         } => {
             let custom_ports = port.is_some() || ui_port.is_some();
-            let custom_config = cli.config.is_some();
+            let custom_config = is_custom_config(cli.config.as_deref());
             // Explicit CLI profiles support isolated diagnostics.
             let _single_guard = if custom_ports || custom_config {
                 None
@@ -1459,6 +1473,21 @@ mod tests {
         let first = fs::read(&path).unwrap();
         assert!(!ensure_default_config(&path).unwrap());
         assert_eq!(fs::read(&path).unwrap(), first);
+    }
+
+    #[test]
+    fn the_usual_config_file_is_no_profile_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!is_custom_config(None));
+        assert!(is_custom_config(Some(&dir.path().join("config.json"))));
+        #[cfg(target_os = "linux")]
+        assert!(!is_custom_config(Some(&default_config_path().unwrap())));
+        // The same file by another way.
+        let file = dir.path().join("config.json");
+        fs::write(&file, b"{}").unwrap();
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        assert!(same_file(&dir.path().join("sub/../config.json"), &file));
+        assert!(!same_file(&dir.path().join("other.json"), &file));
     }
 
     #[test]

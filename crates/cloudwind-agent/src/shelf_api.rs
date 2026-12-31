@@ -2510,7 +2510,7 @@ mod tests {
                 &qs_id,
                 &missing_id,
             ] {
-                api.open(id);
+                let _ = api.open(id);
                 api.reveal(id);
             }
 
