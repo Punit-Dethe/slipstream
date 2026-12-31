@@ -45,6 +45,10 @@ const ANSWER_TIME: Duration = Duration::from_secs(4);
 const FETCH_TIME: Duration = Duration::from_secs(30);
 /// Our own shelf answers in milliseconds.
 const OWN_DROP_TIME: Duration = Duration::from_secs(2);
+/// KDE took its window from under a resting pointer: looks until we believe it.
+const LOOKS_TAKEN: u8 = 3;
+/// Nothing at all under a resting pointer on KDE: looks until we believe it.
+const LOOKS_NOTHING: u8 = 10;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static SOURCE: AtomicU32 = AtomicU32::new(NONE);
@@ -141,7 +145,8 @@ fn begin(handle: &ShelfWindowHandle, payload: DragPayload) -> Result<DragOutcome
         .check()
         .map_err(error)?;
     let icon = Icon::new(&conn, screen, &content, scale).ok();
-    let net = if super::wayland_session() && mutter(&conn, root) {
+    let desktop = super::wayland_session().then(|| desktop(&conn, root)).flatten();
+    let net = if desktop.as_ref().is_some_and(Desktop::is_mutter) {
         Net::new(&conn, screen)?
     } else {
         None
@@ -158,6 +163,8 @@ fn begin(handle: &ShelfWindowHandle, payload: DragPayload) -> Result<DragOutcome
         icon,
         helper: net.as_ref().and(xdnd::last_helper()),
         net,
+        kwin: desktop.filter(Desktop::is_kwin).map(|desktop| desktop.window),
+        rest: Rest::default(),
         time,
         at: (pointer.root_x.into(), pointer.root_y.into()),
         target: None,
@@ -303,6 +310,39 @@ struct Drag {
     active: Option<Active>,
     /// GNOME's helper window from before this drag.
     helper: Option<xdnd::Helper>,
+    /// A window of KDE's, on Wayland only.
+    kwin: Option<Window>,
+    rest: Rest,
+}
+
+/// Tells when KDE has ended the drag on its side.
+///
+/// Escape goes to KDE alone during a drag. It takes its window from under the pointer and gives
+/// the pointer to the Wayland app below: X hears neither of the key nor of the release.
+#[derive(Default)]
+struct Rest {
+    taken: bool,
+    looks: u8,
+}
+
+impl Rest {
+    /// One look at a resting pointer: whether a window of KDE's was under it at the look
+    /// before, is there now, and whether there is any window at all.
+    fn ended(&mut self, was_kwin: bool, is_kwin: bool, any: bool) -> bool {
+        if is_kwin {
+            *self = Self::default();
+            return false;
+        }
+        if was_kwin {
+            *self = Self { taken: true, looks: 0 };
+        }
+        self.looks = self.looks.saturating_add(1);
+        if self.taken {
+            self.looks >= LOOKS_TAKEN
+        } else {
+            !any && self.looks >= LOOKS_NOTHING
+        }
+    }
 }
 
 impl Drag {
@@ -352,6 +392,7 @@ impl Drag {
     fn motion(&mut self, event: &MotionNotifyEvent) -> Result<()> {
         self.time = event.time;
         self.at = (event.root_x.into(), event.root_y.into());
+        self.rest = Rest::default();
         if self.phase == Phase::Dragging {
             self.follow()?;
         }
@@ -555,15 +596,32 @@ impl Drag {
             .map_err(error)?;
         let at = (pointer.root_x.into(), pointer.root_y.into());
         let moved = std::mem::replace(&mut self.at, at) != at;
+        let was_kwin = self.over_kwin();
         let found = self.under(at)
             .filter(|target| !self.opaque || self.is_shelf(target.window));
         if moved || self.target.as_ref().map(|over| over.target) != found {
             self.follow()?;
         }
         if u16::from(pointer.mask & KeyButMask::BUTTON1) == 0 {
-            self.release()?;
+            return self.release();
+        }
+        if moved {
+            self.rest = Rest::default();
+        } else if self.kwin.is_some() {
+            let any = pointer.child != NONE || self.target.is_some();
+            if self.rest.ended(was_kwin, self.over_kwin(), any) {
+                trace(format_args!("the desktop ended it"));
+                self.leave()?;
+            }
         }
         Ok(())
+    }
+
+    /// Windows of one program share the upper part of their number.
+    fn over_kwin(&self) -> bool {
+        let program = !self.conn.setup().resource_id_mask;
+        self.kwin.zip(self.target.as_ref())
+            .is_some_and(|(kwin, over)| kwin & program == over.target.window & program)
     }
 
     fn tell(&self, target: Target, kind: Atom, words: Words) -> Result<()> {
@@ -952,19 +1010,33 @@ impl Icon {
     }
 }
 
-/// GNOME's window manager and the ones built on it (Budgie, elementary, Cinnamon).
-fn mutter(conn: &RustConnection, root: Window) -> bool {
+struct Desktop {
+    window: Window,
+    name: String,
+}
+
+impl Desktop {
+    /// GNOME's window manager and the ones built on it (Budgie, elementary, Cinnamon).
+    fn is_mutter(&self) -> bool {
+        self.name.contains("GNOME Shell") || self.name.contains("Mutter")
+    }
+
+    fn is_kwin(&self) -> bool {
+        self.name.contains("KWin")
+    }
+}
+
+/// The window manager: a window of its own, and its name.
+fn desktop(conn: &RustConnection, root: Window) -> Option<Desktop> {
     let read = |window, name: &[u8]| -> Option<Vec<u8>> {
         let atom = conn.intern_atom(true, name).ok()?.reply().ok()?.atom;
         let property = conn.get_property(false, window, atom, AtomEnum::ANY, 0, 64).ok()?;
         Some(property.reply().ok()?.value)
     };
-    let name = read(root, b"_NET_SUPPORTING_WM_CHECK")
-        .and_then(|window| Some(u32::from_ne_bytes(window.get(..4)?.try_into().ok()?)))
-        .and_then(|window| read(window, b"_NET_WM_NAME"))
-        .unwrap_or_default();
-    let name = String::from_utf8_lossy(&name);
-    name.contains("GNOME Shell") || name.contains("Mutter")
+    let window = read(root, b"_NET_SUPPORTING_WM_CHECK")?;
+    let window = u32::from_ne_bytes(window.get(..4)?.try_into().ok()?);
+    let name = String::from_utf8_lossy(&read(window, b"_NET_WM_NAME")?).into_owned();
+    Some(Desktop { window, name })
 }
 
 /// A clear window that lies under the pointer for the whole drag, on GNOME Wayland only.
@@ -1090,6 +1162,26 @@ mod tests {
         let content = Content::new(DragPayload::Opaque("item-id".into())).unwrap();
         assert!(content.part(Part::Text).is_none() && content.part(Part::Uris).is_none());
         assert_eq!(content.part(Part::Opaque), Some(&b"opaque"[..]));
+    }
+
+    #[test]
+    fn a_drag_kde_has_ended_is_noticed() {
+        // Its window went away and stayed away, whatever lies below.
+        let mut rest = Rest::default();
+        assert!(!rest.ended(true, true, true));
+        assert!(!rest.ended(true, false, true));
+        assert!(!rest.ended(false, false, true));
+        assert!(rest.ended(false, false, true));
+        // From one app to the next there is a moment without.
+        let mut rest = Rest::default();
+        assert!(!rest.ended(true, false, false));
+        assert!(!rest.ended(false, true, true));
+        assert!(!rest.ended(true, true, true));
+        // Resting over an X11 app that takes no drop is no reason to stop; over nothing it is.
+        let mut rest = Rest::default();
+        assert!((0..50).all(|_| !rest.ended(false, false, true)));
+        let mut rest = Rest::default();
+        assert_eq!((1..50).find(|_| rest.ended(false, false, false)), Some(10));
     }
 
     #[test]
