@@ -2,6 +2,9 @@
 //!
 //! A second launch activates the existing window and switches to the requested page.
 
+/// Not a page: Quit in the tray asks the open window to close as well.
+pub const QUIT: &str = "quit";
+
 /// Normalize a requested page argument into one of the active top-level pages.
 /// Legacy `"devices"` requests route into `"settings"`, where Devices now lives.
 pub fn normalize_page(page: &str) -> &'static str {
@@ -10,6 +13,7 @@ pub fn normalize_page(page: &str) -> &'static str {
         "devices" | "settings" => "settings",
         // Settings → Shortcuts (the shelf collection menu's "Shortcut…").
         "shortcuts" => "shortcuts",
+        QUIT => QUIT,
         _ => "library",
     }
 }
@@ -20,6 +24,7 @@ pub fn page_to_code(page: &str) -> usize {
         "send" => 1,
         "settings" => 3,
         "shortcuts" => 4,
+        QUIT => 5,
         _ => 0,
     }
 }
@@ -30,6 +35,7 @@ pub fn code_to_page(code: usize) -> &'static str {
         1 => "send",
         2 | 3 => "settings",
         4 => "shortcuts",
+        5 => QUIT,
         _ => "library",
     }
 }
@@ -150,7 +156,9 @@ mod win {
                         break;
                     }
                     if !GetPropW(hwnd, property.as_ptr()).is_null() {
-                        let _ = SetForegroundWindow(hwnd);
+                        if page != super::QUIT {
+                            let _ = SetForegroundWindow(hwnd);
+                        }
                         let _ = PostMessageW(hwnd, msg, code, 0);
                         return;
                     }
@@ -181,6 +189,10 @@ mod win {
     ) -> LRESULT {
         let activate_msg = activate_message_id();
         if activate_msg != 0 && msg == activate_msg {
+            if code_to_page(wparam) == super::QUIT {
+                let _ = slint::quit_event_loop();
+                return 0;
+            }
             if IsIconic(hwnd) != 0 {
                 ShowWindow(hwnd, SW_RESTORE);
             } else {
@@ -265,7 +277,9 @@ mod unix {
                             if let Ok(n) = stream.read(&mut buf) {
                                 if let Ok(raw) = std::str::from_utf8(&buf[..n]) {
                                     let trimmed = raw.trim();
-                                    if !trimmed.is_empty() {
+                                    if trimmed == super::QUIT {
+                                        let _ = slint::quit_event_loop();
+                                    } else if !trimmed.is_empty() {
                                         on_page(normalize_page(trimmed));
                                     }
                                 }
@@ -397,7 +411,7 @@ mod tests {
 
     #[test]
     fn page_code_roundtrips_and_defaults_to_library() {
-        for page in ["library", "send", "settings", "shortcuts"] {
+        for page in ["library", "send", "settings", "shortcuts", QUIT] {
             assert_eq!(code_to_page(page_to_code(page)), page);
         }
         assert_eq!(normalize_page("devices"), "settings");

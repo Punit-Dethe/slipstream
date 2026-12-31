@@ -299,6 +299,7 @@ mod imp {
                     }
                 }
                 ID_QUIT => {
+                    crate::desktop_launch::close_desktop(&self.runtime);
                     self.runtime.request_shutdown();
                 }
                 _ => {}

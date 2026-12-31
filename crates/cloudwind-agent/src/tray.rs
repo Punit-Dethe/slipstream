@@ -88,6 +88,7 @@ pub fn run(runtime: Arc<Runtime>, has_ui: bool) -> Result<()> {
                 open_desktop(&rt_menu, Some("send"));
             }
         } else if ev.id == id_quit {
+            crate::desktop_launch::close_desktop(&rt_menu);
             rt_menu.request_shutdown();
             #[cfg(feature = "shelf")]
             if slint_loop {
@@ -237,6 +238,7 @@ fn macos_tray(runtime: Arc<Runtime>, has_ui: bool) -> Result<tray_icon::TrayIcon
                     open_desktop(&rt_menu, Some("send"));
                 }
             } else if event.id == quit_id {
+                crate::desktop_launch::close_desktop(&rt_menu);
                 rt_menu.request_shutdown();
                 let _ = cloudwind_shelf_ui::slint::quit_event_loop();
             }

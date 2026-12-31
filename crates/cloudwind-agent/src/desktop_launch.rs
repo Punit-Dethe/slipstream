@@ -23,6 +23,8 @@ pub fn normalize_page(page: Option<&str>) -> &'static str {
         Some("devices") => "devices",
         Some("settings") => "settings",
         Some("shortcuts") => "shortcuts",
+        // Closes the window that is open.
+        Some("quit") => "quit",
         _ => DEFAULT_PAGE,
     }
 }
@@ -60,6 +62,15 @@ pub fn desktop_exe_near_current() -> Option<PathBuf> {
 /// Open the native desktop app on `page`, pointing at the local API of `runtime`. If `cloudwind-desktop(.exe)` is
 /// missing or fails to start, tell the user (a message box on Windows) instead of silently doing
 /// nothing.
+pub(crate) fn close_desktop(runtime: &Runtime) {
+    if let Some(exe) = desktop_exe_near_current().filter(|_| !runtime.ui_url.trim().is_empty()) {
+        let _ = Command::new(exe)
+            .args(build_launch_args(&runtime.ui_url, Some("quit"), None))
+            .stdin(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
 pub fn open_desktop(runtime: &Runtime, page: Option<&str>) {
     let api_url = runtime.ui_url.as_str();
     let token_file = runtime.config_path.as_deref().map(crate::web::token_file);

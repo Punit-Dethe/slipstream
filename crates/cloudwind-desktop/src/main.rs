@@ -49,9 +49,14 @@ fn main() -> anyhow::Result<()> {
 
     #[allow(unused_mut)]
     let Some(mut _single_guard) = single_instance::try_acquire_or_activate(&page) else {
-        cloud_backup::opened(&api);
+        if page != single_instance::QUIT {
+            cloud_backup::opened(&api);
+        }
         return Ok(());
     };
+    if page == single_instance::QUIT {
+        return Ok(());
+    }
     let opened_api = api.clone();
     std::thread::spawn(move || cloud_backup::opened(&opened_api));
 
