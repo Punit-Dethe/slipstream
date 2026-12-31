@@ -66,6 +66,8 @@ internal object DeviceLinks {
     private const val EVENT_WAIT_SECS = 50
     /** Changes that came from one computer are passed on to the others after a pause, together. */
     private const val RELAY_MS = 5_000L
+    /** The longest pauses between two looks for a computer: somebody watches and none is there, one is there or nobody watches, neither. */
+    private const val ALONE_VISIBLE_MS = 8_000L
     private const val MISSING_VISIBLE_MS = 60_000L
     private const val MISSING_MS = 300_000L
 
@@ -351,11 +353,13 @@ internal object DeviceLinks {
                     continue
                 }
                 val alone = mine.isEmpty()
-                val pause = when {
-                    alone -> ReconnectBackoff.delayMs(attempt++, Random.nextDouble())
-                    visible > 0 -> MISSING_VISIBLE_MS
+                // A computer that was there a moment ago is often back soon, at the same address and so without news.
+                val longest = when {
+                    alone && visible > 0 -> ALONE_VISIBLE_MS
+                    alone || visible > 0 -> MISSING_VISIBLE_MS
                     else -> MISSING_MS
                 }
+                val pause = ReconnectBackoff.delayMs(attempt++, Random.nextDouble(), longest)
                 if (waitForNews(ctx, network, missing.takeIf { alone || visible > 0 }, pause)) attempt = 0
             }
         } catch (e: LanRevoked) {

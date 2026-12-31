@@ -107,6 +107,8 @@ class MdnsDiscoveryTest {
         assertEquals(600L, ReconnectBackoff.delayMs(0, jitterUnit = 1.0))
         assertEquals(60_000L, ReconnectBackoff.delayMs(7, jitterUnit = 1.0))
         assertEquals(500L, ReconnectBackoff.delayMs(-3, jitterUnit = -1.0))
+        assertEquals(8_000L, ReconnectBackoff.delayMs(9, jitterUnit = 1.0, maxMs = 8_000L))
+        assertEquals(300_000L, ReconnectBackoff.delayMs(10, maxMs = 300_000L))
     }
 
     @Test

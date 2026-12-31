@@ -1142,7 +1142,8 @@ final class ShelfModel: ObservableObject {
         var lastHost: String?
         while !Task.isCancelled, let member = devices.records[id], member.live {
             do {
-                deviceStates[id] = .connecting
+                // Later attempts are frequent and stay quiet, or the state would flicker.
+                if attempt < 4 { deviceStates[id] = .connecting }
                 updateGroupState()
                 let extra = lastHost.map { [$0] } ?? []
                 let (lan, _) = try await discovery.connect(member.endpoint(for: pairing, extraAddresses: extra),
@@ -1247,7 +1248,9 @@ final class ShelfModel: ObservableObject {
                     }
                 })
                 browser.start()
-                await groupSleep(id, seconds: ConnectionPolicy.backoffSeconds(attempt: attempt, jitterUnit: Double.random(in: 0...1)))
+                let longest = groupLAN.isEmpty ? ConnectionPolicy.maxAloneSeconds : ConnectionPolicy.maxBackoffSeconds
+                await groupSleep(id, seconds: ConnectionPolicy.backoffSeconds(attempt: attempt, jitterUnit: Double.random(in: 0...1),
+                                                                              longest: longest))
                 browser.stop()
                 hints = groupHints.removeValue(forKey: id).map { [$0] } ?? []
                 attempt = min(attempt + 1, 12)

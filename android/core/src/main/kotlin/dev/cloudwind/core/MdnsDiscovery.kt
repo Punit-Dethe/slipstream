@@ -172,10 +172,10 @@ object ReconnectBackoff {
     const val MAX_MS: Long = 60_000L
     const val MAX_JITTER_FRACTION: Double = 0.2
 
-    fun delayMs(attempt: Int, jitterUnit: Double = 0.0): Long {
+    fun delayMs(attempt: Int, jitterUnit: Double = 0.0, maxMs: Long = MAX_MS): Long {
         val clampedAttempt = attempt.coerceIn(0, 10)
-        val base = minOf(INITIAL_MS shl clampedAttempt, MAX_MS)
+        val base = minOf(INITIAL_MS shl clampedAttempt, maxMs)
         val jitter = jitterUnit.coerceIn(0.0, 1.0)
-        return (base + (base * MAX_JITTER_FRACTION * jitter).toLong()).coerceAtMost(MAX_MS)
+        return (base + (base * MAX_JITTER_FRACTION * jitter).toLong()).coerceAtMost(maxMs)
     }
 }

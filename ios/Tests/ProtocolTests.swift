@@ -210,6 +210,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(schedule, [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0])
         XCTAssertEqual(ConnectionPolicy.backoffSeconds(attempt: 0, jitterUnit: 1.0), 0.6, accuracy: 0.0001)
         XCTAssertEqual(ConnectionPolicy.backoffSeconds(attempt: 8, jitterUnit: 1.0), 60.0, accuracy: 0.0001)
+        XCTAssertEqual(ConnectionPolicy.backoffSeconds(attempt: 8, jitterUnit: 1.0, longest: 8.0), 8.0, accuracy: 0.0001)
 
         XCTAssertEqual(ConnectionPolicy.reduce(.offline, event: .startConnect), .connecting)
         XCTAssertEqual(ConnectionPolicy.reduce(.connecting, event: .connected), .connected)

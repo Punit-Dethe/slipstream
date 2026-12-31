@@ -743,13 +743,15 @@ enum ConnectionEvent: Equatable {
 enum ConnectionPolicy {
     static let initialBackoffSeconds: Double = 0.5
     static let maxBackoffSeconds: Double = 60.0
+    /// Somebody looks at the app and no computer is there. One that was there a moment ago is often back soon.
+    static let maxAloneSeconds: Double = 8.0
     static let maxJitterFraction: Double = 0.2
 
-    static func backoffSeconds(attempt: Int, jitterUnit: Double = 0.0) -> Double {
+    static func backoffSeconds(attempt: Int, jitterUnit: Double = 0.0, longest: Double = maxBackoffSeconds) -> Double {
         let clamped = max(0, min(attempt, 10))
-        let base = min(initialBackoffSeconds * pow(2.0, Double(clamped)), maxBackoffSeconds)
+        let base = min(initialBackoffSeconds * pow(2.0, Double(clamped)), longest)
         let jitter = max(0.0, min(jitterUnit, 1.0))
-        return min(base * (1.0 + maxJitterFraction * jitter), maxBackoffSeconds)
+        return min(base * (1.0 + maxJitterFraction * jitter), longest)
     }
 
     static func reduce(_ state: ConnectionState, event: ConnectionEvent) -> ConnectionState {
