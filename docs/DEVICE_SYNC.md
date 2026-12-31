@@ -100,6 +100,7 @@ per database, `seq` only grows. A receiver stores one cursor per source. A sourc
   protected is skipped when serving.
 - **Echo guard**: what we write to the clipboard for a peer is never captured again. Also do not append content equal to
   something received in the last 30 s (Universal Clipboard, Windows cloud clipboard or another tool may echo it).
+  Only the last thing received counts for that long; a text that another copy followed counts for 5 s.
   A macOS capture marked as remote (`com.apple.is-remote-clipboard`) is not sent to macOS peers.
 
 ### Entry

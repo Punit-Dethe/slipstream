@@ -162,6 +162,8 @@ fn receive_cursor(conn: &Connection, source: &str) -> rusqlite::Result<Option<Fe
 }
 
 const ECHO_MS: u64 = 30_000;
+/// How long a text can still echo once another copy has followed it.
+const FOLLOWED_ECHO_MS: u64 = 5_000;
 
 fn remember_echo(conn: &Connection, key: &str, now: u64) -> rusqlite::Result<()> {
     forget_echoes(conn, now)?;
@@ -277,7 +279,9 @@ fn append_capture(
               AND (ptype != 'file' OR (origin_device = 'pc' AND desktop_peer = 0))
               AND saved_from IS NULL AND grain_dictation_id IS NULL AND hidden_from_history = 0
               AND secret_kind IS NULL AND secret_concealed = 0
-              AND NOT EXISTS (SELECT 1 FROM peer_echo WHERE key = items.dedupe_key AND expires_ms > ?2)
+              AND NOT EXISTS (SELECT 1 FROM peer_echo WHERE key = items.dedupe_key AND expires_ms > ?2
+                  AND (items.ptype = 'file' OR expires_ms > ?7
+                       OR expires_ms = (SELECT MAX(expires_ms) FROM peer_echo)))
         ").db()?;
         for it in items {
             appended += insert
@@ -287,7 +291,8 @@ fn append_capture(
                     it.bitmap,
                     remote,
                     it.file_modified,
-                    it.id.0
+                    it.id.0,
+                    now + ECHO_MS - FOLLOWED_ECHO_MS
                 ])
                 .db()?;
         }
@@ -757,6 +762,36 @@ mod tests {
         assert_eq!(uid("legacy-id").len(), 32);
         assert_eq!(uid(&new.id.0), new.id.0);
         assert_eq!(super::super::schema::user_version(&conn).unwrap(), super::super::SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn a_text_that_another_one_followed_at_once_can_be_copied_here_soon() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let text = |value: &str| NewItem::from_text(Lane::Clipboard, value, Origin::pc(None), 2);
+        let received = |seq: u64, value: &str| {
+            let cursor = FeedCursor { epoch: "a".repeat(32), seq };
+            let uid = format!("{seq:032x}");
+            let entry = (seq, uid, text(value), RichFormats::default());
+            let stored = store.commit_peer_feed("peer", &cursor, vec![entry], &[]).unwrap();
+            assert_eq!(stored.len(), 1);
+        };
+        received(1, "first");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        received(2, "second");
+        let now = super::super::sync::now_ms();
+        let sent = |value: &str, after_ms: u64| {
+            let before = store.peer_feed_window(None, now).unwrap().cursor.seq;
+            store
+                .capture_peer_text(text(value), RichFormats::default(), false, now + after_ms)
+                .unwrap();
+            store.peer_feed_window(None, now).unwrap().cursor.seq > before
+        };
+        // Another tool can still bring either of them back.
+        assert!(!sent("first", 1_000));
+        assert!(!sent("second", 6_000));
+        // By now somebody copied it.
+        assert!(sent("first", 6_000));
     }
 
     #[test]
