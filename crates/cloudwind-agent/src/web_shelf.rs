@@ -438,6 +438,18 @@ pub(crate) fn handle(
             };
             write_response(&mut stream, status, JSON, b"");
         }
+        #[cfg(target_os = "linux")]
+        ("POST", ["shortcut"]) => {
+            #[derive(Deserialize)]
+            struct Req {
+                keys: String,
+            }
+            let Some(req) = parse_body::<Req>(&mut stream, body) else { return };
+            if let Some(ui) = runtime.shelf_ui.get() {
+                ui.run_shortcut(req.keys);
+            }
+            write_response(&mut stream, "204 No Content", JSON, b"");
+        }
         ("POST", ["keep-open"]) => {
             #[derive(Deserialize)]
             struct Req {

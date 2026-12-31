@@ -36,6 +36,7 @@ use cloudwind_shelf_ui::{
 use raw_window_handle::HasWindowHandle;
 use winit::platform::{
     startup_notify::WindowAttributesExtStartupNotify, wayland::EventLoopBuilderExtWayland,
+    x11::WindowAttributesExtX11,
 };
 use winit::window::ActivationToken;
 use winit::{
@@ -43,6 +44,7 @@ use winit::{
     platform::x11::EventLoopBuilderExtX11,
 };
 
+use super::linux_gnome_keys as gnome_keys;
 use super::linux_portal::{read_portal_color_scheme, Activation, Portal, PortalBinding};
 use super::{
     default_edge_gap_logical, drop_input, finish_hide, paste_stack_host::StackShelfStatus,
@@ -91,13 +93,16 @@ pub(crate) fn select_backend() -> Result<()> {
             } else {
                 attrs
             };
-            attrs
+            let attrs = WindowAttributesExtX11::with_override_redirect(
+                attrs,
+                linux::unmanaged_windows(),
+            );
+            WindowAttributesExtWayland::with_name(attrs, "app.slipstream.agent", "slipstream")
                 .with_active(false)
                 .with_decorations(false)
                 .with_transparent(true)
                 .with_resizable(false)
                 .with_title("Slipstream Shelf")
-                .with_name("app.slipstream.agent", "slipstream")
         })
         .select()?;
     Ok(())
@@ -119,7 +124,14 @@ pub(super) fn dispatch(command: Command) {
                     host.expand_from_stack(true)
                 }
                 Command::Toggle if host.is_stack_open() => host.expand_from_stack(false),
-                Command::Show(ShowReason::Hotkey) if host.visibility.is_open() => host.focus(true),
+                // As on Windows: the shortcut closes the shelf that has the keyboard.
+                Command::Show(ShowReason::Hotkey) if host.visibility.is_open() => {
+                    if host.has_keyboard() {
+                        host.hide()
+                    } else {
+                        host.focus(true)
+                    }
+                }
                 Command::Show(ShowReason::Collection(id)) if host.visibility.is_open() => {
                     if host.is_stack_open() {
                         let _ = host.expand_from_stack(false);
@@ -160,7 +172,15 @@ pub(super) fn dispatch(command: Command) {
                         host.hide()
                     }
                 }
-                Command::SuspendShortcuts(_) => Ok(()),
+                Command::SuspendShortcuts(suspended) => {
+                    host.suspended.set(suspended);
+                    host.refresh_inputs();
+                    Ok(())
+                }
+                Command::RunShortcut(keys) => {
+                    host.run_shortcut(&keys);
+                    Ok(())
+                }
             };
             host.report(result);
         });
@@ -239,6 +259,10 @@ impl DesktopShelf {
             drag_close_timer: Timer::default(),
             arrival_timer: Timer::default(),
             pick_timer: Timer::default(),
+            strip_timer: Timer::default(),
+            strip_visit: Cell::new(StripVisit::New),
+            focus_timer: Timer::default(),
+            suspended: Cell::new(false),
             pick_keys: Cell::new(PickKeySample::default()),
             started: Instant::now(),
             drops: Default::default(),
@@ -281,6 +305,20 @@ impl Drop for DesktopShelf {
     }
 }
 
+/// Whether the pointer at the edge came there by itself.
+#[derive(Clone, Copy, PartialEq)]
+enum StripVisit {
+    New,
+    /// The strips were gone or covered. A pointer that shows up before `until` (at `point`, if
+    /// that is known) was there all along.
+    Settling {
+        until: Duration,
+        point: Option<cloudwind_platform::Point>,
+    },
+    /// It was there all along, and has not left since.
+    Resting,
+}
+
 #[derive(PartialEq)]
 struct InputConfig {
     enabled: bool,
@@ -291,6 +329,8 @@ struct InputConfig {
     slots: Vec<String>,
     hover: bool,
     drag: bool,
+    /// Where the strips that feel the pointer go.
+    edge: Edge,
 }
 
 struct Host {
@@ -313,6 +353,12 @@ struct Host {
     drag_close_timer: Timer,
     arrival_timer: Timer,
     pick_timer: Timer,
+    /// Brings the strips at the edge back after a click on one, or after the screen changed.
+    strip_timer: Timer,
+    strip_visit: Cell<StripVisit>,
+    focus_timer: Timer,
+    /// Settings is recording a shortcut: the keys must reach it.
+    suspended: Cell<bool>,
     pick_keys: Cell<PickKeySample>,
     started: Instant,
     drops: linux_drop::DropState,
@@ -335,6 +381,33 @@ impl Host {
         &self,
         patch: crate::runtime::SettingsPatch,
     ) -> Result<crate::runtime::SettingsSnapshot> {
+        if linux::wayland_session() && gnome_keys::available() {
+            let runtime = self.runtime.clone();
+            let before = self.runtime.with_shelf_settings(Clone::clone);
+            let snapshot = self.runtime.update_settings_checked(patch, |next| {
+                let mut probe = next.clone();
+                probe.enabled = true;
+                let name = |id: &CategoryId| {
+                    shortcuts::collection_name(&runtime, id).unwrap_or_default()
+                };
+                let (wanted, problems) = shortcuts::wanted(&probe, true, name);
+                if let Some(problem) = problems.into_iter().next() {
+                    anyhow::bail!(problem);
+                }
+                let (old, _) = shortcuts::wanted(&before, true, name);
+                for wanted in &wanted {
+                    if old.iter().any(|old| old.spec == wanted.spec) {
+                        continue;
+                    }
+                    if let Some(owner) = gnome_keys::taken_by(&wanted.spec) {
+                        anyhow::bail!("{} is already used by {owner}", wanted.spec);
+                    }
+                }
+                Ok(())
+            })?;
+            self.refresh_inputs();
+            return Ok(snapshot);
+        }
         if linux::wayland_session() {
             if patch.changes_open_hotkey() {
                 anyhow::bail!("Change this shortcut in your desktop's global shortcut settings");
@@ -372,15 +445,22 @@ impl Host {
     fn refresh_inputs(&self) {
         let config = self.runtime.with_shelf_settings(|settings| InputConfig {
             enabled: settings.enabled,
-            shortcuts: shortcuts::wanted(settings, true, |_| String::new()).0,
+            shortcuts: if self.suspended.get() {
+                Vec::new()
+            } else {
+                shortcuts::wanted(settings, true, |_| String::new()).0
+            },
             slots: settings.portal_capture_slots.clone(),
             hover: settings.hover_open_enabled,
             drag: settings.hot_zone_enabled,
+            edge: platform_edge(settings.position),
         });
+        // Not inside the `if let`: hiding takes the controller while the borrow would still last.
+        let controller = self.controller.borrow().clone();
         if !config.enabled {
             super::paste_stack_host::stop();
             self.report(self.hide());
-        } else if let Some(controller) = self.controller.borrow().clone() {
+        } else if let Some(controller) = controller {
             let settings = self.runtime.shelf_settings();
             let placement = self.placement.get();
             let edge_changed =
@@ -417,6 +497,7 @@ impl Host {
         let result = if config.enabled {
             self.register_inputs(&config)
         } else {
+            self.sync_gnome_keys(&[]);
             Ok(())
         };
         *self.input_config.borrow_mut() = Some(config);
@@ -427,12 +508,16 @@ impl Host {
         let Some(ui) = self.runtime.shelf_ui.get().cloned() else {
             return Ok(());
         };
+        let gnome = linux::wayland_session() && gnome_keys::available();
+        if gnome {
+            self.sync_gnome_keys(&config.shortcuts);
+        }
         if linux::wayland_session() {
             let runtime = self.runtime.clone();
             let failed = self.runtime.clone();
             let ui = ui.clone();
             let portal = Portal::start(
-                portal_bindings(&self.runtime, config),
+                (!gnome).then(|| portal_bindings(&self.runtime, config)),
                 move |activation| match activation {
                     Activation::Open(token) => {
                         let _ = slint::invoke_from_event_loop(move || {
@@ -475,7 +560,7 @@ impl Host {
             }
         }
         let motion_queued = Arc::new(AtomicBool::new(false));
-        // On a Wayland desktop the portal has the shortcuts: X11 grabs only work there while an
+        // On a Wayland desktop the desktop has the shortcuts: X11 grabs only work there while an
         // X11 window has the keyboard.
         let bindings = if linux::wayland_session() {
             Vec::new()
@@ -511,12 +596,120 @@ impl Host {
                         with_host(|host| host.pointer_button(pressed));
                     });
                 }
+                Input::StripPressed => {
+                    let _ = slint::invoke_from_event_loop(|| with_host(Host::strip_pressed));
+                }
+                Input::StripDrag => {
+                    let _ = slint::invoke_from_event_loop(|| with_host(Host::drag_at_edge));
+                }
+                Input::Layout => {
+                    let _ = slint::invoke_from_event_loop(|| {
+                        with_host(|host| host.place_strips_after(Duration::from_millis(150)));
+                    });
+                }
             })?;
         *self.x11.borrow_mut() = Some(guard);
+        self.place_strips();
         for (_, failure) in failures {
             self.runtime.record_error(failure);
         }
         Ok(())
+    }
+
+    fn sync_gnome_keys(&self, wanted: &[Wanted]) {
+        if !linux::wayland_session() || !gnome_keys::available() {
+            return;
+        }
+        let keys = wanted
+            .iter()
+            .map(|wanted| gnome_keys::Key {
+                name: shortcuts::describe(&wanted.binding, |id| {
+                    shortcuts::collection_name(&self.runtime, id).unwrap_or_default()
+                }),
+                spec: wanted.spec.clone(),
+            })
+            .collect();
+        let config = self.runtime.config_path.clone();
+        let usual = crate::default_config_path().ok();
+        gnome_keys::sync(keys, config.filter(|config| Some(config) != usual.as_ref()));
+    }
+
+    /// A key the desktop passed on with `cloudwind shortcut`.
+    fn run_shortcut(&self, keys: &str) {
+        let wanted = if keys.eq_ignore_ascii_case("open") {
+            None
+        } else {
+            let Ok(spec) = cloudwind_platform::parse_hotkey(keys) else {
+                return;
+            };
+            let known = self
+                .runtime
+                .with_shelf_settings(|settings| shortcuts::wanted(settings, true, |_| String::new()).0);
+            match known.into_iter().find(|wanted| wanted.spec == spec) {
+                Some(wanted) => Some(wanted),
+                None => return,
+            }
+        };
+        match wanted {
+            None | Some(Wanted { binding: Binding::OpenShelf, .. }) => {
+                dispatch(Command::Show(ShowReason::Hotkey));
+            }
+            Some(wanted) => {
+                if let Some(ui) = self.runtime.shelf_ui.get() {
+                    shortcuts::run(&wanted.binding, &wanted.spec, &self.runtime, ui);
+                }
+            }
+        }
+    }
+
+    /// Put the strips where the shelf's edge is now (on a Wayland desktop only).
+    fn place_strips(&self) {
+        let x11 = self.x11.borrow();
+        let Some(x11) = x11.as_ref().filter(|x11| x11.has_strips()) else {
+            return;
+        };
+        let edge = platform_edge(self.runtime.with_shelf_settings(|settings| settings.position));
+        match x11.set_strips(&linux::edge_strips(edge)) {
+            Ok(true) => {
+                // After a click the wait has no end: a menu may hold the pointer for long.
+                if !matches!(self.strip_visit.get(), StripVisit::Settling { until, .. } if until == Duration::MAX)
+                {
+                    self.settle_strips(None);
+                }
+            }
+            Ok(false) => {}
+            Err(error) => self.report(Err(error.into())),
+        }
+    }
+
+    /// A strip that appears under a resting pointer is not a visit to the edge.
+    fn settle_strips(&self, point: Option<cloudwind_platform::Point>) {
+        self.hover.borrow_mut().reset();
+        self.strip_visit.set(StripVisit::Settling {
+            until: self.started.elapsed() + Duration::from_millis(200),
+            point,
+        });
+    }
+
+    fn place_strips_after(&self, delay: Duration) {
+        self.strip_timer.start(TimerMode::SingleShot, delay, || {
+            with_host(Host::place_strips);
+        });
+    }
+
+    /// Someone clicked what lies below the strip, GNOME's clock for example. Get out of the way
+    /// for the next click, and do not open because the pointer is still there afterwards.
+    fn strip_pressed(&self) {
+        self.hover.borrow_mut().reset();
+        self.hover_timer.stop();
+        self.strip_visit.set(StripVisit::Settling {
+            until: Duration::MAX,
+            point: linux::last_pointer(),
+        });
+        if let Some(x11) = self.x11.borrow().as_ref() {
+            let _ = x11.set_strips(&[]);
+        }
+        self.place_strips_after(Duration::from_secs(2));
     }
 
     fn pointer_changed(&self, sample: Option<PointerSample>) {
@@ -532,6 +725,33 @@ impl Host {
         });
         if !self.visibility.is_open() && !hover && !drag {
             return;
+        }
+        if !self.visibility.is_open() {
+            let over = linux::pointer_over_strip();
+            let visit = match self.strip_visit.get() {
+                settling @ StripVisit::Settling { until, point }
+                    if self.started.elapsed() < until =>
+                {
+                    let near = |at: cloudwind_platform::Point| {
+                        linux::last_pointer().is_some_and(|now| {
+                            now.x.abs_diff(at.x) <= 4 && now.y.abs_diff(at.y) <= 4
+                        })
+                    };
+                    if !over {
+                        settling
+                    } else if point.is_none_or(near) {
+                        StripVisit::Resting
+                    } else {
+                        StripVisit::New
+                    }
+                }
+                StripVisit::Resting if over => StripVisit::Resting,
+                _ => StripVisit::New,
+            };
+            self.strip_visit.set(visit);
+            if over && visit != StripVisit::New {
+                return;
+            }
         }
         let Some(sample) = sample.or_else(|| linux::sample_pointer().ok()) else {
             return;
@@ -559,8 +779,12 @@ impl Host {
                 || self.paste_in_flight.get() > 0
                 || self.controller.borrow().as_ref().is_some_and(|controller| {
                     let ui = controller.window();
+                    // As on Windows: a hover-opened shelf has the keyboard too, and still goes
+                    // when the pointer leaves.
                     controller.is_dragging()
                         || (ui.get_keyboard_active() && !self.hover_open.get())
+                        || ui.get_adding_category()
+                        || ui.get_reorder_source() >= 0
                         || ui.get_category_menu_open()
                         || ui.get_pill_menu_open()
                         || ui.get_secret_auth_in_flight()
@@ -594,11 +818,7 @@ impl Host {
                 ),
             )
         } else {
-            let Some(edge) = sample.edges.resolve(preferred) else {
-                self.hover.borrow_mut().reset();
-                self.hover_timer.stop();
-                return;
-            };
+            let edge = preferred;
             if drag && sample.button_down && self.in_edge_band(sample, edge) && linux::xdnd_active()
             {
                 self.hover.borrow_mut().reset();
@@ -614,7 +834,7 @@ impl Host {
                 HoverSample {
                     cursor: sample.point,
                     monitor: sample.monitor,
-                    work: sample.work,
+                    work: sample.dock_area(edge),
                     edge,
                     scale: self.scale(Some(sample.scale)),
                     button_active: sample.button_down,
@@ -654,7 +874,7 @@ impl Host {
     fn in_edge_band(&self, sample: PointerSample, edge: Edge) -> bool {
         hover_activation_band_on(
             sample.monitor,
-            sample.work,
+            sample.dock_area(edge),
             edge,
             self.scale(Some(sample.scale)),
             Default::default(),
@@ -698,6 +918,12 @@ impl Host {
     }
 
     fn focus_changed(&self, focused: bool) {
+        // Taking the keyboard ourselves makes a late "lost" arrive after it. Ask how it really is.
+        let focused = if linux::unmanaged_windows() {
+            self.has_keyboard()
+        } else {
+            focused
+        };
         let was_active = self.controller.borrow().as_ref().is_some_and(|controller| {
             let ui = controller.window();
             let was_active = ui.get_keyboard_active();
@@ -929,6 +1155,15 @@ impl Host {
                         with_host(Host::sync_pick_keys);
                     }
                 }
+                WindowEvent::CursorEntered { .. } | WindowEvent::CursorMoved { .. } => {
+                    linux::set_pointer_over_shelf(true);
+                }
+                WindowEvent::CursorLeft { .. } => {
+                    linux::set_pointer_over_shelf(false);
+                    if linux::wayland_session() {
+                        with_host(|host| host.pointer_changed(None));
+                    }
+                }
                 WindowEvent::ScaleFactorChanged { .. } => relayout(),
                 WindowEvent::Focused(focused) => with_host(|host| host.focus_changed(*focused)),
                 WindowEvent::ThemeChanged(theme) => {
@@ -1079,16 +1314,13 @@ impl Host {
         } else {
             Some(linux::sample_pointer()?)
         };
-        let placement = sample.and_then(|PointerSample { work, edges, .. }| {
-            edges
-                .resolve(platform_edge(settings.position))
-                .map(|edge| (work, edge))
-        });
+        let edge = platform_edge(settings.position);
+        let placement = sample.map(|sample| (sample.dock_area(edge), edge));
         self.placement.set(placement);
         let controller = self.create_controller()?;
         let ui = controller.window();
         let x11_scale = sample.map(|sample| sample.scale);
-        self.layout(&controller, sample.map(|sample| sample.work), x11_scale);
+        self.layout(&controller, placement.map(|(area, _)| area), x11_scale);
         let (floating, edge_gap) = self.style_for(settings.style, placement.is_some());
         controller.set_shelf_style(floating, edge_gap);
         controller.set_shelf_breadth(settings.effective_shelf_breadth());
@@ -1218,16 +1450,13 @@ impl Host {
         } else {
             Some(linux::sample_pointer()?)
         };
-        let placement = sample.and_then(|PointerSample { work, edges, .. }| {
-            edges
-                .resolve(platform_edge(settings.position))
-                .map(|edge| (work, edge))
-        });
+        let edge = platform_edge(settings.position);
+        let placement = sample.map(|sample| (sample.dock_area(edge), edge));
         self.placement.set(placement);
         let controller = self.create_controller()?;
         let ui = controller.window();
         let x11_scale = sample.map(|sample| sample.scale);
-        self.layout(&controller, sample.map(|sample| sample.work), x11_scale);
+        self.layout(&controller, placement.map(|(area, _)| area), x11_scale);
         let (floating, edge_gap) = self.style_for(settings.style, placement.is_some());
         controller.set_shelf_style(floating, edge_gap);
         controller.set_shelf_breadth(settings.effective_shelf_breadth());
@@ -1270,6 +1499,13 @@ impl Host {
         *self.controller.borrow_mut() = Some(controller.clone());
         self.visibility.map();
         self.visibility.open();
+        // As on Windows: a shelf that somebody opened gets the keyboard, one that opens by itself
+        // does not. Hovering starts in the search field.
+        let keyboard = match reason {
+            ShowReason::Hover(_) => Some(true),
+            ShowReason::Hotkey => Some(false),
+            _ => None,
+        };
         self.hover_open.set(matches!(reason, ShowReason::Hover(_)));
         *self.auto_close.borrow_mut() = HoverAutoCloseMachine::new(24);
         if !linux::wayland_windows() {
@@ -1319,6 +1555,9 @@ impl Host {
                         host.fit_canvas()
                     });
                     host.report(result);
+                    if let Some(search) = keyboard.filter(|_| !host.opened_for_drag.get()) {
+                        host.report(host.focus(search));
+                    }
                 });
             })?;
             *self.pending_window.borrow_mut() = Some(pending);
@@ -1388,10 +1627,9 @@ impl Host {
             (work, None)
         } else if let Ok(sample) = linux::sample_pointer() {
             let preferred = platform_edge(self.runtime.with_shelf_settings(|s| s.position));
-            if let Some(edge) = sample.edges.resolve(preferred) {
-                self.placement.set(Some((sample.work, edge)));
-            }
-            (Some(sample.work), Some(sample.scale))
+            let area = sample.dock_area(preferred);
+            self.placement.set(Some((area, preferred)));
+            (Some(area), Some(sample.scale))
         } else {
             (None, None)
         };
@@ -1438,8 +1676,9 @@ impl Host {
         if let Some(controller) = self.controller.borrow().as_ref() {
             self.arrival_timer.stop();
             let ui = controller.window();
-            if let Some(window) = window_id(ui) {
-                linux::accept_keyboard(window)?;
+            if linux::unmanaged_windows() {
+                self.take_keyboard(search, 40);
+                return Ok(());
             }
             ui.window()
                 .with_winit_window(winit::window::Window::focus_window);
@@ -1449,6 +1688,39 @@ impl Host {
             }
         }
         Ok(())
+    }
+
+    fn has_keyboard(&self) -> bool {
+        self.controller.borrow().as_ref().is_some_and(|controller| {
+            let ui = controller.window();
+            window_id(ui).map_or_else(|| ui.get_keyboard_active(), linux::has_keyboard)
+        })
+    }
+
+    /// The desktop does not manage the shelf's window, so it takes the keyboard itself, as soon as
+    /// the window is on the screen.
+    fn take_keyboard(&self, search: bool, tries: u32) {
+        let Some(controller) = self.controller.borrow().clone() else {
+            return;
+        };
+        let ui = controller.window();
+        let taken = window_id(ui).map(linux::take_keyboard);
+        match taken {
+            Some(Ok(true)) => {
+                ui.set_keyboard_active(true);
+                if search {
+                    ui.invoke_focus_search();
+                }
+            }
+            Some(Err(error)) => self.report(Err(error.into())),
+            _ if tries > 0 => {
+                self.focus_timer
+                    .start(TimerMode::SingleShot, Duration::from_millis(10), move || {
+                        with_host(|host| host.take_keyboard(search, tries - 1));
+                    });
+            }
+            _ => {}
+        }
     }
 
     fn set_drop_mode(&self, active: bool) {
@@ -1495,14 +1767,18 @@ impl Host {
         }
         self.hover_timer.stop();
         self.drag_close_timer.stop();
+        self.focus_timer.stop();
         self.keep_open.set(false);
+        linux::set_pointer_over_shelf(false);
         self.outside_press.set(false);
         self.opened_for_drag.set(false);
         self.arrival_timer.stop();
         self.pick_timer.stop();
         self.pick_keys.set(PickKeySample::default());
         self.paste_in_flight.set(0);
-        self.previous_app.borrow_mut().take();
+        // Nobody gives the keyboard back for a window the desktop does not manage.
+        let had_keyboard = linux::unmanaged_windows() && self.has_keyboard();
+        let previous = self.previous_app.borrow_mut().take();
         self.hover_open.set(false);
         self.placement.set(None);
         self.bounds.set(None);
@@ -1532,6 +1808,18 @@ impl Host {
             crate::runtime::trim_memory();
         }
         self.visibility.unmap();
+        // The shelf may have covered a pointer that rests at the edge.
+        self.settle_strips(linux::last_pointer());
+        if had_keyboard {
+            match previous {
+                Some(app) if !linux::wayland_session() => {
+                    cloudwind_platform::selection::activate_window(app.id);
+                }
+                _ => {
+                    let _ = linux::release_keyboard();
+                }
+            }
+        }
         self.runtime.set_shelf_open(false);
         // Schedule the existing event-driven 2.5 s quiet settle (and 65 s follow-up) in Runtime so
         // pages freed asynchronously by the exiting card-thumbnail worker and display teardown are
@@ -1735,7 +2023,11 @@ fn notch_hooks() -> super::notch_presenter::Hooks {
         linux::prepare_window(window)?;
         linux::place(
             window,
-            cloudwind_platform::top_center_rect(sample.work, size, ui.window().scale_factor()),
+            cloudwind_platform::top_center_rect(
+                sample.dock_area(Edge::Top),
+                size,
+                ui.window().scale_factor(),
+            ),
         )?;
         Ok(())
     }

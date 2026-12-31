@@ -73,6 +73,15 @@ impl Host {
         });
     }
 
+    /// A drag from another app came over a strip at the edge.
+    pub(super) fn drag_at_edge(&self) {
+        if self.runtime.with_shelf_settings(|settings| settings.hot_zone_enabled) {
+            self.hover.borrow_mut().reset();
+            self.hover_timer.stop();
+            self.report(self.open_for_drag());
+        }
+    }
+
     /// A drag from another app reached the closed shelf's edge.
     pub(super) fn open_for_drag(&self) -> Result<()> {
         if self.visibility.is_open() {

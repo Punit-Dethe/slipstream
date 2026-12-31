@@ -16,10 +16,14 @@ pub use drag_out::drag_in_progress;
 pub(crate) use drag_out::start_drag;
 pub(crate) use drop_in::{register_drop_target, DropGuardInner};
 pub use drop_in::{drag_over, drop_pending, forget_dead_drag};
-pub use xdnd::{attach_display, set_ui_runner, DragWatch, EdgeDrag};
+pub use xdnd::{attach_display, set_ui_runner, DragWatch};
 
-pub use x11::{accept_keyboard, place, prepare_window, release_display, sample_pick_keys, window_id};
-pub use x11::{sample_pointer, xdnd_active, Input, PointerSample, PointerWatch, X11Inputs};
+pub use x11::{
+    accept_keyboard, edge_strips, has_keyboard, last_pointer, place,
+    pointer_over_strip, prepare_window, raise,
+    release_display, release_keyboard, sample_pick_keys, sample_pointer, set_pointer_over_shelf,
+    take_keyboard, window_id, xdnd_active, Input, PointerSample, PointerWatch, X11Inputs,
+};
 
 pub(crate) use clipboard::{
     set_clipboard_mixed, set_clipboard_secret_mixed, watch_clipboard, write_rich_text, Watch,
@@ -52,12 +56,24 @@ pub fn wayland_windows() -> bool {
         })
 }
 
+/// The desktop does not manage the shelf's windows (X11 override-redirect): they stay exactly
+/// where we put them, above panels, on every workspace, out of the dock and the window switcher.
+pub fn unmanaged_windows() -> bool {
+    !wayland_windows()
+}
+
 /// The clipboard goes through the compositor's data-control protocol. Desktops without it
 /// (GNOME) pass the clipboard on to XWayland in both directions, so there the X11 way works.
 /// Desktops with it (KDE, Sway) only do so while an X11 window has the keyboard.
 fn wayland_clipboard() -> bool {
     static NATIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     wayland_session() && *NATIVE.get_or_init(|| wayland_windows() || wayland::available())
+}
+
+/// GNOME, or a desktop built on it that keeps its shortcuts the same way (Ubuntu).
+pub fn gnome_desktop() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .is_ok_and(|names| names.split(':').any(|name| name.eq_ignore_ascii_case("gnome")))
 }
 
 /// The desktop asks for less motion (GNOME's "Animation Effects" switched off).
@@ -118,7 +134,7 @@ pub fn shelf_edges() -> crate::EdgeCapabilities {
     if wayland_windows() {
         return crate::EdgeCapabilities::NONE;
     }
-    sample_pointer().map_or(crate::EdgeCapabilities::NONE, |sample| sample.edges)
+    crate::EdgeCapabilities::ALL
 }
 
 fn error(error: impl std::fmt::Display) -> crate::PlatformError {

@@ -86,8 +86,9 @@ pub(super) struct Portal {
 }
 
 impl Portal {
+    /// Without `bindings` it only follows the desktop's light or dark preference.
     pub(super) fn start(
-        bindings: Vec<PortalBinding>,
+        bindings: Option<Vec<PortalBinding>>,
         activate: impl Fn(Activation) + Send + 'static,
         failed: impl FnOnce(anyhow::Error) + Send + 'static,
     ) -> Result<Self> {
@@ -113,7 +114,12 @@ impl Portal {
                         return Ok(());
                     };
                     future::block_on(future::race(
-                        run(&connection, &bindings, &activate),
+                        async {
+                            match &bindings {
+                                Some(bindings) => run(&connection, bindings, &activate).await,
+                                None => watch_colors(&connection, &activate).await,
+                            }
+                        },
                         async {
                             let _ = stopped.recv().await;
                             Ok(())
@@ -204,33 +210,6 @@ async fn run(
     .await
     .context("bind GlobalShortcuts")?;
 
-    if let Some(is_light) = read_color_scheme_on(connection).await {
-        activate(Activation::ColorScheme(is_light));
-    }
-    let settings_proxy = Proxy::new(connection, DESTINATION, ROOT, SETTINGS).await.ok();
-    let settings_stream = match settings_proxy.as_ref() {
-        Some(proxy) => proxy.receive_signal("SettingChanged").await.ok(),
-        None => None,
-    };
-    let color_watch = async {
-        if let Some(mut stream) = settings_stream {
-            while let Some(signal) = stream.next().await {
-                if let Ok((ns, key, value)) =
-                    signal.body().deserialize::<(String, String, OwnedValue)>()
-                {
-                    if ns == "org.freedesktop.appearance" && key == "color-scheme" {
-                        if let Some(is_light) = extract_portal_u32(&value)
-                            .and_then(cloudwind_platform::parse_portal_color_scheme)
-                        {
-                            activate(Activation::ColorScheme(is_light));
-                        }
-                    }
-                }
-            }
-        }
-        future::pending::<Result<()>>().await
-    };
-
     future::race(
         future::race(
             async {
@@ -257,7 +236,7 @@ async fn run(
                 }
                 bail!("portal activation stream closed");
             },
-            color_watch,
+            watch_colors(connection, activate),
         ),
         async {
             let mut closed = closed;
@@ -266,6 +245,34 @@ async fn run(
         },
     )
     .await
+}
+
+/// Report the desktop's light or dark preference now and after every change. Never ends.
+async fn watch_colors(connection: &Connection, activate: &impl Fn(Activation)) -> Result<()> {
+    if let Some(is_light) = read_color_scheme_on(connection).await {
+        activate(Activation::ColorScheme(is_light));
+    }
+    let settings = Proxy::new(connection, DESTINATION, ROOT, SETTINGS).await.ok();
+    let changes = match settings.as_ref() {
+        Some(proxy) => proxy.receive_signal("SettingChanged").await.ok(),
+        None => None,
+    };
+    if let Some(mut stream) = changes {
+        while let Some(signal) = stream.next().await {
+            if let Ok((ns, key, value)) =
+                signal.body().deserialize::<(String, String, OwnedValue)>()
+            {
+                if ns == "org.freedesktop.appearance" && key == "color-scheme" {
+                    if let Some(is_light) = extract_portal_u32(&value)
+                        .and_then(cloudwind_platform::parse_portal_color_scheme)
+                    {
+                        activate(Activation::ColorScheme(is_light));
+                    }
+                }
+            }
+        }
+    }
+    future::pending().await
 }
 
 async fn request<B>(
@@ -339,7 +346,14 @@ fn trigger(spec: &HotkeySpec) -> String {
             keys.push(name);
         }
     }
-    let key = match spec.key.as_str() {
+    let key = xkb_key(&spec.key);
+    keys.push(&key);
+    keys.join("+")
+}
+
+/// The key's name in xkbcommon, which GTK and the portal use too.
+pub(super) fn xkb_key(key: &str) -> String {
+    let key = match key {
         "Esc" => "Escape",
         "Enter" => "Return",
         "Space" => "space",
@@ -359,13 +373,11 @@ fn trigger(spec: &HotkeySpec) -> String {
         "Backslash" => "backslash",
         key => key,
     };
-    let key = if key.len() == 1 {
+    if key.len() == 1 {
         key.to_ascii_lowercase()
     } else {
         key.to_owned()
-    };
-    keys.push(&key);
-    keys.join("+")
+    }
 }
 
 /// Ask the Screenshot portal for an interactive capture (region / window picker). Blocks the

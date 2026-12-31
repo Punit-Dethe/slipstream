@@ -296,51 +296,43 @@ impl Drop for Registration {
 
 // ---- the closed shelf's edge -----------------------------------------------------------------
 
-/// Makes a strip window at the screen edge notice drags from other apps. Use it on the connection
-/// that created the strip, because that is where the messages arrive:
-///
-/// ```ignore
-/// let drags = EdgeDrag::new(&conn, strip)?;          // once, before or after mapping
-/// if drags.entered(&conn, &event)? { open_shelf() }  // for every event of that connection
-/// ```
-pub struct EdgeDrag {
-    atoms: Atoms,
-    window: Window,
-}
+/// Makes the strips at the screen edge notice drags from other apps. It works on the connection
+/// that created them, because that is where the messages arrive.
+#[derive(Clone, Copy)]
+pub(super) struct EdgeDrag(Atoms);
 
 impl EdgeDrag {
-    pub fn new(conn: &RustConnection, window: Window) -> Result<Self> {
-        let atoms = Atoms::new(conn).map_err(error)?.reply().map_err(error)?;
-        make_aware(conn, &atoms, window)?;
-        Ok(Self { atoms, window })
+    pub(super) fn new(conn: &RustConnection) -> Result<Self> {
+        Ok(Self(Atoms::new(conn).map_err(error)?.reply().map_err(error)?))
     }
 
-    /// True once for each drag that comes over the strip with something the shelf can keep.
-    pub fn entered(&self, conn: &RustConnection, event: &Event) -> Result<bool> {
-        let Event::ClientMessage(message) = event else {
-            return Ok(false);
-        };
-        if message.window != self.window || message.format != 32 {
-            return Ok(false);
+    /// Without waiting for an answer: another thread reads this connection.
+    pub(super) fn watch(&self, conn: &RustConnection, strip: Window) -> Result<()> {
+        let kind = AtomEnum::ATOM;
+        conn.change_property32(PropMode::REPLACE, strip, self.0.XdndAware, kind, &[VERSION])
+            .map(|_| ())
+            .map_err(error)
+    }
+
+    /// True once for each drag that comes over a strip with something the shelf can keep.
+    pub(super) fn entered(&self, conn: &RustConnection, message: &ClientMessageEvent) -> bool {
+        if message.format != 32 {
+            return false;
         }
+        let (atoms, strip) = (&self.0, message.window);
         let words = message.data.as_data32();
-        if message.type_ == self.atoms.XdndEnter {
+        // A source that is gone in the meantime needs no answer.
+        if message.type_ == atoms.XdndEnter {
             // Our own card on its way out must not open the shelf again.
-            return Ok(words[0] != super::drag_out::own_source()
-                && super::drop_in::takes(
-                    &self.atoms,
-                    &offered_types(conn, &self.atoms, &words),
-                ));
-        }
-        if message.type_ == self.atoms.XdndPosition {
+            return words[0] != super::drag_out::own_source()
+                && super::drop_in::takes(atoms, &offered_types(conn, atoms, &words));
+        } else if message.type_ == atoms.XdndPosition {
             // The strip itself takes nothing. The answer keeps the source going.
-            let reply = status(&self.atoms, self.window, false);
-            send(conn, words[0], words[0], self.atoms.XdndStatus, reply)?;
-        } else if message.type_ == self.atoms.XdndDrop {
-            let reply = finished(&self.atoms, self.window, false);
-            send(conn, words[0], words[0], self.atoms.XdndFinished, reply)?;
+            let _ = send(conn, words[0], words[0], atoms.XdndStatus, status(atoms, strip, false));
+        } else if message.type_ == atoms.XdndDrop {
+            let _ = send(conn, words[0], words[0], atoms.XdndFinished, finished(atoms, strip, false));
         }
-        Ok(false)
+        false
     }
 }
 
@@ -371,19 +363,6 @@ impl DragWatch {
         }
         false
     }
-}
-
-pub(super) fn make_aware(conn: &RustConnection, atoms: &Atoms, window: Window) -> Result<()> {
-    conn.change_property32(
-        PropMode::REPLACE,
-        window,
-        atoms.XdndAware,
-        AtomEnum::ATOM,
-        &[VERSION],
-    )
-    .map_err(error)?
-    .check()
-    .map_err(error)
 }
 
 #[cfg(test)]
