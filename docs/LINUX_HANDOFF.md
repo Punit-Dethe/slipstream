@@ -87,6 +87,8 @@ Extract the tarball into scratch and run its `bin/cloudwind` with the explicit c
 
 ## Manual checklist
 
+What was tried on real Ubuntu desktops on 2026-12-31, and what is still open: [audit/linux/REST.md](audit/linux/REST.md).
+
 ### GNOME Wayland, GNOME X11, and KDE or wlroots Wayland
 
 - [ ] Record Ubuntu version, compositor and `echo "$XDG_SESSION_TYPE"`. Use “Ubuntu on Xorg” at login for X11 if available. Repeat Wayland tests on KDE or wlroots if installed. On Wayland, use `wayland-info` from `wayland-utils` to record the available data-control and layer-shell globals.

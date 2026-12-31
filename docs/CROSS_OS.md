@@ -11,27 +11,27 @@ X1 adds the macOS shelf and the shared contracts for the X2 Linux port. See the 
 
 ## Parity
 
-The macOS and Linux columns are built and smoke-tested on GitHub Actions (`macos-15` and `ubuntu-24.04`). See the [macOS handoff](MACOS_HANDOFF.md) and [Linux handoff](LINUX_HANDOFF.md) for native-session checklists and remaining parity work.
+The macOS and Linux columns are built and smoke-tested on GitHub Actions (`macos-15` and `ubuntu-24.04`). See the [macOS handoff](MACOS_HANDOFF.md) and [Linux handoff](LINUX_HANDOFF.md) for native-session checklists and remaining parity work, and [the Linux list](audit/linux/REST.md) for what was tried on real desktops.
 
 | Feature | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| Launch behavior | Background agent + shelf only; desktop opens only on explicit user action; second launch is a silent no-op | Same (`LSUIElement` menu-bar agent; desktop app runs as `ActivationPolicy::Regular` in Dock only while open) | Same (`.desktop` launcher starts agent only; second launch exits silently) |
+| Launch behavior | Background agent + shelf only; desktop opens only on explicit user action; second launch is a silent no-op | Same (`LSUIElement` menu-bar agent; desktop app runs as `ActivationPolicy::Regular` in Dock only while open) | Same (`.desktop` launcher starts agent only). A second launch opens the shelf, since some desktops have no tray; after an update it takes over from the old version |
 | Shelf surface | Native layered window, software renderer | Slint winit software renderer (`softbuffer` premultiplied `CALayer`) with an AppKit popup-menu-level overlay window | Slint winit software renderer. X11 window or floating Wayland toplevel. Layer-shell pending |
 | Docking | Four edges in monitor work area | Top edge overlays the menu bar from the physical screen top (with a black hardware-notch inset on notched MacBooks); other edges use the visible frame | RandR output and EWMH work area on X11 with shared fallback. Floating Wayland offers no edges |
 | Activation and search | Non-activating reveal with Win32 focus on demand | Accessory app and inactive winit creation. Click search or use Cmd+F for keyboard activation | X11 input hint and explicit search focus. Wayland uses portal activation token when supplied |
 | Edge hover | Adaptive Win32 pointer polling | AppKit local/global motion monitors with one-shot dwell and close deadlines | XInput2 events and shared deadlines on X11. Wayland pending |
 | Global shortcut | Win32 registration | Carbon registration and app event handler (no Input Monitoring / Accessibility required) | X11 passive grabs with Lock variants. Wayland GlobalShortcuts portal where available, with a local command for desktop custom shortcuts |
-| Clipboard capture | Win32 change notifications | Pasteboard change count every 500 ms while capture is enabled and unpaused; Finder file-reference URL resolution, PNG/TIFF, HTML fallback, Grain `app.grain.dictation.v1` + `org.nspasteboard.TransientType` skip | XFixes with TARGETS/INCR. Wayland prefers ext-data-control, then wlr-data-control, and reports unavailable capture otherwise |
-| Source app | Win32 process identity and icon | Best-effort frontmost bundle identity, name and cached 32×32 icon at capture | X11 selection-owner WM_CLASS when present. Wayland attribution pending |
-| Copy and paste-back | Native clipboard and existing Windows behavior | Pasteboard write and targeted Cmd+V with read-only Accessibility status in Settings (never nags) | Native selection ownership and XWayland bridge fallback for copy. Manual paste. Automatic paste-back pending |
+| Clipboard capture | Win32 change notifications | Pasteboard change count every 500 ms while capture is enabled and unpaused; Finder file-reference URL resolution, PNG/TIFF, HTML fallback, Grain `app.grain.dictation.v1` + `org.nspasteboard.TransientType` skip | XFixes with TARGETS/INCR, on GNOME Wayland through XWayland. Other Wayland desktops: ext-data-control, then wlr-data-control |
+| Source app | Win32 process identity and icon | Best-effort frontmost bundle identity, name and cached 32×32 icon at capture | X11 selection-owner WM_CLASS when present. Unknown for Wayland apps |
+| Copy and paste-back | Native clipboard and existing Windows behavior | Pasteboard write and targeted Cmd+V with read-only Accessibility status in Settings (never nags) | Native selection ownership. Automatic paste on X11, and into X11 apps on Wayland desktops up to GNOME 46 and Plasma 5. Elsewhere Enter copies and Ctrl+V pastes |
 | Drag out and drop in | OLE and closed-edge drag strip | AppKit drag session and pasteboard drop on the visible shelf. Closed-edge drag reveal and in-shelf card drag targets are still pending | X11 reveals the shelf when an XDND drag reaches its edge and accepts local file drops. Other payloads, drag-out and Wayland data-device support are pending |
 | Tray / menu bar | Win32 tray icon (`Open Slipstream`, `Open shelf`, `Send…`, `Quit`) | `NSStatusItem` (`Open Slipstream`, `Open shelf`, `Send…`, `Quit`) | Pure-`zbus` `StatusNotifierItem` + `DBusMenu` |
 | Single instance | Named mutex (agent + desktop raise) | `flock` in `$TMPDIR/slipstream` (agent + desktop Unix-socket window raise) | `flock` in `$XDG_RUNTIME_DIR/slipstream` (agent + desktop Unix-socket window raise) |
 | Paths & LAN | `%USERPROFILE%\.config\cloudwind`, `~/Downloads`, WinSock keepalive, virtual NIC filter | `~/Library/Application Support/Slipstream` (preserves legacy `~/.config/cloudwind`), `~/Downloads`, `NSLocalNetworkUsageDescription`, `TCP_KEEPALIVE`, Apple virtual NIC filter | XDG config/data/download dirs, `0600` config, `TCP_KEEPIDLE`, Linux virtual NIC filter |
-| Thumbnails | Shared decoder and Explorer providers | Shared decoder. QuickLook deferred | Shared decoder. Evaluate native providers after measuring |
-| Inline video | Media Foundation helper | Open in player (`open`, zombie-free). AVFoundation pending | Open in player until the GStreamer helper lands |
+| Thumbnails | Shared decoder and Explorer providers | Shared decoder. QuickLook deferred | Shared decoder, then the desktop's own thumbnail programs in a sandbox |
+| Inline video | Media Foundation helper | Open in player (`open`, zombie-free). AVFoundation pending | Play opens the usual player |
 | Launch at login | Per-user registry | Per-user `LaunchAgent` plist (`Aqua`, `Interactive`), applied on next login | XDG autostart entry |
-| Packaging | Zip and Inno Setup installer | Ad-hoc-signed universal (`arm64` + `x86_64`) `.app` with `.icns` and `.dmg` | Tarball and `.deb` build script with application metadata and icons |
+| Packaging | Zip and Inno Setup installer | Ad-hoc-signed universal (`arm64` + `x86_64`) `.app` with `.icns` and `.dmg` | Tarball and `.deb` build script with application metadata, icons, polkit action and ufw profile |
 
 ## X1 macOS decisions
 
