@@ -1015,8 +1015,10 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<O
 }
 
 fn write_json(path: &Path, value: &(impl Serialize + ?Sized)) -> Result<()> {
-    let tmp = path.with_extension(format!("{}.tmp", random_id()));
-    let mut file = BufWriter::new(File::options().create_new(true).write(true).open(&tmp)?);
+    // Always the same name: writes hold the lock of the items, and what a killed program left is
+    // written over.
+    let tmp = path.with_extension("tmp");
+    let mut file = BufWriter::new(File::create(&tmp)?);
     let result = (|| {
         serde_json::to_writer_pretty(&mut file, value)?;
         file.flush()?;
@@ -1131,6 +1133,19 @@ mod tests {
         fs::write(&manifest, b"{truncated").unwrap();
         assert!(DropStore::load(dir.path()).is_err());
         assert_eq!(fs::read(&manifest).unwrap(), b"{truncated");
+    }
+
+    #[test]
+    fn what_a_killed_program_was_writing_does_not_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let store = DropStore::load(&state).unwrap();
+        fs::write(state.join("drops.tmp"), "[half of a longer list than the next one".repeat(99)).unwrap();
+        let tmp = write_tmp(dir.path(), "part", b"payload");
+        store.place(dir.path(), &tmp, "a.bin", DropMode::Save, "direct", None, "").unwrap();
+        let names: Vec<_> = fs::read_dir(&state).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["drops.json"]);
+        assert_eq!(DropStore::load(&state).unwrap().items().len(), 1);
     }
 
     #[test]
