@@ -49,6 +49,8 @@ Kinds of evidence, strongest first: **Real** (real devices and networks), **Lab*
 | 2026-12-31 | Collection without backup | Real | Changes while the phone is on mobile data, then home again | Never goes to Drive or over the hub. Right within 5 s of coming home |
 | 2026-12-31 | Change while the network switches | Real | Text added in the 2 s between Wi-Fi and mobile data | Arrives after 19 s, by the regular look at Drive |
 | 2026-12-31 | Drive after large deletions | Real, Test | 221 entries and 1 GB of files deleted at once | The settings counted each deletion as one more item in the backup. Fixed. The files themselves stay in Drive for 30 days on purpose |
+| 2026-12-31 | File added on the phone while the computer app is closed, 8 MB | Real, Test | 25 starts after the fix: closed for 6 and 20 s, closed again before it was done, and with everything left to merge | 1 to 9 s. Before, some starts took 30 to 40 s: a file already in Drive waited until everything else had been read and merged, one small file at a time, although the phone had named it over the Wi-Fi after 2 s. A program closed in the middle of that began again with the whole list |
+| 2026-12-31 | A newer copy while an older file is still arriving | Test, Lab | Own copy made during the transfer, over bad connections | The late file replaced the newer copy. Fixed |
 
 Not tried: a phone that slept for hours by itself, a phone without Google services, a computer that sleeps in the middle
 of a transfer, networks that keep devices apart, more than three computers.

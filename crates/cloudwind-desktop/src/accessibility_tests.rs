@@ -335,15 +335,26 @@ fn the_smallest_window_scrolls_to_the_focus() {
                     panic!("{page}: focus lost");
                 };
                 let area = node.item.geometry();
-                let at = node.item.map_to_window(area.origin);
-                assert!(
+                let place = || node.item.map_to_window(area.origin);
+                let seen = || {
+                    let at = place();
                     at.y >= 0.0
                         && at.x >= 0.0
                         && at.y + area.height() <= size.height + 0.5
                         && at.x + area.width() <= size.width + 0.5
-                        && node.item.is_visible(),
-                    "{page} {size:?}: {} is out of sight at {at:?} {area:?}",
-                    name(&node)
+                        && node.item.is_visible()
+                };
+                // The page can still be on its way there.
+                let start = std::time::Instant::now();
+                while !seen() && start.elapsed().as_secs() < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    settle(&ui);
+                }
+                assert!(
+                    seen(),
+                    "{page} {size:?}: {} is out of sight at {:?} {area:?}",
+                    name(&node),
+                    place()
                 );
             }
         }

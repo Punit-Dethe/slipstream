@@ -727,7 +727,11 @@ fn locked_collection_stays_hidden_and_opens_on_other_pc() {
         };
         b.pc().store.category_locked(&cat)
             && b.pc().store.has_vault().unwrap()
-            && b.pc().store.open_locked_items().unwrap().0.len() == 1
+            // It can come before it was locked, and a moment later as what is encrypted.
+            && matches!(
+                &b.pc().store.open_locked_items().unwrap().0[..],
+                [item] if item.envelope.is_some()
+            )
     });
     for pc in [a.pc(), b.pc()] {
         assert!(find(&pc.store, "a simulated private note").is_none());
