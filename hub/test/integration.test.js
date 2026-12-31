@@ -303,7 +303,7 @@ describe("slipstream-hub integration (local Worker runtime)", () => {
     await Promise.all([ws1.closeAndWait(), ws2.closeAndWait()]);
   });
 
-  test("same address replaces old socket with 4001 and sends no misleading off", async () => {
+  test("same address replaces old socket with 4001 and is announced again", async () => {
     const secret = makeSecret("replace");
     const a = makeAddr(50);
     const b = makeAddr(51);
@@ -320,6 +320,10 @@ describe("slipstream-hub integration (local Worker runtime)", () => {
 
     const closedA1 = await wsA1.closed;
     assert.equal(closedA1.code, CLOSE_REPLACED);
+
+    // B introduces itself again to whoever comes back.
+    assert.deepEqual(await wsB.nextJson(), { t: "off", id: a });
+    assert.deepEqual(await wsB.nextJson(), { t: "on", id: a });
 
     // Give time for any erroneous `off` from A1's close to arrive at B, then verify B can still message A2.
     await new Promise((r) => setTimeout(r, 80));

@@ -310,6 +310,11 @@ test("RoomState handles hibernation, error+close without double off, and 1006 un
   );
   const wsB2 = rB2.client;
   assert.equal(wsB1.closes[0].code, CLOSE_REPLACED);
+  assert.deepEqual(
+    wsA.sent.map((m) => JSON.parse(m)),
+    [{ t: "off", id: ADDR_B }, { t: "on", id: ADDR_B }],
+  );
+  wsA.sent.length = 0;
 
   room = makeRoom();
   await room.webSocketClose(wsB1, CLOSE_REPLACED, "replaced");
