@@ -67,7 +67,7 @@ import java.io.File
 private val Margin = 16.dp
 private val Gap = 10.dp
 /** Two and a half of them fit on a phone, so that the row shows that it goes on. */
-private val StoryWidth = 140.dp
+private val StoryWidth = 150.dp
 private val StoryHeight = 186.dp
 private val SmallCard = 108.dp
 

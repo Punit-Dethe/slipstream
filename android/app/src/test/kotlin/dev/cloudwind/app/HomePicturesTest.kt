@@ -85,7 +85,7 @@ class HomePicturesTest {
         ) {
             for (item in ui.shelfItems.filter { it.id in listOf("photo", "text", "link", "code", "color", "video", "note", "file") }) dev.cloudwind.app.ui.ClipGridCard(
                 item = item, thumbPath = ui.shelfThumbPaths[item.id], onClick = {}, size = dev.cloudwind.app.ui.CardSize.STORY, inCloud = item.id == "video",
-                modifier = Modifier.size(140.dp, 186.dp),
+                modifier = Modifier.size(150.dp, 186.dp),
             )
         }
     }
