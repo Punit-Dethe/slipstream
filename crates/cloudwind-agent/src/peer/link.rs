@@ -1094,12 +1094,28 @@ impl PeerManager {
     }
 
     fn endpoints(&self, record: &Record) -> Vec<SocketAddr> {
+        let (own, own_port) = {
+            let local = self.local.lock().unwrap();
+            (local.addrs.clone(), local.port)
+        };
         let discovery = self.discovery.lock().unwrap();
         let fresh = discovery
             .nearby
             .get(&record.id)
             .map_or(&[][..], |peer| &peer.endpoints[..]);
-        address_order(fresh, &record.addresses, record.port)
+        let mut order = address_order(fresh, &record.addresses, record.port);
+        // The router may have given a remembered address to this computer or to another of our
+        // devices since. Its answer says nothing about the device looked for.
+        order.retain(|endpoint| {
+            fresh.contains(endpoint)
+                || !(endpoint.port() == own_port && own.iter().any(|ip| endpoint.ip() == *ip)
+                    || discovery.nearby.values().any(|other| {
+                        other.id != record.id
+                            && other.endpoints.contains(endpoint)
+                            && self.store.get(&other.id).is_some()
+                    }))
+        });
+        order
     }
 
     fn send_final(&self, record: &Record, route: &str, preferred: Option<SocketAddr>) {

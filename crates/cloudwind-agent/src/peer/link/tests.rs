@@ -293,6 +293,35 @@ fn a_computer_whose_program_was_killed_is_not_shown_connected() {
 }
 
 #[test]
+fn a_computer_whose_address_went_to_another_one_is_only_offline() {
+    let a = Agent::new("First", true);
+    let b = Agent::new("Second", true);
+    let c = Agent::new("Third", false);
+    let (away, other) = (a.pair(&b), a.pair(&c));
+    let state = || a.manager.entries.lock().unwrap()[&away.id].current_state();
+    wait_until(|| state() == PeerState::Connected);
+    drop(b);
+    wait_until(|| state() == PeerState::Offline);
+    a.manager.discovery.lock().unwrap().nearby.insert(
+        other.id.clone(),
+        Nearby {
+            id: other.id.clone(),
+            fullname: "test".into(),
+            name: "Third".into(),
+            os: other.os,
+            endpoints: vec![c.address()],
+            add: None,
+        },
+    );
+    let mut record = a.manager.store.get(&away.id).unwrap();
+    record.addresses = vec![Ipv4Addr::LOCALHOST];
+    for port in [c.address().port(), a.address().port()] {
+        record.port = port;
+        assert!(a.manager.endpoints(&record).is_empty());
+    }
+}
+
+#[test]
 fn local_routing_persists_settings_and_rejects_foreign_origin() {
     let agent = Agent::new("First", false);
     let config = agent._dir.as_ref().unwrap().path().join("agent.json");
