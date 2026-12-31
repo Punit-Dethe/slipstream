@@ -17,7 +17,12 @@ use crate::{
 };
 
 /// Default global hotkey (SHELF_PLAN 11.2).
-pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+V";
+/// Linux uses the family of the other defaults: `Ctrl+Shift+V` is how every terminal there pastes.
+pub const DEFAULT_HOTKEY: &str = if cfg!(target_os = "linux") {
+    "Alt+Shift+V"
+} else {
+    "Ctrl+Shift+V"
+};
 /// Default "capture the current selection into All" chord. `Alt+Shift` never types characters on
 /// Windows/Linux and has no menu or AltGr clash; macOS uses `⌃⌥` (`Ctrl+Alt`) because `⌥` types
 /// characters there (docs/research/FAST_CAPTURE_RETRIEVE.md §1.2).
@@ -991,7 +996,7 @@ mod tests {
         assert_eq!(clamp_hover_open_delay_ms(220), 220);
         assert_eq!(clamp_hover_open_delay_ms(9_999), MAX_HOVER_OPEN_DELAY_MS);
         assert!(!s.clipboard_capture && !s.link_preview_opt_in);
-        assert_eq!(s.hotkey, "Ctrl+Shift+V");
+        assert_eq!(s.hotkey, DEFAULT_HOTKEY);
         assert_eq!(s.retention.clipboard_max_items, 1_000);
         let p: ShelfSettings = serde_json::from_str(
             r#"{"hotkey":"Alt+Space","retention":{"clipboard_max_items":10}}"#,

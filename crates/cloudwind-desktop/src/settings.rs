@@ -224,7 +224,9 @@ pub fn configure_platform(window: &MainWindow) {
     #[cfg(target_os = "linux")]
     let (wayland, wayland_session) = (
         cloudwind_platform::linux::wayland_windows(),
-        cloudwind_platform::linux::wayland_session(),
+        // On GNOME Slipstream keeps the shortcuts in GNOME's settings by itself.
+        cloudwind_platform::linux::wayland_session()
+            && !cloudwind_platform::linux::gnome_desktop(),
     );
     #[cfg(not(target_os = "linux"))]
     let (wayland, wayland_session) = (false, false);

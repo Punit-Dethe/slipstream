@@ -104,6 +104,13 @@ enum Cmd {
         #[arg(long)]
         no_tray: bool,
     },
+    /// Do what a Slipstream shortcut does. For desktops where you bind keys to a command yourself.
+    #[cfg(target_os = "linux")]
+    Shortcut {
+        /// `open`, or the keys as Slipstream's settings show them, such as `Alt+Shift+C`.
+        #[arg(default_value = "open")]
+        keys: String,
+    },
     /// Install Slipstream into Windows Apps & Start Menu (per-user, no admin required).
     Install {
         /// Also enable starting Slipstream automatically when Windows starts.
@@ -1327,6 +1334,34 @@ fn run_app_action(
     )
 }
 
+/// Pass a shortcut on to the running Slipstream. The desktop starts this for every key press, so
+/// it does nothing else.
+#[cfg(target_os = "linux")]
+fn run_shortcut(config: &Path, keys: &str) -> Result<()> {
+    use std::io::{Read, Write};
+    let port = load(config)?.0.ui_port.unwrap_or(web::DEFAULT_UI_PORT);
+    let token = fs::read_to_string(config.with_file_name("api-token"))
+        .context("Slipstream is not running")?;
+    let body = serde_json::json!({ "keys": keys }).to_string();
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
+        .context("Slipstream is not running")?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    write!(
+        stream,
+        "POST /api/shelf/shortcut HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Slipstream-Token: {}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        token.trim(),
+        body.len(),
+    )?;
+    let mut answer = [0; 32];
+    let read = stream.read(&mut answer)?;
+    anyhow::ensure!(
+        answer[..read].starts_with(b"HTTP/1.1 204"),
+        "Slipstream did not take the shortcut"
+    );
+    Ok(())
+}
+
 /// Entry point for the CLI binary (`cloudwind.exe`).
 pub fn run_cli() -> Result<()> {
     let cli = Cli::parse();
@@ -1355,6 +1390,8 @@ pub fn run_cli() -> Result<()> {
         Cmd::Uninstall => {
             install::uninstall()?;
         }
+        #[cfg(target_os = "linux")]
+        Cmd::Shortcut { keys } => run_shortcut(&path, &keys)?,
         Cmd::Run {
             bind,
             port,
