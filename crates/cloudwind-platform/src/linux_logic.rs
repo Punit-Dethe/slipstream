@@ -107,6 +107,21 @@ pub(crate) fn decode_gnome_copied_files(payload: &[u8]) -> Vec<Vec<u8>> {
     decode_file_uri_list(rest)
 }
 
+/// Whether `text` only repeats the copied `files`: one path or `file://` address per line.
+pub(crate) fn text_names_files(text: &str, files: &[std::path::PathBuf]) -> bool {
+    let mut lines = text.lines().map(str::trim_end).filter(|line| !line.is_empty()).peekable();
+    !files.is_empty()
+        && lines.peek().is_some()
+        && lines.all(|line| {
+            let decoded = decode_file_uri_list(line.as_bytes()).pop();
+            let decoded = decoded.as_deref().map(String::from_utf8_lossy);
+            files.iter().any(|file| {
+                let path = file.to_string_lossy();
+                path == line || decoded.as_deref() == Some(&*path)
+            })
+        })
+}
+
 /// Encode absolute file paths into `x-special/gnome-copied-files` (`copy\nfile://...`).
 pub(crate) fn encode_gnome_copied_files(paths: &[&[u8]]) -> Vec<u8> {
     let mut out = String::from("copy");
@@ -243,6 +258,17 @@ pub(crate) fn is_excluded_mime(mime: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_that_repeats_the_files_is_recognised() {
+        let files = [std::path::PathBuf::from("/h/a b.txt"), std::path::PathBuf::from("/h/ü.png")];
+        assert!(text_names_files("/h/a b.txt\n/h/ü.png", &files));
+        assert!(text_names_files("file:///h/a%20b.txt\r\nfile:///h/%C3%BC.png\r\n", &files));
+        assert!(!text_names_files("see /h/a b.txt", &files));
+        assert!(!text_names_files("/h/a b.txt\nnotes", &files));
+        assert!(!text_names_files("", &files));
+        assert!(!text_names_files("/h/a b.txt", &[]));
+    }
 
     #[test]
     fn session_type_takes_precedence_over_nested_displays() {
