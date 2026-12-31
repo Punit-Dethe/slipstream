@@ -38,10 +38,4 @@ struct HomeShelf {
             return !category.isLocked
         }
     }
-
-    static func hasPicture(_ clip: Clip) -> Bool {
-        guard clip.picture != nil || clip.has_thumb || clip.blobHash != nil else { return false }
-        if clip.kind == "link" { return clip.image_kind == "preview" && (clip.picture != nil || clip.has_thumb) }
-        return clip.kind == "image" || clip.mime?.hasPrefix("image/") == true || clip.mime?.hasPrefix("video/") == true
-    }
 }

@@ -20,11 +20,12 @@ struct HomePage<SendMenu: View>: View {
     @ViewBuilder var sendMenu: () -> SendMenu
 
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .title3) private var featureScale: CGFloat = 1
-    @ScaledMetric(relativeTo: .subheadline) private var tileScale: CGFloat = 1
+    @ScaledMetric(relativeTo: .subheadline) private var scale: CGFloat = 1
     @State private var asked = Set<String>()
 
     private let margin: CGFloat = 20
+    /// Cards grow with the text up to here.
+    private var grown: CGFloat { min(scale, 1.5) }
     private var hasLibrary: Bool { model.pairing != nil || model.hasLocalLibrary }
     private var received: Int { model.inbox.pending.count + model.inbox.received.count }
 
@@ -76,21 +77,20 @@ struct HomePage<SendMenu: View>: View {
                     .padding(.horizontal, margin)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 12) {
+                    LazyHStack(spacing: 10) {
                         ForEach(clips) { clip in
-                            Button { show(clip) } label: { ClipCard(clip, in: model, size: .feature) }
+                            Button { show(clip) } label: { ClipCard(clip, in: model, size: .story) }
                                 .buttonStyle(CardButtonStyle())
-                                .containerRelativeFrame(.horizontal) { width, _ in
-                                    clips.count == 1 ? min(width, 460) : min(width * 0.7, 290)
-                                }
+                                .frame(width: 140 * grown)
                         }
                     }
                     .scrollTargetLayout()
                 }
+                .defaultScrollAnchor(model.demo == "--screenshot-home-recent" ? .center : model.demo == "--screenshot-home-recent-2" ? .trailing : nil)
                 .contentMargins(.horizontal, margin, for: .scrollContent)
                 .scrollTargetBehavior(.viewAligned)
-                // A few words alone do not need the room of a picture.
-                .frame(height: min((clips.count == 1 && !HomeShelf.hasPicture(clips[0]) ? 176 : 264) * featureScale, 350))
+                // Two and a half cards fit, so that the row shows that it goes on.
+                .frame(height: 186 * grown)
             }
         }
     }
@@ -108,23 +108,23 @@ struct HomePage<SendMenu: View>: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 10) {
                         ForEach(model.inbox.pending) { item in
-                            PendingCard(item: item, asked: asked.contains(item.id) || model.inbox.approved.contains(item.id)) {
+                            PendingCard(item: item, asked: asked.contains(item.id) || model.inbox.approved.contains(item.id), small: true) {
                                 asked.insert(item.id)
                                 model.approve(item)
                             }
-                            .frame(width: 152 * min(tileScale, 1.4))
+                            .frame(width: 108 * grown)
                         }
                         ForEach(model.inbox.received) { entry in
-                            Button { showReceived(entry) } label: { ClipCard(entry, in: model) }
+                            Button { showReceived(entry) } label: { ClipCard(entry, in: model, size: .small) }
                                 .buttonStyle(CardButtonStyle())
-                                .frame(width: 152 * min(tileScale, 1.4))
+                                .frame(width: 108 * grown)
                         }
                     }
                     .scrollTargetLayout()
                 }
                 .contentMargins(.horizontal, margin, for: .scrollContent)
                 .scrollTargetBehavior(.viewAligned)
-                .frame(height: 152 * min(tileScale, 1.4))
+                .frame(height: 108 * grown)
             }
         }
     }
@@ -133,10 +133,10 @@ struct HomePage<SendMenu: View>: View {
 
     private var collections: some View {
         let home = model.home
-        let columns = [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 280 : 155), spacing: 12)]
+        let columns = [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 280 : 138 * grown), spacing: 10)]
         return VStack(alignment: .leading, spacing: 13) {
             SectionTitle("Collections")
-            LazyVGrid(columns: columns, spacing: 12) {
+            LazyVGrid(columns: columns, spacing: 10) {
                 place(.all, name: "All", symbol: "square.grid.2x2.fill", tint: Theme.ink2, count: home.counts.all)
                     .contextMenu {
                         if model.hasLocalLibrary { syncButton(LibraryState.allUID) }
@@ -266,43 +266,48 @@ struct PlaceTile: View {
     private var grown: CGFloat { min(scale, 1.6) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 8) {
-                Group {
-                    if let lock {
-                        MetallicFileGlyph(symbol: lock == .open ? "lock.open" : "lock", size: 25 * grown)
-                    } else {
-                        Image(systemName: symbol)
-                            .font(.system(size: 21 * grown, weight: isNew ? .light : .regular))
-                            .foregroundStyle(tint)
-                    }
-                }
-                .frame(height: 26 * grown)
-                Spacer(minLength: 0)
-                if lock == nil, count > 0 {
-                    Text("\(count)").font(.footnote).foregroundStyle(Theme.ink2).monospacedDigit()
+        HStack(spacing: 12) {
+            Group {
+                if let lock {
+                    MetallicFileGlyph(symbol: lock == .open ? "lock.open" : "lock", size: 24 * grown)
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: 18 * grown, weight: .regular))
+                        .foregroundStyle(tint)
                 }
             }
-            Spacer(minLength: 0)
-            Text(name)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.ink)
-                .lineLimit(1)
+            .frame(width: 24 * grown)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(isCounted ? 1 : 2)
+                if isCounted {
+                    Text(amount).font(.caption).foregroundStyle(Theme.ink2).lineLimit(1)
+                }
+            }
+            .multilineTextAlignment(.leading)
+            .minimumScaleFactor(isCounted ? 1 : 0.9)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 13)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 92 * grown)
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .frame(height: 62 * grown)
         .background(Theme.card, in: .rect(cornerRadius: Theme.cardRadius, style: .continuous))
         .contentShape(.rect(cornerRadius: Theme.cardRadius, style: .continuous))
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
     }
 
+    /// A locked collection does not say how much is in it.
+    private var isCounted: Bool { lock == nil && !isNew }
+    private var amount: String { count == 0 ? "Empty" : count == 1 ? "1 item" : "\(count) items" }
+
     private var spoken: String {
         if isNew { return name }
         if let lock { return "\(name), \(lock == .open ? "Unlocked" : "Locked")" }
-        return "\(name), \(count == 1 ? "1 item" : "\(count) items")"
+        return "\(name), \(amount)"
     }
 }
 
