@@ -294,11 +294,16 @@ fn read_pointer(conn: &RustConnection, index: usize, atoms: &Atoms) -> Result<Po
     };
     let (monitors, primary) = monitors(conn, screen);
     // Where the pointer really is stays unknown while it is over a Wayland window: take the
-    // primary monitor, and a point that is outside everything.
+    // monitor in use if the desktop says which, or the primary one, and a point that is outside
+    // everything.
     let output = if known {
         monitors[crate::monitor_for_point(&monitors, point).unwrap_or(primary)]
     } else {
-        monitors[primary]
+        super::sway::running()
+            .then(super::sway::focused_output)
+            .flatten()
+            .filter(|output| monitors.contains(output))
+            .unwrap_or(monitors[primary])
     };
     if !known {
         point = Point {
@@ -599,7 +604,19 @@ pub fn raise(window: u32) -> Result<()> {
 }
 
 pub fn place(window: u32, rect: Rect) -> Result<()> {
+    let sway = super::sway::running();
     with_display(|conn, _, _| {
+        if sway {
+            let state = conn.get_window_attributes(window).map_err(error)?;
+            if state.reply().map_err(error)?.map_state == MapState::UNMAPPED {
+                super::sway::appear_at(window, rect);
+            }
+            // Asking Sway for the size it already has puts the window in the middle again.
+            let size = conn.get_geometry(window).map_err(error)?.reply().map_err(error)?;
+            if (u32::from(size.width), u32::from(size.height)) == (rect.width, rect.height) {
+                return Ok(());
+            }
+        }
         let mut aux = ConfigureWindowAux::new().x(rect.x).y(rect.y);
         if rect.width > 0 && rect.height > 0 {
             aux = aux.width(rect.width).height(rect.height);
@@ -610,7 +627,7 @@ pub fn place(window: u32, rect: Rect) -> Result<()> {
             .map_err(error)?;
         Ok(())
     })?;
-    if super::sway::running() {
+    if sway {
         super::sway::place(window, rect);
     }
     Ok(())

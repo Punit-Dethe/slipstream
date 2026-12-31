@@ -4,13 +4,17 @@
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
-    sync::{mpsc, OnceLock},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        mpsc, OnceLock,
+    },
     time::Duration,
 };
 
 use crate::Rect;
 
 const RUN_COMMAND: u32 = 0;
+const GET_OUTPUTS: u32 = 3;
 const TIMEOUT: Duration = Duration::from_millis(500);
 /// Sway puts a floating window back in the middle whenever its size changes, which reaches it on
 /// another way than our commands do. So the place is given again until that has settled.
@@ -40,6 +44,33 @@ pub fn expect_window(class: &str) {
             "for_window [class=\"^{class}$\"] floating enable, border none, sticky enable"
         ));
     }
+}
+
+/// The monitor in use: the pointer is on it, or it has the window with the keyboard.
+pub(super) fn focused_output() -> Option<Rect> {
+    let answer = request(GET_OUTPUTS, "").ok()?;
+    let outputs: serde_json::Value = serde_json::from_slice(&answer).ok()?;
+    let output = outputs.as_array()?.iter().find(|output| output["focused"] == true)?;
+    let side = |name: &str| output["rect"][name].as_i64();
+    Some(Rect::new(
+        side("x")?.try_into().ok()?,
+        side("y")?.try_into().ok()?,
+        side("width")?.try_into().ok()?,
+        side("height")?.try_into().ok()?,
+    ))
+}
+
+/// Where a window that is not on the screen yet will appear. Otherwise it is seen in the middle
+/// first.
+pub(super) fn appear_at(window: u32, rect: Rect) {
+    // Sway keeps the old one of two rules that are the same, and the newest one has to win.
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let _ = command(&format!(
+        "for_window [id={window}] move absolute position {} px {} px, nop {}",
+        rect.x,
+        rect.y,
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    ));
 }
 
 pub(super) fn place(window: u32, rect: Rect) {
@@ -78,13 +109,22 @@ pub(super) fn place(window: u32, rect: Rect) {
 }
 
 fn command(text: &str) -> std::io::Result<()> {
+    // The answer says that it was done; what it was is seen on the screen.
+    request(RUN_COMMAND, text).map(drop)
+}
+
+fn request(kind: u32, text: &str) -> std::io::Result<Vec<u8>> {
     let path = std::env::var_os("SWAYSOCK").ok_or(std::io::ErrorKind::NotFound)?;
     let mut socket = UnixStream::connect(path)?;
     socket.set_read_timeout(Some(TIMEOUT))?;
     socket.set_write_timeout(Some(TIMEOUT))?;
-    socket.write_all(&message(RUN_COMMAND, text))?;
-    // The answer says that it was done; what it was is seen on the screen.
-    socket.read_exact(&mut [0; 14])
+    socket.write_all(&message(kind, text))?;
+    let mut head = [0; 14];
+    socket.read_exact(&mut head)?;
+    let length = u32::from_ne_bytes([head[6], head[7], head[8], head[9]]);
+    let mut answer = Vec::new();
+    socket.take(length.into()).read_to_end(&mut answer)?;
+    Ok(answer)
 }
 
 /// The message format of i3 and Sway: a mark, the length and the kind, then the text.

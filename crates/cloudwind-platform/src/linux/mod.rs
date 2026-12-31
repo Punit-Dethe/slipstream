@@ -120,18 +120,25 @@ pub fn init_x11_scale_env() {
     }
     let winit_env = std::env::var("WINIT_X11_SCALE_FACTOR").ok();
     let gdk_scale = std::env::var("GDK_SCALE").ok();
-    // Skip any X11 query when GDK_SCALE isn't set or WINIT_X11_SCALE_FACTOR already wins.
+    // Skip any X11 query when GDK_SCALE isn't set or WINIT_X11_SCALE_FACTOR already wins. On a
+    // Wayland desktop the answer is always needed, see below.
+    let wayland = wayland_session();
     if winit_env.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
-        || gdk_scale.as_deref().map(str::trim).is_none_or(str::is_empty)
+        || !wayland && gdk_scale.as_deref().map(str::trim).is_none_or(str::is_empty)
     {
         return;
     }
     let xft_dpi = x11::query_xft_dpi_once();
+    // A Wayland desktop that names no DPI enlarges X11 windows itself (Sway). winit would guess
+    // from the monitor's size in millimetres and enlarge them a second time.
+    let unscaled = (wayland && xft_dpi.is_none()).then_some(1.0);
     if let Some(scale) = crate::linux_logic::gdk_scale_fallback_for_winit(
         winit_env.as_deref(),
         xft_dpi,
         gdk_scale.as_deref(),
-    ) {
+    )
+    .or(unscaled)
+    {
         // Safety: invoked at the start of `main` before worker threads start.
         #[allow(unused_unsafe)]
         unsafe {
