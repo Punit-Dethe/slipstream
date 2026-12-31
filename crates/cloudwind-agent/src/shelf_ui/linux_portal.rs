@@ -17,6 +17,7 @@ use zbus::{
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 const ROOT: &str = "/org/freedesktop/portal/desktop";
 const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
+const APP_ID: &str = "app.slipstream.agent";
 const SETTINGS: &str = "org.freedesktop.portal.Settings";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 const SESSION: &str = "org.freedesktop.portal.Session";
@@ -152,19 +153,20 @@ async fn run(
     activate: &impl Fn(Activation),
 ) -> Result<()> {
     let portal = Proxy::new(connection, DESTINATION, ROOT, SHORTCUTS).await?;
-    // New portal versions let unpackaged apps declare their desktop file ID.
+    // New portal versions refuse shortcuts of an app they do not know. One that was not started from
+    // the app list has to say which desktop file it belongs to.
     if let Ok(registry) = Proxy::new(
         connection,
         DESTINATION,
         ROOT,
-        "org.freedesktop.portal.Registry",
+        "org.freedesktop.host.portal.Registry",
     )
     .await
     {
         let _: zbus::Result<()> = registry
             .call(
                 "Register",
-                &("app.slipstream.agent", HashMap::<&str, Value<'_>>::new()),
+                &(APP_ID, HashMap::<&str, Value<'_>>::new()),
             )
             .await;
     }
@@ -324,6 +326,29 @@ fn token() -> String {
         std::process::id(),
         NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)
     )
+}
+
+/// KDE keeps the key it once saved for a shortcut and ignores a new suggestion. When the user has
+/// chosen another one in our settings it has to forget the old, and asks about the new one.
+pub(super) fn forget_on_kde(ids: impl IntoIterator<Item = String>) {
+    let ids: Vec<_> = ids.into_iter().collect();
+    if ids.is_empty() || !crate::xdg::has_session_bus() {
+        return;
+    }
+    let _: zbus::Result<()> = future::block_on(async {
+        let connection = Connection::session().await?;
+        let keys = Proxy::new(
+            &connection,
+            "org.kde.kglobalaccel",
+            "/kglobalaccel",
+            "org.kde.KGlobalAccel",
+        )
+        .await?;
+        for id in &ids {
+            let _: bool = keys.call("unregister", &(APP_ID, id)).await?;
+        }
+        Ok(())
+    });
 }
 
 fn binding(binding: &PortalBinding) -> (String, HashMap<&'static str, Value<'static>>) {
