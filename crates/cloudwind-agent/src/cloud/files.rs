@@ -408,6 +408,28 @@ impl<S: ObjectStore> FileHandle<S> {
         }
     }
 
+    /// Downloads what can be downloaded already, while the engine is still busy with the rest.
+    pub(super) fn start_waiting(&self, max: u64) {
+        if !self.inner.work.lock().unwrap().active.is_empty() {
+            return;
+        }
+        let Ok(uids) = self.inner.shelf.cloud_waiting_files(BLOB, max) else {
+            return;
+        };
+        if uids.is_empty() {
+            return;
+        }
+        let mut work = self.inner.work.lock().unwrap();
+        if !self.inner.stopped.load(Ordering::Relaxed) {
+            for uid in uids {
+                if !work.later.contains(&uid) {
+                    work.later.push_back(uid);
+                }
+            }
+            self.start_queued(&mut work);
+        }
+    }
+
     fn start_queued(&self, work: &mut Work) {
         while work.active.len() < 4 {
             let request = work.queue.pop_front().or_else(|| {

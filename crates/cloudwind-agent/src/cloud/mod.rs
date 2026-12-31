@@ -946,6 +946,8 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
     /// A first sign-in reads a small file per shard and device. Reading them one at a time would
     /// spend most of the restore waiting for round trips. Failures surface in the caller's read.
     fn prefetch_states(&self, mut wanted: Vec<Object>) {
+        let (files, max) = (&self.files, self.limits.automatic_download_bytes);
+        files.start_waiting(max);
         wanted.retain(|object| !self.cache_path(&object.key).is_file());
         if wanted.len() < 2 {
             return;
@@ -961,6 +963,8 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                         {
                             next.store(wanted.len(), Ordering::Relaxed);
                         }
+                        // A file whose entry came directly from another device does not wait.
+                        files.start_waiting(max);
                     }
                 });
             }

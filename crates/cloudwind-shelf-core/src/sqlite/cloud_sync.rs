@@ -1053,6 +1053,28 @@ impl SqliteStore {
         rows.collect::<rusqlite::Result<_>>().db()
     }
 
+    /// Items whose file is not here yet and can be downloaded, newest first. Also those that
+    /// came directly from another device a moment ago and are not counted yet.
+    pub fn cloud_waiting_files(&self, blob_prefix: &str, max: u64) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT p.sync_uid FROM items p
+                 JOIN library_fields f ON f.kind = 1 AND f.uid = p.sync_uid AND f.field = 'content'
+                 JOIN cloud_inventory i ON i.key = ?1 || json_extract(f.value, '$.sha256')
+                 WHERE p.ptype = 'pending_file' AND i.bytes <= ?2 AND i.health >= 0
+                   AND i.bytes = json_extract(f.value, '$.size')
+                   AND NOT EXISTS (SELECT 1 FROM cloud_file_errors e
+                                   WHERE e.hash = json_extract(f.value, '$.sha256') AND e.direction = 0)
+                 ORDER BY p.rowid DESC LIMIT 8",
+            )
+            .db()?;
+        let rows = stmt
+            .query_map(params![blob_prefix, to_db(max)], |r| r.get(0))
+            .db()?;
+        rows.collect::<rusqlite::Result<_>>().db()
+    }
+
     pub fn cloud_file_error_state(&self, hash: &str, upload: bool) -> Result<Option<(i64, bool)>> {
         self.lock()
             .query_row(

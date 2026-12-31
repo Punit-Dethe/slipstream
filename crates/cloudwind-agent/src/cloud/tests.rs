@@ -2891,6 +2891,42 @@ fn a_start_with_much_to_merge_reads_the_files_together() {
 }
 
 #[test]
+fn a_file_known_from_a_device_nearby_does_not_wait_for_the_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let shared = cat(&a, "Shared");
+    note(&a, &shared, "first");
+    let mut ca = computer(a.clone(), &cloud, 1);
+    flush(&mut ca);
+    flush(&mut computer(b.clone(), &cloud, 2));
+    let file = pdf(&a, &shared, b"made while B was off");
+    let uid = a.cloud_item_uid(&file.id).unwrap().unwrap();
+    flush(&mut ca);
+    let page = a.library_changes(None, 500).unwrap();
+    b.apply_library_page("pc-1", &page).unwrap();
+    let item = b.cloud_pending_item(&uid).unwrap().unwrap();
+    assert!(!b.cloud_file_here(&item).unwrap());
+
+    // Nothing that has to be merged can be read at the moment.
+    for key in cloud.keys() {
+        if StateKey::parse(&key).is_some() {
+            for _ in 0..20 {
+                cloud.file_fault(&key, false, Fault::Fail);
+            }
+        }
+    }
+    for bucket in 0..=COLLECTIONS {
+        b.cloud_mark_rebuild(bucket).unwrap();
+    }
+    let mut engine = computer(b.clone(), &cloud, 2);
+    assert!(engine.tick(Tick::default()).is_err());
+    engine.file_handle().wait_idle();
+    assert!(b.cloud_file_here(&item).unwrap());
+}
+
+#[test]
 fn a_waiting_file_does_not_wait_for_changes_to_be_sent() {
     let dir = tempfile::tempdir().unwrap();
     let cloud = Fake::default();
