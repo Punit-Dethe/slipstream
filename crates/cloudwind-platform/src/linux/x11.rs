@@ -4,7 +4,7 @@ use std::{
     os::{fd::AsRawFd, unix::net::UnixStream},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     thread::{self, JoinHandle},
 };
@@ -20,7 +20,7 @@ use xkeysym::key;
 
 use crate::{Edge, HotkeySpec, Point, Rect, Result, ShelfWindowHandle};
 
-use super::{error, wayland_session, xdnd::EdgeDrag};
+use super::{error, wayland_session, xdnd::{EdgeDrag, OnTop}};
 
 /// On a Wayland desktop X11 only knows where the pointer is while it is over an X11 window. These
 /// two say whether it is over one of ours: the strips at the edge (X11 worker) or the shelf (UI).
@@ -624,11 +624,17 @@ struct Strips {
     visual: Visualid,
     colormap: Colormap,
     drags: EdgeDrag,
+    /// The same windows, for the worker.
+    listed: Arc<Mutex<Vec<Window>>>,
     windows: RefCell<Vec<(Window, Rect)>>,
 }
 
 impl Strips {
-    fn new(conn: Arc<RustConnection>, index: usize) -> Result<Self> {
+    fn new(
+        conn: Arc<RustConnection>,
+        index: usize,
+        listed: Arc<Mutex<Vec<Window>>>,
+    ) -> Result<Self> {
         use randr::ConnectionExt as _;
         let screen = &conn.setup().roots[index];
         let root = screen.root;
@@ -647,7 +653,8 @@ impl Strips {
             .map_err(error)?;
         conn.change_window_attributes(
             root,
-            &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+            &ChangeWindowAttributesAux::new()
+                .event_mask(EventMask::PROPERTY_CHANGE | EventMask::SUBSTRUCTURE_NOTIFY),
         )
         .map_err(error)?;
         conn.randr_select_input(root, randr::NotifyMask::SCREEN_CHANGE)
@@ -659,6 +666,7 @@ impl Strips {
             visual,
             colormap,
             drags,
+            listed,
             windows: RefCell::new(Vec::new()),
         })
     }
@@ -712,6 +720,8 @@ impl Strips {
             self.conn.map_window(window).map_err(error)?;
             windows.push((window, rect));
         }
+        *self.listed.lock().unwrap_or_else(|e| e.into_inner()) =
+            windows.iter().map(|&(window, _)| window).collect();
         self.conn.flush().map_err(error)?;
         Ok(true)
     }
@@ -765,14 +775,24 @@ impl X11Inputs {
                 failures.push((None, format!("Shelf pointer input: {err}")));
             }
         }
-        // Only a Wayland desktop hides the pointer from us.
-        let strips = if matches!(pointer, Some(PointerWatch::ButtonsAndMotion)) && wayland_session()
-        {
-            Strips::new(conn.clone(), index)
-                .inspect_err(|err| failures.push((None, format!("Shelf edge: {err}"))))
-                .ok()
+        let on_top = if wayland_session() {
+            conn.change_window_attributes(
+                root,
+                &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY),
+            )
+            .map_err(error)?;
+            Some(OnTop::new(&conn, root)?)
         } else {
             None
+        };
+        // Only a Wayland desktop hides the pointer from us.
+        let strips = match &on_top {
+            Some(on_top) if matches!(pointer, Some(PointerWatch::ButtonsAndMotion)) => {
+                Strips::new(conn.clone(), index, on_top.strips())
+                    .inspect_err(|err| failures.push((None, format!("Shelf edge: {err}"))))
+                    .ok()
+            }
+            _ => None,
         };
         let layout = Atoms::new(&conn).map_err(error)?.reply().map_err(error)?;
         let has_strips = strips.is_some();
@@ -803,6 +823,11 @@ impl X11Inputs {
                     if drags.is_some_and(|drags| drags.entered(conn, &event)) =>
                 {
                     callback(Input::StripDrag);
+                }
+                Event::MapNotify(event) => {
+                    if let Some(on_top) = &on_top {
+                        on_top.appeared(conn, &event);
+                    }
                 }
                 Event::RandrScreenChangeNotify(_) => callback(Input::Layout),
                 Event::PropertyNotify(event)

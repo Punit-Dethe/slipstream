@@ -296,6 +296,57 @@ impl Drop for Registration {
 
 // ---- the closed shelf's edge -----------------------------------------------------------------
 
+/// While an X11 program drags something, a Wayland desktop lays a window of its own over the Wayland
+/// app under the pointer, to pass the drag on. It overlooks windows it does not manage, like the
+/// shelf and the strips, and would cover them: a card dropped on a collection would end up in the
+/// app behind the shelf. This brings ours back to the top whenever such a window appears.
+pub(super) struct OnTop {
+    root: Window,
+    wm_check: Atom,
+    strips: Arc<Mutex<Vec<Window>>>,
+}
+
+impl OnTop {
+    pub(super) fn new(conn: &RustConnection, root: Window) -> Result<Self> {
+        let wm_check = conn
+            .intern_atom(false, b"_NET_SUPPORTING_WM_CHECK")
+            .map_err(error)?
+            .reply()
+            .map_err(error)?
+            .atom;
+        Ok(Self { root, wm_check, strips: Arc::default() })
+    }
+
+    /// Where the strips that exist now have to be listed.
+    pub(super) fn strips(&self) -> Arc<Mutex<Vec<Window>>> {
+        self.strips.clone()
+    }
+
+    /// For every window that appears on the screen.
+    pub(super) fn appeared(&self, conn: &RustConnection, event: &MapNotifyEvent) {
+        if !event.override_redirect {
+            return;
+        }
+        let desktop = conn
+            .get_property(false, self.root, self.wm_check, AtomEnum::WINDOW, 0, 1)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .and_then(|reply| reply.value32()?.next());
+        // Windows of one program share the upper part of their number.
+        let program = !conn.setup().resource_id_mask;
+        if desktop.is_none_or(|desktop| desktop & program != event.window & program) {
+            return;
+        }
+        let mut ours: Vec<Window> = targets(|targets| targets.keys().copied().collect());
+        ours.extend(self.strips.lock().unwrap_or_else(|e| e.into_inner()).iter());
+        let above = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
+        for window in ours {
+            let _ = conn.configure_window(window, &above);
+        }
+        let _ = conn.flush();
+    }
+}
+
 /// Makes the strips at the screen edge notice drags from other apps. It works on the connection
 /// that created them, because that is where the messages arrive.
 #[derive(Clone, Copy)]
