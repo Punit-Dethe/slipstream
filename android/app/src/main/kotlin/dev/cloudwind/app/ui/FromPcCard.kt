@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cloudwind.app.CLIP_VIDEO
+import dev.cloudwind.app.DROPPED_EMPTY
 import dev.cloudwind.app.FromPcAction
 import dev.cloudwind.app.HomeActions
 import dev.cloudwind.app.PendingOutboxDownload
@@ -57,7 +58,7 @@ import dev.cloudwind.core.ShelfSync
 @Composable
 fun FromPcCard(ui: UiState, a: HomeActions) {
     val col = CwTheme.colors
-    val source = ui.pcName.ifBlank { "Computer" }
+    val source = ui.droppedFrom
     var selectedReceivedId by remember { mutableStateOf<String?>(null) }
     var selectedPendingId by remember { mutableStateOf<String?>(null) }
 
@@ -71,7 +72,7 @@ fun FromPcCard(ui: UiState, a: HomeActions) {
         if (ui.pendingFromPc.isEmpty() && ui.fromPc.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(
-                    text = "Things you send from your computer appear here.",
+                    text = DROPPED_EMPTY,
                     fontSize = 16.sp,
                     color = col.ink2,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
@@ -130,7 +131,7 @@ fun FromPcCard(ui: UiState, a: HomeActions) {
 /** The sheet of what was chosen among the things sent to this phone. */
 @Composable
 internal fun FromPcSheets(ui: UiState, a: HomeActions, receivedId: String?, pendingId: String?, onDismiss: () -> Unit) {
-    val source = ui.pcName.ifBlank { "Computer" }
+    val source = ui.droppedFrom
     ui.fromPc.firstOrNull { it.id == receivedId }?.let { entry ->
         val actions = entry.actions
         ClipDetailSheet(

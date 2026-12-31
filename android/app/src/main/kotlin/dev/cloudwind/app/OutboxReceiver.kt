@@ -39,7 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * What this phone has received from the PC. Delivered ids and the "From your PC" list are small files in
+ * What this phone has received from the PC. Delivered ids and the "Dropped to you" list are small files in
  * app storage; in-flight downloads (their pending Downloads URI) and failure counts are preferences.
  */
 class OutboxStore(context: Context) {
@@ -308,7 +308,7 @@ private class DownloadIntegrityException(message: String) : IOException(message)
 
 /**
  * Pulls what the PC's shelf queued for this phone over the paired LAN link and lands it: files in Downloads,
- * text and links in the "From your PC" list plus a heads-up notification. Every item is acked only after it
+ * text and links in the "Dropped to you" list plus a heads-up notification. Every item is acked only after it
  * is safely on the phone, and handled at most once (see [DeliveredIds]).
  *
  * One check at a time per computer: the visible-app long-poll, FCM wake service, and on-demand worker

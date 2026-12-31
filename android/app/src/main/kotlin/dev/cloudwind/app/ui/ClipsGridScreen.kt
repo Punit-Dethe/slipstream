@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cloudwind.app.CLIP_VIDEO
+import dev.cloudwind.app.DROPPED_TO_YOU
 import dev.cloudwind.app.HomeActions
 import dev.cloudwind.app.ShelfMirrorEngine
 import dev.cloudwind.app.UiState
@@ -65,7 +66,7 @@ import dev.cloudwind.core.ShelfSync
 
 /**
  * 2-column Clips Grid (All / Favorites / Collection / Type) with search, type filter chips,
- * and lazy thumbnail loading. Also renders the dedicated "From your PC" view.
+ * and lazy thumbnail loading. Also renders the dedicated "Dropped to you" view.
  */
 @Composable
 fun ClipsGridScreen(
@@ -118,7 +119,7 @@ fun ClipsGridScreen(
     val screenTitle = when (filter) {
         ClipsFilter.All -> "All"
         ClipsFilter.Favorites -> "Favorites"
-        ClipsFilter.FromPc -> if (ui.pcName.isNotBlank()) "From ${ui.pcName}" else "From your computer"
+        ClipsFilter.FromPc -> DROPPED_TO_YOU
         is ClipsFilter.Collection -> collection?.name ?: "Collection"
         is ClipsFilter.Type -> kindLabel(filter.kind)
     }
@@ -571,7 +572,7 @@ private fun FromPcFullScreen(
             }
         }
         Text(
-            text = if (ui.pcName.isNotBlank()) "From ${ui.pcName}" else "From your computer",
+            text = DROPPED_TO_YOU,
             fontSize = 30.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = (-0.9).sp,

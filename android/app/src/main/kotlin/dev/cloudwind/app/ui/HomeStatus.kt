@@ -1,5 +1,6 @@
 package dev.cloudwind.app.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -9,13 +10,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,6 +32,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cloudwind.app.QuarantinedShelfOp
@@ -62,6 +70,26 @@ data class ConnectionPopoverModel(
 private val LAST_SYNC_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 private val LAST_SYNC_MONTH_DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d")
 private val LAST_SYNC_FULL_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy MMM d")
+
+fun connectionButtonContentDescription(
+    connected: Boolean,
+    pcName: String,
+): String = connectionButtonContentDescription(
+    state = if (connected) ConnectionState.CONNECTED else ConnectionState.OFFLINE,
+    pcName = pcName,
+)
+
+fun connectionButtonContentDescription(
+    state: ConnectionState,
+    pcName: String,
+): String {
+    val clean = pcName.trim()
+    return when (state) {
+        ConnectionState.CONNECTED -> if (clean.isNotEmpty()) "Connected to $clean" else "Connected to your computer"
+        ConnectionState.CONNECTING -> if (clean.isNotEmpty()) "Connecting to $clean" else "Connecting to your computer"
+        ConnectionState.OFFLINE, ConnectionState.NEEDS_PAIRING -> "Not connected"
+    }
+}
 
 fun formatLastSyncDateTime(
     lastSyncedAtMs: Long,
@@ -145,6 +173,86 @@ fun connectionPopoverModel(
 }
 
 @Composable
+internal fun ConnectionStatusButton(
+    ui: UiState,
+    onSyncNow: () -> Unit,
+) {
+    val col = CwTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    val state = ui.connectionState
+    val isConnected = state == ConnectionState.CONNECTED
+    val cloudOnly = ui.cloud.email != null && ui.devices.none { it.computer }
+    val isConnecting = state == ConnectionState.CONNECTING && !cloudOnly
+    val buttonDescription = if (cloudOnly) "Google Drive" else connectionButtonContentDescription(
+        state = state,
+        pcName = ui.pcName,
+    )
+
+    Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = buttonDescription
+                    role = Role.Button
+                }
+                .springClickable(onClick = { expanded = !expanded }),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Box(
+                modifier = Modifier.size(36.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(CircleShape)
+                        .background(col.pillBg)
+                        .border(0.5.dp, col.cardBorder, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (cloudOnly) CloudIcon(if (ui.cloud.signInAgain) col.slateTile else col.ink1, Modifier.size(18.dp))
+                    else PcTileIcon(
+                        tint = if (isConnected || isConnecting) col.ink1 else col.slateTile,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                if (isConnected || isConnecting) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = 1.dp, y = 1.dp)
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(col.bgApp)
+                            .padding(1.5.dp)
+                            .clip(CircleShape)
+                            .background(if (isConnected) col.greenSolid else col.connecting),
+                    )
+                }
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            offset = DpOffset(x = 0.dp, y = 8.dp),
+            containerColor = col.menuBg,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(0.5.dp, col.cardBorder),
+        ) {
+            ConnectionStatusPopoverContent(
+                model = connectionPopoverModel(ui, ui.nowMs()),
+                onAction = {
+                    expanded = false
+                    onSyncNow()
+                },
+            )
+        }
+    }
+}
+
+@Composable
 internal fun ConnectionStatusPopoverCard(
     model: ConnectionPopoverModel,
     onAction: () -> Unit,
@@ -175,13 +283,13 @@ internal fun ConnectionStatusPopoverContent(
     val col = CwTheme.colors
     val dotColor = when (model.tone) {
         ConnectionTone.CONNECTED -> col.greenSolid
-        ConnectionTone.SYNCING -> col.ink2
+        ConnectionTone.SYNCING -> col.connecting
         ConnectionTone.WARNING -> col.amberSolid
         ConnectionTone.DISCONNECTED -> col.slateTile
     }
     val statusColor = when (model.tone) {
         ConnectionTone.CONNECTED -> col.green
-        ConnectionTone.SYNCING -> col.ink2
+        ConnectionTone.SYNCING -> col.connecting
         ConnectionTone.WARNING -> col.amber
         ConnectionTone.DISCONNECTED -> col.ink2
     }

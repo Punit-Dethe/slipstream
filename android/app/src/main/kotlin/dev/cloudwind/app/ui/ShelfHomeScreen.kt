@@ -1,8 +1,7 @@
 package dev.cloudwind.app.ui
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,7 +30,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,7 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -54,15 +50,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cloudwind.app.CLIP_VIDEO
+import dev.cloudwind.app.DROPPED_EMPTY
+import dev.cloudwind.app.DROPPED_TO_YOU
 import dev.cloudwind.app.HomeActions
 import dev.cloudwind.app.HomeShelf
 import dev.cloudwind.app.QuarantinedShelfOp
 import dev.cloudwind.app.UiState
-import dev.cloudwind.core.SharedLibrary
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
@@ -133,10 +129,8 @@ fun ShelfHomeScreen(
             }
 
             item(key = "received") {
-                SectionTitle(if (ui.pcName.isNotBlank()) "From ${ui.pcName}" else "From your computer", top = if (ui.shelfUnsupported) 20.dp else 30.dp) {
-                    onOpenClips(ClipsFilter.FromPc)
-                }
-                if (ui.pendingFromPc.isEmpty() && ui.fromPc.isEmpty()) QuietNote("Things you send from your computer appear here.") {
+                SectionTitle(DROPPED_TO_YOU, top = if (ui.shelfUnsupported) 20.dp else 30.dp) { onOpenClips(ClipsFilter.FromPc) }
+                if (ui.pendingFromPc.isEmpty() && ui.fromPc.isEmpty()) QuietNote(DROPPED_EMPTY) {
                     ReceiveTrayIcon(col.ink2, Modifier.size(21.dp))
                 } else ReceivedRow(ui, fromPcActions, onReceived = { receivedId = it }, onPending = { pendingId = it })
             }
@@ -154,8 +148,7 @@ fun ShelfHomeScreen(
                 ) {
                     for (place in row) PlaceTile(
                         place = place,
-                        ui = ui,
-                        onRequestThumb = onRequestThumb,
+                        lockedOpen = ui.lockedOpen,
                         onClick = { place.filter?.let(onOpenClips) ?: onNewCollection() },
                         onLongClick = when {
                             place.category != null -> { { onEditCollection(place.category) } }
@@ -189,22 +182,20 @@ fun ShelfHomeScreen(
 private fun HomeHeader(ui: UiState, onOpenSettings: () -> Unit, onSyncNow: () -> Unit) {
     val col = CwTheme.colors
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = Margin, end = Margin, top = 10.dp),
-        verticalAlignment = Alignment.Top,
+        modifier = Modifier.fillMaxWidth().padding(start = Margin, end = Margin, top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = "Slipstream",
-                fontSize = 32.sp,
-                lineHeight = 38.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-1.0).sp,
-                color = col.ink1,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            ConnectionStatusLine(ui, onSyncNow)
-        }
+        Text(
+            text = "Slipstream",
+            fontSize = 32.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-1.0).sp,
+            color = col.ink1,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        ConnectionStatusButton(ui, onSyncNow)
         Box(
             modifier = Modifier
                 .size(48.dp)
@@ -215,74 +206,12 @@ private fun HomeHeader(ui: UiState, onOpenSettings: () -> Unit, onSyncNow: () ->
                 },
             contentAlignment = Alignment.CenterEnd,
         ) {
-            Box(Modifier.size(40.dp).clip(CircleShape).background(col.pillBg), contentAlignment = Alignment.Center) {
-                GearIcon(col.ink1, Modifier.size(20.dp))
-            }
-        }
-    }
-}
-
-/** One line under the name. It opens the details and Sync now. */
-@Composable
-internal fun ConnectionStatusLine(ui: UiState, onSyncNow: () -> Unit) {
-    val col = CwTheme.colors
-    var expanded by remember { mutableStateOf(false) }
-    val model = connectionPopoverModel(ui, ui.nowMs())
-    Box {
-        Row(
-            modifier = Modifier
-                .heightIn(min = 40.dp)
-                .springClickable(pressedScale = 0.98f) { expanded = true }
-                .semantics(mergeDescendants = true) { role = Role.Button }
-                .padding(end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
             Box(
-                Modifier.size(7.dp).clip(CircleShape).background(
-                    when (model.tone) {
-                        ConnectionTone.CONNECTED -> col.greenSolid
-                        ConnectionTone.WARNING -> col.amberSolid
-                        ConnectionTone.SYNCING -> col.ink2
-                        ConnectionTone.DISCONNECTED -> col.ink3
-                    },
-                ),
-            )
-            Text(
-                text = connectionLine(model),
-                fontSize = 14.5.sp,
-                lineHeight = 19.sp,
-                color = if (model.tone == ConnectionTone.WARNING) col.amber else col.ink2,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            offset = DpOffset(x = 0.dp, y = 4.dp),
-            containerColor = col.menuBg,
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(0.5.dp, col.cardBorder),
-        ) {
-            ConnectionStatusPopoverContent(
-                model = model,
-                onAction = {
-                    expanded = false
-                    onSyncNow()
-                },
-            )
+                Modifier.size(36.dp).clip(CircleShape).background(col.pillBg).border(0.5.dp, col.cardBorder, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) { GearIcon(col.ink1, Modifier.size(18.dp)) }
         }
     }
-}
-
-/** The popover in one line. */
-internal fun connectionLine(model: ConnectionPopoverModel): String = when {
-    model.title in listOf("Connected", "Connecting…", "Not connected") -> if (model.tone == ConnectionTone.WARNING) model.statusText else model.title
-    model.title in model.statusText -> model.statusText
-    model.title == "Your computers" -> model.statusText
-    // A long name leaves room for what is going on.
-    else -> "${model.title.let { if (it.length > 26) it.take(24).trimEnd() + "…" else it }} · ${model.statusText}"
 }
 
 // ---- Sections ----
@@ -407,7 +336,7 @@ private fun RequestThumb(item: ShelfItem, ui: UiState, onRequestThumb: (String) 
 
 @Composable
 private fun ReceivedRow(ui: UiState, actions: HomeActions, onReceived: (String) -> Unit, onPending: (String) -> Unit) {
-    val source = ui.pcName.ifBlank { "Computer" }
+    val source = ui.droppedFrom
     val state = rememberLazyListState()
     val card = 152.dp * cardTextScale().coerceAtMost(1.3f)
     LazyRow(
@@ -439,78 +368,68 @@ private class Place(
     /** Null for New Collection. */
     val filter: ClipsFilter?,
     val count: Int = 0,
-    val glimpses: List<ShelfItem> = emptyList(),
     val category: ShelfCategory? = null,
 )
 
 private fun places(ui: UiState, shelf: HomeShelf): List<Place> = buildList {
-    add(Place("all", "All", ClipsFilter.All, shelf.all, shelf.glimpses[SharedLibrary.ALL_UID].orEmpty()))
-    add(Place("favorites", "Favorites", ClipsFilter.Favorites, shelf.favorites, shelf.glimpses[HomeShelf.FAVORITES].orEmpty()))
+    add(Place("all", "All", ClipsFilter.All, shelf.all))
+    add(Place("favorites", "Favorites", ClipsFilter.Favorites, shelf.favorites))
     for (category in ui.shelfCategories) {
-        add(Place("c-${category.id}", category.name, ClipsFilter.Collection(category.id), shelf.byCategory[category.id] ?: 0, shelf.glimpses[category.id].orEmpty(), category))
+        add(Place("c-${category.id}", category.name, ClipsFilter.Collection(category.id), shelf.byCategory[category.id] ?: 0, category))
     }
     add(Place("new", "New Collection", null))
 }
 
-/** All, Favorites or a collection: its newest pictures, its colour, its name and how much is in it. */
+/** All, Favorites or a collection: its icon, its name and how much is in it. */
 @Composable
 private fun PlaceTile(
     place: Place,
-    ui: UiState,
-    onRequestThumb: (String) -> Unit,
+    lockedOpen: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val col = CwTheme.colors
     val locked = place.category?.locked == true
-    val glimpses = if (locked) emptyList() else place.glimpses.take(3)
-    for (item in glimpses) RequestThumb(item, ui, onRequestThumb)
-    val paths = if (locked) emptyList() else place.glimpses.mapNotNull { ui.shelfThumbPaths[it.id] }.take(3)
     val spoken = when {
         place.filter == null -> place.name
-        locked -> "${place.name}, ${if (ui.lockedOpen) "Unlocked" else "Locked"}"
+        locked -> "${place.name}, ${if (lockedOpen) "Unlocked" else "Locked"}"
         else -> "${place.name}, ${if (place.count == 1) "1 item" else "${place.count} items"}"
     }
     CardText {
         Column(
             modifier = modifier
-                .height(146.dp * cardTextScale())
+                .height(92.dp * cardTextScale())
                 .springClickable(pressedScale = 0.975f, onLongClick = onLongClick, onLongClickLabel = "Collection settings", onClick = onClick)
                 .semantics(mergeDescendants = true) {
                     contentDescription = spoken
                     role = Role.Button
                 }
                 .clip(RoundedCornerShape(CardRadius))
-                .background(col.bgCard),
+                .background(col.bgCard)
+                .padding(horizontal = 14.dp, vertical = 13.dp)
+                .clearAndSetSemantics { },
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Box(Modifier.weight(1f).fillMaxWidth().padding(start = 7.dp, end = 7.dp, top = 7.dp), contentAlignment = Alignment.Center) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                val icon = Modifier.size(26.dp)
                 when {
-                    locked -> if (ui.lockedOpen) SecretUnlockedIcon(Modifier.size(34.dp)) else SecretLockIcon(Modifier.size(34.dp))
-                    place.filter == null -> PlusIcon(col.ink2, Modifier.size(26.dp))
-                    paths.isEmpty() -> PlaceIcon(place, Modifier.size(34.dp))
-                    else -> Mosaic(paths)
+                    locked -> if (lockedOpen) SecretUnlockedIcon(icon) else SecretLockIcon(icon)
+                    place.filter == null -> PlusIcon(col.ink2, icon.padding(2.dp))
+                    else -> PlaceIcon(place, icon)
                 }
+                if (!locked && place.count > 0) Text(place.count.toString(), fontSize = 14.sp, lineHeight = 20.sp, color = col.ink2)
             }
-            Row(
-                modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp).clearAndSetSemantics { },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                if (paths.isNotEmpty()) PlaceIcon(place, Modifier.size(16.dp))
-                Text(
-                    text = place.name,
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.1).sp,
-                    color = col.ink1,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (!locked && place.count > 0) Text(place.count.toString(), fontSize = 13.sp, lineHeight = 20.sp, color = col.ink2)
-            }
+            Text(
+                text = place.name,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.1).sp,
+                color = col.ink1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -522,25 +441,6 @@ private fun PlaceIcon(place: Place, modifier: Modifier) {
         ClipsFilter.All -> HistoryGridTabIcon(col.ink2, modifier)
         ClipsFilter.Favorites -> StarIcon(col.amberSolid, filled = true, modifier = modifier)
         else -> FolderFilledIcon(collectionColor(place.category?.color, col.ink2, col.isDark), modifier)
-    }
-}
-
-/** One picture fills it, two share it, a third goes under the second. */
-@Composable
-private fun Mosaic(paths: List<String>) {
-    Row(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        Piece(paths[0], Modifier.weight(if (paths.size == 3) 1.75f else 1f).fillMaxHeight())
-        if (paths.size > 1) Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            for (path in paths.drop(1)) Piece(path, Modifier.weight(1f).fillMaxWidth())
-        }
-    }
-}
-
-@Composable
-private fun Piece(path: String, modifier: Modifier) {
-    val picture = rememberShelfThumb(path)
-    Box(modifier.background(CwTheme.colors.bgElevated)) {
-        if (picture != null) Image(picture, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
     }
 }
 

@@ -1,7 +1,6 @@
 package dev.cloudwind.app
 
 import dev.cloudwind.app.ui.Appearance
-import dev.cloudwind.core.SharedLibrary
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfItem
 import org.junit.Assert.assertEquals
@@ -25,7 +24,7 @@ class HomeShelfTest {
 
     private fun home(categories: List<ShelfCategory>, vararg items: ShelfItem) = HomeShelf.of(items.toList(), categories, sharedCollections = true)
 
-    private fun everything(home: HomeShelf) = (home.recent + home.glimpses.values.flatten()).map { it.id }.toSet()
+    private fun everything(home: HomeShelf) = home.recent.map { it.id }.toSet()
 
     @Test
     fun recent_is_the_newest_first_and_ends_somewhere() {
@@ -46,9 +45,7 @@ class HomeShelfTest {
             item("read", kind = "image", places = listOf("open"), locked = true),
         )
         assertEquals(setOf("fine"), everything(home))
-        assertNull(home.glimpses["closed"])
         assertNull("A locked collection does not say how much is in it", home.byCategory["closed"])
-        assertNull(home.glimpses[HomeShelf.FAVORITES])
     }
 
     @Test
@@ -107,10 +104,12 @@ class HomeShelfTest {
     }
 
     @Test
-    fun glimpses_are_the_newest_pictures_of_a_place() {
-        val home = home(listOf(category("open")), *Array(9) { item("$it", kind = if (it == 8) "text" else "image", created = it.toLong(), places = listOf("open")) })
-        assertEquals((2..7).reversed().map(Int::toString), home.glimpses["open"]?.map { it.id })
-        assertEquals(HomeShelf.GLIMPSE_LIMIT, home.glimpses[SharedLibrary.ALL_UID]?.size)
+    fun a_dropped_item_never_gets_the_name_of_the_wrong_computer() {
+        fun computer(id: String) = DeviceRow(id, id, thisPhone = false, connected = true, computer = true)
+        val one = UiState(pcName = "Studio PC", devices = listOf(computer("a")))
+        assertEquals("Studio PC", one.droppedFrom)
+        assertEquals("Your computers", one.copy(devices = listOf(computer("a"), computer("b"))).droppedFrom)
+        assertEquals("Your computer", UiState().droppedFrom)
     }
 
     @Test

@@ -32,7 +32,7 @@ object FromPcIntents {
         Intent(Intent.ACTION_VIEW, Uri.parse(url.trim())).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     /** Android 13+ shows its own "copied" confirmation; older versions get a short toast. */
-    fun copy(ctx: Context, text: String) = copy(ctx, ClipData.newPlainText("From your computer", text))
+    fun copy(ctx: Context, text: String) = copy(ctx, ClipData.newPlainText(DROPPED_TO_YOU, text))
 
     /** For encrypted items: the keyboard and the system do not show what was copied. */
     fun copySecret(ctx: Context, text: String) = copy(ctx, secretClip(text))
@@ -64,7 +64,7 @@ object FromPcNotifications {
     const val EXTRA_OUTBOX_ID = "outbox_id"
     const val EXTRA_NOTIFICATION = "notification"
 
-    /** Notifications are allowed for the app and the "From your PC" channel isn't switched off. */
+    /** Notifications are allowed for the app and the "Dropped to you" channel isn't switched off. */
     fun enabled(ctx: Context): Boolean {
         val nmc = NotificationManagerCompat.from(ctx)
         if (!nmc.areNotificationsEnabled()) return false

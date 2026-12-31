@@ -146,7 +146,7 @@ config or open the test Shelf with its tray menu.
 - [ ] Before pairing and the first LAN check-in, confirm **Your phone (Cloudwind)** is absent. Open the paired Android
   app on home Wi-Fi and confirm the device appears with an online indicator.
 - [ ] With the phone app open, drop a photo on the phone chip. Confirm a **Saved to Downloads** notification within
-  about two seconds, an entry under **From your PC**, and removal from the desktop app's **Send** page after delivery.
+  about two seconds, an entry under **Dropped to you**, and removal from the desktop app's **Send** page after delivery.
 - [ ] Drop three files together. Confirm one grouped notification, original contents and names in **Downloads**, and
   a numbered suffix such as `name (1).ext` if a name is taken. **View** opens the file or the Downloads screen.
 - [ ] Drop non-ASCII text and a link. Confirm **Copy** preserves the exact text and **Open** launches the link. Send
@@ -165,7 +165,7 @@ config or open the test Shelf with its tray menu.
   on the PC and no completed file or success notification appears on the phone.
 - [ ] Stop the PC agent after the phone publishes a file and before the acknowledgement reaches the PC. Restart the
   agent and confirm the queue clears on the next acknowledgement, with one saved copy and one notification.
-- [ ] Turn Android notifications off and send text. Confirm it appears under **From your PC** with **Copy** and that
+- [ ] Turn Android notifications off and send text. Confirm it appears under **Dropped to you** with **Copy** and that
   **Turn On** opens the notification settings.
 - [ ] With under about 64 MB free on the phone, send a large file. Confirm it stays queued, a failure notification
   appears after three tries, and freeing space allows delivery.
@@ -221,8 +221,8 @@ concurrent writers).
 
 ### Android clipboard-first shelf sync (WP-A1 + WP-S2)
 
-- [ ] Open the paired Android app on home Wi-Fi → Home shows **All Clips**, **Favorites**, **From your PC**,
-  shared **Collections** with colors and counts, **Types**, and the PC connection status row.
+- [ ] Open the paired Android app on home Wi-Fi → Home shows **Recent**, **Dropped to you**, **Collections** (All, Favorites and
+  the shared ones with colors and counts), **Types**, and the round connection button left of Settings.
 - [ ] Set a custom **Device Name** in **Settings** → confirm the PC shows the new phone name (`X-Cloudwind-Device-Name`).
 - [ ] Copy text in another app on the phone, return to Cloudwind, and tap **Paste** → pick a collection (or tap Paste
   inside a collection) → clip appears immediately and shows up on the PC shelf.
@@ -234,7 +234,7 @@ concurrent writers).
 - [ ] Verify an image card loads its thumbnail lazily when visible and a >64 KiB text or file clip downloads its full
   payload only when opened/copied/shared.
 - [ ] Against an older PC without `/lan/v1/shelf/changes` (404), confirm shelf sync features hide quietly with the
-  **"Update Cloudwind on your PC"** hint while **From your PC** keeps working.
+  **"Update Cloudwind on your PC"** hint while **Dropped to you** keeps working.
 - [ ] Run `cd android && ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug` (all tests and APK build pass).
 
 ### Thumbnails

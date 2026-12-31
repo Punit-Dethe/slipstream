@@ -114,6 +114,10 @@ data class UiState(
     /** The time of the last change, or the clock of the phone. */
     fun nowMs(): Long = if (nowSecs > 0L) nowSecs * 1000L else System.currentTimeMillis()
 
+    /** Where a received item came from. Its entry does not say which computer it was, so with several no name is given. */
+    val droppedFrom: String
+        get() = if (devices.count { it.computer } > 1) "Your computers" else pcName.ifBlank { "Your computer" }
+
     /** The item as it can be shown now. */
     fun clip(id: String): ShelfItem? {
         val item = lockedItems.firstOrNull { it.id == id } ?: shelfItems.firstOrNull { it.id == id } ?: return null
