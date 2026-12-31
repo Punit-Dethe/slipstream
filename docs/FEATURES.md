@@ -47,6 +47,7 @@ Open it from the tray icon (**Open Slipstream**). It closes completely when you 
 - **Full-window preview:** double-click a card or press `Space`. The arrow keys go to the next one. Pictures, text, code and links are shown whole, next to where they came from and what can be done with them.
 - **Choose several:** `Ctrl+click`, `Shift+click` or `Ctrl+A`, then copy, add to a collection, send to a device or delete. A delete can be undone for 5 seconds.
 - **Drag:** onto a collection in the sidebar, or out of the window into another app. Drop files on the **Devices** page to send them.
+- **Devices in one place:** your computers and phones in rows, what each collection syncs and backs up, Google Drive, and received files are all on the **Devices** page. Drag files onto a device to send them to it.
 - **Room for the cards:** the button next to the name shrinks the sidebar to its icons.
 
 | Shortcut | Action |

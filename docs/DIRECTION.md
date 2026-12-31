@@ -58,6 +58,11 @@ Cloudwind is turning into a **clipboard-first app with fast two-way phone ↔ PC
   move into the desktop app; settings that aren't useful are dropped. Its first page is the library
   (2027-01-01): every card in one grid of equal cards, collections in a sidebar that shrinks to icons,
   settings at the bottom of it. Light and dark.
+  **Where settings live** (2027-01-01): everything about devices, what syncs, the Google Drive backup,
+  the clipboard between computers and received files is on **Devices**; how the Shelf looks and opens
+  (and that it starts with the computer) is on **Shelf**, below a picture of it that follows every
+  change; **Clipboard**, **Shortcuts** and **About** (with diagnostics) are the rest. There is no
+  General or Overview page. Devices are rows with a small picture that open for their details.
 - **Hardening defaults** (from the audits): History keeps 500 items / 15 days / 512 MB of files
   that are stored only for History (favorites, categories and kept items are never auto-deleted); phone → category files are capped
   at 50 MB with a one-tap "Quick Send instead"; PC → phone sends auto-download up to 100 MB and ask above

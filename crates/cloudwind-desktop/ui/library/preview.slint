@@ -6,7 +6,7 @@ import { Icon } from "../icon.slint";
 import { ButtonFocus, Hairline, PillButton } from "../settings/controls.slint";
 import { TitleBarState } from "../titlebar.slint";
 import { LibraryState, LibPreview } from "types.slint";
-import { FileSheet } from "card.slint";
+import { CardGlyph } from "card.slint";
 
 component IconButton inherits Rectangle {
     in property <string> label;
@@ -176,6 +176,11 @@ export component PreviewView inherits Rectangle {
                     height: 100%;
                     alignment: center;
                     spacing: 7px;
+                    if !d.has-picture && !d.loading: HorizontalLayout {
+                        padding-bottom: 14px;
+                        alignment: center;
+                        CardGlyph { size: 88px; kind: "link"; }
+                    }
                     if d.has-picture: HorizontalLayout {
                         padding-bottom: 14px;
                         alignment: center;
@@ -209,8 +214,7 @@ export component PreviewView inherits Rectangle {
                     spacing: 18px;
                     HorizontalLayout {
                         alignment: center;
-                        if d.kind == "secret": Icon { width: 44px; height: 44px; name: "lock"; line: 1.6px; ink: DesktopTheme.ink-2; }
-                        if d.kind != "secret": FileSheet { size: 128px; ext: d.file-ext; }
+                        CardGlyph { size: d.kind == "secret" ? 72px : 104px; kind: d.kind; family: d.file-family; }
                     }
                     if d.kind == "secret": Text {
                         text: "It stays hidden until you show it.";

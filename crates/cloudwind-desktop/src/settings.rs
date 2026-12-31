@@ -927,9 +927,7 @@ pub fn refresh(window: &MainWindow) {
 
 pub fn refresh_activity(window: &MainWindow, api: Api) {
     let state = window.global::<SettingsState>();
-    if (state.get_category() != "About" && state.get_category() != "General")
-        || !state.get_advanced_open()
-    {
+    if state.get_category() != "About" || !state.get_advanced_open() {
         return;
     }
     let weak = window.as_weak();

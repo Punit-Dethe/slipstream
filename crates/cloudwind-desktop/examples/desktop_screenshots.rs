@@ -32,7 +32,7 @@ slint::include_modules!();
 
 const SCALE: f32 = 2.0;
 /// Where "Largest file" sits in the mixed-devices scene.
-const MENU_Y: f32 = 822.0;
+const MENU_Y: f32 = 1100.0;
 
 thread_local! {
     static CURRENT_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
@@ -233,9 +233,7 @@ fn populate_send_fake(w: &MainWindow) {
                 kind: "file".into(),
                 title: "boarding-pass-SFO.pdf".into(),
                 size: "428 KB".into(),
-                file_ext: "PDF".into(),
                 ttl: "22h left".into(),
-                ext_color: slint::Color::from_rgb_u8(218, 100, 92),
                 source_mono: "PH".into(),
                 source_color: slint::Color::from_rgb_u8(48, 48, 53),
                 is_quick_send: true,
@@ -250,7 +248,6 @@ fn populate_send_fake(w: &MainWindow) {
                 kind: "image".into(),
                 title: "Coastal trail.jpg".into(),
                 size: "4.6 MB".into(),
-                file_ext: "JPG".into(),
                 ttl: "18h left".into(),
                 source_mono: "PH".into(),
                 source_color: slint::Color::from_rgb_u8(48, 48, 53),
@@ -269,7 +266,6 @@ fn populate_send_fake(w: &MainWindow) {
                 kind: "video".into(),
                 title: "Evening walk.mp4".into(),
                 size: "12 MB".into(),
-                file_ext: "MP4".into(),
                 time: "Yesterday".into(),
                 source_mono: "PH".into(),
                 source_color: slint::Color::from_rgb_u8(48, 48, 53),
@@ -367,6 +363,7 @@ fn populate_devices_fake(w: &MainWindow) {
 fn computer_device(name: &str, status: &str, tone: &str, detail: &str, note: &str) -> DeviceView {
     DeviceView {
         id: name.into(),
+        target: name.into(),
         kind: "computer".into(),
         name: name.into(),
         status: status.into(),
@@ -388,6 +385,7 @@ fn computer_device(name: &str, status: &str, tone: &str, detail: &str, note: &st
 fn phone_device(name: &str, status: &str, tone: &str, detail: &str, legacy: bool) -> DeviceView {
     DeviceView {
         id: name.into(),
+        target: name.into(),
         kind: "phone".into(),
         name: name.into(),
         status: status.into(),
@@ -417,8 +415,8 @@ fn menu_shot(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
         let chosen = chosen.clone();
         move |mb| chosen.set(mb)
     });
-    render_window_to_png(window, 820.0, 1040.0, &out.join("33_menu_closed.png"))?;
-    let position = slint::LogicalPosition::new(735.0, MENU_Y);
+    render_window_to_png(window, 1180.0, 1240.0, &out.join("33_menu_closed.png"))?;
+    let position = slint::LogicalPosition::new(1010.0, MENU_Y);
     let button = PointerEventButton::Left;
     let send = |event| window.window().dispatch_event(event);
     send(WindowEvent::PointerMoved { position });
@@ -429,7 +427,7 @@ fn menu_shot(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
         send(WindowEvent::KeyReleased { text: key.into() });
     };
     press(Key::DownArrow);
-    render_window_to_png(window, 820.0, 1040.0, &out.join("33_menu_open.png"))?;
+    render_window_to_png(window, 1180.0, 1240.0, &out.join("33_menu_open.png"))?;
     press(Key::Return);
     println!("menu chose {} MB (expected 1024)", chosen.get());
     Ok(())
@@ -438,7 +436,7 @@ fn menu_shot(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
 /// Unified "Your devices" scenes on the Send page.
 fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     let shot =
-        |name: &str, height: f32| render_window_to_png(window, 820.0, height, &out.join(name));
+        |name: &str, height: f32| render_window_to_png(window, 1180.0, height, &out.join(name));
     window.set_page("send".into());
     window
         .global::<SettingsState>()
@@ -520,7 +518,40 @@ fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
 
     // 3. One computer expanded (3 switches + per-switch note + Remove button)
     s.set_selected_device_id("Studio Mac".into());
-    shot("22_devices_computer_expanded.png", 1040.0)?;
+    shot("22_devices_computer_expanded.png", 1240.0)?;
+    let sync = window.global::<SyncState>();
+    let settings = window.global::<SettingsState>();
+    settings.set_cloud_account("signed_in".into());
+    settings.set_cloud_email("alex.morgan@example.com".into());
+    settings.set_cloud_enabled(true);
+    settings.set_cloud_toggle(true);
+    settings.set_cloud_can_sync(true);
+    settings.set_cloud_activity("Up to date · checked 2 minutes ago".into());
+    settings.set_cloud_activity_tone("green".into());
+    settings.set_cloud_backed_up("127 items · 1.4 GB".into());
+    settings.set_cloud_free("12.6 GB".into());
+    s.set_selected_device_id("Pixel 9 Pro".into());
+    shot("22a_devices_page.png", 1000.0)?;
+    sync.set_collections_open(true);
+    shot("22b_devices_collections.png", 1400.0)?;
+    sync.set_asking("cat:work".into());
+    sync.set_drive_open(true);
+    sync.set_clipboard_open(true);
+    shot("22c_devices_everything_open.png", 1900.0)?;
+    sync.set_asking("".into());
+    sync.set_collections_open(false);
+    sync.set_drive_open(false);
+    sync.set_clipboard_open(false);
+    settings.set_cloud_account("signed_out".into());
+    settings.set_cloud_activity("".into());
+    let send = window.global::<SendState>();
+    send.set_drag_active(true);
+    send.set_target_ids(ModelRc::new(VecModel::from(vec!["Work Laptop".into(), "all-phones".into()])));
+    send.set_selected_target_id("Work Laptop".into());
+    send.set_drag_label("Send 3 files".into());
+    shot("22d_devices_drag.png", 760.0)?;
+    send.set_drag_active(false);
+    s.set_selected_device_id("Studio Mac".into());
 
     // 4. Remove confirmation (inside expanded Work Laptop)
     s.set_selected_device_id("Work Laptop".into());
@@ -533,6 +564,9 @@ fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     menu_shot(window, out)?;
 
     // 4b. Leave confirmation (in this device row)
+    window.global::<FocusSpot>().set_wanted("".into());
+    s.set_selected_device_id("this".into());
+    shot("24a_devices_this.png", 1000.0)?;
     s.set_confirm_leave(true);
     shot("24_devices_leave_confirm.png", 760.0)?;
     s.set_confirm_leave(false);
@@ -783,13 +817,11 @@ fn long_text_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     for dark in [false, true] {
         window.global::<DesktopTheme>().set_dark(dark);
         for (page, tall) in [
-            ("Home", 620.0),
-            ("Send", 1240.0),
-            ("Shelf", 1240.0),
+            ("Send", 1900.0),
+            ("Shelf", 1500.0),
             ("Clipboard", 900.0),
             ("Shortcuts", 900.0),
-            ("General", 1060.0),
-            ("About", 700.0),
+            ("About", 900.0),
         ] {
             window.set_page(if page == "Send" { "send" } else { "settings" }.into());
             if page != "Send" {
@@ -827,7 +859,7 @@ fn long_text_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     shot("remove", 1240.0)?;
     c.set_confirm_remove_id("".into());
     shot("device", 1240.0)?;
-    c.set_selected_device_id("".into());
+    c.set_selected_device_id("this".into());
     c.set_add_mode("show".into());
     shot("add", 700.0)?;
     c.set_add_mode("enter".into());
@@ -838,15 +870,35 @@ fn long_text_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     c.set_pair_action("Join".into());
     shot("join", 700.0)?;
     c.set_add_mode("".into());
-    window.set_page("settings".into());
-    s.set_category("General".into());
     s.set_cloud_confirming(true);
-    shot("cloud_question", 1060.0)?;
+    shot("cloud_question", 1900.0)?;
     s.set_cloud_confirming(false);
     s.set_cloud_editing(true);
-    shot("cloud_limits", 1060.0)?;
+    shot("cloud_limits", 1900.0)?;
     s.set_cloud_editing(false);
     Ok(())
+}
+
+fn populate_sync_fake(window: &MainWindow) {
+    let row = |id: &str, label: &str, rgb: Option<(u8, u8, u8)>, shared: bool, cloud: bool, locked: bool| LibSyncRow {
+        id: id.into(),
+        label: label.into(),
+        color: rgb.map(|(r, g, b)| slint::Color::from_rgb_u8(r, g, b)).unwrap_or_default(),
+        has_color: rgb.is_some(),
+        shared,
+        cloud,
+        locked,
+    };
+    let state = window.global::<LibraryState>();
+    state.set_sync_rows(ModelRc::new(VecModel::from(vec![
+        row("history", "All", None, true, false, false),
+        row("cat:insp", "Inspiration", Some((0xc8, 0x6b, 0x52)), true, true, false),
+        row("cat:work", "Work notes", Some((0x3d, 0x6d, 0xb5)), true, true, false),
+        row("cat:recipes", "Recipes", Some((0x4c, 0x8a, 0x5e)), true, true, false),
+        row("cat:private", "Private", None, true, true, true),
+        row("cat:grain", "Grain", Some((0xb3, 0x8a, 0x3a)), false, true, false),
+    ])));
+    state.set_sync_summary("All and 4 of 5 collections sync with your devices".into());
 }
 
 fn main() -> anyhow::Result<()> {
@@ -861,6 +913,7 @@ fn main() -> anyhow::Result<()> {
     populate_send_fake(&window);
     populate_devices_fake(&window);
     populate_settings_fake(&window);
+    populate_sync_fake(&window);
     window.show()?;
 
     if let Some(scene @ ("computers" | "computers-light")) = std::env::args().nth(1).as_deref() {
@@ -905,12 +958,10 @@ fn main() -> anyhow::Result<()> {
     // Light Mode captures
     window.set_page("settings".into());
     for (category, name, width, height) in [
-        ("Home", "01_home_light.png", 820.0, 620.0),
-        ("Shelf", "04_shelf_light.png", 820.0, 990.0),
-        ("Clipboard", "05_clipboard_light.png", 820.0, 700.0),
-        ("Shortcuts", "06_shortcuts_light.png", 820.0, 660.0),
-        ("General", "07_general_light.png", 820.0, 640.0),
-        ("About", "08_about_light.png", 820.0, 620.0),
+        ("Shelf", "04_shelf_light.png", 1180.0, 1400.0),
+        ("Clipboard", "05_clipboard_light.png", 1180.0, 760.0),
+        ("Shortcuts", "06_shortcuts_light.png", 1180.0, 760.0),
+        ("About", "08_about_light.png", 1180.0, 760.0),
     ] {
         settings.set_category(category.into());
         render_window_to_png(&window, width, height, &out.join(name))?;
@@ -928,10 +979,8 @@ fn main() -> anyhow::Result<()> {
     // Dark Mode captures
     window.global::<DesktopTheme>().set_dark(true);
     window.set_page("settings".into());
-    settings.set_category("Home".into());
-    render_window_to_png(&window, 820.0, 620.0, &out.join("08_home_dark.png"))?;
     settings.set_category("Shelf".into());
-    render_window_to_png(&window, 820.0, 990.0, &out.join("09_shelf_dark.png"))?;
+    render_window_to_png(&window, 1180.0, 1400.0, &out.join("09_shelf_dark.png"))?;
     window.set_page("send".into());
     window
         .global::<ComputersState>()
@@ -946,9 +995,9 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
-    window.set_page("settings".into());
+    window.set_page("send".into());
     let s = window.global::<SettingsState>();
-    s.set_category("General".into());
+    window.global::<SyncState>().set_drive_open(true);
     s.set_cloud_file_gb("2".into());
     s.set_cloud_total_gb("10".into());
     s.set_cloud_reserve_gb("1".into());

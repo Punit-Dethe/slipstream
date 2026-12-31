@@ -191,14 +191,6 @@ pub fn attach(window: &MainWindow, api: Api) {
 }
 
 pub fn refresh(window: &MainWindow) {
-    let settings = window.global::<SettingsState>();
-    if settings.get_category() == "General" {
-        settings.invoke_cloud_refresh();
-    }
-}
-
-/// For the line at the foot of the sidebar, whatever page is open.
-pub fn refresh_status(window: &MainWindow) {
     window.global::<SettingsState>().invoke_cloud_refresh();
 }
 

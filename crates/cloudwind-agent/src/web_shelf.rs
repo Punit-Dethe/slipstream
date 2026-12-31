@@ -1055,6 +1055,7 @@ fn overview(stream: &mut TcpStream, runtime: &Runtime, store: Option<&Arc<Sqlite
             _ => (false, cloudwind_shelf_core::Counts::default(), Vec::new()),
         };
     let health = store.health();
+    let all = CategoryId("all".into());
     send_json(
         stream,
         &json!({
@@ -1065,6 +1066,8 @@ fn overview(stream: &mut TcpStream, runtime: &Runtime, store: Option<&Arc<Sqlite
                 "all": counts.all, "quick_send": counts.quick_send,
             },
             "categories": categories,
+            // All syncs and is backed up like a collection.
+            "all": { "shared": store.category_shared(&all), "cloud": store.category_cloud(&all) },
             "storage_health": health,
             "colors": CATEGORY_COLORS_MUTED
                 .iter()
@@ -1260,6 +1263,11 @@ mod tests {
         post(&format!("/categories/{cat_id}/color"), json!({"color": "#1A2B45"})).unwrap();
         let changed = &get("/overview")["categories"][0];
         assert_eq!((changed["cloud"].as_bool(), changed["color"].as_str()), (Some(!cloud), Some("#1A2B45")));
+        assert_eq!(get("/overview")["all"], json!({ "shared": true, "cloud": false }));
+        post("/categories/all/cloud", json!({ "cloud": true })).unwrap();
+        assert_eq!(get("/overview")["all"]["cloud"], true);
+        post("/categories/all/shared", json!({ "shared": false })).unwrap();
+        assert_eq!(get("/overview")["all"]["shared"], false);
         post("/close-locked", json!({})).unwrap();
         // The shared-category routes (shelf_sync.rs) still answer under the same prefix.
         post(&format!("/categories/{cat_id}/shared"), json!({"shared": false})).unwrap();

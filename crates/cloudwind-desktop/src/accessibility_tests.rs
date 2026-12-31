@@ -22,7 +22,7 @@ use slint::{
 pub(crate) use self::a11y::{chord, key};
 use self::a11y::{problems, tree, Node};
 use crate::{
-    ActivityView, ComputersState, DesktopTheme, DeviceView, DevicesState, MainWindow,
+    ActivityView, ComputersState, LibSyncRow, LibraryState, SyncState, DesktopTheme, DeviceView, DevicesState, MainWindow,
     OutgoingItemView, SendState, SettingsState, ShortcutRowView,
 };
 
@@ -54,6 +54,7 @@ fn app(size: LogicalSize) -> MainWindow {
         status: "Connected".into(),
         connected: true,
         can_remove: true,
+        target: id.into(),
         ..Default::default()
     };
     let c = ui.global::<ComputersState>();
@@ -141,6 +142,20 @@ fn app(size: LogicalSize) -> MainWindow {
     s.set_cloud_enabled(true);
     s.set_cloud_toggle(true);
     s.set_cloud_can_sync(true);
+    let row = |id: &str, label: &str, locked: bool| LibSyncRow {
+        id: id.into(),
+        label: label.into(),
+        shared: true,
+        cloud: true,
+        locked,
+        ..Default::default()
+    };
+    ui.global::<LibraryState>()
+        .set_sync_rows(list(vec![row("history", "All", false), row("cat:work", "Work", false), row("cat:safe", "Safe", true)]));
+    let open = ui.global::<SyncState>();
+    open.set_collections_open(true);
+    open.set_drive_open(true);
+    open.set_clipboard_open(true);
 
     ui.show().expect("show");
     ui.window().set_size(size);
@@ -221,13 +236,11 @@ pub(crate) fn settle(ui: &MainWindow) {
     }
 }
 
-const PAGES: [&str; 7] = [
-    "Home",
+const PAGES: [&str; 5] = [
     "Send",
     "Shelf",
     "Clipboard",
     "Shortcuts",
-    "General",
     "About",
 ];
 
@@ -286,7 +299,8 @@ fn every_control_on_every_page_has_a_name_and_a_tab_stop() {
     c.set_confirm_remove_id("Studio Mac".into());
     audit(&ui, "the question before a device is removed");
     c.set_confirm_remove_id("".into());
-    c.set_selected_device_id("".into());
+    c.set_selected_device_id("this".into());
+    audit(&ui, "this computer");
     c.set_confirm_leave(true);
     audit(&ui, "the question before leaving");
     c.set_confirm_leave(false);
@@ -306,7 +320,9 @@ fn every_control_on_every_page_has_a_name_and_a_tab_stop() {
     c.set_add_mode("".into());
 
     let s = ui.global::<SettingsState>();
-    open(&ui, "General");
+    ui.global::<SyncState>().invoke_ask("cat:work".into());
+    audit(&ui, "the question before a backup stops");
+    ui.global::<SyncState>().invoke_close_question();
     s.set_cloud_confirming(true);
     audit(&ui, "the question before signing out of Google");
     s.set_cloud_confirming(false);
@@ -398,6 +414,9 @@ fn escape_closes_one_layer_and_the_focus_goes_back() {
     assert_eq!(focus_name(&ui), "Button Enter a code");
 
     // Leaving, and removing a device.
+    tab_to(&ui, "Button Studio PC");
+    key(&ui, Key::Return);
+    settle(&ui);
     tab_to(&ui, "Button Leave your devices");
     key(&ui, Key::Return);
     settle(&ui);
@@ -407,17 +426,17 @@ fn escape_closes_one_layer_and_the_focus_goes_back() {
     settle(&ui);
     assert!(!c.get_confirm_leave());
     assert_eq!(focus_name(&ui), "Button Leave your devices");
-    tab_to(&ui, "Button Studio Mac, Connected");
+    tab_to(&ui, "Button Studio Mac");
     key(&ui, Key::Return);
     settle(&ui);
-    tab_to(&ui, "Button Remove");
+    tab_to(&ui, "Button Remove Studio Mac");
     key(&ui, Key::Return);
     settle(&ui);
     assert_eq!(focus_name(&ui), "Button Cancel");
     key(&ui, Key::Return);
     settle(&ui);
     assert_eq!(c.get_confirm_remove_id(), "");
-    assert_eq!(focus_name(&ui), "Button Remove");
+    assert_eq!(focus_name(&ui), "Button Remove Studio Mac");
     key(&ui, Key::Return);
     settle(&ui);
     key(&ui, Key::Tab);
@@ -435,10 +454,9 @@ fn escape_closes_one_layer_and_the_focus_goes_back() {
     key(&ui, Key::Return);
     settle(&ui);
     assert!(removed.get());
-    assert_eq!(focus_name(&ui), "Button Devices");
+    assert_eq!(focus_name(&ui), "Tab Devices");
 
     // Google Drive backup.
-    open(&ui, "General");
     let s = ui.global::<SettingsState>();
     s.set_cloud_restore_confirming(false);
     for (button, opened, back) in [
@@ -463,6 +481,53 @@ fn escape_closes_one_layer_and_the_focus_goes_back() {
         assert!(!s.get_cloud_confirming() && !s.get_cloud_editing());
         assert_eq!(focus_name(&ui), back);
     }
+
+    // A collection leaves the backup only once the question is answered.
+    let library = ui.global::<LibraryState>();
+    let told = Rc::new(Cell::new(None));
+    library.on_set_backed_up({
+        let told = told.clone();
+        move |id, on, remove| told.set(Some((id == "cat:work", on, remove)))
+    });
+    let switch = "Switch Back up Work to Google Drive";
+    tab_to(&ui, switch);
+    key(&ui, " ");
+    settle(&ui);
+    assert_eq!(focus_name(&ui), "Button Keep what's in Drive");
+    assert!(library.get_sync_rows().row_data(1).unwrap().cloud && told.get().is_none());
+    key(&ui, Key::Escape);
+    settle(&ui);
+    assert_eq!(focus_name(&ui), switch);
+    key(&ui, " ");
+    settle(&ui);
+    key(&ui, Key::Tab);
+    key(&ui, Key::Return);
+    settle(&ui);
+    assert_eq!((told.get(), focus_name(&ui).as_str()), (Some((true, false, true)), switch));
+}
+
+#[test]
+fn a_drop_goes_to_the_row_under_the_pointer() {
+    let ui = app(TALL);
+    let send = ui.global::<SendState>();
+    send.set_target_ids(list(vec!["Studio Mac".into(), "Pixel".into(), "all-phones".into()]));
+    send.set_selected_target_id("Studio Mac".into());
+    let weak = ui.as_weak();
+    send.on_select_target(move |id| weak.unwrap().global::<SendState>().set_selected_target_id(id));
+    open(&ui, "Send");
+    send.set_drag_active(true);
+    settle(&ui);
+    for (row, target) in [("Pixel", "Pixel"), ("Studio Mac", "Studio Mac"), ("All phones", "all-phones")] {
+        let node = find(&ui, &format!("Button {row}"));
+        let area = node.item.geometry();
+        send.set_drag_y(node.item.map_to_window(area.origin).y + area.height() / 2.0);
+        settle(&ui);
+        assert_eq!(send.get_selected_target_id(), target);
+    }
+    // Next to the rows it stays with the last one.
+    send.set_drag_y(1500.0);
+    settle(&ui);
+    assert_eq!(send.get_selected_target_id(), "all-phones");
 }
 
 #[test]

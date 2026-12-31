@@ -2,6 +2,7 @@
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { SendRing } from "../../../cloudwind-shelf-ui/ui/send_status.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
+import { FileCardGlyph, SecretLockIcon, WebsiteGlobeIcon } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { Icon } from "../icon.slint";
 import { LibCard } from "types.slint";
 
@@ -76,32 +77,22 @@ component Footer inherits HorizontalLayout {
     }
 }
 
-// A sheet with the kind of file on it.
-export component FileSheet inherits Rectangle {
-    in property <string> ext;
-    in property <length> size: 52px;
-    width: root.size * 0.8;
+// What stands for a card without a picture: the glyphs of the Shelf.
+export component CardGlyph inherits Rectangle {
+    in property <string> kind;
+    in property <string> family;
+    in property <length> size: 40px;
+    // The line grows slower than the drawing, so that a large one stays fine.
+    property <length> line: 1.35px + root.size * 0.0225;
+    width: root.size;
     height: root.size;
-    Path {
+    if root.kind == "secret": SecretLockIcon { width: 100%; height: 100%; stroke-w: root.line; }
+    if root.kind == "link": WebsiteGlobeIcon { width: 100%; height: 100%; stroke-w: root.line * 0.77; }
+    if root.kind != "secret" && root.kind != "link": FileCardGlyph {
         width: 100%;
         height: 100%;
-        viewbox-width: 40;
-        viewbox-height: 50;
-        fill: DesktopTheme.dark ? #232326 : #ffffff;
-        stroke: DesktopTheme.dark ? #55555c : #bdbdc4;
-        stroke-width: 1.2px;
-        stroke-line-join: round;
-        commands: "M 6 1 H 27 L 39 13 V 45 A 4 4 0 0 1 35 49 H 6 A 4 4 0 0 1 1 45 V 5 A 4 4 0 0 1 6 1 Z M 27 1 V 9 A 4 4 0 0 0 31 13 H 39";
-    }
-    Text {
-        y: root.height * 0.56;
-        width: 100%;
-        text: root.ext;
-        color: DesktopTheme.ink-2;
-        horizontal-alignment: center;
-        font-family: Theme.font-sans;
-        font-size: root.size * 0.2;
-        font-weight: 700;
+        stroke-w: root.line;
+        family: root.kind == "image" || root.kind == "video" ? root.kind : root.family;
     }
 }
 
@@ -120,6 +111,8 @@ export component LibraryCard inherits Rectangle {
     callback cancel-drag();
 
     property <bool> media: data.has-thumb && (data.kind == "image" || data.kind == "video");
+    property <bool> captioned: data.kind == "link" || data.kind == "file" || data.kind == "secret"
+        || ((data.kind == "image" || data.kind == "video") && !data.has-thumb);
     property <bool> actions: (ta.has-hover || root.menu-open) && data.kind != "";
     property <bool> dark-bar: root.media || data.kind == "color" || (data.kind == "link" && data.has-thumb);
     property <length> pad: 15px;
@@ -162,7 +155,7 @@ export component LibraryCard inherits Rectangle {
         border-color: DesktopTheme.dark ? #ffffff14 : #00000014;
     }
 
-    if data.kind == "video": Rectangle {
+    if data.kind == "video" && data.has-thumb: Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: 44px;
@@ -235,68 +228,35 @@ export component LibraryCard inherits Rectangle {
         font-weight: 600;
     }
 
-    if data.kind == "link": VerticalLayout {
-        padding: root.pad;
+    // A picture, or in its place a glyph, with a line or two under it.
+    if root.captioned && !data.has-thumb: CardGlyph {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - 58px - self.height) / 2;
+        kind: data.kind;
+        family: data.file-family;
+    }
+    if root.captioned: VerticalLayout {
+        y: parent.height - self.height;
+        width: 100%;
+        height: self.preferred-height;
+        padding-left: root.pad;
+        padding-right: root.pad;
         padding-bottom: 12px;
         spacing: 3px;
-        if !data.has-thumb: HorizontalLayout {
-            alignment: start;
-            Icon { name: "link"; width: 20px; height: 20px; }
-        }
-        Rectangle { vertical-stretch: 1; }
         Text {
-            text: data.title;
+            text: data.kind != "link" && data.custom-title != "" ? data.custom-title : data.title;
             overflow: elide;
             wrap: data.has-thumb ? no-wrap : word-wrap;
-            max-height: data.has-thumb ? 18px : 52px;
+            max-height: data.has-thumb ? 18px : 36px;
             color: DesktopTheme.ink;
             font-family: Theme.font-sans;
             font-size: 13px;
             font-weight: 600;
         }
-        Footer { data: data; first: data.subtitle; }
-    }
-
-    if data.kind == "file" || ((data.kind == "image" || data.kind == "video") && !data.has-thumb): VerticalLayout {
-        padding: root.pad;
-        padding-bottom: 12px;
-        spacing: 3px;
-        if data.kind == "file": HorizontalLayout {
-            alignment: start;
-            FileSheet { ext: data.file-ext; }
+        Footer {
+            data: data;
+            first: data.kind == "link" ? data.subtitle : data.kind == "secret" ? data.source : data.size;
         }
-        Rectangle { vertical-stretch: 1; }
-        Text {
-            text: data.custom-title != "" ? data.custom-title : data.title;
-            overflow: elide;
-            wrap: word-wrap;
-            max-height: 36px;
-            color: DesktopTheme.ink;
-            font-family: Theme.font-sans;
-            font-size: 13px;
-            font-weight: 600;
-        }
-        Footer { data: data; first: data.size; }
-    }
-
-    if data.kind == "secret": VerticalLayout {
-        padding: root.pad;
-        padding-bottom: 12px;
-        spacing: 3px;
-        HorizontalLayout {
-            alignment: start;
-            Icon { name: "lock"; width: 20px; height: 20px; }
-        }
-        Rectangle { vertical-stretch: 1; }
-        Text {
-            text: data.custom-title != "" ? data.custom-title : data.title;
-            overflow: elide;
-            color: DesktopTheme.ink;
-            font-family: Theme.font-sans;
-            font-size: 13px;
-            font-weight: 600;
-        }
-        Footer { data: data; first: data.source; }
     }
 
     // Still on another device.

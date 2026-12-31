@@ -142,10 +142,6 @@ component NavItem inherits Rectangle {
             font-weight: root.active ? 600 : 440;
             vertical-alignment: center;
         }
-        if root.is-collection && collection.cloud-off: VerticalLayout {
-            alignment: center;
-            Icon { width: 13px; height: 13px; name: "cloud-off"; ink: DesktopTheme.ink-3; }
-        }
         if root.is-collection && collection.lock != "none": VerticalLayout {
             alignment: center;
             Icon { width: 13px; height: 13px; name: collection.lock == "open" ? "unlock" : "lock"; ink: DesktopTheme.ink-3; }
@@ -188,6 +184,7 @@ component NameInput inherits Rectangle {
     in property <string> initial;
     callback done(string);
     callback cancel();
+    property <bool> settled;
     height: 32px;
     border-radius: 8px;
     background: DesktopTheme.field-bg;
@@ -216,12 +213,18 @@ component NameInput inherits Rectangle {
         vertical-alignment: center;
         single-line: true;
         init => { self.focus(); self.select-all(); }
-        accepted => { root.done(self.text); }
+        accepted => { root.settled = true; root.done(self.text); }
         key-pressed(e) => {
-            if e.text == Key.Escape { root.cancel(); return accept; }
+            if e.text == Key.Escape { root.settled = true; root.cancel(); return accept; }
             reject
         }
-        changed has-focus => { if !self.has-focus { root.cancel(); } }
+        // A click elsewhere keeps what was typed.
+        changed has-focus => {
+            if !self.has-focus && !root.settled {
+                root.settled = true;
+                root.done(self.text);
+            }
+        }
     }
 }
 
@@ -304,7 +307,7 @@ export component Sidebar inherits Rectangle {
                 padding-top: 12px;
                 padding-bottom: 12px;
 
-                if root.page != "settings": VerticalLayout {
+                if root.page == "library": VerticalLayout {
                     accessible-role: tab-list;
                     accessible-label: "Library";
                     spacing: 1px;
@@ -312,7 +315,10 @@ export component Sidebar inherits Rectangle {
                         label: place.label;
                         icon: place.id == "history" ? "all" : place.id == "favorites" ? "star" : "send";
                         detail: place.count > 0 ? place.count : "";
-                        active: root.page == "library" && place.active;
+                        active: place.active;
+                        // All syncs and is backed up like a collection.
+                        menu-open: LibraryState.menu-open && LibraryState.menu-for == place.id;
+                        menu(x, y) => { if place.id == "history" { LibraryState.open-menu("tab", place.id, x, y); } }
                         takes-drops: place.id == "history" ? LibDrag.quick : place.id == "favorites" && !LibDrag.quick;
                         dropped => { LibraryState.drop-on-tab(LibDrag.dropped-id, place.id); }
                         clicked => { root.open("library"); LibraryState.select-tab(place.id); }
@@ -339,7 +345,7 @@ export component Sidebar inherits Rectangle {
                             detail: tab.lock == "none" || tab.lock == "open" ? (tab.count > 0 ? tab.count : "") : "";
                             collection: tab;
                             is-collection: true;
-                            active: root.page == "library" && tab.active;
+                            active: tab.active;
                             menu-open: LibraryState.menu-open && LibraryState.menu-for == tab.id;
                             takes-drops: true;
                             dropped => { LibraryState.drop-on-tab(LibDrag.dropped-id, tab.id); }
@@ -349,7 +355,7 @@ export component Sidebar inherits Rectangle {
                         if LibraryState.naming == tab.id && !root.compact: NameInput {
                             initial: tab.label;
                             done(text) => { LibraryState.naming = ""; LibraryState.name-collection(tab.id, text); }
-                            cancel => { LibraryState.naming = ""; }
+                            cancel => { LibraryState.naming = ""; LibraryState.name-collection(tab.id, ""); }
                         }
                     }
                     if root.compact: NavItem {
@@ -360,28 +366,32 @@ export component Sidebar inherits Rectangle {
                     }
                     if LibraryState.naming == "new" && !root.compact: NameInput {
                         done(text) => { LibraryState.naming = ""; LibraryState.name-collection("new", text); }
-                        cancel => { LibraryState.naming = ""; }
+                        cancel => { LibraryState.naming = ""; LibraryState.name-collection("new", ""); }
                     }
                 }
 
-                if root.page == "settings": VerticalLayout {
+                if root.page != "library": VerticalLayout {
                     accessible-role: tab-list;
                     accessible-label: "Settings";
                     spacing: 1px;
                     NavItem { accessible-role: button; label: "Library"; icon: "left"; clicked => { root.open("library"); } }
                     Rectangle { height: 17px; Rectangle { y: 8px; height: 1px; x: 8px; width: parent.width - 16px; background: DesktopTheme.hairline; } }
+                    NavItem {
+                        label: "Devices";
+                        icon: "devices";
+                        active: root.page == "send";
+                        clicked => { root.open("send"); }
+                    }
                     for entry in [
-                        { id: "Home", label: "Overview", icon: "home", shelf: false },
                         { id: "Shelf", label: "Shelf", icon: "shelf", shelf: true },
                         { id: "Clipboard", label: "Clipboard", icon: "clipboard", shelf: true },
                         { id: "Shortcuts", label: "Shortcuts", icon: "shortcuts", shelf: true },
-                        { id: "General", label: "General", icon: "general", shelf: false },
                         { id: "About", label: "About", icon: "about", shelf: false },
                     ]: VerticalLayout {
                         if !entry.shelf || SettingsState.shelf-available: NavItem {
                             label: entry.label;
                             icon: entry.icon;
-                            active: SettingsState.category == entry.id;
+                            active: root.page == "settings" && SettingsState.category == entry.id;
                             clicked => { root.open-settings(entry.id); }
                         }
                     }
@@ -407,32 +417,39 @@ export component Sidebar inherits Rectangle {
                     SidebarState.changed-look();
                 }
             }
-            if root.page != "settings": NavItem {
+            if root.page == "library": NavItem {
                 accessible-role: button;
                 label: "Devices";
                 icon: "devices";
                 detail: LibraryState.devices-online > 0 ? LibraryState.devices-online + " online" : "";
-                active: root.page == "send";
                 clicked => { root.open("send"); }
             }
-            if root.page != "settings": NavItem {
+            if root.page == "library": NavItem {
                 accessible-role: button;
                 label: "Settings";
                 icon: "settings";
                 clicked => { root.open("settings"); }
             }
-            if SettingsState.cloud-account == "signed_in" && SettingsState.cloud-enabled && !root.compact: VerticalLayout {
-                padding-top: 8px;
-                Rectangle { height: 1px; background: DesktopTheme.hairline; }
+            if root.page == "library" && SettingsState.cloud-account == "signed_in" && SettingsState.cloud-enabled && !root.compact: Rectangle {
+                height: 32px;
+                border-radius: 8px;
+                background: backup-ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
+                border-width: backup-focus.ring ? 2px : 0px;
+                border-color: DesktopTheme.focus;
+                accessible-role: button;
+                accessible-label: "Google Drive backup: " + SettingsState.cloud-activity;
+                accessible-action-default => { root.open("backup"); }
+                backup-focus := ButtonFocus { activate => { root.open("backup"); } }
+                backup-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open("backup"); } }
                 HorizontalLayout {
-                    height: 28px;
                     padding-left: 9px;
-                    padding-top: 8px;
+                    padding-right: 9px;
                     spacing: 10px;
                     VerticalLayout { alignment: center; Icon { name: "cloud"; ink: DesktopTheme.ink-3; } }
                     Text {
                         horizontal-stretch: 1;
                         min-width: 0px;
+                        accessible-role: none;
                         text: SettingsState.cloud-activity;
                         overflow: elide;
                         color: SettingsState.cloud-activity-tone == "red" ? DesktopTheme.danger-fg : DesktopTheme.ink-3;

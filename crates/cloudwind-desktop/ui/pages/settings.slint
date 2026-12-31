@@ -1,13 +1,14 @@
-// Settings & Home pages: Home, Shelf, Clipboard, Shortcuts, General, About.
+// The settings of this computer: Shelf, Clipboard, Shortcuts, About.
 // Clean Apple macOS System Settings design system in independent Light & Dark mode.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
-import { ComputerFigure, PhoneFigure } from "../figures.slint";
-import { ThisDeviceCard, DevicesState } from "devices.slint";
-import { ComputersState } from "computers.slint";
+import { ShelfPicture } from "shelf_picture.slint";
 import {
     ButtonFocus,
     FocusSpot,
+    FoldRow,
+    Group,
+    PageBody,
     PageScroll,
     PageTitle,
     SectionHeader,
@@ -63,7 +64,7 @@ export global SettingsState {
     in-out property <[string]> collection-names: [];
     in-out property <[int]> slot-choices: [];
     in-out property <bool> saving-shortcut;
-    in-out property <string> category: "Home";
+    in-out property <string> category: "Shelf";
     in-out property <bool> advanced-open;
     in property <bool> is-macos: false;
     in property <bool> is-linux: false;
@@ -221,106 +222,6 @@ export global SettingsState {
     callback save-ui-port(string);
     callback open-accessibility-settings();
     callback set-recording(bool);
-}
-
-// ---- Reusable setting row & iconography ----
-
-// This computer with the Shelf open on it, and the phone next to it once there is one.
-component HomeHero inherits SurfaceCard {
-    in property <bool> has-phone;
-    in property <bool> phone-online;
-    height: 252px;
-    border-radius: 16px;
-
-    property <length> gap: 34px;
-    property <length> total: root.has-phone ? computer.width + root.gap + 60.8px : computer.width;
-
-    computer := ComputerFigure {
-        u: 2.3px;
-        x: (parent.width - root.total) / 2;
-        y: 34px;
-    }
-    if root.has-phone: PhoneFigure {
-        u: 1.6px;
-        x: computer.x + computer.width + root.gap;
-        y: computer.y + computer.height - self.height - 2px;
-        awake: root.phone-online;
-    }
-}
-
-component HomeStatTile inherits Rectangle {
-    in property <string> label;
-    in property <string> value;
-    in property <string> sub: "";
-    in property <bool> green-dot: false;
-    callback clicked();
-
-    horizontal-stretch: 1;
-    border-radius: 12px;
-    background: ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-    border-width: focus.ring ? 2px : 0px;
-    border-color: DesktopTheme.focus;
-    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; }
-    accessible-role: button;
-    accessible-label: root.label + ", " + root.value;
-    accessible-description: root.sub;
-    accessible-action-default => { root.clicked(); }
-
-    focus := ButtonFocus { activate => { root.clicked(); } }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { focus.click-focus(); root.clicked(); }
-    }
-
-    VerticalLayout {
-        padding-left: 15px;
-        padding-right: 15px;
-        padding-top: 13px;
-        padding-bottom: 13px;
-        spacing: 4px;
-
-        Text {
-            accessible-role: none;
-            text: root.label;
-            color: DesktopTheme.ink-2;
-            font-family: Theme.font-sans;
-            font-size: 12px;
-            overflow: elide;
-        }
-
-        HorizontalLayout {
-            spacing: 6px;
-            alignment: start;
-
-            if root.green-dot: Rectangle {
-                width: 6px;
-                height: 6px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 3px;
-                background: DesktopTheme.green;
-            }
-
-            Text {
-                accessible-role: none;
-                text: root.value;
-                color: DesktopTheme.ink;
-                font-family: Theme.font-sans;
-                font-size: 14px;
-                font-weight: 600;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-        }
-
-        if root.sub != "": Text {
-            accessible-role: none;
-            text: root.sub;
-            color: DesktopTheme.ink-2;
-            font-family: Theme.font-sans;
-            font-size: 11px;
-            overflow: elide;
-        }
-    }
 }
 
 // ---- Uniform Apple macOS stepped slider (visible tick marks, clean blue fill, shadowed white knob) ----
@@ -634,8 +535,8 @@ component PathInfoRow inherits HorizontalLayout {
     in property <string> value;
     in property <bool> elide-path: true;
 
-    padding-left: 16px;
-    padding-right: 16px;
+    padding-left: 18px;
+    padding-right: 18px;
     padding-top: 10px;
     padding-bottom: 10px;
     spacing: 16px;
@@ -670,405 +571,12 @@ component PathInfoRow inherits HorizontalLayout {
     }
 }
 
-component CloudNote inherits Text {
-    font-family: Theme.font-sans;
-    font-size: 12px;
-    color: DesktopTheme.ink-2;
-    wrap: word-wrap;
-}
-
-component CloudErrorNote inherits Text {
-    accessible-live-region: assertive;
-    font-family: Theme.font-sans;
-    font-size: 12px;
-    color: DesktopTheme.danger-fg;
-    wrap: word-wrap;
-}
-
-component CloudLimit inherits HorizontalLayout {
-    in property <string> label;
-    in-out property <string> value <=> field.text;
-    spacing: 12px;
-    Text {
-        text: root.label;
-        color: DesktopTheme.ink;
-        font-family: Theme.font-sans;
-        font-size: 13px;
-        vertical-alignment: center;
-        horizontal-stretch: 1;
-        overflow: elide;
-    }
-    in property <bool> auto-focus: false;
-    field := DarkInput { width: 94px; label: root.label; auto-focus: root.auto-focus; }
-}
-
-// "Restore from a copy": replaces this computer's data, so it asks before the file picker.
-component CloudRestoreConfirm inherits VerticalLayout {
-    in property <bool> busy;
-    spacing: 10px;
-    CloudNote {
-        text: "Restoring replaces everything on this computer with the copy: All, every collection and their files.";
-    }
-    HorizontalLayout {
-        spacing: 8px;
-        alignment: start;
-        PillButton {
-            label: "Choose copy…";
-            variant: "danger";
-            enabled: !root.busy;
-            clicked => {
-                SettingsState.cloud-restore-confirming = false;
-                SettingsState.cloud-restore();
-            }
-        }
-        PillButton {
-            label: "Cancel";
-            variant: "ghost";
-            focus-id: "cloud-restore-cancel";
-            clicked => { FocusSpot.wanted = "cloud-restore"; SettingsState.cloud-restore-confirming = false; }
-        }
-    }
-}
-
-// One fact: what it is on the left, the value on the right.
-component ValueRow inherits HorizontalLayout {
-    in property <string> label;
-    in property <string> value;
-    padding-left: 16px;
-    padding-right: 16px;
-    padding-top: 10px;
-    padding-bottom: 10px;
-    spacing: 16px;
-    Text {
-        text: root.label;
-        color: DesktopTheme.ink-2;
-        font-family: Theme.font-sans;
-        font-size: 13px;
-    }
-    Text {
-        horizontal-stretch: 1;
-        text: root.value;
-        color: DesktopTheme.ink;
-        font-family: Theme.font-sans;
-        font-size: 13px;
-        horizontal-alignment: right;
-        overflow: elide;
-    }
-}
-
-component CloudBackupSection inherits VerticalLayout {
-    spacing: 8px;
-    property <bool> signed-in: SettingsState.cloud-account == "signed_in";
-    property <bool> waiting: SettingsState.cloud-account == "waiting_for_browser";
-    property <bool> busy: SettingsState.cloud-busy || SettingsState.cloud-deleting || SettingsState.cloud-replacing;
-    property <string> file-gb: SettingsState.cloud-file-gb;
-    property <string> total-gb: SettingsState.cloud-total-gb;
-    property <string> reserve-gb: SettingsState.cloud-reserve-gb;
-    SectionHeader { title: "Google Drive backup"; }
-    SurfaceCard {
-        VerticalLayout {
-            if !root.signed-in: VerticalLayout {
-                padding: 20px;
-                spacing: 14px;
-
-                VerticalLayout {
-                    spacing: 6px;
-                    Text {
-                        text: "Your collections, safe and in sync everywhere";
-                        color: DesktopTheme.ink;
-                        font-family: Theme.font-sans;
-                        font-size: 15px;
-                        font-weight: 600;
-                        wrap: word-wrap;
-                    }
-                    CloudNote {
-                        text: "Every device you sign in on joins your devices, with nothing else to set up. Slipstream stores your files in your Google Drive without adding its own encryption.";
-                    }
-                }
-
-                if SettingsState.cloud-activity != "": StatusText {
-                    text: SettingsState.cloud-activity;
-                    tone: SettingsState.cloud-delete-pending ? "red" : SettingsState.cloud-activity-tone;
-                    wraps: true;
-                }
-
-                if SettingsState.cloud-message != "": CloudErrorNote { text: SettingsState.cloud-message; }
-
-                if !SettingsState.cloud-restore-confirming: HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    PillButton {
-                        label: root.waiting ? "Cancel" : "Sign in with Google";
-                        variant: root.waiting ? "default" : "primary";
-                        enabled: !root.busy;
-                        clicked => { SettingsState.cloud-action(root.waiting ? "cancel" : "sign_in"); }
-                    }
-                    if !root.waiting && !SettingsState.cloud-delete-pending: PillButton {
-                        label: "Restore from a copy";
-                        variant: "ghost";
-                        enabled: !root.busy;
-                        focus-id: "cloud-restore";
-                        clicked => { FocusSpot.wanted = "cloud-restore-cancel"; SettingsState.cloud-restore-confirming = true; }
-                    }
-                }
-                if SettingsState.cloud-restore-confirming: CloudRestoreConfirm { busy: root.busy; }
-            }
-
-            if root.signed-in: VerticalLayout {
-                // Account and state
-                HorizontalLayout {
-                    padding: 16px;
-                    spacing: 16px;
-
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        spacing: 3px;
-                        alignment: center;
-                        Text {
-                            text: SettingsState.cloud-email;
-                            font-family: Theme.font-sans;
-                            font-size: 13px;
-                            font-weight: 600;
-                            color: DesktopTheme.ink;
-                            overflow: elide;
-                        }
-                        if SettingsState.cloud-activity != "": StatusText {
-                            text: SettingsState.cloud-activity;
-                            tone: SettingsState.cloud-activity-tone;
-                            wraps: true;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        ToggleSwitch {
-                            property <string> wanted: FocusSpot.wanted;
-                            changed wanted => {
-                                if self.wanted == "cloud-toggle" { FocusSpot.wanted = ""; self.focus(); }
-                            }
-                            label: "Back up to Google Drive";
-                            checked <=> SettingsState.cloud-toggle;
-                            enabled: !root.busy && !SettingsState.cloud-delete-pending && !SettingsState.cloud-switching;
-                            toggled(value) => {
-                                SettingsState.cloud-toggle = SettingsState.cloud-enabled;
-                                if value { SettingsState.cloud-action("enable"); }
-                                else {
-                                    SettingsState.cloud-editing = false;
-                                    SettingsState.cloud-turning-off = true;
-                                    FocusSpot.wanted = "cloud-cancel";
-                                    SettingsState.cloud-confirming = true;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Hairline { }
-
-                // A different Google account: nothing syncs until this is answered.
-                if SettingsState.cloud-switching: VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
-
-                    Text {
-                        text: "This is a different Google account";
-                        color: DesktopTheme.ink;
-                        font-family: Theme.font-sans;
-                        font-size: 15px;
-                        font-weight: 600;
-                        wrap: word-wrap;
-                    }
-                    CloudNote {
-                        text: "To use it, everything on this computer will be removed: All, every category including private ones, and their files. Then this computer starts fresh with this account.";
-                    }
-                    if SettingsState.cloud-switch-devices != "": CloudNote {
-                        text: "This computer will leave your devices: " + SettingsState.cloud-switch-devices + ".";
-                    }
-                    if SettingsState.cloud-switch-group-conflict: CloudErrorNote { text: "Your other devices use a different Google account."; }
-                    if SettingsState.cloud-switch-unsent != "": CloudErrorNote { text: SettingsState.cloud-switch-unsent; }
-                    if SettingsState.cloud-message != "": CloudErrorNote { text: SettingsState.cloud-message; }
-
-                    HorizontalLayout {
-                        padding-top: 4px;
-                        padding-bottom: 4px;
-                        spacing: 16px;
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            spacing: 2px;
-                            Text {
-                                text: "Save a copy first";
-                                color: DesktopTheme.ink;
-                                font-family: Theme.font-sans;
-                                font-size: 13px;
-                            }
-                            CloudNote {
-                                text: "One file with All, every collection and their files, saved to a folder you pick. Restore it later from Settings.";
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            ToggleSwitch {
-                                label: "Save a copy first";
-                                checked <=> SettingsState.cloud-save-copy;
-                                enabled: !root.busy;
-                            }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        PillButton {
-                            label: SettingsState.cloud-save-copy ? "Save copy and switch" : "Remove and switch";
-                            variant: "danger";
-                            enabled: !root.busy;
-                            clicked => { SettingsState.cloud-switch(SettingsState.cloud-save-copy); }
-                        }
-                        PillButton {
-                            label: "Cancel";
-                            variant: "ghost";
-                            enabled: !root.busy;
-                            clicked => { SettingsState.cloud-action("cancel_switch"); }
-                        }
-                    }
-                }
-
-                if !SettingsState.cloud-switching && !SettingsState.cloud-delete-pending && SettingsState.cloud-backed-up != "": VerticalLayout {
-                    ValueRow { label: "Backed up"; value: SettingsState.cloud-backed-up; }
-                    if SettingsState.cloud-free != "": Hairline { }
-                    if SettingsState.cloud-free != "": ValueRow { label: "Free in Google Drive"; value: SettingsState.cloud-free; }
-                    Hairline { }
-                }
-
-                if !SettingsState.cloud-switching: VerticalLayout {
-                    padding: 16px;
-                    padding-top: 12px;
-                    padding-bottom: 12px;
-                    spacing: 12px;
-
-                    if SettingsState.cloud-message != "": CloudErrorNote { text: SettingsState.cloud-message; }
-
-                    if SettingsState.cloud-restore-confirming: CloudRestoreConfirm { busy: root.busy; }
-
-                    if !SettingsState.cloud-confirming && !SettingsState.cloud-editing && !SettingsState.cloud-restore-confirming: HorizontalLayout {
-                        spacing: 6px;
-                        if !SettingsState.cloud-delete-pending: PillButton {
-                            label: "Sync now";
-                            enabled: !root.busy && SettingsState.cloud-can-sync;
-                            clicked => { SettingsState.cloud-action("sync_now"); }
-                        }
-                        if !SettingsState.cloud-delete-pending: PillButton {
-                            label: "Limits…";
-                            focus-id: "cloud-limits";
-                            enabled: !root.busy;
-                            clicked => {
-                                root.file-gb = SettingsState.cloud-file-gb;
-                                root.total-gb = SettingsState.cloud-total-gb;
-                                root.reserve-gb = SettingsState.cloud-reserve-gb;
-                                SettingsState.cloud-editing = true;
-                            }
-                        }
-                        // Before syncing starts: backup is off for this computer.
-                        if !SettingsState.cloud-enabled && !SettingsState.cloud-delete-pending: PillButton {
-                            label: "Restore from a copy";
-                            enabled: !root.busy;
-                            focus-id: "cloud-restore";
-                            clicked => { FocusSpot.wanted = "cloud-restore-cancel"; SettingsState.cloud-restore-confirming = true; }
-                        }
-                        if SettingsState.cloud-delete-pending: PillButton {
-                            label: "Retry deletion";
-                            variant: "danger";
-                            enabled: !root.busy;
-                            clicked => { SettingsState.cloud-action("delete_backup"); }
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        PillButton {
-                            label: "Sign out";
-                            variant: "ghost";
-                            enabled: !root.busy;
-                            focus-id: "cloud-sign-out";
-                            clicked => {
-                                FocusSpot.wanted = "cloud-cancel";
-                                SettingsState.cloud-turning-off = false;
-                                SettingsState.cloud-confirming = true;
-                            }
-                        }
-                    }
-
-                    if SettingsState.cloud-confirming: VerticalLayout {
-                        padding-top: 4px;
-                        padding-bottom: 4px;
-                        spacing: 12px;
-                        CloudNote {
-                            text: "Keep your backup in Google Drive, or delete it? Your collections stay on this computer. Other devices that still use cloud backup will upload theirs again.";
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            PillButton {
-                                label: "Keep backup";
-                                variant: "primary";
-                                clicked => {
-                                    SettingsState.close-cloud-question();
-                                    SettingsState.cloud-action(SettingsState.cloud-turning-off ? "disable" : "sign_out");
-                                }
-                            }
-                            PillButton {
-                                label: "Delete backup";
-                                variant: "danger";
-                                clicked => {
-                                    SettingsState.close-cloud-question();
-                                    SettingsState.cloud-action("delete_backup");
-                                }
-                            }
-                            PillButton {
-                                label: "Cancel";
-                                variant: "ghost";
-                                focus-id: "cloud-cancel";
-                                clicked => { SettingsState.close-cloud-question(); }
-                            }
-                        }
-                    }
-
-                    if SettingsState.cloud-editing: VerticalLayout {
-                        padding-top: 4px;
-                        padding-bottom: 4px;
-                        spacing: 9px;
-                        CloudLimit { auto-focus: true; label: "Maximum per file (GB)"; value <=> root.file-gb; }
-                        CloudLimit { label: "Maximum backup size (GB)"; value <=> root.total-gb; }
-                        CloudLimit { label: "Free space to keep in Drive (GB)"; value <=> root.reserve-gb; }
-                        HorizontalLayout {
-                            padding-top: 4px;
-                            spacing: 8px;
-                            alignment: start;
-                            PillButton {
-                                label: "Save limits";
-                                variant: "primary";
-                                clicked => {
-                                    SettingsState.cloud-save-limits(root.file-gb, root.total-gb, root.reserve-gb);
-                                    SettingsState.close-cloud-question();
-                                }
-                            }
-                            PillButton {
-                                label: "Cancel";
-                                variant: "ghost";
-                                clicked => { SettingsState.close-cloud-question(); }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 // A collection's name on a line of its own, above its shortcuts.
 component CollectionName inherits HorizontalLayout {
     in property <string> text;
     in property <int> font-weight: 500;
-    padding-left: 16px;
-    padding-right: 16px;
+    padding-left: 18px;
+    padding-right: 18px;
     padding-top: 9px;
     Text {
         text: root.text;
@@ -1081,9 +589,16 @@ component CollectionName inherits HorizontalLayout {
 }
 
 export component SettingsPage inherits Rectangle {
-    callback open-send(bool);
     clip: true;
     background: DesktopTheme.pane-bg;
+
+    property <bool> retention-edited;
+    function save-retention() {
+        if root.retention-edited {
+            root.retention-edited = false;
+            SettingsState.save-clipboard-retention(SettingsState.clipboard-max-items, SettingsState.clipboard-max-days);
+        }
+    }
 
     function format-hover-delay(ms: float) -> string {
         if ms <= 0 { return "0.0s"; }
@@ -1096,14 +611,8 @@ export component SettingsPage inherits Rectangle {
         content-width: self.width;
         content-height: body.preferred-height;
 
-        body := VerticalLayout {
-            width: parent.width;
-            padding-left: 28px;
-            padding-right: 28px;
-            padding-top: 12px;
-            padding-bottom: 28px;
-            spacing: 18px;
-            alignment: start;
+        body := PageBody {
+            pane: parent.width;
 
             if SettingsState.load-error != "": FeedbackBar {
                 message: SettingsState.load-error;
@@ -1116,118 +625,7 @@ export component SettingsPage inherits Rectangle {
             }
 
             // =====================================================
-            // 1. HOME
-            // =====================================================
-            if SettingsState.category == "Home": VerticalLayout {
-                spacing: 20px;
-                padding-top: 8px;
-
-                HomeHero {
-                    has-phone: DevicesState.phone-paired;
-                    phone-online: DevicesState.phone-online;
-                }
-
-                VerticalLayout {
-                    spacing: 5px;
-                    Text {
-                        text: "Slipstream";
-                        color: DesktopTheme.ink;
-                        font-family: DesktopTheme.font-display;
-                        font-size: 30px;
-                        font-weight: 600;
-                        letter-spacing: -0.7px;
-                        horizontal-alignment: center;
-                    }
-                    Text {
-                        text: "Your clipboard, collections and devices, one gesture away.";
-                        color: DesktopTheme.ink-2;
-                        font-family: Theme.font-sans;
-                        font-size: 13px;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
-                    }
-                }
-
-                // Restrained 3-column live status & quick navigation strip
-                SurfaceCard {
-                    HorizontalLayout {
-                        padding: 4px;
-                        spacing: 0px;
-
-                        HomeStatTile {
-                            // A long name leaves the others their place.
-                            max-width: 0.44 * (root.width - 56px);
-                            label: "This device";
-                            value: DevicesState.pc-name != "" ? DevicesState.pc-name : "This device";
-                            sub: DevicesState.pc-lan-info != "" ? DevicesState.pc-lan-info : "Ready on local network";
-                            clicked => { FocusSpot.wanted = "nav"; SettingsState.category = "General"; }
-                        }
-
-                        VerticalLayout {
-                            padding-top: 12px;
-                            padding-bottom: 12px;
-                            Rectangle {
-                                width: 1px;
-                                background: DesktopTheme.hairline;
-                            }
-                        }
-
-                        HomeStatTile {
-                            label: "Your devices";
-                            value: ComputersState.devices.length > 0
-                                ? (ComputersState.devices.length + 1) + " devices"
-                                : "Only this device";
-                            sub: ComputersState.connected-count > 0
-                                ? (ComputersState.connected-count + " connected")
-                                : ComputersState.devices.length > 0 ? "Click to manage" : "Add a computer or phone";
-                            green-dot: ComputersState.connected-count > 0;
-                            clicked => { root.open-send(ComputersState.devices.length == 0); }
-                        }
-
-                        VerticalLayout {
-                            padding-top: 12px;
-                            padding-bottom: 12px;
-                            Rectangle {
-                                width: 1px;
-                                background: DesktopTheme.hairline;
-                            }
-                        }
-
-                        HomeStatTile {
-                            label: "Open Shelf";
-                            value: SettingsState.hotkey-label != "" ? SettingsState.hotkey-label : "Not set";
-                            sub: "Customize shortcuts";
-                            clicked => { FocusSpot.wanted = "nav"; SettingsState.category = "Shortcuts"; }
-                        }
-                    }
-                }
-
-                // Subtle action pills
-                HorizontalLayout {
-                    alignment: center;
-                    spacing: 10px;
-                    padding-top: 2px;
-
-                    PillButton {
-                        label: ComputersState.devices.length > 0 ? "Manage devices" : "Add a device";
-                        variant: "primary";
-                        btn-height: 32px;
-                        hpad: 16px;
-                        clicked => { root.open-send(ComputersState.devices.length == 0); }
-                    }
-
-                    if SettingsState.shelf-available: PillButton {
-                        label: "Customize Shelf";
-                        variant: "default";
-                        btn-height: 32px;
-                        hpad: 16px;
-                        clicked => { FocusSpot.wanted = "nav"; SettingsState.category = "Shelf"; }
-                    }
-                }
-            }
-
-            // =====================================================
-            // 2. SHELF
+            // SHELF
             // =====================================================
             if SettingsState.category == "Shelf" && SettingsState.shelf-available: VerticalLayout {
                 spacing: 28px;
@@ -1259,356 +657,342 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
 
-                // Card 1: Layout (Position FIRST at top!)
-                VerticalLayout {
-                    spacing: 8px;
-                    SectionHeader { title: "Layout"; }
+                ShelfPicture {
+                    position: SettingsState.shelf-position;
+                    floating: SettingsState.shelf-style == "floating";
+                    breadth: SettingsState.shelf-breadth;
+                    card-size: SettingsState.card-size;
+                    light: SettingsState.shelf-appearance == "light" || (SettingsState.shelf-appearance == "system" && !DesktopTheme.dark);
+                    background-tone: SettingsState.shelf-bg-tone;
+                    card-tone: SettingsState.card-tone;
+                    text-size: SettingsState.card-text-size-delta;
+                    text-weight: SettingsState.card-text-weight;
+                    pictures: SettingsState.show-previews;
+                }
 
-                    SurfaceCard {
-                        VerticalLayout {
-                            SettingRow {
-                                title: "Position";
-                                SegmentedTrack {
-                                    label: "Position";
-                                    if SettingsState.shelf-allow-top: SegChoice {
-                                        label: "Top";
-                                        active: SettingsState.shelf-position == "top";
-                                        clicked => { SettingsState.set-shelf-position("top"); }
-                                    }
-                                    if SettingsState.shelf-allow-bottom: SegChoice {
-                                        label: "Bottom";
-                                        active: SettingsState.shelf-position == "bottom";
-                                        clicked => { SettingsState.set-shelf-position("bottom"); }
-                                    }
-                                    if SettingsState.shelf-allow-left: SegChoice {
-                                        label: "Left";
-                                        active: SettingsState.shelf-position == "left";
-                                        clicked => { SettingsState.set-shelf-position("left"); }
-                                    }
-                                    if SettingsState.shelf-allow-right: SegChoice {
-                                        label: "Right";
-                                        active: SettingsState.shelf-position == "right";
-                                        clicked => { SettingsState.set-shelf-position("right"); }
-                                    }
+                Group {
+                    title: "Layout";
+                    SettingRow {
+                        title: "Position";
+                        SegmentedTrack {
+                            label: "Position";
+                            if SettingsState.shelf-allow-top: SegChoice {
+                                label: "Top";
+                                active: SettingsState.shelf-position == "top";
+                                clicked => { SettingsState.set-shelf-position("top"); }
+                            }
+                            if SettingsState.shelf-allow-bottom: SegChoice {
+                                label: "Bottom";
+                                active: SettingsState.shelf-position == "bottom";
+                                clicked => { SettingsState.set-shelf-position("bottom"); }
+                            }
+                            if SettingsState.shelf-allow-left: SegChoice {
+                                label: "Left";
+                                active: SettingsState.shelf-position == "left";
+                                clicked => { SettingsState.set-shelf-position("left"); }
+                            }
+                            if SettingsState.shelf-allow-right: SegChoice {
+                                label: "Right";
+                                active: SettingsState.shelf-position == "right";
+                                clicked => { SettingsState.set-shelf-position("right"); }
+                            }
+                        }
+                    }
+                    Hairline { }
+                    SettingRow {
+                        title: "Style";
+                        SegmentedTrack {
+                            label: "Style";
+                            SegChoice {
+                                label: "Docked";
+                                active: SettingsState.shelf-style == "docked";
+                                clicked => { SettingsState.set-shelf-style("docked"); }
+                            }
+                            SegChoice {
+                                label: "Floating";
+                                active: SettingsState.shelf-style == "floating";
+                                clicked => { SettingsState.set-shelf-style("floating"); }
+                            }
+                        }
+                    }
+                    Hairline { }
+                    SettingRow {
+                        title: "Shelf width";
+                        subtitle: "Double-click slider to reset";
+                        AppleSteppedSlider {
+                            label: "Shelf width";
+                            value-text: SettingsState.shelf-breadth + "%";
+                            min-val: 0;
+                            max-val: 96;
+                            step: 8;
+                            default-val: 48;
+                            has-default: true;
+                            center-fill: true;
+                            ticks: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+                            tick-count: 13;
+                            value: round(SettingsState.shelf-breadth * 0.96 / 8.0) * 8;
+                            changed-value(v) => {
+                                SettingsState.shelf-breadth = round(v * 100.0 / 96.0);
+                            }
+                            committed(v) => {
+                                SettingsState.set-shelf-breadth(round(v * 100.0 / 96.0));
+                            }
+                        }
+                    }
+                    Hairline { }
+                    SettingRow {
+                        title: "Card size";
+                        SegmentedTrack {
+                            label: "Card size";
+                            SegChoice {
+                                label: "Small";
+                                active: SettingsState.card-size == "small";
+                                clicked => { SettingsState.set-card-size("small"); }
+                            }
+                            SegChoice {
+                                label: "Default";
+                                active: SettingsState.card-size == "default";
+                                clicked => { SettingsState.set-card-size("default"); }
+                            }
+                            SegChoice {
+                                label: "Large";
+                                active: SettingsState.card-size == "large";
+                                clicked => { SettingsState.set-card-size("large"); }
+                            }
+                        }
+                    }
+                }
+
+                Group {
+                    title: "Look";
+                    SettingRow {
+                        title: "Shelf theme";
+                        SegmentedTrack {
+                            label: "Shelf theme";
+                            SegChoice {
+                                label: "Dark";
+                                active: SettingsState.shelf-appearance == "dark";
+                                clicked => { SettingsState.set-shelf-appearance("dark"); }
+                            }
+                            SegChoice {
+                                label: "Light";
+                                active: SettingsState.shelf-appearance == "light";
+                                clicked => { SettingsState.set-shelf-appearance("light"); }
+                            }
+                            SegChoice {
+                                label: "System";
+                                active: SettingsState.shelf-appearance == "system";
+                                clicked => { SettingsState.set-shelf-appearance("system"); }
+                            }
+                        }
+                    }
+                    if SettingsState.shelf-appearance != "light": Hairline { }
+                    if SettingsState.shelf-appearance != "light": SettingRow {
+                        title: "Background";
+                        AppleSteppedSlider {
+                            label: "Background";
+                            min-val: 0;
+                            max-val: 3;
+                            step: 1;
+                            default-val: 0;
+                            has-default: true;
+                            ticks: [0, 1, 2, 3];
+                            tick-count: 4;
+                            value: SettingsState.shelf-bg-tone;
+                            changed-value(v) => {
+                                SettingsState.shelf-bg-tone = v;
+                                SettingsState.set-shelf-bg-tone(v);
+                            }
+                            committed(v) => {
+                                SettingsState.set-shelf-bg-tone(v);
+                            }
+                        }
+                    }
+                    if SettingsState.shelf-appearance != "light": Hairline { }
+                    if SettingsState.shelf-appearance != "light": SettingRow {
+                        title: "Card surface";
+                        AppleSteppedSlider {
+                            label: "Card surface";
+                            min-val: 0;
+                            max-val: 3;
+                            step: 1;
+                            default-val: 3;
+                            has-default: true;
+                            ticks: [0, 1, 2, 3];
+                            tick-count: 4;
+                            value: SettingsState.card-tone;
+                            changed-value(v) => {
+                                SettingsState.card-tone = v;
+                                SettingsState.set-card-tone(v);
+                            }
+                            committed(v) => {
+                                SettingsState.set-card-tone(v);
+                            }
+                        }
+                    }
+                    Hairline { }
+                    SettingRow {
+                        title: "Text size";
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: end;
+                            ValueBadge {
+                                text: SettingsState.card-text-size-badge;
+                            }
+                            AppleSteppedSlider {
+                                label: "Text size";
+                                value-text: SettingsState.card-text-size-badge;
+                                min-val: -10;
+                                max-val: 10;
+                                step: 2;
+                                default-val: 0;
+                                has-default: true;
+                                center-fill: true;
+                                ticks: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+                                tick-count: 11;
+                                value: SettingsState.card-text-size-delta;
+                                changed-value(v) => {
+                                    SettingsState.card-text-size-delta = v;
+                                    SettingsState.set-card-text-size(v);
+                                }
+                                committed(v) => {
+                                    SettingsState.set-card-text-size(v);
                                 }
                             }
-
-                            Hairline { }
-
-                            SettingRow {
-                                title: "Style";
-                                SegmentedTrack {
-                                    label: "Style";
-                                    SegChoice {
-                                        label: "Docked";
-                                        active: SettingsState.shelf-style == "docked";
-                                        clicked => { SettingsState.set-shelf-style("docked"); }
-                                    }
-                                    SegChoice {
-                                        label: "Floating";
-                                        active: SettingsState.shelf-style == "floating";
-                                        clicked => { SettingsState.set-shelf-style("floating"); }
-                                    }
-                                }
+                        }
+                    }
+                    Hairline { }
+                    SettingRow {
+                        title: "Font weight";
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: end;
+                            ValueBadge {
+                                text: SettingsState.card-text-weight-badge;
                             }
-
-                            Hairline { }
-
-                            SettingRow {
-                                title: "Shelf width";
-                                subtitle: "Double-click slider to reset";
-                                AppleSteppedSlider {
-                                    label: "Shelf width";
-                                    value-text: SettingsState.shelf-breadth + "%";
-                                    min-val: 0;
-                                    max-val: 96;
-                                    step: 8;
-                                    default-val: 48;
-                                    has-default: true;
-                                    center-fill: true;
-                                    ticks: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-                                    tick-count: 13;
-                                    value: round(SettingsState.shelf-breadth * 0.96 / 8.0) * 8;
-                                    changed-value(v) => {
-                                        SettingsState.shelf-breadth = round(v * 100.0 / 96.0);
-                                    }
-                                    committed(v) => {
-                                        SettingsState.set-shelf-breadth(round(v * 100.0 / 96.0));
-                                    }
+                            AppleSteppedSlider {
+                                label: "Font weight";
+                                value-text: SettingsState.card-text-weight-badge;
+                                min-val: 300;
+                                max-val: 500;
+                                step: 50;
+                                default-val: 400;
+                                has-default: true;
+                                center-fill: true;
+                                ticks: [0, 1, 2, 3, 4];
+                                tick-count: 5;
+                                value: SettingsState.card-text-weight;
+                                changed-value(v) => {
+                                    SettingsState.card-text-weight = v;
+                                    SettingsState.set-card-text-weight(v);
                                 }
-                            }
-
-                            Hairline { }
-
-                            SettingRow {
-                                title: "Card size";
-                                SegmentedTrack {
-                                    label: "Card size";
-                                    SegChoice {
-                                        label: "Small";
-                                        active: SettingsState.card-size == "small";
-                                        clicked => { SettingsState.set-card-size("small"); }
-                                    }
-                                    SegChoice {
-                                        label: "Default";
-                                        active: SettingsState.card-size == "default";
-                                        clicked => { SettingsState.set-card-size("default"); }
-                                    }
-                                    SegChoice {
-                                        label: "Large";
-                                        active: SettingsState.card-size == "large";
-                                        clicked => { SettingsState.set-card-size("large"); }
-                                    }
+                                committed(v) => {
+                                    SettingsState.set-card-text-weight(v);
                                 }
                             }
                         }
                     }
                 }
 
-                // Card 2: Appearance (pure clean stepped sliders — no confusing illustrations)
-                VerticalLayout {
-                    spacing: 8px;
-                    SectionHeader { title: "Appearance"; }
-
-                    SurfaceCard {
-                        VerticalLayout {
-                            SettingRow {
-                                title: "Shelf theme";
-                                SegmentedTrack {
-                                    label: "Shelf theme";
-                                    SegChoice {
-                                        label: "Dark";
-                                        active: SettingsState.shelf-appearance == "dark";
-                                        clicked => { SettingsState.set-shelf-appearance("dark"); }
-                                    }
-                                    SegChoice {
-                                        label: "Light";
-                                        active: SettingsState.shelf-appearance == "light";
-                                        clicked => { SettingsState.set-shelf-appearance("light"); }
-                                    }
-                                    SegChoice {
-                                        label: "System";
-                                        active: SettingsState.shelf-appearance == "system";
-                                        clicked => { SettingsState.set-shelf-appearance("system"); }
-                                    }
-                                }
+                Group {
+                    title: "Opening";
+                    SettingRow {
+                        title: "Launch at login";
+                        subtitle: "The Shelf is there as soon as you sign in";
+                        ToggleSwitch {
+                            label: "Launch at login";
+                            checked <=> SettingsState.start-on-login;
+                            toggled(v) => { SettingsState.set-start-on-login(v); }
+                        }
+                    }
+                    if SettingsState.supports-hover: Hairline { }
+                    if SettingsState.supports-hover: SettingRow {
+                        title: "Open on hover";
+                        subtitle: "Slide open when your cursor touches the screen edge";
+                        ToggleSwitch {
+                            label: "Open on hover";
+                            checked <=> SettingsState.hover-open-enabled;
+                            toggled(v) => { SettingsState.set-hover-open-enabled(v); }
+                        }
+                    }
+                    if SettingsState.supports-hover && SettingsState.hover-open-enabled: Hairline { }
+                    if SettingsState.supports-hover && SettingsState.hover-open-enabled: SettingRow {
+                        title: "Hover delay";
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: end;
+                            ValueBadge {
+                                text: root.format-hover-delay(SettingsState.hover-open-delay-ms);
                             }
-
-                            if SettingsState.shelf-appearance != "light": Hairline { }
-                            if SettingsState.shelf-appearance != "light": SettingRow {
-                                title: "Background";
-                                AppleSteppedSlider {
-                                    label: "Background";
-                                    min-val: 0;
-                                    max-val: 3;
-                                    step: 1;
-                                    default-val: 0;
-                                    has-default: true;
-                                    ticks: [0, 1, 2, 3];
-                                    tick-count: 4;
-                                    value: SettingsState.shelf-bg-tone;
-                                    changed-value(v) => {
-                                        SettingsState.shelf-bg-tone = v;
-                                        SettingsState.set-shelf-bg-tone(v);
-                                    }
-                                    committed(v) => {
-                                        SettingsState.set-shelf-bg-tone(v);
-                                    }
+                            AppleSteppedSlider {
+                                label: "Hover delay";
+                                value-text: root.format-hover-delay(SettingsState.hover-open-delay-ms);
+                                min-val: 0;
+                                max-val: 2000;
+                                step: 200;
+                                default-val: 200;
+                                has-default: true;
+                                ticks: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+                                tick-count: 11;
+                                value: clamp(round(SettingsState.hover-open-delay-ms / 200.0) * 200, 0, 2000);
+                                changed-value(v) => {
+                                    SettingsState.hover-open-delay-ms = v;
                                 }
-                            }
-
-                            if SettingsState.shelf-appearance != "light": Hairline { }
-                            if SettingsState.shelf-appearance != "light": SettingRow {
-                                title: "Card surface";
-                                AppleSteppedSlider {
-                                    label: "Card surface";
-                                    min-val: 0;
-                                    max-val: 3;
-                                    step: 1;
-                                    default-val: 3;
-                                    has-default: true;
-                                    ticks: [0, 1, 2, 3];
-                                    tick-count: 4;
-                                    value: SettingsState.card-tone;
-                                    changed-value(v) => {
-                                        SettingsState.card-tone = v;
-                                        SettingsState.set-card-tone(v);
-                                    }
-                                    committed(v) => {
-                                        SettingsState.set-card-tone(v);
-                                    }
-                                }
-                            }
-
-                            Hairline { }
-
-                            SettingRow {
-                                title: "Text size";
-                                HorizontalLayout {
-                                    spacing: 10px;
-                                    alignment: end;
-                                    ValueBadge {
-                                        text: SettingsState.card-text-size-badge;
-                                    }
-                                    AppleSteppedSlider {
-                                        label: "Text size";
-                                        value-text: SettingsState.card-text-size-badge;
-                                        min-val: -10;
-                                        max-val: 10;
-                                        step: 2;
-                                        default-val: 0;
-                                        has-default: true;
-                                        center-fill: true;
-                                        ticks: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-                                        tick-count: 11;
-                                        value: SettingsState.card-text-size-delta;
-                                        changed-value(v) => {
-                                            SettingsState.card-text-size-delta = v;
-                                            SettingsState.set-card-text-size(v);
-                                        }
-                                        committed(v) => {
-                                            SettingsState.set-card-text-size(v);
-                                        }
-                                    }
-                                }
-                            }
-
-                            Hairline { }
-
-                            SettingRow {
-                                title: "Font weight";
-                                HorizontalLayout {
-                                    spacing: 10px;
-                                    alignment: end;
-                                    ValueBadge {
-                                        text: SettingsState.card-text-weight-badge;
-                                    }
-                                    AppleSteppedSlider {
-                                        label: "Font weight";
-                                        value-text: SettingsState.card-text-weight-badge;
-                                        min-val: 300;
-                                        max-val: 500;
-                                        step: 50;
-                                        default-val: 400;
-                                        has-default: true;
-                                        center-fill: true;
-                                        ticks: [0, 1, 2, 3, 4];
-                                        tick-count: 5;
-                                        value: SettingsState.card-text-weight;
-                                        changed-value(v) => {
-                                            SettingsState.card-text-weight = v;
-                                            SettingsState.set-card-text-weight(v);
-                                        }
-                                        committed(v) => {
-                                            SettingsState.set-card-text-weight(v);
-                                        }
-                                    }
+                                committed(v) => {
+                                    SettingsState.save-hover-delay(v);
                                 }
                             }
                         }
                     }
+                    if SettingsState.supports-drag-zone: Hairline { }
+                    if SettingsState.supports-drag-zone: SettingRow {
+                        title: "Drag to open";
+                        subtitle: "Open the Shelf while dragging files toward its edge";
+                        ToggleSwitch {
+                            label: "Drag to open";
+                            checked <=> SettingsState.hot-zone-enabled;
+                            toggled(v) => { SettingsState.set-hot-zone-enabled(v); }
+                        }
+                    }
+                    if SettingsState.paste-permission: Hairline { }
+                    if SettingsState.paste-permission: SettingRow {
+                        title: "Accessibility permission";
+                        subtitle: "Required for direct paste into other apps";
+                        if SettingsState.accessibility-granted: StatusText { text: "Allowed"; tone: "green"; }
+                        if !SettingsState.accessibility-granted: PillButton {
+                            label: "Open Settings";
+                            btn-height: 28px;
+                            clicked => { SettingsState.open-accessibility-settings(); }
+                        }
+                    }
                 }
 
-                // Card 3: Interaction (includes Link previews moved from Clipboard!)
-                VerticalLayout {
-                    spacing: 8px;
-                    SectionHeader { title: "Interaction"; }
-
-                    SurfaceCard {
-                        VerticalLayout {
-                            if SettingsState.supports-hover: SettingRow {
-                                title: "Open on hover";
-                                subtitle: "Slide open when your cursor touches the screen edge";
-                                ToggleSwitch {
-                                    label: "Open on hover";
-                                    checked <=> SettingsState.hover-open-enabled;
-                                    toggled(v) => { SettingsState.set-hover-open-enabled(v); }
-                                }
-                            }
-
-                            if SettingsState.supports-hover && SettingsState.hover-open-enabled: Hairline { }
-                            if SettingsState.supports-hover && SettingsState.hover-open-enabled: SettingRow {
-                                title: "Hover delay";
-                                HorizontalLayout {
-                                    spacing: 10px;
-                                    alignment: end;
-                                    ValueBadge {
-                                        text: root.format-hover-delay(SettingsState.hover-open-delay-ms);
-                                    }
-                                    AppleSteppedSlider {
-                                        label: "Hover delay";
-                                        value-text: root.format-hover-delay(SettingsState.hover-open-delay-ms);
-                                        min-val: 0;
-                                        max-val: 2000;
-                                        step: 200;
-                                        default-val: 200;
-                                        has-default: true;
-                                        ticks: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-                                        tick-count: 11;
-                                        value: clamp(round(SettingsState.hover-open-delay-ms / 200.0) * 200, 0, 2000);
-                                        changed-value(v) => {
-                                            SettingsState.hover-open-delay-ms = v;
-                                        }
-                                        committed(v) => {
-                                            SettingsState.save-hover-delay(v);
-                                        }
-                                    }
-                                }
-                            }
-
-                            if SettingsState.supports-hover: Hairline { }
-
-                            SettingRow {
-                                title: "Card previews";
-                                subtitle: "Show thumbnails and text snippets on cards";
-                                ToggleSwitch {
-                                    label: "Card previews";
-                                    checked <=> SettingsState.show-previews;
-                                    toggled(v) => { SettingsState.set-show-previews(v); }
-                                }
-                            }
-
-                            Hairline { }
-
-                            SettingRow {
-                                title: "Link previews";
-                                subtitle: "Fetch page titles and icons for saved links";
-                                ToggleSwitch {
-                                    label: "Link previews";
-                                    checked <=> SettingsState.link-previews;
-                                    toggled(v) => { SettingsState.set-link-previews(v); }
-                                }
-                            }
-
-                            if SettingsState.supports-drag-zone: Hairline { }
-                            if SettingsState.supports-drag-zone: SettingRow {
-                                title: "Drag to open";
-                                subtitle: "Open the Shelf while dragging files toward its edge";
-                                ToggleSwitch {
-                                    label: "Drag to open";
-                                    checked <=> SettingsState.hot-zone-enabled;
-                                    toggled(v) => { SettingsState.set-hot-zone-enabled(v); }
-                                }
-                            }
-
-                            Hairline { }
-
-                            SettingRow {
-                                title: "Show on arrival";
-                                subtitle: "Briefly reveal the Shelf when a phone transfer arrives";
-                                ToggleSwitch {
-                                    label: "Show on arrival";
-                                    checked <=> SettingsState.auto-reveal;
-                                    toggled(v) => { SettingsState.set-auto-reveal(v); }
-                                }
-                            }
+                Group {
+                    title: "Cards";
+                    SettingRow {
+                        title: "Card previews";
+                        subtitle: "Show thumbnails and text snippets on cards";
+                        ToggleSwitch {
+                            label: "Card previews";
+                            checked <=> SettingsState.show-previews;
+                            toggled(v) => { SettingsState.set-show-previews(v); }
+                        }
+                    }
+                    Hairline { }
+                    SettingRow {
+                        title: "Link previews";
+                        subtitle: "Fetch page titles and icons for saved links";
+                        ToggleSwitch {
+                            label: "Link previews";
+                            checked <=> SettingsState.link-previews;
+                            toggled(v) => { SettingsState.set-link-previews(v); }
                         }
                     }
                 }
             }
 
             // =====================================================
-            // 3. CLIPBOARD
+            // CLIPBOARD
             // =====================================================
             if SettingsState.category == "Clipboard" && SettingsState.shelf-available: VerticalLayout {
                 spacing: 28px;
@@ -1651,45 +1035,49 @@ export component SettingsPage inherits Rectangle {
                     SurfaceCard {
                         VerticalLayout {
                             SettingRow {
-                                title: "Retention limit";
-                                subtitle: "The days are for files and pictures. Text stays until the item limit, unless you choose fewer than 15 days. Starred items and collections are never removed.";
+                                title: "Items to keep";
+                                subtitle: "The oldest go first. Starred items and collections are never removed.";
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    alignment: end;
                                     DarkInput {
                                         label: "Items to keep";
-                                        width: 66px;
+                                        width: 72px;
                                         text <=> SettingsState.clipboard-max-items;
-                                        placeholder: "1000";
-                                        accepted(_) => { SettingsState.save-clipboard-retention(SettingsState.clipboard-max-items, SettingsState.clipboard-max-days); }
+                                        edited => { root.retention-edited = true; }
+                                        accepted => { root.save-retention(); }
+                                        blurred => { root.save-retention(); }
                                     }
                                     Text {
+                                        width: 34px;
                                         text: "items";
                                         color: DesktopTheme.ink-2;
                                         font-family: Theme.font-sans;
                                         font-size: 12px;
                                         vertical-alignment: center;
                                     }
+                                }
+                            }
+                            Hairline { }
+                            SettingRow {
+                                title: "Files and pictures";
+                                subtitle: "Text stays until the item limit, unless you choose fewer than 15 days";
+                                HorizontalLayout {
+                                    spacing: 8px;
                                     DarkInput {
                                         label: "Days to keep";
-                                        width: 56px;
+                                        width: 72px;
                                         text <=> SettingsState.clipboard-max-days;
-                                        placeholder: "15";
-                                        accepted(_) => { SettingsState.save-clipboard-retention(SettingsState.clipboard-max-items, SettingsState.clipboard-max-days); }
+                                        edited => { root.retention-edited = true; }
+                                        accepted => { root.save-retention(); }
+                                        blurred => { root.save-retention(); }
                                     }
                                     Text {
+                                        width: 34px;
                                         text: "days";
                                         color: DesktopTheme.ink-2;
                                         font-family: Theme.font-sans;
                                         font-size: 12px;
                                         vertical-alignment: center;
-                                    }
-                                    PillButton {
-                                        label: "Save";
-                                        variant: "default";
-                                        btn-height: 30px;
-                                        hpad: 11px;
-                                        clicked => { SettingsState.save-clipboard-retention(SettingsState.clipboard-max-items, SettingsState.clipboard-max-days); }
                                     }
                                 }
                             }
@@ -1725,8 +1113,8 @@ export component SettingsPage inherits Rectangle {
                             }
                             Hairline { }
                             VerticalLayout {
-                                padding-left: 16px;
-                                padding-right: 16px;
+                                padding-left: 18px;
+                                padding-right: 18px;
                                 padding-top: 12px;
                                 padding-bottom: 13px;
                                 spacing: 10px;
@@ -1840,7 +1228,7 @@ export component SettingsPage inherits Rectangle {
             }
 
             // =====================================================
-            // 4. SHORTCUTS (Global: Open Shelf + Paste stack; Collections: All + user collections)
+            // SHORTCUTS (Global: Open Shelf + Paste stack; Collections: All + user collections)
             // =====================================================
             if SettingsState.category == "Shortcuts" && SettingsState.shelf-available: VerticalLayout {
                 spacing: 28px;
@@ -1938,8 +1326,8 @@ export component SettingsPage inherits Rectangle {
                         SurfaceCard {
                             VerticalLayout {
                                 HorizontalLayout {
-                                    padding-left: 16px;
-                                    padding-right: 16px;
+                                    padding-left: 18px;
+                                    padding-right: 18px;
                                     padding-top: 9px;
                                     padding-bottom: 9px;
                                     spacing: table.gap;
@@ -2005,8 +1393,8 @@ export component SettingsPage inherits Rectangle {
                                 Hairline { }
                                 if !table.wide: CollectionName { text: "All"; font-weight: 600; }
                                 HorizontalLayout {
-                                    padding-left: 16px;
-                                    padding-right: 16px;
+                                    padding-left: 18px;
+                                    padding-right: 18px;
                                     padding-top: table.wide ? 9px : 5px;
                                     padding-bottom: 9px;
                                     spacing: table.gap;
@@ -2069,8 +1457,8 @@ export component SettingsPage inherits Rectangle {
                                         VerticalLayout {
                                             if !table.wide: CollectionName { text: row.name; }
                                             HorizontalLayout {
-                                                padding-left: 16px;
-                                                padding-right: 16px;
+                                                padding-left: 18px;
+                                                padding-right: 18px;
                                                 padding-top: table.wide ? 9px : 5px;
                                                 padding-bottom: 9px;
                                                 spacing: table.gap;
@@ -2159,165 +1547,7 @@ export component SettingsPage inherits Rectangle {
             }
 
             // =====================================================
-            // 5. GENERAL (includes This device at top!)
-            // =====================================================
-            if SettingsState.category == "General": VerticalLayout {
-                spacing: 28px;
-
-                PageTitle { text: "General"; }
-
-                ThisDeviceCard { os: ComputersState.this-os; }
-
-                if SettingsState.cloud-account != "not_available": CloudBackupSection { }
-
-                VerticalLayout {
-                    spacing: 8px;
-                    SectionHeader { title: "System"; }
-
-                    SurfaceCard {
-                        VerticalLayout {
-                            SettingRow {
-                                title: "Launch at login";
-                                subtitle: "Start Slipstream automatically when you sign in";
-                                ToggleSwitch {
-                                    label: "Launch at login";
-                                    checked <=> SettingsState.start-on-login;
-                                    toggled(v) => { SettingsState.set-start-on-login(v); }
-                                }
-                            }
-
-                            // Only while there is something to do.
-                            if SettingsState.supports-install && !SettingsState.installed: Hairline { }
-                            if SettingsState.supports-install && !SettingsState.installed: SettingRow {
-                                title: "Start menu shortcut";
-                                subtitle: "Install to Windows Apps for quick launch";
-                                PillButton {
-                                    label: "Install";
-                                    btn-height: 28px;
-                                    clicked => { SettingsState.install-app(); }
-                                }
-                            }
-
-                            if SettingsState.paste-permission: Hairline { }
-                            if SettingsState.paste-permission: SettingRow {
-                                title: "Accessibility permission";
-                                subtitle: "Required for direct paste into other apps";
-                                if SettingsState.accessibility-granted: StatusText { text: "Allowed"; tone: "green"; }
-                                if !SettingsState.accessibility-granted: PillButton {
-                                    label: "Open Settings";
-                                    btn-height: 28px;
-                                    clicked => { SettingsState.open-accessibility-settings(); }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                VerticalLayout {
-                    spacing: 8px;
-                    SectionHeader { title: "Advanced"; }
-
-                    SurfaceCard {
-                        VerticalLayout {
-                            Rectangle {
-                                background: adv-ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-                                border-radius: 12px;
-                                border-width: adv-focus.ring ? 2px : 0px;
-                                border-color: DesktopTheme.focus;
-                                accessible-role: button;
-                                accessible-label: "Local API and session log";
-                                accessible-expandable: true;
-                                accessible-expanded: SettingsState.advanced-open;
-                                accessible-action-default => { SettingsState.advanced-open = !SettingsState.advanced-open; }
-                                accessible-action-expand => { SettingsState.advanced-open = !SettingsState.advanced-open; }
-
-                                adv-focus := ButtonFocus { activate => { SettingsState.advanced-open = !SettingsState.advanced-open; } }
-                                adv-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        adv-focus.click-focus();
-                                        SettingsState.advanced-open = !SettingsState.advanced-open;
-                                    }
-                                }
-
-                                SettingRow {
-                                    title: "Local API and session log";
-                                    subtitle: "Port " + SettingsState.ui-port;
-                                    Path {
-                                        width: 12px;
-                                        height: 12px;
-                                        viewbox-width: 24;
-                                        viewbox-height: 24;
-                                        fill: transparent;
-                                        stroke: DesktopTheme.ink-2;
-                                        stroke-width: 1.5px;
-                                        stroke-line-cap: round;
-                                        stroke-line-join: round;
-                                        commands: SettingsState.advanced-open ? "M 4 8.5 L 12 16.5 L 20 8.5" : "M 8.5 4 L 16.5 12 L 8.5 20";
-                                    }
-                                }
-                            }
-
-                            if SettingsState.advanced-open: VerticalLayout {
-                                Hairline { }
-
-                                SettingRow {
-                                    title: "Local API port";
-                                    subtitle: "Applies on next restart";
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        DarkInput {
-                                            label: "Local API port";
-                                            width: 90px;
-                                            text <=> SettingsState.ui-port;
-                                            accepted(v) => { SettingsState.save-ui-port(v); }
-                                        }
-                                        PillButton {
-                                            label: "Save";
-                                            clicked => { SettingsState.save-ui-port(SettingsState.ui-port); }
-                                        }
-                                    }
-                                }
-
-                                if SettingsState.activity.length > 0: Hairline { }
-                                if SettingsState.activity.length > 0: VerticalLayout {
-                                    padding: 16px;
-                                    padding-top: 12px;
-                                    spacing: 7px;
-
-                                    Text {
-                                        text: "Recent activity";
-                                        color: DesktopTheme.ink;
-                                        font-family: Theme.font-sans;
-                                        font-size: 13px;
-                                    }
-
-                                    for ev in SettingsState.activity: HorizontalLayout {
-                                        spacing: 12px;
-                                        Text {
-                                            horizontal-stretch: 1;
-                                            text: ev.message;
-                                            color: ev.kind == "error" ? DesktopTheme.danger-fg : DesktopTheme.ink-2;
-                                            font-family: Theme.font-sans;
-                                            font-size: 12px;
-                                            overflow: elide;
-                                        }
-                                        Text {
-                                            text: ev.ago;
-                                            color: DesktopTheme.ink-3;
-                                            font-family: Theme.font-sans;
-                                            font-size: 12px;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // =====================================================
-            // 6. ABOUT
+            // ABOUT
             // =====================================================
             if SettingsState.category == "About": VerticalLayout {
                 spacing: 28px;
@@ -2362,6 +1592,18 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
 
+                if SettingsState.supports-install && !SettingsState.installed: SurfaceCard {
+                    SettingRow {
+                        title: "Start menu shortcut";
+                        subtitle: "Install to Windows Apps for quick launch";
+                        PillButton {
+                            label: "Install";
+                            btn-height: 28px;
+                            clicked => { SettingsState.install-app(); }
+                        }
+                    }
+                }
+
                 VerticalLayout {
                     spacing: 8px;
                     SectionHeader { title: "Diagnostics"; }
@@ -2387,6 +1629,72 @@ export component SettingsPage inherits Rectangle {
                             if SettingsState.cert-fingerprint != "": PathInfoRow {
                                 label: "Certificate";
                                 value: SettingsState.cert-fingerprint;
+                            }
+                        }
+                    }
+                }
+
+                SurfaceCard {
+                    VerticalLayout {
+                        FoldRow {
+                            icon: "general";
+                            title: "Advanced";
+                            note: "Local API and session log";
+                            open: SettingsState.advanced-open;
+                            pressed => { SettingsState.advanced-open = !SettingsState.advanced-open; }
+                        }
+
+                        if SettingsState.advanced-open: VerticalLayout {
+                            Hairline { }
+
+                            SettingRow {
+                                title: "Local API port";
+                                subtitle: "Applies on next restart";
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    DarkInput {
+                                        label: "Local API port";
+                                        width: 90px;
+                                        text <=> SettingsState.ui-port;
+                                        accepted(v) => { SettingsState.save-ui-port(v); }
+                                    }
+                                    PillButton {
+                                        label: "Save";
+                                        clicked => { SettingsState.save-ui-port(SettingsState.ui-port); }
+                                    }
+                                }
+                            }
+
+                            if SettingsState.activity.length > 0: Hairline { }
+                            if SettingsState.activity.length > 0: VerticalLayout {
+                                padding: 18px;
+                                padding-top: 12px;
+                                spacing: 7px;
+
+                                Text {
+                                    text: "Recent activity";
+                                    color: DesktopTheme.ink;
+                                    font-family: Theme.font-sans;
+                                    font-size: 13px;
+                                }
+
+                                for ev in SettingsState.activity: HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: ev.message;
+                                        color: ev.kind == "error" ? DesktopTheme.danger-fg : DesktopTheme.ink-2;
+                                        font-family: Theme.font-sans;
+                                        font-size: 12px;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: ev.ago;
+                                        color: DesktopTheme.ink-3;
+                                        font-family: Theme.font-sans;
+                                        font-size: 12px;
+                                    }
+                                }
                             }
                         }
                     }

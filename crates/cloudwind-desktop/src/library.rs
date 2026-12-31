@@ -16,6 +16,8 @@ mod cards;
 #[allow(dead_code)] // the Shelf uses the rest of it
 #[path = "../../cloudwind-shelf-ui/src/code_card.rs"]
 mod code_card;
+#[path = "../../cloudwind-shelf-ui/src/file_family.rs"]
+mod file_family;
 #[path = "library/format.rs"]
 mod format;
 #[path = "library/menu.rs"]
@@ -46,7 +48,7 @@ pub(crate) use cards::item_card;
 use pictures::{Cache, Corners, Pixels};
 pub(crate) use pictures::decode_fit;
 
-use crate::{LibCard, LibLine, LibMenuRow, LibTab, LibTag, LibraryState, MainWindow, SettingsState};
+use crate::{LibCard, LibLine, LibMenuRow, LibSyncRow, LibTab, LibTag, LibraryState, MainWindow, SettingsState};
 
 /// Runs a closure on the UI thread. Returns `false` once the UI is gone.
 pub type Poster = Arc<dyn Fn(Box<dyn FnOnce() + Send>) -> bool + Send + Sync>;
@@ -375,6 +377,7 @@ pub struct Library {
     cards: Rc<VecModel<LibCard>>,
     places: Rc<VecModel<LibTab>>,
     collections: Rc<VecModel<LibTab>>,
+    sync_rows: Rc<VecModel<LibSyncRow>>,
     menu_rows: Rc<VecModel<LibMenuRow>>,
     tags: Rc<VecModel<LibTag>>,
     /// Items whose pictures are on (or near) the screen; other picture jobs skip the work.
@@ -396,6 +399,7 @@ pub fn install(window: &MainWindow, backend: Arc<dyn Backend>, post: Poster) -> 
         cards: Rc::default(),
         places: Rc::default(),
         collections: Rc::default(),
+        sync_rows: Rc::default(),
         menu_rows: Rc::default(),
         tags: Rc::default(),
         wanted: Arc::default(),
@@ -416,6 +420,7 @@ pub fn install(window: &MainWindow, backend: Arc<dyn Backend>, post: Poster) -> 
     state.set_cards(ModelRc::from(lib.cards.clone()));
     state.set_places(ModelRc::from(lib.places.clone()));
     state.set_collections(ModelRc::from(lib.collections.clone()));
+    state.set_sync_rows(ModelRc::from(lib.sync_rows.clone()));
     state.set_menu(ModelRc::from(lib.menu_rows.clone()));
     state.set_preview_tags(ModelRc::from(lib.tags.clone()));
     state.set_loading(true);
@@ -445,6 +450,8 @@ pub fn install(window: &MainWindow, backend: Arc<dyn Backend>, post: Poster) -> 
     });
     state.on_close_menu(|| with_lib(|l| l.close_menu()));
     state.on_name_collection(|id, name| with_lib(|l| l.name_collection(&id, &name)));
+    state.on_set_synced(|id, on| with_lib(|l| l.set_synced(&id, on)));
+    state.on_set_backed_up(|id, on, remove| with_lib(|l| l.set_backed_up(&id, on, remove)));
     state.on_open_new_clip(|| with_lib(|l| l.open_editor("new", "", "", "")));
     state.on_save_editor(|mode, id, title, body| with_lib(|l| l.save_editor(&mode, &id, &title, &body)));
     state.on_cancel_editor(|| with_lib(|l| l.close_editor()));
@@ -488,6 +495,11 @@ pub fn refresh_status() {
         lib.load_devices();
         lib.update_tabs();
     });
+}
+
+/// What syncs, for the Devices page. Changes made elsewhere follow by themselves.
+pub fn refresh_sync() {
+    with_lib(|lib| lib.load_overview());
 }
 
 /// The window closes: what was deleted is deleted now, and locked collections close.
@@ -1052,10 +1064,12 @@ impl Library {
                 st.overview
                     .categories
                     .iter()
-                    .map(|category| cards::collection(category, &st.tab, backed_up))
+                    .map(|category| cards::collection(category, &st.tab))
                     .collect(),
             );
+            sync_model(&self.sync_rows, cards::sync_rows(&st.overview));
             let state = ui.global::<LibraryState>();
+            state.set_sync_summary(cards::sync_summary(&st.overview).into());
             let title = st.collection(&st.tab).map_or_else(|| place_name(&st.tab), |category| &category.name);
             state.set_title(title.into());
             state.set_tab(st.tab.clone().into());

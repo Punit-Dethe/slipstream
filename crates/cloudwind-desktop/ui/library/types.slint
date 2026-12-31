@@ -27,8 +27,8 @@ export struct LibCard {
     thumb: image,
     swatch: color,
     swatch-dark-text: bool,
-    file-ext: string,
-    ext-color: color,
+    // Which glyph a file gets (FileCardGlyph).
+    file-family: string,
     time: string,
     size: string,
     ttl: string,
@@ -53,8 +53,6 @@ export struct LibTab {
     // Neutral when the collection has no colour.
     color: color,
     has-color: bool,
-    // Not backed up to Google Drive while the backup is on.
-    cloud-off: bool,
     // "none" | "closed" | "open" | "no_key"
     lock: string,
 }
@@ -72,6 +70,17 @@ export struct LibMenuRow {
     submenu: bool,
     checked: bool,
     enabled: bool,
+}
+
+// One line of "what syncs": All ("history") or a collection, with its two switches.
+export struct LibSyncRow {
+    id: string,
+    label: string,
+    color: color,
+    has-color: bool,
+    shared: bool,
+    cloud: bool,
+    locked: bool,
 }
 
 export struct LibTag { id: string, label: string, color: color, has-color: bool }
@@ -93,7 +102,7 @@ export struct LibPreview {
     url: string,
     rgb: string,
     swatch: color,
-    file-ext: string,
+    file-family: string,
     from: string,
     has-icon: bool,
     icon: image,
@@ -146,6 +155,9 @@ export global LibraryState {
     in property <string> empty-body;
     in property <string> empty-action;
     in property <int> devices-online: 0;
+    in property <[LibSyncRow]> sync-rows;
+    // "All and 5 of 6 collections"
+    in property <string> sync-summary;
 
     in property <int> selected-count: 0;
     in property <bool> selection-can-send: true;
@@ -214,6 +226,10 @@ export global LibraryState {
     pure callback menu-next(/* from */ int, /* by */ int) -> int;
     callback close-menu();
 
+    // On this computer: does it stay in step with the other devices?
+    callback set-synced(/* row */ string, bool);
+    // On all devices. `remove`: also take what is there out of Google Drive.
+    callback set-backed-up(/* row */ string, bool, /* remove */ bool);
     callback name-collection(/* "new" or tab id */ string, string);
     callback open-new-clip();
     callback save-editor(/* mode */ string, /* id */ string, /* title */ string, /* body */ string);

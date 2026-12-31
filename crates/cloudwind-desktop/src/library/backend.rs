@@ -193,7 +193,7 @@ pub struct Counts {
     pub quick_send: u32,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, Default)]
 pub struct CategoryDto {
     pub id: String,
     pub name: String,
@@ -209,6 +209,12 @@ pub struct CategoryDto {
     /// `none`, `closed`, `open` or `no_key`.
     #[serde(default)]
     pub lock: String,
+}
+
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct AllDto {
+    pub shared: bool,
+    pub cloud: bool,
 }
 
 impl CategoryDto {
@@ -274,6 +280,9 @@ pub struct Overview {
     pub available: bool,
     pub counts: Counts,
     pub categories: Vec<CategoryDto>,
+    /// The two switches of All.
+    #[serde(default)]
+    pub all: Option<AllDto>,
     #[serde(default)]
     pub storage_health: Option<StorageHealthDto>,
     #[serde(default)]
@@ -286,6 +295,7 @@ impl Default for Overview {
             available: true,
             counts: Counts::default(),
             categories: Vec::new(),
+            all: None,
             storage_health: None,
             colors: Vec::new(),
         }

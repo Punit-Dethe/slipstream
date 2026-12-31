@@ -1,0 +1,171 @@
+// The Shelf at the edge of a screen, drawn the way it is set up below the picture.
+import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
+
+component Line inherits Rectangle {
+    height: 5px;
+    border-radius: 2.5px;
+}
+
+// Rounds the corner between the Shelf and the edge of the screen. `corner` is where the filled
+// corner is: 0 top left, 1 top right, 2 bottom right, 3 bottom left.
+component Flare inherits Path {
+    in property <int> corner;
+    width: 10px;
+    height: 10px;
+    viewbox-width: 10;
+    viewbox-height: 10;
+    commands: root.corner == 0 ? "M 0 0 L 10 0 A 10 10 0 0 0 0 10 Z"
+        : root.corner == 1 ? "M 10 0 L 10 10 A 10 10 0 0 0 0 0 Z"
+        : root.corner == 2 ? "M 10 10 L 0 10 A 10 10 0 0 0 10 0 Z"
+        : "M 0 10 L 0 0 A 10 10 0 0 0 10 10 Z";
+}
+
+component Card inherits Rectangle {
+    in property <string> kind;
+    in property <color> surface;
+    in property <color> ink;
+    in property <float> text-size;
+    in property <int> text-weight;
+    in property <bool> pictures;
+    property <color> quiet: root.ink.with-alpha(0.32);
+
+    border-radius: 9px;
+    background: root.kind == "color" ? #e06d53
+        : root.pictures && root.kind == "sunset" ? @linear-gradient(180deg, #34558f 0%, #b97f5a 100%)
+        : root.pictures && root.kind == "leaves" ? @linear-gradient(160deg, #6f9a72 0%, #2f5a45 100%)
+        : root.surface;
+
+    if root.kind == "text" || root.kind == "note": Text {
+        x: 9px;
+        y: 7px;
+        width: parent.width - 16px;
+        height: parent.height - 13px;
+        accessible-role: none;
+        text: root.kind == "text" ? "Meeting moved to Friday at three" : "Flight lands at 18:40, gate B12";
+        color: root.ink;
+        font-family: Theme.font-sans;
+        font-size: (9.5 + root.text-size * 0.28) * 1px;
+        font-weight: root.text-weight;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    if root.kind == "link": Rectangle {
+        Rectangle { x: 9px; y: 9px; width: 14px; height: 14px; border-radius: 4px; background: #e3b341; }
+        Line { x: 9px; y: parent.height - 21px; width: parent.width - 26px; background: root.ink; opacity: 0.75; }
+        Line { x: 9px; y: parent.height - 12px; width: (parent.width - 18px) * 0.5; background: root.quiet; }
+    }
+    if !root.pictures && (root.kind == "sunset" || root.kind == "leaves"): Rectangle {
+        Rectangle { x: 9px; y: 9px; width: 18px; height: 14px; border-radius: 3px; border-width: 1.5px; border-color: root.quiet; }
+        Line { x: 9px; y: parent.height - 14px; width: (parent.width - 18px) * 0.7; background: root.quiet; }
+    }
+}
+
+export component ShelfPicture inherits Rectangle {
+    // "top", "bottom", "left" or "right"
+    in property <string> position;
+    in property <bool> floating;
+    // 0 to 100
+    in property <float> breadth;
+    in property <string> card-size;
+    in property <bool> light;
+    in property <int> background-tone;
+    in property <int> card-tone;
+    in property <float> text-size;
+    in property <int> text-weight;
+    in property <bool> pictures;
+
+    height: 272px;
+    border-radius: 16px;
+    background: @linear-gradient(180deg, #9db7cf 0%, #dfe0d4 78%);
+    accessible-role: image;
+    accessible-label: "The Shelf at the " + root.position + (root.floating ? ", floating" : "");
+
+    property <int> w: round(root.width / 1px);
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.w;
+        viewbox-height: 272;
+        fill: #7f9b6e;
+        commands: "M 0 190 C " + round(root.w * 0.18) + " 152 " + round(root.w * 0.35) + " 156 " + round(root.w * 0.53) + " 184 C "
+            + round(root.w * 0.71) + " 212 " + round(root.w * 0.86) + " 176 " + root.w + " 158 L " + root.w + " 256 A 16 16 0 0 1 "
+            + (root.w - 16) + " 272 L 16 272 A 16 16 0 0 1 0 256 Z";
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.w;
+        viewbox-height: 272;
+        fill: #5d7d52;
+        commands: "M 0 236 C " + round(root.w * 0.22) + " 204 " + round(root.w * 0.45) + " 212 " + round(root.w * 0.63) + " 236 C "
+            + round(root.w * 0.78) + " 256 " + round(root.w * 0.9) + " 232 " + root.w + " 214 L " + root.w + " 256 A 16 16 0 0 1 "
+            + (root.w - 16) + " 272 L 16 272 A 16 16 0 0 1 0 256 Z";
+    }
+
+    property <bool> upright: root.position == "left" || root.position == "right";
+    property <length> card-w: root.card-size == "small" ? 68px : root.card-size == "large" ? 100px : 84px;
+    property <length> card-h: root.card-size == "small" ? 54px : root.card-size == "large" ? 80px : 67px;
+    property <length> gap: 7px;
+    property <length> pad: 11px;
+    property <length> pills: 25px;
+    property <length> off: root.floating ? 12px : 0px;
+    property <color> panel: root.light ? #f2f2f6
+        : root.background-tone == 0 ? #000000 : root.background-tone == 1 ? #07080a : root.background-tone == 2 ? #0a0b0e : #0d0e12;
+    property <color> surface: root.light ? #ffffff
+        : root.card-tone == 0 ? #16171a : root.card-tone == 1 ? #191a1d : root.card-tone == 2 ? #1c1d20 : #1e1f22;
+    property <color> ink: root.light ? #1b1b1f : #f1f1f4;
+    property <duration> move: Theme.reduced-motion ? 0ms : 260ms;
+
+    shelf := Rectangle {
+        width: root.upright ? root.card-w + 2 * root.pad : root.width * (0.38 + root.breadth / 100 * 0.5);
+        height: root.upright ? root.height * (0.5 + root.breadth / 100 * 0.32) : root.card-h + root.pills + 2 * root.pad;
+        x: root.position == "left" ? root.off : root.position == "right" ? root.width - self.width - root.off : (root.width - self.width) / 2;
+        y: root.position == "top" ? root.off : root.position == "bottom" ? root.height - self.height - root.off : (root.height - self.height) / 2;
+        background: root.panel;
+        border-top-left-radius: !root.floating && (root.position == "top" || root.position == "left") ? 0px : 16px;
+        border-top-right-radius: !root.floating && (root.position == "top" || root.position == "right") ? 0px : 16px;
+        border-bottom-left-radius: !root.floating && (root.position == "bottom" || root.position == "left") ? 0px : 16px;
+        border-bottom-right-radius: !root.floating && (root.position == "bottom" || root.position == "right") ? 0px : 16px;
+        animate x, y, width, height { duration: root.move; easing: ease-out; }
+        animate background { duration: root.move; }
+
+        if !root.floating: Flare {
+            corner: root.position == "top" ? 1 : root.position == "bottom" ? 2 : root.position == "left" ? 3 : 2;
+            x: root.upright ? (root.position == "left" ? 0px : parent.width - 10px) : -10px;
+            y: root.position == "bottom" ? parent.height - 10px : root.upright ? -10px : 0px;
+            fill: root.panel;
+        }
+        if !root.floating: Flare {
+            corner: root.position == "top" ? 0 : root.position == "bottom" ? 3 : root.position == "left" ? 0 : 1;
+            x: root.upright ? (root.position == "left" ? 0px : parent.width - 10px) : parent.width;
+            y: root.position == "bottom" ? parent.height - 10px : root.upright ? parent.height : 0px;
+            fill: root.panel;
+        }
+
+        Rectangle {
+            x: root.pad;
+            y: root.pad;
+            width: parent.width - 2 * root.pad;
+            height: parent.height - 2 * root.pad;
+            clip: true;
+
+            Rectangle { x: 0px; y: 0px; width: 32px; height: 15px; border-radius: 7.5px; background: root.ink; }
+            if !root.upright: Rectangle { x: 38px; y: 0px; width: 46px; height: 15px; border-radius: 7.5px; background: root.light ? #cfdcf3 : #24508f; }
+            if !root.upright: Rectangle { x: 90px; y: 0px; width: 38px; height: 15px; border-radius: 7.5px; background: root.light ? #cfe6d6 : #28563a; }
+            if root.upright: Rectangle { x: 38px; y: 0px; width: root.card-w - 38px; height: 15px; border-radius: 7.5px; background: root.light ? #cfdcf3 : #24508f; }
+
+            for kind[i] in ["sunset", "text", "color", "link", "leaves", "note", "sunset", "text", "color"]: Card {
+                kind: kind;
+                surface: root.surface;
+                ink: root.ink;
+                text-size: root.text-size;
+                text-weight: root.text-weight;
+                pictures: root.pictures;
+                x: root.upright ? 0px : i * (root.card-w + root.gap);
+                y: root.pills + (root.upright ? i * (root.card-h + root.gap) : 0px);
+                width: root.card-w;
+                height: root.card-h;
+            }
+        }
+    }
+}

@@ -31,6 +31,7 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 pub mod adapter;
 pub mod code_card;
 mod downloads;
+mod file_family;
 mod locks;
 pub mod format;
 mod notch_motion;

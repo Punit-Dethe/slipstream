@@ -242,18 +242,13 @@ pub fn set_visible(visible: bool) {
     with(|c, w| {
         c.visible.set(visible);
         if visible {
-            c.fetch(true);
+            c.fetch();
             c.sync_card_clock(w);
         } else {
             c.poll.stop();
             c.close_add(w);
         }
     });
-}
-
-/// One-shot fetch (used on Home/Settings so device counts stay accurate without polling).
-pub fn fetch_once() {
-    with(|c, _| c.fetch(false));
 }
 
 /// Feed `/api/devices` phone info for 404 and no-`kind` fallback, and this device's name.
@@ -266,7 +261,7 @@ pub fn set_devices_fallback(this_name: String, phones: Vec<FallbackPhone>, unpai
     });
 }
 
-/// Show `id` under the line-up; empty is this computer. Open questions about another one close.
+/// Open the row of `id`, "this" for this computer. Open questions about another one close.
 fn select_device(w: &MainWindow, id: &str) {
     let s = w.global::<ComputersState>();
     s.set_selected_device_id(id.into());
@@ -277,8 +272,8 @@ fn select_device(w: &MainWindow, id: &str) {
 }
 
 impl Controller {
-    fn fetch(&self, keep_polling: bool) {
-        if keep_polling && !self.visible.get() {
+    fn fetch(&self) {
+        if !self.visible.get() {
             return;
         }
         let minimized = self
@@ -286,9 +281,7 @@ impl Controller {
             .upgrade()
             .is_some_and(|w| w.window().is_minimized());
         if minimized || self.polling.replace(true) {
-            if keep_polling {
-                self.schedule(POLL_IDLE);
-            }
+            self.schedule(POLL_IDLE);
             return;
         }
         let revision = self.revision.get();
@@ -298,7 +291,7 @@ impl Controller {
             let _ = slint::invoke_from_event_loop(move || {
                 with(|c, w| {
                     c.polling.set(false);
-                    c.fetched(w, revision, result, keep_polling);
+                    c.fetched(w, revision, result);
                 });
             });
         });
@@ -307,7 +300,7 @@ impl Controller {
     fn schedule(&self, delay: Duration) {
         if self.visible.get() {
             self.poll
-                .start(TimerMode::SingleShot, delay, || with(|c, _| c.fetch(true)));
+                .start(TimerMode::SingleShot, delay, || with(|c, _| c.fetch()));
         }
     }
 
@@ -316,13 +309,10 @@ impl Controller {
         w: &MainWindow,
         revision: u64,
         result: Result<Snapshot, CallError>,
-        keep_polling: bool,
     ) {
         let s = w.global::<ComputersState>();
         if revision != self.revision.get() {
-            if keep_polling {
-                self.schedule(POLL_AGAIN);
-            }
+            self.schedule(POLL_AGAIN);
             return;
         }
         match result {
@@ -336,9 +326,7 @@ impl Controller {
             }
             Err(_) => {}
         }
-        if keep_polling {
-            self.schedule(POLL_IDLE);
-        }
+        self.schedule(POLL_IDLE);
     }
 
     fn apply(&self, w: &MainWindow, data: Snapshot) {
@@ -380,7 +368,7 @@ impl Controller {
         s.set_connected_count(built.connected_count as i32);
 
         let selected = s.get_selected_device_id();
-        if !selected.is_empty() && !built.devices.iter().any(|d| d.id == selected) {
+        if selected != "this" && !built.devices.iter().any(|d| d.id == selected) {
             s.set_selected_device_id("".into());
         }
         let confirm = s.get_confirm_remove_id().to_string();
@@ -388,7 +376,9 @@ impl Controller {
             s.set_confirm_remove_id("".into());
         }
 
-        update_rows(&s.get_devices(), built.devices);
+        let mut devices = built.devices;
+        crate::send::set_targets(w, &mut devices);
+        update_rows(&s.get_devices(), devices);
     }
 
     fn sync_card_clock(&self, w: &MainWindow) {
@@ -450,7 +440,7 @@ impl Controller {
                                         false,
                                     );
                                     crate::devices::refresh(w);
-                                    c.fetch(c.visible.get());
+                                    c.fetch();
                                 }
                             }
                             state.set_pair_replacing(card.replacing);
@@ -510,7 +500,7 @@ impl Controller {
                             crate::notifications::show(&c.window, "Couldn't save the change", true);
                         }
                     }
-                    c.fetch(c.visible.get());
+                    c.fetch();
                 });
             });
         });
@@ -541,7 +531,7 @@ impl Controller {
                             crate::notifications::show(&c.window, change_error(&error), true);
                         }
                     }
-                    c.fetch(c.visible.get());
+                    c.fetch();
                 });
             });
         });
@@ -760,7 +750,7 @@ impl Controller {
                     false,
                 );
                 crate::devices::refresh(w);
-                self.fetch(self.visible.get());
+                self.fetch();
             }
             Err(error) => self.join_error(&s, error),
         }
@@ -1069,6 +1059,7 @@ fn device_view(p: &PeerDevice, now: u64) -> DeviceView {
         }
     };
     DeviceView {
+        target: Default::default(),
         id: p.id.as_str().into(),
         kind: kind.into(),
         status: status.into(),
@@ -1106,6 +1097,7 @@ fn fallback_phone_view(phone: &FallbackPhone, unpair_supported: bool, now: u64) 
         )
     };
     DeviceView {
+        target: Default::default(),
         id: phone.id.as_str().into(),
         kind: "phone".into(),
         name: name.into(),

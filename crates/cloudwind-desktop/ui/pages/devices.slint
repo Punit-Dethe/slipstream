@@ -1,12 +1,10 @@
-// Device identity & expandable Pairing QR components used by General and Send.
+// This computer and its phones, and the invitation for another device, on the Devices page.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
-import { ComputerFigure } from "../figures.slint";
 import {
     FocusSpot,
     SurfaceCard,
     PillButton,
-    RowDetail,
     FeedbackBar,
 } from "../settings/controls.slint";
 
@@ -142,128 +140,6 @@ export component PairingQrCard inherits SurfaceCard {
                     focus-id: "pair-done";
                     variant: "ghost";
                     clicked => { root.done(); }
-                }
-            }
-        }
-    }
-}
-
-// The device name, edited in place.
-component NameField inherits Rectangle {
-    height: 34px;
-    min-width: 0px;
-    border-radius: 7px;
-    background: ti.has-focus ? DesktopTheme.field-bg : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-    border-width: ti.has-focus ? 1.5px : 0px;
-    border-color: DesktopTheme.focus;
-    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; }
-
-    ta := TouchArea {
-        mouse-cursor: text;
-        clicked => { ti.focus(); }
-    }
-
-    // Sizes the pencil to the name.
-    measure := Text {
-        accessible-role: none;
-        visible: false;
-        text: ti.text;
-        font-family: ti.font-family;
-        font-size: ti.font-size;
-        font-weight: ti.font-weight;
-    }
-
-    Rectangle {
-        x: 10px;
-        width: parent.width - 20px;
-        height: 100%;
-        clip: true;
-        if ti.text == "": Text {
-            x: 0px;
-            height: 100%;
-            accessible-role: none;
-            text: "Device name";
-            color: DesktopTheme.ink-3;
-            font-family: Theme.font-sans;
-            font-size: 18px;
-            font-weight: 600;
-            vertical-alignment: center;
-        }
-        // The end of a long name shows as "…" until it is edited.
-        if !ti.has-focus && measure.preferred-width > parent.width - 20px: Text {
-            accessible-role: none;
-            x: 0px;
-            width: parent.width - 18px;
-            height: 100%;
-            text: ti.text;
-            color: ti.color;
-            font-family: ti.font-family;
-            font-size: ti.font-size;
-            font-weight: ti.font-weight;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        ti := TextInput {
-            opacity: !self.has-focus && measure.preferred-width > root.width - 20px ? 0 : 1;
-            width: 100%;
-            height: 100%;
-            text <=> DevicesState.pc-name;
-            accessible-label: "Device name";
-            enabled: !DevicesState.pc-name-saving;
-            color: DesktopTheme.ink;
-            font-family: Theme.font-sans;
-            font-size: 18px;
-            font-weight: 600;
-            vertical-alignment: center;
-            single-line: true;
-            edited => { DevicesState.pc-name-dirty = true; }
-            accepted => { if DevicesState.pc-name-dirty { DevicesState.save-pc-name(self.text); } }
-            changed has-focus => {
-                if self.has-focus {
-                    FocusSpot.show(root.absolute-position.x, root.absolute-position.y, root.height);
-                }
-                if !self.has-focus && DevicesState.pc-name-dirty { DevicesState.save-pc-name(self.text); }
-            }
-        }
-    }
-
-    if !ti.has-focus: Path {
-        x: min(root.width - 24px, 10px + measure.preferred-width + 9px);
-        y: (parent.height - self.height) / 2;
-        width: 13px;
-        height: 13px;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        fill: transparent;
-        stroke: DesktopTheme.ink-3;
-        stroke-width: 1.4px;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-        commands: "M 4 20 L 5 15.5 L 16.5 4 L 20 7.5 L 8.5 19 Z M 14 6.5 L 17.5 10";
-    }
-}
-
-// Embedded at the top of General settings.
-export component ThisDeviceCard inherits SurfaceCard {
-    in property <string> os;
-
-    HorizontalLayout {
-        padding: 20px;
-        spacing: 14px;
-
-        VerticalLayout {
-            alignment: center;
-            ComputerFigure { }
-        }
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 1px;
-            NameField { }
-            HorizontalLayout {
-                padding-left: 10px;
-                RowDetail {
-                    text: root.os + (root.os != "" && DevicesState.pc-lan-info != "" ? " · " : "") + DevicesState.pc-lan-info;
                 }
             }
         }

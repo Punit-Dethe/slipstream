@@ -219,16 +219,13 @@ fn main() -> anyhow::Result<()> {
                     send::refresh(&w);
                     settings::refresh(&w);
                     devices::refresh(&w);
-                }
-                "settings" => {
-                    settings::refresh(&w);
-                    devices::refresh(&w);
-                    computers::fetch_once();
                     cloud_backup::refresh(&w);
+                    library::refresh_sync();
                 }
+                "settings" => settings::refresh(&w),
                 _ => {
                     library::entering();
-                    cloud_backup::refresh_status(&w);
+                    cloud_backup::refresh(&w);
                 }
             }
         });
@@ -272,18 +269,18 @@ fn main() -> anyhow::Result<()> {
                 return;
             }
             match w.get_page().as_str() {
-                "send" => send::refresh(&w),
-                "settings" => {
-                    settings::refresh_activity(&w, api.clone());
-                    cloud_backup::refresh(&w);
+                "send" => {
+                    send::refresh(&w);
                     devices::refresh(&w);
+                    cloud_backup::refresh(&w);
                 }
+                "settings" => settings::refresh_activity(&w, api.clone()),
                 _ => {
                     // The cards follow by themselves; this is only the state of the devices.
                     beats.set(beats.get().wrapping_add(1));
                     if beats.get() % 5 == 0 {
                         library::refresh_status();
-                        cloud_backup::refresh_status(&w);
+                        cloud_backup::refresh(&w);
                     }
                 }
             }

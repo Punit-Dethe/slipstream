@@ -1,0 +1,611 @@
+// What this computer keeps in step with your other devices and with Google Drive: every collection
+// with its two switches, the Google account, and the clipboard. Part of the Devices page.
+import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
+import { DesktopTheme } from "../desktop_theme.slint";
+import { Icon } from "../icon.slint";
+import { LibraryState } from "../library/types.slint";
+import {
+    ChoicePill,
+    DarkInput,
+    FocusSpot,
+    FoldLine,
+    FoldRow,
+    Hairline,
+    MenuSelect,
+    PillButton,
+    RowDetail,
+    SectionHeader,
+    SettingRow,
+    SurfaceCard,
+    ToggleSwitch,
+} from "../settings/controls.slint";
+import { ComputersState } from "computers.slint";
+import { SettingsState } from "settings.slint";
+
+export global SyncState {
+    in-out property <bool> collections-open;
+    in-out property <bool> drive-open;
+    in-out property <bool> clipboard-open;
+    // The collection whose backup is being turned off: does what is in Drive stay?
+    in-out property <string> asking;
+
+    public function ask(id: string) {
+        FocusSpot.wanted = "backup-keep";
+        self.asking = id;
+    }
+    // Closes the question and gives the focus back. False when there is none.
+    public function close-question() -> bool {
+        if self.asking == "" { return false; }
+        FocusSpot.wanted = "backup-" + self.asking;
+        self.asking = "";
+        return true;
+    }
+}
+
+component Note inherits RowDetail { }
+
+component ErrorNote inherits RowDetail {
+    accessible-live-region: assertive;
+    color: DesktopTheme.danger-fg;
+}
+
+// Below an opened row, in line with its title.
+component FoldBody inherits VerticalLayout {
+    padding-left: 52px;
+    padding-right: 18px;
+    padding-bottom: 18px;
+}
+
+component ColumnTitle inherits Text {
+    color: DesktopTheme.ink-3;
+    font-family: Theme.font-sans;
+    font-size: 11.5px;
+    horizontal-alignment: center;
+}
+
+component CollectionList inherits VerticalLayout {
+    in property <bool> backed-up;
+    property <bool> on: ComputersState.sync-collections;
+    property <length> column: 92px;
+    padding-bottom: 10px;
+
+    HorizontalLayout {
+        padding-left: 52px;
+        padding-right: 18px;
+        padding-bottom: 6px;
+        Rectangle { horizontal-stretch: 1; }
+        ColumnTitle { width: root.column; text: "Your devices"; }
+        if root.backed-up: ColumnTitle { width: root.column; text: "Google Drive"; }
+    }
+    for row in LibraryState.sync-rows: VerticalLayout {
+        Hairline { inset: 18px; }
+        HorizontalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            spacing: 14px;
+            height: 46px;
+            Rectangle {
+                width: 20px;
+                if row.id == "history": Icon {
+                    x: 1px;
+                    y: (parent.height - self.height) / 2;
+                    width: 18px;
+                    height: 18px;
+                    name: "all";
+                    ink: DesktopTheme.ink-2;
+                }
+                if row.id != "history": Rectangle {
+                    x: 4px;
+                    width: 12px;
+                    height: 12px;
+                    border-radius: 4px;
+                    background: row.has-color ? row.color : DesktopTheme.toggle-off;
+                }
+            }
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                spacing: 8px;
+                alignment: start;
+                Text {
+                    text: row.label;
+                    min-width: 0px;
+                    overflow: elide;
+                    color: DesktopTheme.ink;
+                    font-family: Theme.font-sans;
+                    font-size: 13px;
+                    font-weight: row.id == "history" ? 600 : 450;
+                    vertical-alignment: center;
+                }
+                if row.locked: VerticalLayout {
+                    alignment: center;
+                    Icon { width: 13px; height: 13px; name: "lock"; ink: DesktopTheme.ink-3; }
+                }
+                if row.id == "history": Text {
+                    text: "Everything you copy";
+                    min-width: 0px;
+                    overflow: elide;
+                    color: DesktopTheme.ink-3;
+                    font-family: Theme.font-sans;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+            HorizontalLayout {
+                spacing: 0px;
+                VerticalLayout {
+                    width: root.column;
+                    alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        // A locked collection always syncs.
+                        if row.locked: Text {
+                            text: "Always";
+                            color: DesktopTheme.ink-3;
+                            font-family: Theme.font-sans;
+                            font-size: 12px;
+                        }
+                        if !row.locked: ToggleSwitch {
+                            label: "Sync " + row.label + " with your devices";
+                            checked <=> row.shared;
+                            enabled: root.on;
+                            toggled(on) => { LibraryState.set-synced(row.id, on); }
+                        }
+                    }
+                }
+                if root.backed-up: VerticalLayout {
+                    width: root.column;
+                    alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        ToggleSwitch {
+                            label: "Back up " + row.label + " to Google Drive";
+                            focus-id: "backup-" + row.id;
+                            checked <=> row.cloud;
+                            enabled: root.on && row.shared;
+                            toggled(on) => {
+                                if on {
+                                    LibraryState.set-backed-up(row.id, true, false);
+                                } else {
+                                    // Only once the question below is answered.
+                                    row.cloud = true;
+                                    SyncState.ask(row.id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if SyncState.asking == row.id && root.backed-up: VerticalLayout {
+            padding-left: 52px;
+            padding-right: 18px;
+            padding-top: 2px;
+            padding-bottom: 14px;
+            spacing: 10px;
+            Note {
+                accessible-live-region: assertive;
+                text: "What is already in Google Drive can stay there or be removed. It stays on your devices either way.";
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                PillButton {
+                    label: "Keep what's in Drive";
+                    focus-id: "backup-keep";
+                    clicked => {
+                        SyncState.close-question();
+                        LibraryState.set-backed-up(row.id, false, false);
+                    }
+                }
+                PillButton {
+                    label: "Remove it from Drive";
+                    variant: "danger";
+                    clicked => {
+                        SyncState.close-question();
+                        LibraryState.set-backed-up(row.id, false, true);
+                    }
+                }
+                PillButton {
+                    label: "Cancel";
+                    variant: "ghost";
+                    clicked => { SyncState.close-question(); }
+                }
+            }
+        }
+    }
+}
+
+// "Restore from a copy": replaces this computer's data, so it asks before the file picker.
+component RestoreQuestion inherits VerticalLayout {
+    in property <bool> busy;
+    spacing: 10px;
+    Note { text: "Restoring replaces everything on this computer with the copy: All, every collection and their files."; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        PillButton {
+            label: "Choose copy…";
+            variant: "danger";
+            enabled: !root.busy;
+            clicked => {
+                SettingsState.cloud-restore-confirming = false;
+                SettingsState.cloud-restore();
+            }
+        }
+        PillButton {
+            label: "Cancel";
+            variant: "ghost";
+            focus-id: "cloud-restore-cancel";
+            clicked => { FocusSpot.wanted = "cloud-restore"; SettingsState.cloud-restore-confirming = false; }
+        }
+    }
+}
+
+component RestoreButton inherits PillButton {
+    label: "Restore from a copy…";
+    focus-id: "cloud-restore";
+    clicked => { FocusSpot.wanted = "cloud-restore-cancel"; SettingsState.cloud-restore-confirming = true; }
+}
+
+// One fact: what it is on the left, the value on the right.
+component Fact inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: 16px;
+    Text {
+        text: root.label;
+        color: DesktopTheme.ink-2;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.value;
+        color: DesktopTheme.ink;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+        horizontal-alignment: right;
+        overflow: elide;
+    }
+}
+
+component Limit inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <string> value <=> field.text;
+    in property <bool> auto-focus: false;
+    spacing: 12px;
+    Text {
+        text: root.label;
+        color: DesktopTheme.ink;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+    field := DarkInput { width: 94px; label: root.label; auto-focus: root.auto-focus; }
+}
+
+// A different Google account: nothing syncs until this is answered.
+component SwitchQuestion inherits VerticalLayout {
+    in property <bool> busy;
+    spacing: 10px;
+    Text {
+        text: "This is a different Google account";
+        color: DesktopTheme.ink;
+        font-family: Theme.font-sans;
+        font-size: 15px;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    Note { text: "To use it, everything on this computer will be removed: All, every collection including private ones, and their files. Then this computer starts fresh with this account."; }
+    if SettingsState.cloud-switch-devices != "": Note {
+        text: "This computer will leave your devices: " + SettingsState.cloud-switch-devices + ".";
+    }
+    if SettingsState.cloud-switch-group-conflict: ErrorNote { text: "Your other devices use a different Google account."; }
+    if SettingsState.cloud-switch-unsent != "": ErrorNote { text: SettingsState.cloud-switch-unsent; }
+    if SettingsState.cloud-message != "": ErrorNote { text: SettingsState.cloud-message; }
+    HorizontalLayout {
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: "Save a copy first";
+                color: DesktopTheme.ink;
+                font-family: Theme.font-sans;
+                font-size: 13px;
+            }
+            Note { text: "One file with All, every collection and their files, saved to a folder you pick. Restore it later from here."; }
+        }
+        VerticalLayout {
+            alignment: center;
+            ToggleSwitch {
+                label: "Save a copy first";
+                checked <=> SettingsState.cloud-save-copy;
+                enabled: !root.busy;
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        PillButton {
+            label: SettingsState.cloud-save-copy ? "Save copy and switch" : "Remove and switch";
+            variant: "danger";
+            enabled: !root.busy;
+            clicked => { SettingsState.cloud-switch(SettingsState.cloud-save-copy); }
+        }
+        PillButton {
+            label: "Cancel";
+            variant: "ghost";
+            enabled: !root.busy;
+            clicked => { SettingsState.cloud-action("cancel_switch"); }
+        }
+    }
+}
+
+component GoogleDrive inherits VerticalLayout {
+    property <bool> signed-in: SettingsState.cloud-account == "signed_in";
+    property <bool> waiting: SettingsState.cloud-account == "waiting_for_browser";
+    property <bool> busy: SettingsState.cloud-busy || SettingsState.cloud-deleting || SettingsState.cloud-replacing;
+    // Questions and problems are shown without looking for them.
+    property <bool> open: SyncState.drive-open || SettingsState.cloud-confirming || SettingsState.cloud-switching
+        || SettingsState.cloud-restore-confirming || SettingsState.cloud-delete-pending || SettingsState.cloud-message != "";
+    property <string> file-gb: SettingsState.cloud-file-gb;
+    property <string> total-gb: SettingsState.cloud-total-gb;
+    property <string> reserve-gb: SettingsState.cloud-reserve-gb;
+
+    FoldRow {
+        icon: "cloud";
+        title: "Google Drive backup";
+        note: SettingsState.cloud-activity != "" ? SettingsState.cloud-activity
+            : "Your collections, safe in your own Drive and in sync wherever you sign in";
+        tone: SettingsState.cloud-activity == "" ? "" : SettingsState.cloud-delete-pending ? "red" : SettingsState.cloud-activity-tone;
+        open: root.open;
+        pressed => { SyncState.drive-open = !root.open; }
+        if root.signed-in: ToggleSwitch {
+            label: "Back up to Google Drive";
+            focus-id: "cloud-toggle";
+            checked <=> SettingsState.cloud-toggle;
+            enabled: !root.busy && !SettingsState.cloud-delete-pending && !SettingsState.cloud-switching;
+            toggled(value) => {
+                SettingsState.cloud-toggle = SettingsState.cloud-enabled;
+                if value { SettingsState.cloud-action("enable"); }
+                else {
+                    SettingsState.cloud-editing = false;
+                    SettingsState.cloud-turning-off = true;
+                    FocusSpot.wanted = "cloud-cancel";
+                    SettingsState.cloud-confirming = true;
+                }
+            }
+        }
+        if !root.signed-in: PillButton {
+            label: root.waiting ? "Cancel" : "Sign in with Google";
+            variant: root.waiting ? "default" : "primary";
+            enabled: !root.busy;
+            clicked => { SettingsState.cloud-action(root.waiting ? "cancel" : "sign_in"); }
+        }
+    }
+
+    if root.open && !root.signed-in: FoldBody {
+        spacing: 12px;
+        Note { text: "Every device you sign in on joins your devices, with nothing else to set up. Your files are stored in your Google Drive without extra encryption."; }
+        if SettingsState.cloud-message != "": ErrorNote { text: SettingsState.cloud-message; }
+        if !SettingsState.cloud-restore-confirming && !root.waiting && !SettingsState.cloud-delete-pending: HorizontalLayout {
+            alignment: start;
+            RestoreButton { enabled: !root.busy; }
+        }
+        if SettingsState.cloud-restore-confirming: RestoreQuestion { busy: root.busy; }
+    }
+
+    if root.open && root.signed-in && SettingsState.cloud-switching: FoldBody { SwitchQuestion { busy: root.busy; } }
+
+    if root.open && root.signed-in && !SettingsState.cloud-switching: FoldBody {
+        spacing: 14px;
+
+        VerticalLayout {
+            spacing: 9px;
+            Fact { label: "Account"; value: SettingsState.cloud-email; }
+            if !SettingsState.cloud-delete-pending && SettingsState.cloud-backed-up != "": Fact { label: "Backed up"; value: SettingsState.cloud-backed-up; }
+            if !SettingsState.cloud-delete-pending && SettingsState.cloud-free != "": Fact { label: "Free in Google Drive"; value: SettingsState.cloud-free; }
+        }
+
+        if SettingsState.cloud-message != "": ErrorNote { text: SettingsState.cloud-message; }
+        if SettingsState.cloud-restore-confirming: RestoreQuestion { busy: root.busy; }
+
+        if !SettingsState.cloud-confirming && !SettingsState.cloud-editing && !SettingsState.cloud-restore-confirming: HorizontalLayout {
+            spacing: 6px;
+            if !SettingsState.cloud-delete-pending: PillButton {
+                label: "Sync now";
+                enabled: !root.busy && SettingsState.cloud-can-sync;
+                clicked => { SettingsState.cloud-action("sync_now"); }
+            }
+            if !SettingsState.cloud-delete-pending: PillButton {
+                label: "Limits…";
+                focus-id: "cloud-limits";
+                enabled: !root.busy;
+                clicked => {
+                    root.file-gb = SettingsState.cloud-file-gb;
+                    root.total-gb = SettingsState.cloud-total-gb;
+                    root.reserve-gb = SettingsState.cloud-reserve-gb;
+                    SyncState.drive-open = true;
+                    SettingsState.cloud-editing = true;
+                }
+            }
+            // Before syncing starts: backup is off for this computer.
+            if !SettingsState.cloud-enabled && !SettingsState.cloud-delete-pending: RestoreButton { enabled: !root.busy; }
+            if SettingsState.cloud-delete-pending: PillButton {
+                label: "Retry deletion";
+                variant: "danger";
+                enabled: !root.busy;
+                clicked => { SettingsState.cloud-action("delete_backup"); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            PillButton {
+                label: "Sign out";
+                variant: "ghost";
+                enabled: !root.busy;
+                focus-id: "cloud-sign-out";
+                clicked => {
+                    FocusSpot.wanted = "cloud-cancel";
+                    SyncState.drive-open = true;
+                    SettingsState.cloud-turning-off = false;
+                    SettingsState.cloud-confirming = true;
+                }
+            }
+        }
+
+        if SettingsState.cloud-confirming: VerticalLayout {
+            spacing: 12px;
+            Note { text: "Keep your backup in Google Drive, or delete it? Your collections stay on this computer. Other devices that still use cloud backup will upload theirs again."; }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                PillButton {
+                    label: "Keep backup";
+                    variant: "primary";
+                    clicked => {
+                        SettingsState.close-cloud-question();
+                        SettingsState.cloud-action(SettingsState.cloud-turning-off ? "disable" : "sign_out");
+                    }
+                }
+                PillButton {
+                    label: "Delete backup";
+                    variant: "danger";
+                    clicked => {
+                        SettingsState.close-cloud-question();
+                        SettingsState.cloud-action("delete_backup");
+                    }
+                }
+                PillButton {
+                    label: "Cancel";
+                    variant: "ghost";
+                    focus-id: "cloud-cancel";
+                    clicked => { SettingsState.close-cloud-question(); }
+                }
+            }
+        }
+
+        if SettingsState.cloud-editing: VerticalLayout {
+            spacing: 9px;
+            Limit { auto-focus: true; label: "Maximum per file (GB)"; value <=> root.file-gb; }
+            Limit { label: "Maximum backup size (GB)"; value <=> root.total-gb; }
+            Limit { label: "Free space to keep in Drive (GB)"; value <=> root.reserve-gb; }
+            HorizontalLayout {
+                padding-top: 4px;
+                spacing: 8px;
+                alignment: start;
+                PillButton {
+                    label: "Save limits";
+                    variant: "primary";
+                    clicked => {
+                        SettingsState.cloud-save-limits(root.file-gb, root.total-gb, root.reserve-gb);
+                        SettingsState.close-cloud-question();
+                    }
+                }
+                PillButton {
+                    label: "Cancel";
+                    variant: "ghost";
+                    clicked => { SettingsState.close-cloud-question(); }
+                }
+            }
+        }
+    }
+}
+
+component Clipboard inherits VerticalLayout {
+    property <bool> open: SyncState.clipboard-open && ComputersState.sync-on;
+
+    FoldRow {
+        icon: "clipboard";
+        title: "Clipboard between computers";
+        note: !ComputersState.sync-on ? "Off"
+            : ComputersState.write-clipboard ? "Copy on one computer, paste on another"
+            : "What you copy goes to the history of your other computers";
+        can-open: ComputersState.sync-on;
+        open: root.open;
+        pressed => { SyncState.clipboard-open = !root.open; }
+        ToggleSwitch {
+            label: "Clipboard between computers";
+            checked <=> ComputersState.sync-on;
+            toggled(on) => { ComputersState.set-option("enabled", on); }
+        }
+    }
+    if root.open: FoldBody {
+        spacing: 14px;
+        FoldLine {
+            title: "Put new items on my clipboard";
+            note: "When off, they only go to your history";
+            ToggleSwitch {
+                label: "Put new items on my clipboard";
+                checked <=> ComputersState.write-clipboard;
+                toggled(on) => { ComputersState.set-option("write_clipboard", on); }
+            }
+        }
+        FoldLine {
+            title: "What to share";
+            HorizontalLayout {
+                spacing: 6px;
+                ChoicePill { label: "Text"; active: ComputersState.sync-text; clicked => { ComputersState.set-option("text", !ComputersState.sync-text); } }
+                ChoicePill { label: "Links"; active: ComputersState.sync-links; clicked => { ComputersState.set-option("links", !ComputersState.sync-links); } }
+                ChoicePill { label: "Images"; active: ComputersState.sync-images; clicked => { ComputersState.set-option("images", !ComputersState.sync-images); } }
+                ChoicePill { label: "Files"; active: ComputersState.sync-files; clicked => { ComputersState.set-option("files", !ComputersState.sync-files); } }
+            }
+        }
+    }
+}
+
+export component SyncSection inherits VerticalLayout {
+    property <bool> drive: SettingsState.cloud-account != "not_available";
+    property <bool> backed-up: SettingsState.cloud-account == "signed_in" && SettingsState.cloud-enabled;
+    property <bool> devices: ComputersState.available && ComputersState.syncs-collections;
+    property <bool> collections: root.devices || (ComputersState.available && root.backed-up);
+    property <bool> clipboard: root.devices && ComputersState.has-other-computers;
+    property <[int]> sizes: [64, 256, 512, 1024, 4096];
+    spacing: 8px;
+
+    if root.drive || root.collections: SectionHeader { title: "Sync and backup"; }
+    if root.drive || root.collections: SurfaceCard {
+        VerticalLayout {
+            if root.collections: FoldRow {
+                icon: "all";
+                title: "Collections";
+                note: ComputersState.sync-collections ? LibraryState.sync-summary : "Off. Nothing syncs and nothing is backed up";
+                open: SyncState.collections-open;
+                pressed => { SyncState.collections-open = !SyncState.collections-open; }
+                ToggleSwitch {
+                    label: "Collections";
+                    checked <=> ComputersState.sync-collections;
+                    toggled(on) => { ComputersState.set-option("collections", on); }
+                }
+            }
+            if root.collections && SyncState.collections-open: CollectionList { backed-up: root.backed-up; }
+            if root.collections && root.drive: Hairline { inset: 18px; }
+            if root.drive: GoogleDrive { }
+            if root.clipboard: Hairline { inset: 18px; }
+            if root.clipboard: Clipboard { }
+            if root.collections: Hairline { inset: 18px; }
+            if root.collections: SettingRow {
+                icon: "file";
+                title: "Largest file";
+                subtitle: "Larger ones stay on the device they are on";
+                MenuSelect {
+                    label: "Largest file";
+                    options: ["64 MB", "256 MB", "512 MB", "1 GB", "4 GB"];
+                    current: ComputersState.max-file-mb == 64 ? 0
+                        : ComputersState.max-file-mb == 256 ? 1
+                        : ComputersState.max-file-mb == 512 ? 2
+                        : ComputersState.max-file-mb == 1024 ? 3
+                        : ComputersState.max-file-mb == 4096 ? 4 : -1;
+                    unlisted: ComputersState.max-file-mb + " MB";
+                    picked(i) => { ComputersState.set-max-file(root.sizes[i]); }
+                }
+            }
+        }
+    }
+}

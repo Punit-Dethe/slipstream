@@ -1,0 +1,79 @@
+// Who gets what is sent from this computer, and what is on its way.
+import { LibCard } from "../library/types.slint";
+
+export struct SendTarget {
+    id: string,
+    name: string,
+    subtitle: string,
+    online: bool,
+    can-send: bool,
+}
+
+export struct OutgoingItemView {
+    id: string,
+    kind-label: string,
+    title: string,
+    target-name: string,
+    size-text: string,
+    status-text: string,
+    sending: bool,
+    // It did not arrive; status-text says why.
+    failed: bool,
+    progress: float,
+}
+
+export struct ReceivedItemView {
+    card: LibCard,
+    is-quick: bool,
+}
+
+export global SendState {
+    in property <bool> is-macos: false;
+    in-out property <[SendTarget]> targets: [];
+    // The devices that can get something, for the picker.
+    in-out property <[string]> target-names: [];
+    in-out property <[string]> target-ids: [];
+    in-out property <int> target-at: -1;
+    in-out property <string> selected-target-id: "";
+    in-out property <string> selected-target-name: "";
+    in-out property <string> selected-target-hint: "";
+    in-out property <bool> has-selected-target: false;
+    in-out property <bool> phone-paired: false;
+    in-out property <bool> drag-active: false;
+    in-out property <string> drag-label: "";
+    // Where the pointer is with it, from the top of the window.
+    in-out property <length> drag-y;
+
+    in-out property <string> compose-text: "";
+    in-out property <bool> compose-sending;
+    in-out property <string> selected-received;
+    in-out property <string> confirm-delete;
+    in-out property <string> load-error;
+    in property <bool> paste-supported: true;
+    in property <bool> rich-drop: true;
+
+    callback send-file(string);
+
+    in-out property <[OutgoingItemView]> outgoing: [];
+    in-out property <[ReceivedItemView]> received: [];
+    in-out property <string> received-filter: "all";
+    in-out property <int> quick-count: 0;
+    in-out property <int> saved-count: 0;
+
+    callback select-target(string);
+    callback choose-files();
+    callback paste-and-send();
+    callback send-compose(string);
+    pure callback note-is-blank(string) -> bool;
+    callback refresh();
+    callback open-devices();
+
+    callback cancel-outgoing(string);
+
+    callback set-received-filter(string);
+    callback save-drop(string);
+    callback open-drop(string);
+    callback reveal-drop(string);
+    callback delete-drop(string);
+    callback open-received-folder();
+}

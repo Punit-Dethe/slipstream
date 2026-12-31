@@ -440,7 +440,14 @@ impl cloudwind_platform::DropSink for DesktopDropSink {
         });
     }
 
-    fn on_over(&self, _pos: cloudwind_platform::Point) {}
+    fn on_over(&self, pos: cloudwind_platform::Point) {
+        let weak = self.window.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = weak.upgrade() {
+                w.global::<SendState>().set_drag_y(pos.y as f32 / w.window().scale_factor());
+            }
+        });
+    }
 
     fn on_leave(&self) {
         let weak = self.window.clone();
@@ -846,6 +853,14 @@ fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<Ca
     s.set_target_ids(crate::computers::rows_in_place(s.get_target_ids(), ids));
     s.set_targets(ModelRc::new(VecModel::from(targets)));
     select_target_ui(w, &chosen_id);
+    let rows = w.global::<crate::ComputersState>().get_devices();
+    let mut devices: Vec<_> = rows.iter().collect();
+    set_targets(w, &mut devices);
+    for (i, device) in devices.into_iter().enumerate() {
+        if rows.row_data(i).as_ref() != Some(&device) {
+            rows.set_row_data(i, device);
+        }
+    }
 
     // Build the outgoing queue
     let mut outgoing = Vec::new();
@@ -950,6 +965,18 @@ fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<Ca
         }
         cache.received = received;
         apply_received_filter(w, &cache);
+    }
+}
+
+/// Fill in where files for each device go.
+pub fn set_targets(w: &MainWindow, devices: &mut [crate::DeviceView]) {
+    let targets: Vec<SendTarget> = w.global::<SendState>().get_targets().iter().filter(|t| t.can_send).collect();
+    for device in devices {
+        let target = targets
+            .iter()
+            .find(|t| t.id == device.id || t.id.strip_prefix("peer:") == Some(device.id.as_str()))
+            .or_else(|| targets.iter().find(|t| t.name == device.name));
+        device.target = target.map(|t| t.id.clone()).unwrap_or_default();
     }
 }
 

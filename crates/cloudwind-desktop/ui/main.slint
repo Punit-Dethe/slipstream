@@ -1,5 +1,5 @@
 import { NotificationToast, NotificationState } from "notification.slint";
-// Slipstream desktop app shell: the Library, Send (devices + queue) and Settings.
+// Slipstream desktop app shell: the Library, Devices (page "send") and Settings.
 import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
 import { ShelfTheme } from "../../cloudwind-shelf-ui/ui/types.slint";
 import { DesktopTheme } from "desktop_theme.slint";
@@ -10,7 +10,9 @@ import { LibraryPage, LibraryState, LibDrag } from "pages/library.slint";
 import { PreviewView } from "library/preview.slint";
 import { LibraryMenu } from "library/menu.slint";
 import { LibraryEditor } from "library/editor.slint";
-import { SendPage, SendState, SendTarget, OutgoingItemView, ReceivedItemView } from "pages/send.slint";
+import { SendPage } from "pages/send.slint";
+import { SendState, SendTarget, OutgoingItemView, ReceivedItemView } from "pages/send_state.slint";
+import { SyncState } from "pages/sync.slint";
 import { DevicesState, PairedPhoneView } from "pages/devices.slint";
 import { ComputersState, DeviceView } from "pages/computers.slint";
 import { SettingsPage, SettingsState, ActivityView, ShortcutRowView } from "pages/settings.slint";
@@ -31,6 +33,7 @@ export {
     ComputersState,
     DeviceView,
     SettingsState,
+    SyncState,
     ActivityView,
     ShortcutRowView,
     LibraryState,
@@ -107,8 +110,8 @@ export component MainWindow inherits Window {
         focus-on-tab-navigation: false;
         key-pressed(e) => {
             if e.text == Key.Escape && !root.agent-offline {
-                if root.page == "send" ? ComputersState.close-question()
-                    : root.page == "settings" && SettingsState.close-cloud-question() {
+                if root.page == "send" && (ComputersState.close-question() || SyncState.close-question()
+                    || SettingsState.close-cloud-question()) {
                     return accept;
                 }
             }
@@ -131,7 +134,14 @@ export component MainWindow inherits Window {
                 offline: root.agent-offline;
                 open(page) => {
                     if page == "send" { root.open-send-tab(false); }
-                    else if page == "settings" { root.select-settings-tab(SettingsState.category); }
+                    else if page == "backup" {
+                        SyncState.drive-open = true;
+                        FocusSpot.wanted = "cloud-toggle";
+                        root.open-send-tab(false);
+                    }
+                    else if page == "settings" {
+                        root.select-settings-tab(SettingsState.shelf-available ? SettingsState.category : "About");
+                    }
                     else { root.open-library(); }
                 }
                 open-settings(category) => { root.select-settings-tab(category); }
@@ -160,12 +170,7 @@ export component MainWindow inherits Window {
                         window-width: root.width;
                         window-height: root.height;
                     }
-                    if !root.agent-offline && root.page == "settings": SettingsPage {
-                        open-send(open-qr) => {
-                            FocusSpot.wanted = open-qr ? "pair-done" : "nav";
-                            root.open-send-tab(open-qr);
-                        }
-                    }
+                    if !root.agent-offline && root.page == "settings": SettingsPage { }
 
                     if root.agent-offline: VerticalLayout {
                         alignment: center;
@@ -248,7 +253,11 @@ export component MainWindow inherits Window {
     if root.on-library && LibraryState.preview-open: NotificationToast { pane-width: root.width; pane-height: root.height; }
 
     // The icons and colours of the Shelf follow this window's own look.
-    init => { Theme.variant = DesktopTheme.dark ? ShelfTheme.dark : ShelfTheme.light; }
+    init => {
+        Theme.variant = DesktopTheme.dark ? ShelfTheme.dark : ShelfTheme.light;
+        FocusSpot.window-height = root.height;
+    }
+    changed height => { FocusSpot.window-height = root.height; }
     property <bool> dark: DesktopTheme.dark;
     changed dark => { Theme.variant = root.dark ? ShelfTheme.dark : ShelfTheme.light; }
 

@@ -65,11 +65,11 @@ cargo run -p cloudwind-agent --features shelf --bin cloudwind -- --config "$shel
 ```
 
 If your build still uses the logging stand-in for the Shelf window, the window items below show up as **Shelf preview:
-show / toggle / enter drag mode** entries in the desktop app's **Settings → Recent activity** instead.
+show / toggle / enter drag mode** entries in the desktop app's **About → Advanced** (Recent activity) instead.
 
 ### Desktop settings
-- [ ] Open the desktop app's **Settings → Shelf & clipboard** → on a new install **Clipboard capture** is on and
-  **Link previews** are off. An existing config keeps its value.
+- [ ] Open the desktop app's **Settings → Clipboard** → on a new install **Auto-capture clipboard** is on, and
+  **Link previews** on the **Shelf** page are off. An existing config keeps its value.
 - [ ] Enter an invalid hotkey → the desktop app shows an error. Save a valid one, change the hot-zone edge and the clipboard
   retention, restart with the same config → all settings persisted.
 
@@ -324,7 +324,7 @@ See `docs/HOVER_TRIGGER.md` for the adaptive polling design, idle measurements, 
   - Start a Quick Send transfer → stays open while active/needing attention.
 - [ ] Open the Shelf via **Ctrl+Shift+V** or tray **Open shelf**, then move the pointer away for >2 s → stays open until
   Esc, hotkey, tray toggle, or clicking outside (does **not** hover auto-close).
-- [ ] Desktop app **Settings → Shelf & clipboard**: turn **Open when the pointer rests at the top center** off → hovering immediately
+- [ ] Desktop app **Settings → Shelf**: turn **Open on hover** off → hovering immediately
   stops working without restart. Turn it back on, change the delay (e.g. `120` ms and `600` ms) and click **Save** →
   takes effect live and persists across agent restarts.
 
@@ -361,6 +361,7 @@ arrival and drag mode. Where an item above says "primary monitor", expect the po
 - [ ] Click **Send…** in the tray while the desktop app is already open on another page → focuses the existing window and switches it to the **Send** page (no second window opens).
 - [ ] Remove/rename `cloudwind-desktop.exe` and click **Open Cloudwind** → a Cloudwind message box says the desktop app is missing (no browser opens; the agent keeps running).
 - [ ] Open `http://127.0.0.1:<ui_port>/` in a browser → a one-line plain-text note (no dashboard). A browser page calling `/api/*` with an `Origin` header gets `403`.
-- [ ] **Send page:** drag-and-drop files, text, or a URL onto the drop zone, use **Choose files…**, and **Paste & send**; confirm outgoing queue shows progress/cancel and **Received** lists Quick Send / Saved drops with Save / Open / Show in folder / Delete.
-- [ ] **Devices page:** rename this PC and confirm the paired Android app displays the new PC name (Home pill, Settings, From `<PC>`, notifications); toggle **Pair phone / QR** and confirm QR + copy pairing code + **New QR**; pair a phone and confirm it appears in **Paired Cloudwind phones** with name and last-seen; change **Device Name** in Android Settings and confirm the PC updates immediately; use **Rename** on the PC to set a label override (and clear it to revert to the phone's name); pair a second phone, click **Unpair → Confirm Unpair** on the first phone, and confirm the revoked phone stops background sync, keeps its local clips/downloads/settings, and shows the unpaired re-pair banner while the second phone continues syncing normally.
-- [ ] **Settings page:** update Shelf hotkey, hot-zone edge, hover-open delay, clipboard capture/retention, the Received folder, Start with Windows, and Install App. Check **Recent activity**. There is no theme switch (dark only).
+- [ ] **Devices page, devices:** open the row of this computer, change its name and leave the field → the phone shows the new name. **Send files…** on a row sends to that device; files dragged over the page go to the row under the pointer, and the queue below shows progress and **Cancel**. Open a device, **Remove…** it and confirm → it stops syncing and keeps its own copy. **Add a device** shows the QR code and the short code.
+- [ ] **Devices page, sync and backup:** open **Collections** → All and every collection are listed with a switch for your devices and, while the backup is on, one for Google Drive. Turning a Drive switch off asks what happens to what is there. The switches agree with a right click on All or a collection in the library.
+- [ ] **Shelf page:** the picture follows position, style, width, card size, theme, tones, text size and weight at once, and the real Shelf does too with **Keep Shelf open**.
+- [ ] **Library:** right click a collection → **Rename**, type, Enter → the new name is kept; Esc leaves the old one.

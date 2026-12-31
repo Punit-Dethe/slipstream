@@ -10,6 +10,8 @@ use cloudwind_shelf_core::{
     transforms::format_css_alpha, Category, CategoryId, Item, Kind, Origin, Payload,
 };
 
+pub use crate::file_family::file_family;
+
 /// Format a relative timestamp like `"just now"`, `"23 min ago"`, `"3h ago"`, `"2d ago"`.
 pub fn format_relative_time(created_at: u64, now: u64) -> String {
     let elapsed = now.saturating_sub(created_at);
@@ -455,36 +457,6 @@ mod elide_tests {
         assert!(out.ends_with('…'));
         assert_eq!(elide_one_line("anything", 0), "");
         assert_eq!(elide_one_line("ab", 1), "…");
-    }
-}
-
-/// File family for a card's glyph and accent (`Theme.file-color` in the UI). Takes the upper-case
-/// extension from [`file_extension_badge`]; unknown or niche formats return `""` and get the
-/// neutral page glyph with the extension written inside it.
-pub fn file_family(ext: &str) -> &'static str {
-    match ext {
-        "PDF" => "pdf",
-        "DOC" | "DOCX" | "DOCM" | "ODT" | "RTF" | "PAGES" | "WPD" => "doc",
-        "XLS" | "XLSX" | "XLSM" | "XLSB" | "CSV" | "TSV" | "ODS" | "NUMBERS" => "sheet",
-        "PPT" | "PPTX" | "PPTM" | "ODP" | "KEY" => "slides",
-        "TXT" | "MD" | "MARKDOWN" | "LOG" | "NFO" | "TEX" | "ORG" | "RST" => "text",
-        "MP3" | "WAV" | "FLAC" | "M4A" | "AAC" | "OGG" | "OPUS" | "WMA" | "AIFF" | "AIF"
-        | "ALAC" | "MID" | "MIDI" => "audio",
-        "MP4" | "MOV" | "MKV" | "AVI" | "WEBM" | "WMV" | "M4V" | "FLV" | "MPG" | "MPEG"
-        | "3GP" => "video",
-        "ZIP" | "RAR" | "7Z" | "TAR" | "GZ" | "TGZ" | "BZ2" | "XZ" | "ZST" | "CAB" | "ISO" => {
-            "archive"
-        }
-        "PNG" | "JPG" | "JPEG" | "GIF" | "WEBP" | "BMP" | "TIF" | "TIFF" | "HEIC" | "HEIF"
-        | "AVIF" | "SVG" | "PSD" | "AI" | "SKETCH" | "FIG" | "RAW" | "CR2" | "NEF" | "DNG"
-        | "ICO" | "XCF" => "image",
-        "RS" | "TS" | "TSX" | "JS" | "JSX" | "MJS" | "PY" | "JSON" | "TOML" | "YAML" | "YML"
-        | "XML" | "HTML" | "HTM" | "CSS" | "SCSS" | "C" | "H" | "CPP" | "HPP" | "CC" | "CS"
-        | "GO" | "JAVA" | "KT" | "KTS" | "SWIFT" | "RB" | "PHP" | "LUA" | "SH" | "BASH" | "PS1"
-        | "SQL" | "SLINT" | "VUE" | "DART" | "ZIG" | "INI" | "CFG" | "GRADLE" | "LOCK" => "code",
-        "EXE" | "MSI" | "MSIX" | "APPX" | "APK" | "AAB" | "DMG" | "PKG" | "DEB" | "RPM"
-        | "APPIMAGE" | "BAT" | "CMD" | "COM" | "JAR" => "app",
-        _ => "",
     }
 }
 

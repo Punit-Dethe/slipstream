@@ -3,10 +3,13 @@
 use slint::{Color, Image, Model, ModelRc, SharedString, VecModel};
 
 use super::{
+    Overview,
     backend::{CategoryDto, Detail, Summary},
-    code_card, format, now_secs,
+    code_card,
+    file_family::file_family,
+    format, now_secs,
 };
-use crate::{LibCard, LibLine, LibPreview, LibSpan, LibTab, LibTag};
+use crate::{LibCard, LibLine, LibPreview, LibSpan, LibSyncRow, LibTab, LibTag};
 
 const CARD_TEXT_CHARS: usize = 420;
 /// The preview shows at most this much text (copy still gets everything).
@@ -105,9 +108,7 @@ pub(crate) fn item_card(s: &Summary, now: u64, thumb: Option<Image>) -> LibCard 
         _ => {
             // image, video, file
             card.title = s.text.clone().into();
-            let ext = format::extension(&s.text);
-            card.ext_color = rgb(format::extension_rgb(&ext));
-            card.file_ext = ext.into();
+            card.file_family = file_family(&format::extension(&s.text)).into();
             card.size = format::size(s.size).into();
         }
     }
@@ -152,16 +153,50 @@ fn mark(category: &CategoryDto) -> Option<Color> {
     category.color.as_deref().and_then(format::collection_mark).map(rgb)
 }
 
-pub(super) fn collection(category: &CategoryDto, active: &str, backed_up: bool) -> LibTab {
+pub(super) fn collection(category: &CategoryDto, active: &str) -> LibTab {
     let color = mark(category);
     let letter = category.name.chars().find(|c| c.is_alphanumeric()).unwrap_or('#');
     LibTab {
         letter: letter.to_uppercase().collect::<String>().into(),
         color: color.unwrap_or_default(),
         has_color: color.is_some(),
-        cloud_off: backed_up && !category.cloud,
         lock: if category.locked() { category.lock.as_str() } else { "none" }.into(),
         ..place(&format!("cat:{}", category.id), &category.name, category.count, active)
+    }
+}
+
+/// What syncs, line by line: All first, then the collections.
+pub(super) fn sync_rows(overview: &Overview) -> Vec<LibSyncRow> {
+    let all = overview.all.map(|all| LibSyncRow {
+        id: "history".into(),
+        label: "All".into(),
+        shared: all.shared,
+        cloud: all.cloud,
+        ..Default::default()
+    });
+    let collections = overview.categories.iter().map(|category| LibSyncRow {
+        id: format!("cat:{}", category.id).into(),
+        label: category.name.clone().into(),
+        color: mark(category).unwrap_or_default(),
+        has_color: mark(category).is_some(),
+        shared: category.shared,
+        cloud: category.cloud,
+        locked: category.locked(),
+    });
+    all.into_iter().chain(collections).collect()
+}
+
+/// The same in a few words.
+pub(super) fn sync_summary(overview: &Overview) -> String {
+    let count = overview.categories.len();
+    let synced = overview.categories.iter().filter(|category| category.shared || category.locked()).count();
+    match (overview.all.map(|all| all.shared), synced) {
+        (Some(true), _) if synced == count => "Everything syncs with your devices".into(),
+        (Some(true), 0) => "Only All syncs with your devices".into(),
+        (Some(true), _) => format!("All and {synced} of {count} collections sync with your devices"),
+        (_, 0) => "Nothing is chosen".into(),
+        (Some(false), _) => format!("{synced} of {count} collections sync with your devices, without All"),
+        (None, _) => format!("{synced} of {count} collections sync with your devices"),
     }
 }
 
@@ -290,7 +325,7 @@ pub(super) fn preview(s: &Summary, detail: Option<&Detail>, downloading: bool, i
         }
         _ => {
             out.title = custom.unwrap_or(&s.text).into();
-            out.file_ext = format::extension(&s.text).into();
+            out.file_family = file_family(&format::extension(&s.text)).into();
             out.about = match detail.and_then(|detail| detail.pixels) {
                 Some((w, h)) => format!("{name} · {} · {w} × {h}", format::size(s.size)),
                 None => format!("{name} · {}", format::size(s.size)),

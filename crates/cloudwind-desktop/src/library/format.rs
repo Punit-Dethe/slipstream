@@ -127,20 +127,6 @@ pub fn extension(name: &str) -> String {
     }
 }
 
-pub fn extension_rgb(ext: &str) -> (u8, u8, u8) {
-    match ext {
-        "PDF" => (220, 38, 38),
-        "XLS" | "XLSX" | "CSV" => (22, 163, 74),
-        "DOC" | "DOCX" | "TXT" | "MD" | "RTF" => (37, 99, 235),
-        "PPT" | "PPTX" | "KEY" => (234, 88, 12),
-        "ZIP" | "7Z" | "TAR" | "GZ" | "RAR" => (217, 119, 6),
-        "M4A" | "MP3" | "WAV" | "FLAC" | "OGG" => (147, 51, 234),
-        "RS" | "TS" | "JS" | "PY" | "JSON" | "TOML" | "HTML" | "CSS" => (14, 165, 233),
-        "EXE" | "MSI" | "APK" => (100, 116, 139),
-        _ => (71, 85, 105),
-    }
-}
-
 /// Monogram and badge colour for a source app or device name.
 pub fn badge(name: &str) -> (String, (u8, u8, u8)) {
     // Letters and digits only, so "Phone (Pixel 8)" reads "PP", not "P(".

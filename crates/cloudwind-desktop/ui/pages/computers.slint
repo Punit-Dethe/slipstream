@@ -1,22 +1,20 @@
-// Your devices on the Send page: unified list of this device, computers, and phones,
-// adding a device and sync settings.
+// Your devices, on the Devices page: a row for this computer, other computers and phones that opens
+// for its details, and adding one.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
-import { ComputerFigure, PhoneFigure } from "../figures.slint";
+import { DevicesState } from "devices.slint";
+import { SendState } from "send_state.slint";
 import {
-    ButtonFocus,
     FocusSpot,
-    SectionHeader,
+    FoldLine,
+    FoldRow,
     SurfaceCard,
     Hairline,
     RowDetail,
-    SettingRow,
     StatusText,
     ToggleSwitch,
     PillButton,
     DarkInput,
-    ChoicePill,
-    MenuSelect,
 } from "../settings/controls.slint";
 
 export struct DeviceView {
@@ -28,6 +26,8 @@ export struct DeviceView {
     // StatusText tone
     tone: string,
     detail: string,
+    // Where to send files to it (`SendState.target-ids`); empty when it can't get any.
+    target: string,
     // Short quiet note: switch summary for computers, or update hint for legacy phones.
     note: string,
     connected: bool,
@@ -58,7 +58,7 @@ export global ComputersState {
     in-out property <bool> has-other-computers: false;
     in-out property <bool> syncs-collections: false;
     in-out property <int> connected-count: 0;
-    // The device whose details show under the line-up; empty for this computer.
+    // The device whose row is open, "this" for this computer.
     in-out property <string> selected-device-id: "";
     in-out property <string> confirm-remove-id: "";
 
@@ -270,83 +270,13 @@ export component EnterDeviceCodeCard inherits SurfaceCard {
     }
 }
 
-// One device in the line-up: its picture, its name and how it is doing.
-component DeviceTile inherits Rectangle {
-    in property <string> name;
-    in property <string> status;
-    in property <string> tone: "neutral";
-    in property <bool> phone;
-    in property <bool> iphone;
-    in property <bool> awake;
-    in property <bool> selected;
-    in property <bool> selectable: true;
-    callback clicked();
-
-    border-radius: 10px;
-    background: root.selected ? DesktopTheme.raised-bg : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-    drop-shadow-blur: root.selected ? 8px : 0px;
-    drop-shadow-offset-y: root.selected ? 2px : 0px;
-    drop-shadow-color: DesktopTheme.raised-shadow;
-    border-width: focus.ring ? 2px : 0px;
-    border-color: DesktopTheme.focus;
-    animate background { duration: Theme.reduced-motion ? 0ms : 120ms; }
-    accessible-role: button;
-    accessible-label: root.name + ", " + root.status;
-    accessible-enabled: root.selectable;
-    accessible-item-selectable: root.selectable;
-    accessible-item-selected: root.selected;
-    accessible-action-default => { if root.selectable { root.clicked(); } }
-
-    focus := ButtonFocus { enabled: root.selectable; activate => { root.clicked(); } }
-    ta := TouchArea {
-        enabled: root.selectable;
-        mouse-cursor: root.selectable ? pointer : default;
-        clicked => { focus.click-focus(); root.clicked(); }
-    }
-
-    if root.phone: PhoneFigure {
-        x: (parent.width - self.width) / 2;
-        y: 16px;
-        awake: root.awake;
-        iphone: root.iphone;
-    }
-    if !root.phone: ComputerFigure {
-        x: (parent.width - self.width) / 2;
-        y: 15px;
-        awake: root.awake;
-    }
-    Text {
-        x: 6px;
-        y: 105px;
-        width: parent.width - 12px;
-        accessible-role: none;
-        text: root.name;
-        color: DesktopTheme.ink;
-        font-family: Theme.font-sans;
-        font-size: 13px;
-        font-weight: 600;
-        horizontal-alignment: center;
-        overflow: elide;
-    }
-    StatusText {
-        x: 6px;
-        y: 125px;
-        width: parent.width - 12px;
-        height: 16px;
-        text: root.status;
-        tone: root.tone;
-        centered: true;
-        silent: true;
-    }
-}
-
 // Asks before a device leaves; replaces the row it was opened from.
 component ConfirmRow inherits HorizontalLayout {
     in property <string> text;
     in property <string> action;
     callback confirmed();
     callback cancelled();
-    padding: 16px;
+    padding: 18px;
     spacing: 16px;
     Text {
         horizontal-stretch: 1;
@@ -370,245 +300,182 @@ component ConfirmRow inherits HorizontalLayout {
     }
 }
 
-component DeviceLineup inherits Rectangle {
-    property <length> tile-w: 132px;
-    property <length> tile-h: 154px;
-    property <int> total: ComputersState.devices.length + 1;
-    property <int> columns: max(1, min(root.total, floor((root.width - 24px) / root.tile-w)));
-    property <int> rows: ceil(root.total / root.columns);
-    property <bool> alone: ComputersState.devices.length == 0;
-
-    pure function tile-x(index: int) -> length {
-        // The last row is centred too when it is not full.
-        let row = floor(index / root.columns);
-        let in-row = row == root.rows - 1 ? root.total - row * root.columns : root.columns;
-        return (root.width - in-row * root.tile-w) / 2 + mod(index, root.columns) * root.tile-w;
-    }
-
-    height: root.rows * root.tile-h + 24px;
-
-    DeviceTile {
-        x: root.alone ? 16px : root.tile-x(0);
-        y: 12px;
-        width: root.tile-w;
-        height: root.tile-h;
-        name: ComputersState.this-name != "" ? ComputersState.this-name : "This device";
-        status: "This computer";
-        tone: "green";
-        awake: true;
-        selectable: !root.alone;
-        selected: !root.alone && ComputersState.selected-device-id == "";
-        clicked => { ComputersState.select-device(""); }
-    }
-    if root.alone: VerticalLayout {
-        x: root.tile-w + 40px;
-        y: 0px;
-        width: parent.width - self.x - 24px;
-        height: 100%;
-        alignment: center;
-        spacing: 4px;
-        Text {
-            text: "Only this computer so far";
-            color: DesktopTheme.ink;
-            font-family: Theme.font-sans;
-            font-size: 15px;
-            font-weight: 600;
-            wrap: word-wrap;
-        }
-        RowDetail { text: "Add your phone or another computer. Your collections show up on both, and you can send files between them."; }
-    }
-    for device[i] in ComputersState.devices: DeviceTile {
-        x: root.tile-x(i + 1);
-        y: 12px + floor((i + 1) / root.columns) * root.tile-h;
-        width: root.tile-w;
-        height: root.tile-h;
-        name: device.name;
-        status: device.status;
-        tone: device.tone;
-        phone: device.kind != "computer";
-        iphone: device.iphone;
-        awake: device.connected;
-        selected: ComputersState.selected-device-id == device.id;
-        clicked => { ComputersState.select-device(device.id); }
-    }
+// What is behind a device's row, in line with its name.
+component DeviceBody inherits VerticalLayout {
+    padding-left: 88px;
+    padding-right: 18px;
+    padding-bottom: 16px;
+    spacing: 10px;
 }
 
-component SyncSettings inherits VerticalLayout {
-    property <bool> clipboard: ComputersState.has-other-computers && ComputersState.sync-on;
-    property <[int]> sizes: [64, 256, 512, 1024, 4096];
-    spacing: 8px;
+export component YourDevicesSection inherits SurfaceCard {
+    property <bool> here-open: ComputersState.selected-device-id == "this";
+    property <bool> dragging: SendState.drag-active && SendState.target-ids.length > 0;
 
-    SectionHeader { title: "What syncs"; }
-    SurfaceCard {
-        VerticalLayout {
-            SettingRow {
-                title: "Collections";
-                subtitle: "The same collections on all your devices";
-                ToggleSwitch {
-                    label: "Collections";
-                    checked <=> ComputersState.sync-collections;
-                    toggled(on) => { ComputersState.set-option("collections", on); }
+    VerticalLayout {
+        FoldRow {
+            figure: "computer";
+            awake: true;
+            title: ComputersState.this-name != "" ? ComputersState.this-name : "This computer";
+            note: "This computer" + (ComputersState.this-os != "" ? " · " + ComputersState.this-os : "");
+            open: root.here-open;
+            pressed => { ComputersState.select-device(root.here-open ? "" : "this"); }
+        }
+        if root.here-open && !ComputersState.confirm-leave: DeviceBody {
+            FoldLine {
+                title: "Name";
+                note: "What your other devices call it";
+                DarkInput {
+                    label: "Device name";
+                    width: 220px;
+                    text <=> DevicesState.pc-name;
+                    enabled: !DevicesState.pc-name-saving;
+                    edited => { DevicesState.pc-name-dirty = true; }
+                    accepted(name) => { if DevicesState.pc-name-dirty { DevicesState.save-pc-name(name); } }
+                    blurred(name) => { if DevicesState.pc-name-dirty { DevicesState.save-pc-name(name); } }
                 }
             }
-            if ComputersState.has-other-computers: Hairline { }
-            if ComputersState.has-other-computers: SettingRow {
-                title: "Clipboard between computers";
-                subtitle: "New copies go to your other computers' history and clipboard";
-                ToggleSwitch {
-                    label: "Clipboard between computers";
-                    checked <=> ComputersState.sync-on;
-                    toggled(on) => { ComputersState.set-option("enabled", on); }
+            if DevicesState.pc-lan-info != "": FoldLine {
+                title: "Address";
+                Text {
+                    text: DevicesState.pc-lan-info;
+                    color: DesktopTheme.ink-2;
+                    font-family: Theme.font-sans;
+                    font-size: 13px;
                 }
             }
-            if root.clipboard: Hairline { }
-            if root.clipboard: SettingRow {
-                title: "Put new items on my clipboard";
-                subtitle: "When off, they only go to your history";
-                ToggleSwitch {
-                    label: "Put new items on my clipboard";
-                    checked <=> ComputersState.write-clipboard;
-                    toggled(on) => { ComputersState.set-option("write_clipboard", on); }
-                }
-            }
-            if root.clipboard: Hairline { }
-            if root.clipboard: SettingRow {
-                title: "New copies to share";
-                HorizontalLayout {
-                    spacing: 6px;
-                    ChoicePill { label: "Text"; active: ComputersState.sync-text; clicked => { ComputersState.set-option("text", !ComputersState.sync-text); } }
-                    ChoicePill { label: "Links"; active: ComputersState.sync-links; clicked => { ComputersState.set-option("links", !ComputersState.sync-links); } }
-                    ChoicePill { label: "Images"; active: ComputersState.sync-images; clicked => { ComputersState.set-option("images", !ComputersState.sync-images); } }
-                    ChoicePill { label: "Files"; active: ComputersState.sync-files; clicked => { ComputersState.set-option("files", !ComputersState.sync-files); } }
-                }
-            }
-            if root.clipboard || ComputersState.sync-collections: Hairline { }
-            if root.clipboard || ComputersState.sync-collections: SettingRow {
-                title: "Largest file";
-                MenuSelect {
-                    label: "Largest file";
-                    options: ["64 MB", "256 MB", "512 MB", "1 GB", "4 GB"];
-                    current: ComputersState.max-file-mb == 64 ? 0
-                        : ComputersState.max-file-mb == 256 ? 1
-                        : ComputersState.max-file-mb == 512 ? 2
-                        : ComputersState.max-file-mb == 1024 ? 3
-                        : ComputersState.max-file-mb == 4096 ? 4 : -1;
-                    unlisted: ComputersState.max-file-mb + " MB";
-                    picked(i) => { ComputersState.set-max-file(root.sizes[i]); }
+            if ComputersState.can-leave: FoldLine {
+                title: "Leave your devices";
+                note: "This computer stops syncing and keeps its copy";
+                PillButton {
+                    label: "Leave…";
+                    accessible-label: "Leave your devices";
+                    focus-id: "device-leave";
+                    clicked => {
+                        FocusSpot.wanted = "confirm-cancel";
+                        ComputersState.confirm-remove-id = "";
+                        ComputersState.confirm-leave = true;
+                    }
                 }
             }
         }
-    }
-}
+        if root.here-open && ComputersState.confirm-leave: ConfirmRow {
+            text: "Leave your devices? This computer stops syncing and keeps its copy.";
+            action: "Leave";
+            confirmed => { FocusSpot.wanted = "nav"; ComputersState.confirm-leave-group(); }
+            cancelled => { ComputersState.close-question(); }
+        }
 
-export component YourDevicesSection inherits VerticalLayout {
-    spacing: 28px;
+        for device in ComputersState.devices: item := VerticalLayout {
+            property <bool> open: ComputersState.selected-device-id == device.id;
+            Hairline { }
+            FoldRow {
+                figure: device.kind == "computer" ? "computer" : device.iphone ? "iphone" : "phone";
+                awake: device.connected;
+                title: device.name;
+                tone: self.marked ? "" : device.tone;
+                note: self.marked ? (SendState.drag-label != "" ? SendState.drag-label : "Release to send")
+                    : device.status + (device.detail != "" ? " · " + device.detail : "") + (device.note != "" ? " · " + device.note : "");
+                open: item.open;
+                pressed => { ComputersState.select-device(item.open ? "" : device.id); }
 
-    SurfaceCard {
-        VerticalLayout {
-            DeviceLineup { }
+                // Dropped on a row, it goes to that device.
+                property <bool> under: root.dragging && device.target != ""
+                    && SendState.drag-y >= self.absolute-position.y && SendState.drag-y < self.absolute-position.y + self.height;
+                changed under => { if self.under { SendState.select-target(device.target); } }
+                marked: root.dragging && device.target != "" && SendState.selected-target-id == device.target;
 
-            // This computer
-            if ComputersState.selected-device-id == "" && ComputersState.can-leave: VerticalLayout {
-                Hairline { }
-                if !ComputersState.confirm-leave: SettingRow {
-                    title: ComputersState.this-name != "" ? ComputersState.this-name : "This device";
-                    title-weight: 600;
-                    subtitle: ComputersState.this-os != "" ? "This computer · " + ComputersState.this-os : "This computer";
+                if device.needs-pairing: PillButton {
+                    label: "Pair again";
+                    accessible-label: "Pair again with " + device.name;
+                    variant: "primary";
+                    enabled: !ComputersState.pair-busy;
+                    clicked => { ComputersState.open-code(); }
+                }
+                if !device.needs-pairing && device.target != "" && !root.dragging: PillButton {
+                    label: "Send files…";
+                    accessible-label: "Send files to " + device.name;
+                    clicked => { SendState.select-target(device.target); SendState.choose-files(); }
+                }
+            }
+            if item.open && ComputersState.confirm-remove-id != device.id: DeviceBody {
+                if device.kind == "computer" && !device.needs-pairing: FoldLine {
+                    title: "Sync collections with it";
+                    note: device.collections-note;
+                    ToggleSwitch {
+                        label: "Sync collections with it";
+                        checked <=> device.sync-collections;
+                        enabled: ComputersState.sync-on && ComputersState.sync-collections;
+                        toggled(on) => { ComputersState.set-allow(device.id, "sync_collections", on); }
+                    }
+                }
+                if device.kind == "computer" && !device.needs-pairing: FoldLine {
+                    title: "Send my clipboard to it";
+                    note: device.send-note;
+                    ToggleSwitch {
+                        label: "Send my clipboard to it";
+                        checked <=> device.allow-send;
+                        enabled: ComputersState.sync-on;
+                        toggled(on) => { ComputersState.set-allow(device.id, "allow_send", on); }
+                    }
+                }
+                if device.kind == "computer" && !device.needs-pairing: FoldLine {
+                    title: "Receive its clipboard";
+                    note: device.receive-note;
+                    ToggleSwitch {
+                        label: "Receive its clipboard";
+                        checked <=> device.allow-receive;
+                        enabled: ComputersState.sync-on;
+                        toggled(on) => { ComputersState.set-allow(device.id, "allow_receive", on); }
+                    }
+                }
+                if device.can-remove: FoldLine {
+                    title: "Remove from your devices";
+                    note: "It stops syncing everywhere and keeps its own copy";
                     PillButton {
-                        label: "Leave your devices";
-                        btn-height: 28px;
-                        focus-id: "device-leave";
+                        label: "Remove…";
+                        accessible-label: "Remove " + device.name;
+                        focus-id: "device-remove";
                         clicked => {
                             FocusSpot.wanted = "confirm-cancel";
-                            ComputersState.confirm-remove-id = "";
-                            ComputersState.confirm-leave = true;
+                            ComputersState.confirm-leave = false;
+                            ComputersState.confirm-remove-id = device.id;
                         }
                     }
-                }
-                if ComputersState.confirm-leave: ConfirmRow {
-                    text: "Leave your devices? This computer stops syncing and keeps its copy.";
-                    action: "Leave";
-                    confirmed => { FocusSpot.wanted = "nav"; ComputersState.confirm-leave-group(); }
-                    cancelled => { ComputersState.close-question(); }
                 }
             }
+            if item.open && ComputersState.confirm-remove-id == device.id: ConfirmRow {
+                text: "Remove \"" + device.name + "\" from your devices? It stops syncing everywhere and keeps its own copy.";
+                action: "Remove";
+                confirmed => { FocusSpot.wanted = "nav"; ComputersState.confirm-remove(device.id, device.from-devices-api); }
+                cancelled => { ComputersState.close-question(); }
+            }
+        }
 
-            // The selected other device
-            for device in ComputersState.devices: VerticalLayout {
-                if ComputersState.selected-device-id == device.id: VerticalLayout {
-                    Hairline { }
-                    if ComputersState.confirm-remove-id != device.id: SettingRow {
-                        title: device.name;
-                        title-weight: 600;
-                        subtitle: device.status
-                            + (device.detail != "" ? " · " + device.detail : "")
-                            + (device.note != "" ? " · " + device.note : "");
-                        HorizontalLayout {
-                            spacing: 6px;
-                            if device.can-remove: PillButton {
-                                label: "Remove";
-                                btn-height: 28px;
-                                focus-id: "device-remove";
-                                clicked => {
-                                    FocusSpot.wanted = "confirm-cancel";
-                                    ComputersState.confirm-leave = false;
-                                    ComputersState.confirm-remove-id = device.id;
-                                }
-                            }
-                            if device.needs-pairing: PillButton {
-                                label: "Pair again";
-                                variant: "primary";
-                                btn-height: 28px;
-                                enabled: !ComputersState.pair-busy;
-                                clicked => { ComputersState.open-code(); }
-                            }
-                        }
-                    }
-                    if ComputersState.confirm-remove-id == device.id: ConfirmRow {
-                        text: "Remove \"" + device.name + "\" from your devices? It stops syncing everywhere and keeps its own copy.";
-                        action: "Remove";
-                        confirmed => { FocusSpot.wanted = "nav"; ComputersState.confirm-remove(device.id, device.from-devices-api); }
-                        cancelled => { ComputersState.close-question(); }
-                    }
-                    if device.kind == "computer" && !device.needs-pairing: VerticalLayout {
-                        Hairline { }
-                        SettingRow {
-                            title: "Sync collections";
-                            subtitle: device.collections-note;
-                            ToggleSwitch {
-                                label: "Sync collections";
-                                checked <=> device.sync-collections;
-                                enabled: ComputersState.sync-on && ComputersState.sync-collections;
-                                toggled(on) => { ComputersState.set-allow(device.id, "sync_collections", on); }
-                            }
-                        }
-                        Hairline { }
-                        SettingRow {
-                            title: "Send my clipboard to it";
-                            subtitle: device.send-note;
-                            ToggleSwitch {
-                                label: "Send my clipboard to it";
-                                checked <=> device.allow-send;
-                                enabled: ComputersState.sync-on;
-                                toggled(on) => { ComputersState.set-allow(device.id, "allow_send", on); }
-                            }
-                        }
-                        Hairline { }
-                        SettingRow {
-                            title: "Receive its clipboard";
-                            subtitle: device.receive-note;
-                            ToggleSwitch {
-                                label: "Receive its clipboard";
-                                checked <=> device.allow-receive;
-                                enabled: ComputersState.sync-on;
-                                toggled(on) => { ComputersState.set-allow(device.id, "allow_receive", on); }
-                            }
-                        }
-                    }
+        if ComputersState.devices.length == 0: Hairline { }
+        if ComputersState.devices.length == 0: HorizontalLayout {
+            padding: 18px;
+            RowDetail { text: "Add your phone or another computer. Your collections show up on both, and you can send files between them."; }
+        }
+
+        for id in SendState.target-ids: VerticalLayout {
+            if id == "all-phones": Hairline { }
+            if id == "all-phones": FoldRow {
+                figure: "phone";
+                awake: true;
+                can-open: false;
+                title: "All phones";
+                note: self.marked && SendState.drag-label != "" ? SendState.drag-label : "Send the same files to every phone at once";
+                property <bool> under: root.dragging
+                    && SendState.drag-y >= self.absolute-position.y && SendState.drag-y < self.absolute-position.y + self.height;
+                changed under => { if self.under { SendState.select-target(id); } }
+                marked: root.dragging && SendState.selected-target-id == id;
+                if !root.dragging: PillButton {
+                    label: "Send files…";
+                    accessible-label: "Send files to all phones";
+                    clicked => { SendState.select-target(id); SendState.choose-files(); }
                 }
             }
         }
     }
-
-    if ComputersState.available && ComputersState.syncs-collections: SyncSettings { }
 }

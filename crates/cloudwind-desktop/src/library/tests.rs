@@ -31,6 +31,7 @@ impl Backend for Fake {
             "/api/shelf/devices" => json!([{ "id": "phone", "alias": "Pixel", "online": true, "can_send": true }]),
             "/api/shelf/overview" => json!({
                 "counts": { "history": world.items.len(), "favorites": 0, "quick_send": 0 },
+                "all": { "shared": true, "cloud": false },
                 "categories": [
                     { "id": "work", "name": "Work", "count": 0 },
                     { "id": "safe", "name": "Safe", "count": 0, "lock": world.lock },
@@ -371,10 +372,80 @@ fn items_go_into_collections_from_the_menu() {
     page.posts();
     state.invoke_open_menu("add".into(), "i5".into(), 0.0, 0.0);
     state.invoke_pick_menu("new-collection".into());
-    assert_eq!(state.get_naming(), "new");
-    state.invoke_name_collection("new".into(), " Trips ".into());
+    settle(&page.ui);
+    assert_eq!((state.get_naming().as_str(), focus_name(&page.ui).as_str()), ("new", "TextInput Name of the collection"));
+    for letter in [" ", "T", "r", "i", "p", "s", " "] {
+        key(&page.ui, letter);
+    }
+    key(&page.ui, Key::Return);
     page.rest();
     assert_eq!(page.posts(), ["categories {\"name\":\"Trips\"}", "items/i5/category {\"add\":\"made\"}"]);
+}
+
+#[test]
+fn a_collection_is_renamed_in_place() {
+    let page = Page::new(2);
+    let state = page.state();
+    let rename = || {
+        state.invoke_open_menu("tab".into(), "cat:work".into(), 0.0, 0.0);
+        settle(&page.ui);
+        for _ in 0..1 {
+            key(&page.ui, Key::DownArrow);
+        }
+        key(&page.ui, Key::Return);
+        page.rest();
+        assert_eq!((state.get_naming().as_str(), focus_name(&page.ui).as_str()), ("cat:work", "TextInput Name of the collection"));
+    };
+    rename();
+    for letter in ["J", "o", "b", "s"] {
+        key(&page.ui, letter);
+    }
+    key(&page.ui, Key::Return);
+    page.rest();
+    assert_eq!((state.get_naming().as_str(), page.posts()), ("", vec!["categories/work/rename {\"name\":\"Jobs\"}".to_owned()]));
+
+    // Esc leaves the name, a click elsewhere keeps what was typed. Both once.
+    rename();
+    key(&page.ui, "X");
+    key(&page.ui, Key::Escape);
+    page.rest();
+    assert_eq!((state.get_naming().as_str(), page.posts()), ("", vec![]));
+    rename();
+    key(&page.ui, "Y");
+    state.set_focus_serial(state.get_focus_serial() + 1);
+    page.rest();
+    assert_eq!((state.get_naming().as_str(), page.posts()), ("", vec!["categories/work/rename {\"name\":\"Y\"}".to_owned()]));
+}
+
+#[test]
+fn all_and_every_collection_have_their_two_switches() {
+    let page = Page::new(2);
+    let state = page.state();
+    let rows: Vec<_> = state.get_sync_rows().iter().map(|row| (row.id.to_string(), row.shared, row.cloud, row.locked)).collect();
+    assert_eq!(rows, [
+        ("history".to_owned(), true, false, false),
+        ("cat:work".to_owned(), true, true, false),
+        ("cat:safe".to_owned(), true, true, true),
+    ]);
+    assert_eq!(state.get_sync_summary(), "Everything syncs with your devices");
+    state.invoke_set_synced("history".into(), false);
+    state.invoke_set_synced("cat:work".into(), false);
+    state.invoke_set_backed_up("history".into(), true, false);
+    page.rest();
+    let mut posts = page.posts();
+    posts.sort();
+    assert_eq!(posts, [
+        "categories/all/cloud {\"cloud\":true,\"remove\":false}",
+        "categories/all/shared {\"shared\":false}",
+        "categories/work/shared {\"shared\":false}",
+    ]);
+    // The same behind a right click on All.
+    state.invoke_open_menu("tab".into(), "history".into(), 0.0, 0.0);
+    let labels: Vec<_> = state.get_menu().iter().map(|row| (row.label.to_string(), row.checked)).collect();
+    assert_eq!(labels, [("Sync with your devices".to_owned(), true)]);
+    state.invoke_pick_menu("sync".into());
+    page.rest();
+    assert_eq!(page.posts(), ["categories/all/shared {\"shared\":false}"]);
 }
 
 #[test]

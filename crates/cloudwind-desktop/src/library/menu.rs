@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use slint::{ComponentHandle, Model, VecModel};
 
 use super::{
+    CategoryDto,
     backend::{self, error_text, Summary},
     cards, format, sync_model, unlock_name, Library, State,
 };
@@ -124,7 +125,7 @@ fn add_rows(st: &State, items: &[&Summary], in_preview: bool) -> Vec<LibMenuRow>
         .categories
         .iter()
         .map(|category| {
-            let tab = cards::collection(category, "", false);
+            let tab = cards::collection(category, "");
             LibMenuRow {
                 color: tab.color,
                 has_color: tab.has_color,
@@ -170,7 +171,38 @@ fn where_rows(st: &State) -> Vec<LibMenuRow> {
         .collect()
 }
 
+fn sync_choices(rows: &mut Vec<LibMenuRow>, st: &State, shared: bool, cloud: bool, locked: bool) {
+    // A locked collection always syncs.
+    if !locked {
+        rows.push(LibMenuRow { checked: shared, ..row("sync", "sync", "Sync with your devices") });
+    }
+    if st.backed_up {
+        rows.push(LibMenuRow {
+            checked: cloud,
+            enabled: shared,
+            ..row(if cloud { "page:stop-backup" } else { "cloud-on" }, "cloud", "Back up to Google Drive")
+        });
+    }
+}
+
+fn stop_backup_rows() -> Vec<LibMenuRow> {
+    vec![
+        text("It stays on your devices either way."),
+        row("cloud-keep", "cloud", "Keep what's in Drive"),
+        danger("cloud-remove", "cloud-off", "Remove it from Drive"),
+    ]
+}
+
+/// `tab`: a collection, or All with only its two switches.
 fn tab_rows(st: &State, tab: &str, page: Option<&str>) -> Vec<LibMenuRow> {
+    if let ("history", Some(all)) = (tab, st.overview.all) {
+        if page == Some("stop-backup") {
+            return stop_backup_rows();
+        }
+        let mut rows = Vec::new();
+        sync_choices(&mut rows, st, all.shared, all.cloud, false);
+        return rows;
+    }
     let Some(category) = st.collection(tab) else { return Vec::new() };
     match page {
         Some("color") => {
@@ -192,11 +224,7 @@ fn tab_rows(st: &State, tab: &str, page: Option<&str>) -> Vec<LibMenuRow> {
             }));
             rows
         }
-        Some("stop-backup") => vec![
-            text("It stays on your devices either way."),
-            row("cloud-keep", "cloud", "Keep what's in Drive"),
-            danger("cloud-remove", "cloud-off", "Remove it from Drive"),
-        ],
+        Some("stop-backup") => stop_backup_rows(),
         Some("lock") => vec![
             text(&format!("Its items are encrypted and leave All and search. Open them with {}.", unlock_name())),
             row("lock", "lock", "Lock"),
@@ -206,16 +234,7 @@ fn tab_rows(st: &State, tab: &str, page: Option<&str>) -> Vec<LibMenuRow> {
         }
         _ => {
             let mut rows = vec![row("rename", "edit", "Rename"), submenu("page:color", "palette", "Color"), line()];
-            if !category.locked() {
-                rows.push(LibMenuRow { checked: category.shared, ..row("sync", "sync", "Sync with your devices") });
-            }
-            if st.backed_up {
-                rows.push(LibMenuRow {
-                    checked: category.cloud,
-                    enabled: category.shared,
-                    ..row(if category.cloud { "page:stop-backup" } else { "cloud-on" }, "cloud", "Back up to Google Drive")
-                });
-            }
+            sync_choices(&mut rows, st, category.shared, category.cloud, category.locked());
             match category.lock.as_str() {
                 "closed" => {
                     rows.push(row("unlock", "unlock", "Unlock"));
@@ -296,13 +315,18 @@ impl Library {
     }
 
     pub(super) fn close_menu(&self) {
-        if self.st.borrow_mut().menu.take().is_none() {
-            return;
+        if self.hide_menu() {
+            self.focus_page();
         }
-        if let Some(ui) = self.ui() {
+    }
+
+    /// Without giving the keys back to the page.
+    fn hide_menu(&self) -> bool {
+        let open = self.st.borrow_mut().menu.take().is_some();
+        if let Some(ui) = self.ui().filter(|_| open) {
             ui.global::<LibraryState>().set_menu_open(false);
         }
-        self.focus_page();
+        open
     }
 
     fn set_menu_page(&self, page: Option<&'static str>) {
@@ -328,7 +352,12 @@ impl Library {
             "cat" => return self.toggle_collection(&ids, value),
             _ => {}
         }
-        self.close_menu();
+        if matches!(name, "rename" | "new-collection") {
+            // The field for the name takes the keys.
+            self.hide_menu();
+        } else {
+            self.close_menu();
+        }
         if kind == "tab" {
             return self.pick_for_collection(&owner, name, value);
         }
@@ -355,8 +384,13 @@ impl Library {
     }
 
     fn pick_for_collection(&self, tab: &str, name: &str, value: &str) {
-        let Some(category) = self.st.borrow().collection(tab).cloned() else { return };
         let done = |text: &str| Some(text.to_owned());
+        let all = self.st.borrow().overview.all.filter(|_| tab == "history");
+        let Some(category) = self.st.borrow().collection(tab).cloned().or_else(|| {
+            all.map(|all| CategoryDto { shared: all.shared, cloud: all.cloud, ..CategoryDto::default() })
+        }) else {
+            return;
+        };
         match name {
             "rename" => self.name_new(tab),
             "color" => {
@@ -389,8 +423,18 @@ impl Library {
         }
     }
 
+    /// One of the two switches in the list on the Devices page.
+    pub(super) fn set_synced(&self, tab: &str, shared: bool) {
+        self.change_collection(tab, "shared", json!({ "shared": shared }), None);
+    }
+
+    pub(super) fn set_backed_up(&self, tab: &str, cloud: bool, remove: bool) {
+        let done = remove.then(|| "Being removed from Google Drive".to_owned());
+        self.change_collection(tab, "cloud", json!({ "cloud": cloud, "remove": remove }), done);
+    }
+
     fn change_collection(&self, tab: &str, verb: &str, body: Value, done: Option<String>) {
-        let Some(id) = tab.strip_prefix("cat:") else { return };
+        let Some(id) = tab.strip_prefix("cat:").or((tab == "history").then_some("all")) else { return };
         let path = format!("/api/shelf/categories/{}/{verb}", backend::encode(id));
         // May wait for the person, who is asked by the system.
         self.spawn(

@@ -1,6 +1,8 @@
 // Shared Light & Dark controls for the Slipstream desktop app.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
+import { DeviceFigure } from "../figures.slint";
+import { Icon } from "../icon.slint";
 
 // Where the keyboard focus is. A scrolled page brings it into view, and a control that takes
 // another one's place (a question, or the button that asked it) takes the focus over.
@@ -15,6 +17,8 @@ export global FocusSpot {
     in-out property <string> wanted;
     // PageUp / PageDown: the direction, back to 0 once a page has moved.
     in-out property <int> page-step;
+    // How tall the window is, for menus that need room below them.
+    in-out property <length> window-height;
 
     public function show(left: length, top: length, height: length) {
         self.left = left;
@@ -110,6 +114,18 @@ export component PageScroll inherits Flickable {
     }
 }
 
+// What is on a page: one column in the middle that does not get wider than reads well.
+export component PageBody inherits VerticalLayout {
+    in property <length> pane;
+    width: root.pane;
+    padding-left: max(28px, (root.pane - 744px) / 2);
+    padding-right: self.padding-left;
+    padding-top: 12px;
+    padding-bottom: 36px;
+    spacing: 28px;
+    alignment: start;
+}
+
 export component PageTitle inherits Text {
     overflow: elide;
     color: DesktopTheme.ink;
@@ -138,11 +154,19 @@ export component SectionHeader inherits HorizontalLayout {
 // A group of rows: a soft fill, no outline and no shadow.
 export component SurfaceCard inherits Rectangle {
     background: DesktopTheme.card-bg;
-    border-radius: 12px;
+    border-radius: 14px;
+}
+
+// A heading and the rows below it.
+export component Group inherits VerticalLayout {
+    in property <string> title;
+    spacing: 8px;
+    SectionHeader { title: root.title; }
+    SurfaceCard { VerticalLayout { @children } }
 }
 
 export component Hairline inherits Rectangle {
-    in property <length> inset: 16px;
+    in property <length> inset: 18px;
     height: 1px;
     Rectangle {
         x: root.inset;
@@ -164,12 +188,19 @@ export component SettingRow inherits HorizontalLayout {
     in property <string> title;
     in property <string> subtitle: "";
     in property <int> title-weight: 450;
-    padding-left: 16px;
-    padding-right: 16px;
+    // As the rows that open have (FoldRow); the title is then set like theirs.
+    in property <string> icon;
+    padding-left: 18px;
+    padding-right: 18px;
     padding-top: 12px;
     padding-bottom: 12px;
-    spacing: 16px;
-    min-height: 50px;
+    spacing: root.icon != "" ? 14px : 16px;
+    min-height: root.icon != "" ? 64px : 52px;
+
+    if root.icon != "": VerticalLayout {
+        alignment: center;
+        Icon { width: 20px; height: 20px; name: root.icon; ink: DesktopTheme.ink; }
+    }
 
     VerticalLayout {
         spacing: 2px;
@@ -180,8 +211,8 @@ export component SettingRow inherits HorizontalLayout {
             overflow: elide;
             color: DesktopTheme.ink;
             font-family: Theme.font-sans;
-            font-size: 13px;
-            font-weight: root.title-weight;
+            font-size: root.icon != "" ? 14px : 13px;
+            font-weight: root.icon != "" ? 600 : root.title-weight;
         }
         // A path without spaces breaks instead of pushing the control out.
         if root.subtitle != "": RowDetail { min-width: 0px; text: root.subtitle; }
@@ -194,9 +225,178 @@ export component SettingRow inherits HorizontalLayout {
     }
 }
 
+// State in words with one coloured dot. No capsule.
+export component StatusText inherits HorizontalLayout {
+    in property <string> text;
+    // "neutral" | "green" | "blue" | "red"
+    in property <string> tone: "neutral";
+    in property <bool> centered: false;
+    in property <bool> wraps: false;
+    // Part of a control that already says it.
+    in property <bool> silent: false;
+    spacing: 6px;
+    alignment: root.centered ? center : start;
+
+    VerticalLayout {
+        // Next to the first line.
+        alignment: root.wraps ? start : center;
+        padding-top: root.wraps ? 6px : 0px;
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: root.tone == "green" ? DesktopTheme.green
+                : root.tone == "blue" ? DesktopTheme.focus
+                : root.tone == "red" ? DesktopTheme.danger-fg
+                : DesktopTheme.toggle-off;
+        }
+    }
+    Text {
+        accessible-label: root.silent ? "" : root.text;
+        text: root.text;
+        horizontal-stretch: root.centered ? 0 : 1;
+        overflow: elide;
+        wrap: root.wraps ? word-wrap : no-wrap;
+        color: root.tone == "red" ? DesktopTheme.danger-fg : DesktopTheme.ink-2;
+        font-family: Theme.font-sans;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+}
+
+// One setting inside an opened row.
+export component FoldLine inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> note;
+    spacing: 16px;
+    min-height: 32px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            overflow: elide;
+            color: DesktopTheme.ink;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+        }
+        if root.note != "": RowDetail { text: root.note; }
+    }
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+}
+
+// A row that opens: what it is, how it is doing, its switch or button, and what is behind it below.
+export component FoldRow inherits Rectangle {
+    in property <string> icon;
+    // Instead of the icon a drawn device: "computer", "phone" or "iphone".
+    in property <string> figure;
+    in property <bool> awake;
+    // Something is being dragged here.
+    in property <bool> marked;
+    in property <string> title;
+    in property <string> note;
+    // A coloured dot before the note: a StatusText tone, or nothing.
+    in property <string> tone;
+    in property <bool> open;
+    in property <bool> can-open: true;
+    callback pressed();
+
+    border-radius: 14px;
+    background: root.marked ? DesktopTheme.nav-hover-bg : root.can-open && ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
+    border-width: focus.ring || root.marked ? 2px : 0px;
+    border-color: root.marked ? DesktopTheme.ink : DesktopTheme.focus;
+    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; }
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-description: root.note;
+    accessible-enabled: root.can-open;
+    accessible-expandable: root.can-open;
+    accessible-expanded: root.open;
+    accessible-action-default => { if root.can-open { root.pressed(); } }
+    accessible-action-expand => { if root.can-open { root.pressed(); } }
+
+    focus := ButtonFocus { enabled: root.can-open; activate => { root.pressed(); } }
+    ta := TouchArea {
+        enabled: root.can-open;
+        mouse-cursor: root.can-open ? pointer : default;
+        clicked => { focus.click-focus(); root.pressed(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 14px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: root.figure != "" ? 16px : 14px;
+        min-height: root.figure != "" ? 76px : 64px;
+
+        if root.figure != "": VerticalLayout {
+            alignment: center;
+            DeviceFigure { kind: root.figure; awake: root.awake; }
+        }
+        if root.figure == "": VerticalLayout {
+            alignment: center;
+            Icon { width: 20px; height: 20px; name: root.icon; ink: DesktopTheme.ink; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 3px;
+            Text {
+                accessible-role: none;
+                text: root.title;
+                overflow: elide;
+                color: DesktopTheme.ink;
+                font-family: Theme.font-sans;
+                font-size: 14px;
+                font-weight: 600;
+            }
+            if root.note != "" && root.tone == "": RowDetail { accessible-role: none; min-width: 0px; text: root.note; }
+            if root.note != "" && root.tone != "": StatusText { text: root.note; tone: root.tone; wraps: true; silent: true; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            @children
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 14px;
+                height: 14px;
+                visible: root.can-open;
+                name: root.open ? "down" : "right";
+                ink: DesktopTheme.ink-3;
+            }
+        }
+    }
+}
+
 export component ToggleSwitch inherits Rectangle {
     // What it switches, for screen readers.
     in property <string> label;
+    // Takes the focus back when `FocusSpot.wanted` has this name.
+    in property <string> focus-id;
+    property <string> wanted: FocusSpot.wanted;
+    changed wanted => {
+        if root.focus-id != "" && root.wanted == root.focus-id {
+            FocusSpot.wanted = "";
+            focus.focus();
+        }
+    }
+    init => {
+        if root.focus-id != "" && FocusSpot.wanted == root.focus-id {
+            FocusSpot.wanted = "";
+            focus.focus();
+            FocusSpot.show(root.absolute-position.x, root.absolute-position.y, root.height);
+        }
+    }
     in-out property <bool> checked: false;
     in property <bool> enabled: true;
     callback toggled(bool);
@@ -320,43 +520,6 @@ export component PillButton inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
         clicked => { focus.click-focus(); root.clicked(); }
-    }
-}
-
-// State in words with one coloured dot. No capsule.
-export component StatusText inherits HorizontalLayout {
-    in property <string> text;
-    // "neutral" | "green" | "blue" | "red"
-    in property <string> tone: "neutral";
-    in property <bool> centered: false;
-    in property <bool> wraps: false;
-    // Part of a control that already says it.
-    in property <bool> silent: false;
-    spacing: 6px;
-    alignment: root.centered ? center : start;
-
-    VerticalLayout {
-        alignment: center;
-        Rectangle {
-            width: 6px;
-            height: 6px;
-            border-radius: 3px;
-            background: root.tone == "green" ? DesktopTheme.green
-                : root.tone == "blue" ? DesktopTheme.focus
-                : root.tone == "red" ? DesktopTheme.danger-fg
-                : DesktopTheme.toggle-off;
-        }
-    }
-    Text {
-        accessible-label: root.silent ? "" : root.text;
-        text: root.text;
-        horizontal-stretch: root.centered ? 0 : 1;
-        overflow: elide;
-        wrap: root.wraps ? word-wrap : no-wrap;
-        color: root.tone == "red" ? DesktopTheme.danger-fg : DesktopTheme.ink-2;
-        font-family: Theme.font-sans;
-        font-size: 12px;
-        vertical-alignment: center;
     }
 }
 
@@ -581,6 +744,9 @@ export component MenuSelect inherits Rectangle {
     property <int> marked: 0;
     property <bool> opened: false;
     property <length> row-h: 28px;
+    property <length> menu-h: root.options.length * root.row-h + 10px;
+    // Opens upwards where the window ends too soon: it would cover its own button, and a second click would choose.
+    property <bool> upwards: false;
 
     height: 28px;
     horizontal-stretch: 0;
@@ -598,6 +764,8 @@ export component MenuSelect inherits Rectangle {
 
     function open() {
         root.marked = max(0, root.current);
+        root.upwards = root.absolute-position.y + root.height + 12px + root.menu-h > FocusSpot.window-height
+            && root.absolute-position.y > root.menu-h + 12px;
         root.opened = true;
         menu.show();
     }
@@ -646,9 +814,9 @@ export component MenuSelect inherits Rectangle {
 
     menu := PopupWindow {
         x: root.width - self.width;
-        y: root.height + 4px;
+        y: root.upwards ? -root.menu-h - 4px : root.height + 4px;
         width: max(156px, root.width);
-        height: root.options.length * root.row-h + 10px;
+        height: root.menu-h;
         close-policy: close-on-click-outside;
 
         Rectangle {
