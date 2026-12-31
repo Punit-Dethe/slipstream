@@ -47,6 +47,9 @@ if command -v dpkg-deb >/dev/null && command -v dpkg >/dev/null; then
     debroot="$work/deb"
     mkdir -p "$debroot/usr" "$debroot/DEBIAN"
     cp -R "$stage/." "$debroot/usr/"
+    # For those who use the firewall ufw: `sudo ufw allow Slipstream`.
+    install -Dm644 packaging/slipstream.ufw "$debroot/etc/ufw/applications.d/slipstream"
+    printf '/etc/ufw/applications.d/slipstream\n' > "$debroot/DEBIAN/conffiles"
     # The oldest C library our programs start with.
     glibc=$(objdump -T "$stage"/bin/* | sed -n 's/.*GLIBC_\([0-9.]*\).*/\1/p' | sort -Vu | tail -n 1)
     installed_size=$(du -sk "$debroot/usr" | cut -f1)
@@ -69,10 +72,19 @@ EOF
 set -e
 if [ "$1" = remove ] && command -v pkill >/dev/null; then
     pkill -x cloudwind-app || true
-    pkill -f "^/usr/bin/cloudwind-desktop" || true
+    pkill -x cloudwind-deskt || true
 fi
 EOF
-    chmod 755 "$debroot/DEBIAN/prerm"
+    # The window of the version before would stay in front of the new one. (Its X does nothing on
+    # Wayland in 0.2.0.) It has nothing to lose. The names of programs are cut to 15 letters.
+    cat > "$debroot/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = configure ] && [ -n "$2" ] && command -v pkill >/dev/null; then
+    pkill -x cloudwind-deskt || true
+fi
+EOF
+    chmod 755 "$debroot/DEBIAN/prerm" "$debroot/DEBIAN/postinst"
     dpkg-deb --root-owner-group --build "$debroot" "$dist/$name.deb"
     printf '%s\n' "$dist/$name.deb"
 fi
