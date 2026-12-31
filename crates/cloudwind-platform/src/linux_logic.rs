@@ -404,7 +404,7 @@ mod tests {
 
     #[test]
     fn the_strip_lies_on_the_outermost_pixels() {
-        let strip = edge_strip_rect;
+        let strip = |band, edge, physical| edge_strip_rect(band, edge, physical, 1.0);
         assert_eq!(strip(Rect::new(810, 0, 300, 3), Edge::Top, true), Rect::new(810, 0, 300, 1));
         assert_eq!(
             strip(Rect::new(810, 1077, 300, 3), Edge::Bottom, true),
