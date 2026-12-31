@@ -19,12 +19,35 @@ pub(crate) use paste_watch::{
 };
 pub(crate) use secrets::{authenticate_secret_access, seal_secret, unseal_secret};
 
-pub fn is_wayland() -> bool {
+/// The desktop itself runs on Wayland: shortcuts, other apps' windows and synthetic keys go
+/// through the compositor, whatever our own windows are.
+pub fn wayland_session() -> bool {
     crate::linux_logic::prefer_wayland(
         std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
         std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty())
             || std::env::var_os("WAYLAND_SOCKET").is_some(),
     )
+}
+
+/// The shelf's windows are native Wayland windows: they cannot choose their place, stay on top
+/// or see the pointer. Only without XWayland. With it the shelf uses X11 windows on a Wayland
+/// desktop too, which can (docs/audit/LINUX_DESKTOP.md). `SLIPSTREAM_NATIVE_WAYLAND=1` keeps it
+/// native, for tests.
+pub fn wayland_windows() -> bool {
+    static NATIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    wayland_session()
+        && *NATIVE.get_or_init(|| {
+            std::env::var_os("SLIPSTREAM_NATIVE_WAYLAND").is_some_and(|value| value == "1")
+                || x11rb::connect(None).is_err()
+        })
+}
+
+/// The clipboard goes through the compositor's data-control protocol. Desktops without it
+/// (GNOME) pass the clipboard on to XWayland in both directions, so there the X11 way works.
+/// Desktops with it (KDE, Sway) only do so while an X11 window has the keyboard.
+fn wayland_clipboard() -> bool {
+    static NATIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    wayland_session() && *NATIVE.get_or_init(|| wayland_windows() || wayland::available())
 }
 
 /// The desktop asks for less motion (GNOME's "Animation Effects" switched off).
@@ -56,7 +79,7 @@ pub fn reduce_motion() -> bool {
 ///
 /// Must be called early in `main` before spawning background threads.
 pub fn init_x11_scale_env() {
-    if is_wayland() {
+    if wayland_windows() {
         return;
     }
     let winit_env = std::env::var("WINIT_X11_SCALE_FACTOR").ok();
@@ -82,7 +105,7 @@ pub fn init_x11_scale_env() {
 }
 
 pub fn shelf_edges() -> crate::EdgeCapabilities {
-    if is_wayland() {
+    if wayland_windows() {
         return crate::EdgeCapabilities::NONE;
     }
     sample_pointer().map_or(crate::EdgeCapabilities::NONE, |sample| sample.edges)

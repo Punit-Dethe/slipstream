@@ -25,7 +25,7 @@ use crate::{
     ClipboardSnapshot, Image, Result,
 };
 
-use super::{error, is_wayland, x11::Worker};
+use super::{error, wayland_clipboard, x11::Worker};
 
 const MAX_SELECTION: usize = 32 * 1024 * 1024;
 const MAX_TRANSFERS: usize = 4;
@@ -64,7 +64,7 @@ pub(crate) struct Watch {
 }
 
 pub(crate) fn watch_clipboard(cb: Box<dyn Fn(ClipboardSnapshot) + Send>) -> Result<Watch> {
-    if is_wayland() {
+    if wayland_clipboard() {
         return Ok(Watch {
             _x11: None,
             _wayland: Some(super::wayland::watch(cb)?),
@@ -454,7 +454,7 @@ static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 /// `None` on a Wayland desktop that does not show its clipboard to background programs (GNOME).
 pub(crate) fn clipboard_token() -> Option<u64> {
-    let seen = if is_wayland() {
+    let seen = if wayland_clipboard() {
         Seen::Wayland(super::wayland::observe()?)
     } else {
         observe_x11()?
@@ -545,9 +545,7 @@ fn set_selection(
         Some(Seen::X11 { conn, screen, owner }) => Some((conn, screen, owner)),
         None => None,
     };
-    if observed.is_none() && is_wayland() {
-        // GNOME can bridge the X11 selection to native Wayland clients when XWayland is present.
-        // Keep background capture unavailable in that session.
+    if observed.is_none() && wayland_clipboard() {
         match super::wayland::write(
             text.as_deref(),
             html.as_deref(),
@@ -865,7 +863,7 @@ pub(crate) struct ChangeWatch {
 
 impl ChangeWatch {
     pub(crate) fn start() -> Option<Self> {
-        if is_wayland() {
+        if wayland_clipboard() {
             return None;
         }
         let (conn, index) = x11rb::connect(None).ok()?;

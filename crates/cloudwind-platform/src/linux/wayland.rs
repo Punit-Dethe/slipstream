@@ -66,6 +66,11 @@ pub(super) fn watch(listener: Listener) -> Result<Worker> {
     Worker::start(connection, queue, state)
 }
 
+/// Whether the compositor lets background programs see and set the clipboard.
+pub(super) fn available() -> bool {
+    connect().is_ok()
+}
+
 /// The clipboard as it was at one moment, on a connection that hears about every change since.
 pub(super) struct Observation {
     connection: Connection,

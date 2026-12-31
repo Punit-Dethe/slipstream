@@ -193,7 +193,7 @@ pub fn send_paste() -> Result<()> {
 /// Whether this session can inject a synthetic copy at all (not on Wayland).
 pub fn can_inject_input() -> bool {
     #[cfg(target_os = "linux")]
-    return !crate::linux::is_wayland();
+    return !crate::linux::wayland_session();
     #[cfg(not(target_os = "linux"))]
     cfg!(any(windows, target_os = "macos"))
 }

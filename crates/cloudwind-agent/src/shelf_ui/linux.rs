@@ -70,7 +70,7 @@ fn with_host(callback: impl FnOnce(&Host)) {
 pub(crate) fn select_backend() -> Result<()> {
     let mut builder =
         winit::event_loop::EventLoop::<slint::winit_030::SlintEvent>::with_user_event();
-    if linux::is_wayland() {
+    if linux::wayland_windows() {
         builder.with_wayland();
     } else {
         builder.with_x11();
@@ -164,7 +164,7 @@ pub(super) fn dispatch(command: Command) {
 
 pub(super) fn dispatch_feedback(feedback: CaptureFeedback) {
     let _ = slint::invoke_from_event_loop(move || {
-        if linux::is_wayland() {
+        if linux::wayland_windows() {
             // No positioned overlay windows for regular Wayland clients: log it instead.
             let (notice, device) = super::capture_notice(&feedback);
             let (lead, name) = cloudwind_shelf_ui::status_notch_text(notice, &device);
@@ -186,7 +186,7 @@ pub(super) fn dispatch_feedback(feedback: CaptureFeedback) {
 
 pub(super) fn dispatch_device_joined(name: String) {
     let _ = slint::invoke_from_event_loop(move || {
-        if linux::is_wayland() {
+        if linux::wayland_windows() {
             with_host(|host| {
                 host.runtime
                     .record_info(format!("Add {name} to your devices? Open Send to review."))
@@ -330,7 +330,7 @@ impl Host {
         &self,
         patch: crate::runtime::SettingsPatch,
     ) -> Result<crate::runtime::SettingsSnapshot> {
-        if linux::is_wayland() {
+        if linux::wayland_session() {
             if patch.changes_open_hotkey() {
                 anyhow::bail!("Change this shortcut in your desktop's global shortcut settings");
             }
@@ -422,9 +422,10 @@ impl Host {
         let Some(ui) = self.runtime.shelf_ui.get().cloned() else {
             return Ok(());
         };
-        if linux::is_wayland() {
+        if linux::wayland_session() {
             let runtime = self.runtime.clone();
             let failed = self.runtime.clone();
+            let ui = ui.clone();
             let portal = Portal::start(
                 portal_bindings(&self.runtime, config),
                 move |activation| match activation {
@@ -464,15 +465,19 @@ impl Host {
                 move |error| failed.record_error(format!("Global shortcut unavailable: {error:#}")),
             )?;
             *self.portal.borrow_mut() = Some(portal);
-            return Ok(());
+            if linux::wayland_windows() {
+                return Ok(());
+            }
         }
         let motion_queued = Arc::new(AtomicBool::new(false));
-        let specs: Vec<_> = config
-            .shortcuts
-            .iter()
-            .map(|wanted| wanted.spec.clone())
-            .collect();
-        let bindings = config.shortcuts.clone();
+        // On a Wayland desktop the portal has the shortcuts: X11 grabs only work there while an
+        // X11 window has the keyboard.
+        let bindings = if linux::wayland_session() {
+            Vec::new()
+        } else {
+            config.shortcuts.clone()
+        };
+        let specs: Vec<_> = bindings.iter().map(|wanted| wanted.spec.clone()).collect();
         let runtime = self.runtime.clone();
         let pointer = if config.hover || config.drag {
             PointerWatch::ButtonsAndMotion
@@ -712,7 +717,7 @@ impl Host {
         if !focused
             && was_active
             && self.can_dismiss()
-            && (linux::is_wayland() || !linux::sample_pointer().is_ok_and(|p| p.button_down))
+            && (linux::wayland_windows() || !linux::sample_pointer().is_ok_and(|p| p.button_down))
         {
             self.report(self.hide());
         }
@@ -743,7 +748,7 @@ impl Host {
     fn create_controller(&self) -> Result<Rc<ShelfController>> {
         let ui = ShelfWindow::new()?;
         ui.set_native_host(true);
-        ui.set_os_pick_modifier_tracked(!linux::is_wayland());
+        ui.set_os_pick_modifier_tracked(!linux::wayland_windows());
         let controller = Rc::new(ShelfController::attach(ui, self.api.clone()));
         controller.set_reduced_motion(linux::reduce_motion());
         // The session's one Paste Stack: it outlives this controller (dropped on every hide).
@@ -924,7 +929,7 @@ impl Host {
                     with_host(|host| host.queue_dropped_file(path.clone()))
                 }
                 WindowEvent::ModifiersChanged(mods) => {
-                    if linux::is_wayland() {
+                    if linux::wayland_windows() {
                         let ctrl = mods.state().control_key()
                             && !mods.state().super_key()
                             && !mods.state().alt_key();
@@ -1024,7 +1029,7 @@ impl Host {
             }
         }
         self.fit_canvas()?;
-        if !linux::is_wayland() {
+        if !linux::wayland_windows() {
             if let Some(app) = self.previous_app.borrow_mut().take() {
                 cloudwind_platform::selection::activate_window(app.id);
             }
@@ -1037,7 +1042,7 @@ impl Host {
             return Ok(());
         }
         self.previous_app.replace(
-            (!linux::is_wayland())
+            (!linux::wayland_windows())
                 .then(cloudwind_platform::selection::foreground)
                 .flatten()
                 .filter(|app| app.pid != std::process::id()),
@@ -1047,7 +1052,7 @@ impl Host {
             controller.window().invoke_focus_cards();
         }
         self.fit_canvas()?;
-        if !linux::is_wayland() {
+        if !linux::wayland_windows() {
             let initial = linux::sample_pick_keys(None)
                 .map(|(modifier, digits, _)| PickKeySample { modifier, digits })
                 .unwrap_or_default();
@@ -1082,7 +1087,7 @@ impl Host {
         }
         super::notch_presenter::dismiss();
         self.previous_app.borrow_mut().take();
-        let sample = if linux::is_wayland() {
+        let sample = if linux::wayland_windows() {
             None
         } else {
             Some(linux::sample_pointer()?)
@@ -1215,12 +1220,12 @@ impl Host {
         // Remember the active X11 window before mapping the shelf, for keyboard auto-paste.
         // Wayland returns None (no active window query or synthetic key injection).
         self.previous_app.replace(
-            (!linux::is_wayland())
+            (!linux::wayland_windows())
                 .then(cloudwind_platform::selection::foreground)
                 .flatten()
                 .filter(|app| app.pid != std::process::id()),
         );
-        let sample = if linux::is_wayland() {
+        let sample = if linux::wayland_windows() {
             None
         } else {
             Some(linux::sample_pointer()?)
@@ -1279,7 +1284,7 @@ impl Host {
         self.visibility.open();
         self.hover_open.set(matches!(reason, ShowReason::Hover(_)));
         *self.auto_close.borrow_mut() = HoverAutoCloseMachine::new(24);
-        if !linux::is_wayland() {
+        if !linux::wayland_windows() {
             let initial = linux::sample_pick_keys(None)
                 .map(|(modifier, digits, _)| PickKeySample { modifier, digits })
                 .unwrap_or_default();
@@ -1376,7 +1381,7 @@ impl Host {
             return Ok(());
         };
         let ui = controller.window();
-        let (work, scale_hint) = if linux::is_wayland() {
+        let (work, scale_hint) = if linux::wayland_windows() {
             let work = ui
                 .window()
                 .with_winit_window(|native| {
@@ -1488,7 +1493,7 @@ impl Host {
         let Some(controller) = controller.as_ref() else {
             return;
         };
-        let target = (!linux::is_wayland())
+        let target = (!linux::wayland_windows())
             .then(|| linux::sample_pointer().ok())
             .flatten()
             .and_then(|sample| {
@@ -1531,7 +1536,7 @@ impl Host {
     }
 
     fn sync_pick_keys(&self) {
-        if !self.visibility.is_open() || linux::is_wayland() {
+        if !self.visibility.is_open() || linux::wayland_windows() {
             return;
         }
         let Some(controller) = self.controller.borrow().clone() else {
@@ -1594,7 +1599,7 @@ impl Host {
             // Wayland return all torn-down window/UI heap pages immediately.
             drop(controller);
             // If X11 edge hover is disabled, drop the cached UI-thread X11 display connection too.
-            if !linux::is_wayland() && !self.runtime.with_shelf_settings(|s| s.hover_open_enabled) {
+            if !linux::wayland_windows() && !self.runtime.with_shelf_settings(|s| s.hover_open_enabled) {
                 linux::release_display();
             }
             crate::runtime::trim_memory();

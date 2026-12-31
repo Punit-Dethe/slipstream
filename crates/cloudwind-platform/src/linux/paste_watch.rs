@@ -43,7 +43,7 @@ fn active_window_xid(conn: &RustConnection, root: Window) -> Option<u32> {
 }
 
 pub(crate) fn current_foreground_target_id() -> Option<String> {
-    if super::is_wayland() {
+    if super::wayland_session() {
         return None;
     }
     let (conn, screen_num) = RustConnection::connect(None).ok()?;
@@ -94,7 +94,7 @@ pub(crate) fn watch_paste_advance(
     target_id: String,
     on_event: Arc<dyn Fn(PasteWatchEvent) + Send + Sync>,
 ) -> Result<PasteWatchGuardInner> {
-    if super::is_wayland() {
+    if super::wayland_session() {
         return Err(PlatformError::Unsupported(
             "Wayland does not allow global paste-key observation",
         ));

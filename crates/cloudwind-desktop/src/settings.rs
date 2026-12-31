@@ -222,16 +222,19 @@ impl ShelfHealthPayload {
 pub fn configure_platform(window: &MainWindow) {
     let state = window.global::<SettingsState>();
     #[cfg(target_os = "linux")]
-    let wayland = cloudwind_platform::linux::is_wayland();
+    let (wayland, wayland_session) = (
+        cloudwind_platform::linux::wayland_windows(),
+        cloudwind_platform::linux::wayland_session(),
+    );
     #[cfg(not(target_os = "linux"))]
-    let wayland = false;
+    let (wayland, wayland_session) = (false, false);
     state.set_is_macos(cfg!(target_os = "macos"));
     state.set_is_linux(cfg!(target_os = "linux"));
     state.set_supports_install(cfg!(windows));
     state.set_supports_drag_zone(cfg!(windows) || (cfg!(target_os = "linux") && !wayland));
     state.set_supports_hover(!wayland);
     state.set_paste_permission(cfg!(target_os = "macos"));
-    state.set_compositor_shortcuts(wayland);
+    state.set_compositor_shortcuts(wayland_session);
     window
         .global::<crate::SendState>()
         .set_is_macos(cfg!(target_os = "macos"));

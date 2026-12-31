@@ -1238,7 +1238,7 @@ fn read_clipboard_text() -> Option<String> {
             .flatten()
     };
 
-    if cloudwind_platform::linux::is_wayland() {
+    if cloudwind_platform::linux::wayland_session() {
         if let Some(text) = try_cmd("wl-paste", &["--no-newline", "--type", "text/plain;charset=utf-8"])
             .or_else(|| try_cmd("wl-paste", &["--no-newline"]))
         {

@@ -15,14 +15,14 @@ use x11rb::{
 use xkeysym::key;
 
 pub(crate) use super::clipboard::ChangeWatch;
-use super::{error, is_wayland};
+use super::{error, wayland_clipboard, wayland_windows};
 use crate::{
     selection::{is_terminal_app, ForegroundWindow},
     ClipboardSnapshot, Modifiers, PlatformError, Result,
 };
 
 fn connect() -> Option<(RustConnection, Window)> {
-    if is_wayland() {
+    if wayland_windows() {
         return None;
     }
     let (conn, index) = x11rb::connect(None).ok()?;
@@ -190,7 +190,7 @@ pub(crate) fn clipboard_sequence() -> u64 {
 }
 
 pub(crate) fn read_clipboard_now() -> Option<ClipboardSnapshot> {
-    let mut snapshot = if is_wayland() {
+    let mut snapshot = if wayland_clipboard() {
         super::wayland::read_now(false)?
     } else {
         super::clipboard::read_now(false)?
@@ -202,7 +202,7 @@ pub(crate) fn read_clipboard_now() -> Option<ClipboardSnapshot> {
 }
 
 pub(crate) fn read_primary_selection() -> Option<ClipboardSnapshot> {
-    let mut snapshot = if is_wayland() {
+    let mut snapshot = if wayland_clipboard() {
         super::wayland::read_now(true)?
     } else {
         super::clipboard::read_now(true)?
