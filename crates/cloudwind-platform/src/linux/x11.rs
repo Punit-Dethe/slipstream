@@ -474,7 +474,9 @@ pub fn window_id(handle: &ShelfWindowHandle) -> Option<u32> {
     }
 }
 
-pub fn prepare_window(window: u32) -> Result<()> {
+/// `keyboard`: this window wants the keyboard. Some desktops only give it to a window that said so
+/// before it appeared.
+pub fn prepare_window(window: u32, keyboard: bool) -> Result<()> {
     with_display(|conn, _, atoms| {
         conn.change_property32(
             PropMode::REPLACE,
@@ -490,13 +492,13 @@ pub fn prepare_window(window: u32) -> Result<()> {
         .map_err(error)?
         .check()
         .map_err(error)?;
-        // ICCCM InputHint = false. The WM can still activate the shelf on an explicit request.
+        // ICCCM InputHint. The WM can still activate the shelf on an explicit request.
         conn.change_property32(
             PropMode::REPLACE,
             window,
             atoms.WM_HINTS,
             atoms.WM_HINTS,
-            &[1, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[1, u32::from(keyboard), 0, 0, 0, 0, 0, 0, 0],
         )
         .map_err(error)?
         .check()
@@ -529,12 +531,15 @@ fn accept_keyboard(window: u32) -> Result<()> {
     })
 }
 
-/// Give the keyboard to one of our windows. When the desktop does not manage them
-/// ([`crate::linux::unmanaged_windows`]) nobody else does it for us, otherwise it is asked to.
-/// `false` while the window is not on the screen yet.
+/// Give the keyboard to one of our windows, or ask the desktop to
+/// ([`crate::linux::keyboard_on_request`]). `false` while the window is not on the screen yet, or
+/// the desktop has not answered: ask again.
 pub fn take_keyboard(window: u32) -> Result<bool> {
-    let managed = !crate::linux::unmanaged_windows();
-    if managed {
+    let ask = crate::linux::keyboard_on_request();
+    if ask && has_keyboard(window) {
+        return Ok(true);
+    }
+    if ask {
         accept_keyboard(window)?;
     }
     with_display(|conn, index, atoms| {
@@ -546,16 +551,16 @@ pub fn take_keyboard(window: u32) -> Result<bool> {
             .map_err(error)?
             .map_state
             == MapState::VIEWABLE;
-        if shown && managed {
+        if shown && ask {
             // As a pager asks: the user opened the shelf just now, whatever window was in use.
-            let ask = ClientMessageEvent::new(
+            let message = ClientMessageEvent::new(
                 32,
                 window,
                 atoms._NET_ACTIVE_WINDOW,
                 [2, x11rb::CURRENT_TIME, 0, 0, 0],
             );
             let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
-            conn.send_event(false, root, mask, ask)
+            conn.send_event(false, root, mask, message)
                 .map_err(error)?
                 .check()
                 .map_err(error)?;
@@ -565,7 +570,7 @@ pub fn take_keyboard(window: u32) -> Result<bool> {
                 .check()
                 .map_err(error)?;
         }
-        Ok(shown)
+        Ok(shown && !ask)
     })
 }
 
@@ -619,7 +624,11 @@ pub fn place(window: u32, rect: Rect) -> Result<()> {
             .check()
             .map_err(error)?;
         Ok(())
-    })
+    })?;
+    if super::sway::running() {
+        super::sway::place(window, rect);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
