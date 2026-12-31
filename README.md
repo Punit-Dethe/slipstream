@@ -52,7 +52,7 @@ File thumbnails and video playback run in separate helper processes that exit as
 ## What It Does
 
 ### Screen-Edge Shelf & Instant Preview
-Rest your cursor at any screen edge, press `Ctrl+Shift+V`, or drag a file straight to the edge. Click a card to select it, or press `Space` (or the eye icon) to zoom images, play videos inline, edit text, or copy colour formats without opening another app.
+Rest your cursor at any screen edge, press `Ctrl+Shift+V` (`Alt+Shift+V` on Linux), or drag a file straight to the edge. Click a card to select it, or press `Space` (or the eye icon) to zoom images, play videos inline, edit text, or copy colour formats without opening another app.
 
 <p align="center">
   <img src="docs/screenshots/readme/02_shelf_preview.png" width="820" alt="Slipstream top-docked Shelf with the Instant Preview panel open below showing a full-resolution image">

@@ -46,7 +46,7 @@ All global shortcuts can be recorded or cleared under **Desktop Settings → Sho
 
 | Action | Windows / Linux | macOS | Notes |
 | --- | --- | --- | --- |
-| **Open / close Shelf** | `Ctrl+Shift+V` | `Ctrl+Shift+V` | Customizable; or hover screen edge |
+| **Open / close Shelf** | `Ctrl+Shift+V` (Linux: `Alt+Shift+V`) | `Ctrl+Shift+V` | Customizable; or hover screen edge |
 | **Capture selection to All** | `Alt+Shift+C` | `Ctrl+Option+C` | Saves selected text/files/image even if passive clipboard capture is off |
 | **Screenshot to All** | `Alt+Shift+S` | `Ctrl+Option+S` | Uses the native OS screenshot tool (`ms-screenclip` / `screencapture` / portal) |
 | **Start / stop Paste Stack** | `Alt+Shift+P` | `Cmd+Shift+C` | Copy several things in a row, then paste them in order |
