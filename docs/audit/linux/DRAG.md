@@ -2,7 +2,7 @@
 
 State: 2026-12-31. The shelf uses X11 windows everywhere (through XWayland on Wayland desktops),
 so drags in and out use the X11 way of drag and drop (XDND). The desktop passes them on to
-Wayland apps. The desktop app is a true Wayland window and has its own way in.
+Wayland apps. The desktop app is a true Wayland window and has its own way in, except on KDE.
 
 ## Where it was tried
 
@@ -31,6 +31,8 @@ X11 and a Wayland version. Not every app was tried on every desktop.
 | Only files could be dropped in | Text, links, pictures and HTML too, on the shelf, a collection or Quick Send | All |
 | "Drag to open" did not exist | A drag that touches the edge opens the shelf; it closes again when the drag goes away. Follows the setting | All; top, bottom and a side edge |
 | Desktop app, Send page: only files, and no sign that a drop is possible | Links and text too, with a hint while the drag is over it | GNOME 50 |
+| Desktop app on KDE: drops did nothing, because KDE offers them to the clipboard code of the toolkit | The app is an X11 window on KDE | Plasma 6.6 |
+| Desktop app: no drops after its window was brought to the front again | Works | GNOME 50, Plasma 6.6 |
 | Release over an empty place on GNOME left the drag hanging | Ends at once | GNOME 46 and 50 |
 | GNOME put its own helper window over the shelf during a drag | The shelf goes back on top | GNOME 50 |
 | The second card in a row to the same app was lost on GNOME | Arrives (7 of 7) | GNOME 50 |

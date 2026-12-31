@@ -103,10 +103,17 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     {
         use slint::winit_030::winit::{
-            platform::wayland::WindowAttributesExtWayland, window::Theme,
+            event_loop::EventLoop,
+            platform::{wayland::WindowAttributesExtWayland, x11::EventLoopBuilderExtX11},
+            window::Theme,
         };
+        let mut builder = EventLoop::<slint::winit_030::SlintEvent>::with_user_event();
+        if cloudwind_platform::linux::drops_need_x11() {
+            builder.with_x11();
+        }
         slint::BackendSelector::new()
             .backend_name("winit".into())
+            .with_winit_event_loop_builder(builder)
             .with_winit_window_attributes_hook(|attrs| {
                 attrs
                     .with_decorations(false)

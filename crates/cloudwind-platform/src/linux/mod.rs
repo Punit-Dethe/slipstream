@@ -101,6 +101,12 @@ pub fn kde_desktop() -> bool {
     desktop_is("kde")
 }
 
+/// KDE offers a drag to one receiver per program, the oldest: that is the clipboard of Slint,
+/// which ignores it. Only an X11 window of ours can take drops there.
+pub fn drops_need_x11() -> bool {
+    kde_desktop() && wayland_session() && !wayland_windows()
+}
+
 fn desktop_is(wanted: &str) -> bool {
     std::env::var("XDG_CURRENT_DESKTOP")
         .is_ok_and(|names| names.split(':').any(|name| name.eq_ignore_ascii_case(wanted)))
