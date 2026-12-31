@@ -443,7 +443,7 @@ fn all_and_every_collection_have_their_two_switches() {
         ("cat:work".to_owned(), true, true, false),
         ("cat:safe".to_owned(), true, true, true),
     ]);
-    assert_eq!(state.get_sync_summary(), "Everything syncs with your devices");
+    assert_eq!(state.get_sync_summary(), "Everything");
     state.invoke_set_synced("history".into(), false);
     state.invoke_set_synced("cat:work".into(), false);
     state.invoke_set_backed_up("history".into(), true, false);

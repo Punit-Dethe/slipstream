@@ -191,12 +191,12 @@ pub(super) fn sync_summary(overview: &Overview) -> String {
     let count = overview.categories.len();
     let synced = overview.categories.iter().filter(|category| category.shared || category.locked()).count();
     match (overview.all.map(|all| all.shared), synced) {
-        (Some(true), _) if synced == count => "Everything syncs with your devices".into(),
-        (Some(true), 0) => "Only All syncs with your devices".into(),
-        (Some(true), _) => format!("All and {synced} of {count} collections sync with your devices"),
+        (Some(true), _) if synced == count => "Everything".into(),
+        (Some(true), 0) => "Only All, none of your collections".into(),
+        (Some(true), _) => format!("All and {synced} of {count} collections"),
         (_, 0) => "Nothing is chosen".into(),
-        (Some(false), _) => format!("{synced} of {count} collections sync with your devices, without All"),
-        (None, _) => format!("{synced} of {count} collections sync with your devices"),
+        (Some(false), _) => format!("{synced} of {count} collections, without All"),
+        (None, _) => format!("{synced} of {count} collections"),
     }
 }
 

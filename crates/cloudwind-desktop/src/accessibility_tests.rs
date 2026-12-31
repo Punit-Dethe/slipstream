@@ -153,7 +153,7 @@ fn app(size: LogicalSize) -> MainWindow {
     ui.global::<LibraryState>()
         .set_sync_rows(list(vec![row("history", "All", false), row("cat:work", "Work", false), row("cat:safe", "Safe", true)]));
     let open = ui.global::<SyncState>();
-    open.set_collections_open(true);
+    open.set_sync_open(true);
     open.set_drive_open(true);
     open.set_clipboard_open(true);
 

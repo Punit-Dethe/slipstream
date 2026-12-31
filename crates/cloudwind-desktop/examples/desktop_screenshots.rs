@@ -32,7 +32,7 @@ slint::include_modules!();
 
 const SCALE: f32 = 2.0;
 /// Where "Largest file" sits in the mixed-devices scene.
-const MENU_Y: f32 = 1100.0;
+const MENU_Y: f32 = 1216.0;
 
 thread_local! {
     static CURRENT_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
@@ -410,13 +410,14 @@ fn phone_device(name: &str, status: &str, tone: &str, detail: &str, legacy: bool
 fn menu_shot(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     use slint::platform::{Key, PointerEventButton, WindowEvent};
     let state = window.global::<ComputersState>();
+    window.global::<SyncState>().set_sync_open(true);
     let chosen = Rc::new(std::cell::Cell::new(0));
     state.on_set_max_file({
         let chosen = chosen.clone();
         move |mb| chosen.set(mb)
     });
     render_window_to_png(window, 1180.0, 1240.0, &out.join("33_menu_closed.png"))?;
-    let position = slint::LogicalPosition::new(1010.0, MENU_Y);
+    let position = slint::LogicalPosition::new(986.0, MENU_Y);
     let button = PointerEventButton::Left;
     let send = |event| window.window().dispatch_event(event);
     send(WindowEvent::PointerMoved { position });
@@ -429,6 +430,7 @@ fn menu_shot(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     press(Key::DownArrow);
     render_window_to_png(window, 1180.0, 1240.0, &out.join("33_menu_open.png"))?;
     press(Key::Return);
+    window.global::<SyncState>().set_sync_open(false);
     println!("menu chose {} MB (expected 1024)", chosen.get());
     Ok(())
 }
@@ -532,14 +534,18 @@ fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     settings.set_cloud_free("12.6 GB".into());
     s.set_selected_device_id("Pixel 9 Pro".into());
     shot("22a_devices_page.png", 1000.0)?;
-    sync.set_collections_open(true);
-    shot("22b_devices_collections.png", 1400.0)?;
+    sync.set_sync_open(true);
+    shot("22b_devices_sync.png", 1400.0)?;
+    sync.set_sync_open(false);
+    sync.set_drive_open(true);
+    shot("22b_devices_drive.png", 1400.0)?;
+    sync.set_sync_open(true);
     sync.set_asking("cat:work".into());
     sync.set_drive_open(true);
     sync.set_clipboard_open(true);
     shot("22c_devices_everything_open.png", 1900.0)?;
     sync.set_asking("".into());
-    sync.set_collections_open(false);
+    sync.set_sync_open(false);
     sync.set_drive_open(false);
     sync.set_clipboard_open(false);
     settings.set_cloud_account("signed_out".into());
@@ -898,7 +904,7 @@ fn populate_sync_fake(window: &MainWindow) {
         row("cat:private", "Private", None, true, true, true),
         row("cat:grain", "Grain", Some((0xb3, 0x8a, 0x3a)), false, true, false),
     ])));
-    state.set_sync_summary("All and 4 of 5 collections sync with your devices".into());
+    state.set_sync_summary("All and 4 of 5 collections".into());
 }
 
 fn main() -> anyhow::Result<()> {

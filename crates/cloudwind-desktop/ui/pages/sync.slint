@@ -1,5 +1,5 @@
-// What this computer keeps in step with your other devices and with Google Drive: every collection
-// with its two switches, the Google account, and the clipboard. Part of the Devices page.
+// What this computer keeps in step: what syncs with your devices, what is backed up to Google Drive
+// (each with its own list of collections), and the clipboard. Part of the Devices page.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
 import { Icon } from "../icon.slint";
@@ -15,7 +15,6 @@ import {
     PillButton,
     RowDetail,
     SectionHeader,
-    SettingRow,
     SurfaceCard,
     ToggleSwitch,
 } from "../settings/controls.slint";
@@ -23,7 +22,7 @@ import { ComputersState } from "computers.slint";
 import { SettingsState } from "settings.slint";
 
 export global SyncState {
-    in-out property <bool> collections-open;
+    in-out property <bool> sync-open;
     in-out property <bool> drive-open;
     in-out property <bool> clipboard-open;
     // The collection whose backup is being turned off: does what is in Drive stay?
@@ -49,57 +48,44 @@ component ErrorNote inherits RowDetail {
     color: DesktopTheme.danger-fg;
 }
 
-// Below an opened row, in line with its title.
+// Below an opened row: in line with its title and with its switch.
 component FoldBody inherits VerticalLayout {
     padding-left: 52px;
-    padding-right: 18px;
+    padding-right: 42px;
     padding-bottom: 18px;
 }
 
-component ColumnTitle inherits Text {
-    color: DesktopTheme.ink-3;
-    font-family: Theme.font-sans;
-    font-size: 11.5px;
-    horizontal-alignment: center;
+component FoldHairline inherits Rectangle {
+    height: 1px;
+    Rectangle { x: 52px; width: max(0px, root.width - 94px); background: DesktopTheme.hairline; }
 }
 
+// All and every collection with one switch: what syncs with your devices, or what goes to Google Drive.
 component CollectionList inherits VerticalLayout {
-    in property <bool> backed-up;
+    in property <bool> drive;
     property <bool> on: ComputersState.sync-collections;
-    property <length> column: 92px;
-    padding-bottom: 10px;
 
-    HorizontalLayout {
-        padding-left: 52px;
-        padding-right: 18px;
-        padding-bottom: 6px;
-        Rectangle { horizontal-stretch: 1; }
-        ColumnTitle { width: root.column; text: "Your devices"; }
-        if root.backed-up: ColumnTitle { width: root.column; text: "Google Drive"; }
-    }
     for row in LibraryState.sync-rows: VerticalLayout {
-        Hairline { inset: 18px; }
+        // Nothing is backed up that does not sync, and a locked collection always syncs.
+        property <string> fixed: root.drive ? (row.shared || row.locked ? "" : "Not synced") : row.locked ? "Always" : "";
         HorizontalLayout {
-            padding-left: 18px;
-            padding-right: 18px;
-            spacing: 14px;
-            height: 46px;
-            Rectangle {
-                width: 20px;
-                if row.id == "history": Icon {
-                    x: 1px;
-                    y: (parent.height - self.height) / 2;
-                    width: 18px;
-                    height: 18px;
-                    name: "all";
-                    ink: DesktopTheme.ink-2;
-                }
+            padding-left: 52px;
+            // The switches stand below the one of the section.
+            padding-right: 42px;
+            spacing: 12px;
+            height: 42px;
+            VerticalLayout {
+                width: 16px;
+                alignment: center;
+                if row.id == "history": Icon { width: 16px; height: 16px; name: "all"; ink: DesktopTheme.ink-2; }
                 if row.id != "history": Rectangle {
-                    x: 4px;
-                    width: 12px;
                     height: 12px;
-                    border-radius: 4px;
-                    background: row.has-color ? row.color : DesktopTheme.toggle-off;
+                    Rectangle {
+                        width: 12px;
+                        height: 12px;
+                        border-radius: 4px;
+                        background: row.has-color ? row.color : DesktopTheme.toggle-off;
+                    }
                 }
             }
             HorizontalLayout {
@@ -114,7 +100,7 @@ component CollectionList inherits VerticalLayout {
                     color: DesktopTheme.ink;
                     font-family: Theme.font-sans;
                     font-size: 13px;
-                    font-weight: row.id == "history" ? 600 : 450;
+                    font-weight: row.id == "history" ? 550 : 450;
                     vertical-alignment: center;
                 }
                 if row.locked: VerticalLayout {
@@ -131,55 +117,41 @@ component CollectionList inherits VerticalLayout {
                     vertical-alignment: center;
                 }
             }
-            HorizontalLayout {
-                spacing: 0px;
-                VerticalLayout {
-                    width: root.column;
-                    alignment: center;
-                    HorizontalLayout {
-                        alignment: center;
-                        // A locked collection always syncs.
-                        if row.locked: Text {
-                            text: "Always";
-                            color: DesktopTheme.ink-3;
-                            font-family: Theme.font-sans;
-                            font-size: 12px;
-                        }
-                        if !row.locked: ToggleSwitch {
-                            label: "Sync " + row.label + " with your devices";
-                            checked <=> row.shared;
-                            enabled: root.on;
-                            toggled(on) => { LibraryState.set-synced(row.id, on); }
-                        }
-                    }
+            if fixed != "": Text {
+                text: fixed;
+                color: DesktopTheme.ink-3;
+                font-family: Theme.font-sans;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            if fixed == "": VerticalLayout {
+                alignment: center;
+                if !root.drive: ToggleSwitch {
+                    label: "Sync " + row.label + " with your devices";
+                    checked <=> row.shared;
+                    enabled: root.on;
+                    toggled(on) => { LibraryState.set-synced(row.id, on); }
                 }
-                if root.backed-up: VerticalLayout {
-                    width: root.column;
-                    alignment: center;
-                    HorizontalLayout {
-                        alignment: center;
-                        ToggleSwitch {
-                            label: "Back up " + row.label + " to Google Drive";
-                            focus-id: "backup-" + row.id;
-                            checked <=> row.cloud;
-                            enabled: root.on && row.shared;
-                            toggled(on) => {
-                                if on {
-                                    LibraryState.set-backed-up(row.id, true, false);
-                                } else {
-                                    // Only once the question below is answered.
-                                    row.cloud = true;
-                                    SyncState.ask(row.id);
-                                }
-                            }
+                if root.drive: ToggleSwitch {
+                    label: "Back up " + row.label + " to Google Drive";
+                    focus-id: "backup-" + row.id;
+                    checked <=> row.cloud;
+                    enabled: root.on;
+                    toggled(on) => {
+                        if on {
+                            LibraryState.set-backed-up(row.id, true, false);
+                        } else {
+                            // Only once the question below is answered.
+                            row.cloud = true;
+                            SyncState.ask(row.id);
                         }
                     }
                 }
             }
         }
-        if SyncState.asking == row.id && root.backed-up: VerticalLayout {
-            padding-left: 52px;
-            padding-right: 18px;
+        if root.drive && SyncState.asking == row.id: VerticalLayout {
+            padding-left: 80px;
+            padding-right: 42px;
             padding-top: 2px;
             padding-bottom: 14px;
             spacing: 10px;
@@ -210,6 +182,46 @@ component CollectionList inherits VerticalLayout {
                     label: "Cancel";
                     variant: "ghost";
                     clicked => { SyncState.close-question(); }
+                }
+            }
+        }
+    }
+}
+
+component Sync inherits VerticalLayout {
+    property <[int]> sizes: [64, 256, 512, 1024, 4096];
+
+    FoldRow {
+        icon: "sync";
+        title: "Sync with your devices";
+        note: ComputersState.sync-collections ? LibraryState.sync-summary : "Off. Nothing syncs and nothing is backed up";
+        open: SyncState.sync-open;
+        pressed => { SyncState.sync-open = !SyncState.sync-open; }
+        ToggleSwitch {
+            label: "Sync with your devices";
+            checked <=> ComputersState.sync-collections;
+            toggled(on) => { ComputersState.set-option("collections", on); }
+        }
+    }
+    if SyncState.sync-open: CollectionList { }
+    if SyncState.sync-open: VerticalLayout {
+        padding-top: 8px;
+        FoldHairline { }
+        FoldBody {
+            padding-top: 14px;
+            FoldLine {
+                title: "Largest file";
+                note: "Larger ones stay on the device they are on";
+                MenuSelect {
+                    label: "Largest file";
+                    options: ["64 MB", "256 MB", "512 MB", "1 GB", "4 GB"];
+                    current: ComputersState.max-file-mb == 64 ? 0
+                        : ComputersState.max-file-mb == 256 ? 1
+                        : ComputersState.max-file-mb == 512 ? 2
+                        : ComputersState.max-file-mb == 1024 ? 3
+                        : ComputersState.max-file-mb == 4096 ? 4 : -1;
+                    unlisted: ComputersState.max-file-mb + " MB";
+                    picked(i) => { ComputersState.set-max-file(root.sizes[i]); }
                 }
             }
         }
@@ -353,6 +365,10 @@ component GoogleDrive inherits VerticalLayout {
     property <bool> signed-in: SettingsState.cloud-account == "signed_in";
     property <bool> waiting: SettingsState.cloud-account == "waiting_for_browser";
     property <bool> busy: SettingsState.cloud-busy || SettingsState.cloud-deleting || SettingsState.cloud-replacing;
+    // What to back up, unless something has to be answered first.
+    property <bool> choosing: root.signed-in && SettingsState.cloud-enabled && ComputersState.available && ComputersState.sync-collections
+        && !SettingsState.cloud-switching && !SettingsState.cloud-confirming && !SettingsState.cloud-restore-confirming
+        && !SettingsState.cloud-delete-pending;
     // Questions and problems are shown without looking for them.
     property <bool> open: SyncState.drive-open || SettingsState.cloud-confirming || SettingsState.cloud-switching
         || SettingsState.cloud-restore-confirming || SettingsState.cloud-delete-pending || SettingsState.cloud-message != "";
@@ -405,6 +421,17 @@ component GoogleDrive inherits VerticalLayout {
 
     if root.open && root.signed-in && SettingsState.cloud-switching: FoldBody { SwitchQuestion { busy: root.busy; } }
 
+    if root.open && root.signed-in && !SettingsState.cloud-switching && SettingsState.cloud-message != "": FoldBody {
+        ErrorNote { text: SettingsState.cloud-message; }
+    }
+
+    if root.open && root.choosing: CollectionList { drive: true; }
+    if root.open && root.choosing: VerticalLayout {
+        padding-top: 8px;
+        padding-bottom: 14px;
+        FoldHairline { }
+    }
+
     if root.open && root.signed-in && !SettingsState.cloud-switching: FoldBody {
         spacing: 14px;
 
@@ -415,7 +442,6 @@ component GoogleDrive inherits VerticalLayout {
             if !SettingsState.cloud-delete-pending && SettingsState.cloud-free != "": Fact { label: "Free in Google Drive"; value: SettingsState.cloud-free; }
         }
 
-        if SettingsState.cloud-message != "": ErrorNote { text: SettingsState.cloud-message; }
         if SettingsState.cloud-restore-confirming: RestoreQuestion { busy: root.busy; }
 
         if !SettingsState.cloud-confirming && !SettingsState.cloud-editing && !SettingsState.cloud-restore-confirming: HorizontalLayout {
@@ -564,48 +590,18 @@ export component SyncSection inherits VerticalLayout {
     property <bool> drive: SettingsState.cloud-account != "not_available";
     property <bool> backed-up: SettingsState.cloud-account == "signed_in" && SettingsState.cloud-enabled;
     property <bool> devices: ComputersState.available && ComputersState.syncs-collections;
-    property <bool> collections: root.devices || (ComputersState.available && root.backed-up);
+    property <bool> syncs: root.devices || (ComputersState.available && root.backed-up);
     property <bool> clipboard: root.devices && ComputersState.has-other-computers;
-    property <[int]> sizes: [64, 256, 512, 1024, 4096];
     spacing: 8px;
 
-    if root.drive || root.collections: SectionHeader { title: "Sync and backup"; }
-    if root.drive || root.collections: SurfaceCard {
+    if root.drive || root.syncs: SectionHeader { title: "Sync and backup"; }
+    if root.drive || root.syncs: SurfaceCard {
         VerticalLayout {
-            if root.collections: FoldRow {
-                icon: "all";
-                title: "Collections";
-                note: ComputersState.sync-collections ? LibraryState.sync-summary : "Off. Nothing syncs and nothing is backed up";
-                open: SyncState.collections-open;
-                pressed => { SyncState.collections-open = !SyncState.collections-open; }
-                ToggleSwitch {
-                    label: "Collections";
-                    checked <=> ComputersState.sync-collections;
-                    toggled(on) => { ComputersState.set-option("collections", on); }
-                }
-            }
-            if root.collections && SyncState.collections-open: CollectionList { backed-up: root.backed-up; }
-            if root.collections && root.drive: Hairline { inset: 18px; }
+            if root.syncs: Sync { }
+            if root.syncs && root.drive: Hairline { inset: 18px; }
             if root.drive: GoogleDrive { }
             if root.clipboard: Hairline { inset: 18px; }
             if root.clipboard: Clipboard { }
-            if root.collections: Hairline { inset: 18px; }
-            if root.collections: SettingRow {
-                icon: "file";
-                title: "Largest file";
-                subtitle: "Larger ones stay on the device they are on";
-                MenuSelect {
-                    label: "Largest file";
-                    options: ["64 MB", "256 MB", "512 MB", "1 GB", "4 GB"];
-                    current: ComputersState.max-file-mb == 64 ? 0
-                        : ComputersState.max-file-mb == 256 ? 1
-                        : ComputersState.max-file-mb == 512 ? 2
-                        : ComputersState.max-file-mb == 1024 ? 3
-                        : ComputersState.max-file-mb == 4096 ? 4 : -1;
-                    unlisted: ComputersState.max-file-mb + " MB";
-                    picked(i) => { ComputersState.set-max-file(root.sizes[i]); }
-                }
-            }
         }
     }
 }
