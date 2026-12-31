@@ -268,14 +268,14 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
 
     pub fn status(&self) -> Status {
         let background = self.files.status();
-        let (total, backed) = self
+        let (backed, waiting) = self
             .text_counts
             .iter()
-            .fold((0, 0), |(total, backed), current| {
-                (total + current.0, backed + current.1)
+            .fold((0, 0), |(backed, waiting), current| {
+                (backed + current.0, waiting + current.1)
             });
         Status {
-            waiting: total - backed + background.waiting,
+            waiting: waiting + background.waiting,
             backed_up: backed + background.backed_up,
             over_limit: background.over_limit,
             error: self.status.error || background.error,

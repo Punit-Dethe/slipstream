@@ -45,6 +45,10 @@ Kinds of evidence, strongest first: **Real** (real devices and networks), **Lab*
 | 2026-12-31 | Phone away on mobile data, Drive and hub | Real | Text, photo, video and document into a collection from the phone, text from the computer | Took 2 to 4 minutes instead of seconds. Computers and iPhones refused every introduction of an Android phone over the hub, and whoever changed networks was not introduced to again. Both fixed. Every app had tested only against messages made by itself: test what one app **really sends** on the others |
 | 2026-12-31 | Phone away for longer than it keeps trying | Real | File sent while the locked phone, app gone and in forced deep sleep, was away from the Wi-Fi for 15 s to 7 minutes, with and without mobile data | Arrives 4 to 5 s after the Wi-Fi is back |
 | 2026-12-31 | History filled with large files | Real, Test | Found by accident: sixteen test files of 45 MB in collections emptied the History of the computer they were synced to | The limit by size took everything older, text too, and counted files that it could not free. Dictations that All does not show used up its places. Both fixed |
+| 2026-12-31 | Many changes at once | Real | 40 texts on each side in the same seconds, some starred and some deleted at once; 33 kinds of files both ways, compared by checksum | Both sides the same 0.2 s after the last one |
+| 2026-12-31 | Collection without backup | Real | Changes while the phone is on mobile data, then home again | Never goes to Drive or over the hub. Right within 5 s of coming home |
+| 2026-12-31 | Change while the network switches | Real | Text added in the 2 s between Wi-Fi and mobile data | Arrives after 19 s, by the regular look at Drive |
+| 2026-12-31 | Drive after large deletions | Real, Test | 221 entries and 1 GB of files deleted at once | The settings counted each deletion as one more item in the backup. Fixed. The files themselves stay in Drive for 30 days on purpose |
 
 Not tried: a phone that slept for hours by itself, a phone without Google services, a computer that sleeps in the middle
 of a transfer, networks that keep devices apart, more than three computers.
