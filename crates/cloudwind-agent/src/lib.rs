@@ -1280,7 +1280,12 @@ pub fn run_desktop_app() -> Result<()> {
     run_app_action(
         parse_desktop_app_args(std::env::args_os().skip(1))?,
         || {
-            let guard = try_acquire_single_instance();
+            #[allow(unused_mut)]
+            let mut guard = try_acquire_single_instance();
+            #[cfg(all(target_os = "linux", feature = "shelf"))]
+            if guard.is_none() && linux_remote::end_replaced_version() {
+                guard = try_acquire_single_instance();
+            }
             #[cfg(all(target_os = "linux", feature = "shelf"))]
             if !linux_remote::start(guard.is_some()) {
                 return None;

@@ -471,7 +471,10 @@ mod imp {
     }
 
     async fn serve_tray(conn: Connection, runtime: Arc<Runtime>, has_ui: bool) -> Result<()> {
-        let service_name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
+        // Another name after each start: the process keeps its number when it starts itself again, and
+        // GNOME drops the new icon together with the old one of the same name.
+        let start = std::time::UNIX_EPOCH.elapsed().map_or(1, |now| now.as_millis() % 1_000_000);
+        let service_name = format!("org.kde.StatusNotifierItem-{}-{start}", std::process::id());
         conn.object_server()
             .at(ITEM_PATH, StatusNotifierItem::new(runtime.clone(), has_ui))
             .await?;

@@ -72,6 +72,33 @@ fn socket() -> std::io::Result<PathBuf> {
     Ok(crate::xdg::runtime_dir()?.join("agent.sock"))
 }
 
+/// 0.2.0 has no socket: after an update it would run on, and starting Slipstream would do nothing.
+/// End the one whose program file is gone. `true` when there was one.
+pub(crate) fn end_replaced_version() -> bool {
+    if UnixStream::connect(socket().unwrap_or_default()).is_ok() {
+        return false;
+    }
+    let gone = |entry: &std::fs::DirEntry| {
+        let exe = std::fs::read_link(entry.path().join("exe"));
+        exe.is_ok_and(|exe| exe.to_string_lossy().ends_with("/cloudwind-app (deleted)"))
+    };
+    let pid = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(gone)
+        .find_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok());
+    let Some(pid) = pid else { return false };
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(100));
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            break;
+        }
+    }
+    true
+}
+
 /// Called with whether this start holds the single-instance lock. `false`: it has nothing more to
 /// do.
 pub(crate) fn start(primary: bool) -> bool {
