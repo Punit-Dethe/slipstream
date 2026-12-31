@@ -120,6 +120,12 @@ pub(super) struct Page {
     pub outbox: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library: Option<String>,
+    /// How long the source held the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_ms: Option<u64>,
+    /// How long the request and its answer were on the way, noted by the receiver.
+    #[serde(skip)]
+    pub on_the_way: Duration,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -442,6 +448,8 @@ impl SyncFeed {
                 live_group: None,
                 outbox: self.outbox_state(id).0,
                 library: self.library_tip(id),
+                held_ms: None,
+                on_the_way: Duration::ZERO,
             });
         }
         let elapsed = now_ms().saturating_sub(now);
@@ -463,6 +471,8 @@ impl SyncFeed {
             live_group,
             outbox: self.outbox_state(id).0,
             library: self.library_tip(id),
+            held_ms: None,
+            on_the_way: Duration::ZERO,
         })
     }
 
@@ -534,6 +544,8 @@ impl SyncFeed {
                     live_group: None,
                     outbox: has_outbox,
                     library: self.library_tip(id),
+                    held_ms: None,
+                    on_the_way: Duration::ZERO,
                 }
             };
             if page.reset
@@ -717,6 +729,24 @@ impl SyncFeed {
         Ok(!page.more && cursor.as_ref() == Some(&next))
     }
 
+    /// The next page, or nothing when the other device refuses.
+    fn ask(&self, conn: &dyn PeerConn, path: &str) -> Result<Option<Page>, PeerError> {
+        let asked = Instant::now();
+        let response = conn.request("GET", path, PeerBody::Empty, WAIT + Duration::from_secs(5))?;
+        if matches!(response.status, 403 | 429) {
+            return Ok(None);
+        }
+        let mut page: Page = read_json(response)?;
+        if page.v != PROTOCOL {
+            return Err(protocol_error());
+        }
+        // The answer can wait on the line behind a large file.
+        if let Some(held) = page.held_ms {
+            page.on_the_way = asked.elapsed().saturating_sub(Duration::from_millis(held));
+        }
+        Ok(Some(page))
+    }
+
     fn pull(&self, conn: &dyn PeerConn) -> Result<(), PeerError> {
         let mut library_after = None;
         let mut caught_up = false;
@@ -747,15 +777,9 @@ impl SyncFeed {
             if let Some(tip) = library_after.as_deref() {
                 path.push_str(&format!("&library={tip}"));
             }
-            let response =
-                conn.request("GET", &path, PeerBody::Empty, WAIT + Duration::from_secs(5))?;
-            if matches!(response.status, 403 | 429) {
+            let Some(page) = self.ask(conn, &path)? else {
                 return Ok(());
-            }
-            let page: Page = read_json(response)?;
-            if page.v != PROTOCOL {
-                return Err(protocol_error());
-            }
+            };
             if page.outbox {
                 conn.outbox_ready();
             }
@@ -885,6 +909,7 @@ impl PeerFeed for SyncFeed {
         }
         match (req.method.as_str(), route) {
             ("GET", "feed") => {
+                let start = Instant::now();
                 let after = query(&req.query, "after").and_then(FeedCursor::parse);
                 let wait = query(&req.query, "wait")
                     .and_then(|v| v.parse::<u64>().ok())
@@ -900,7 +925,10 @@ impl PeerFeed for SyncFeed {
                     library,
                     caught_up,
                 ) {
-                    Ok(Some(page)) => reply(req, 200, &page),
+                    Ok(Some(mut page)) => {
+                        page.held_ms = Some(start.elapsed().as_millis() as u64);
+                        reply(req, 200, &page)
+                    }
                     Ok(None) => req.respond_empty(429, &[]),
                     Err(PeerError::Stopped) => req.respond_empty(401, &[]),
                     Err(_) => req.respond_empty(500, &[]),
@@ -928,6 +956,8 @@ impl PeerFeed for SyncFeed {
                             more: false,
                             outbox: false,
                             library: None,
+                            held_ms: None,
+                            on_the_way: Duration::ZERO,
                         },
                     ) {
                         Ok(Some(want)) => reply(req, 200, &want),

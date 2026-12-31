@@ -332,6 +332,15 @@ impl SqliteStore {
         self.peer_feed_wake.1.notify_all();
     }
 
+    /// Something was copied on this computer, whether or not it is kept.
+    pub fn note_own_copy(&self) {
+        *self.own_copy.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+    }
+
+    pub fn last_own_copy(&self) -> Option<std::time::Instant> {
+        *self.own_copy.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn wait_peer_feed(&self, generation: u64, timeout: std::time::Duration) {
         let current = self
             .peer_feed_wake

@@ -181,6 +181,8 @@ enum Fault {
     None,
     Cut,
     Corrupt,
+    /// The answer waits on the line for so long.
+    Late(Duration),
 }
 
 /// A test transport over the production HTTP/TLS adapter. It can interrupt or corrupt a response
@@ -304,7 +306,7 @@ impl Connection {
         let mut body = response.into_reader();
         if status < 300 && method == "GET" && path.starts_with("peer/blob/") {
             match *lock(&self.fault) {
-                Fault::None => {}
+                Fault::None | Fault::Late(_) => {}
                 Fault::Cut => body = Box::new(body.take(26_000)),
                 Fault::Corrupt => {
                     let mut bytes = Vec::new();
@@ -313,6 +315,10 @@ impl Connection {
                     body = Box::new(Cursor::new(bytes));
                 }
             }
+        }
+        let fault = *lock(&self.fault);
+        if let Fault::Late(time) = fault {
+            thread::sleep(time);
         }
         Ok(PeerResponse {
             status,
@@ -1036,6 +1042,57 @@ fn a_new_copy_does_not_wait_for_the_collections() {
     });
     assert_eq!(*lock(&library.1), [0, 1]);
     assert_eq!(lock(&b.clip.writes)[0].files.len(), 1);
+}
+
+#[test]
+fn a_copy_made_here_meanwhile_is_newer_than_late_news() {
+    let (a, b) = pair();
+    let conn = Connection::new(&b, &a);
+    a.text("before");
+    b.feed.apply_page(&a.id.id, conn.page(&None, false)).unwrap();
+    let news = || conn.page(&b.feed.cursor_for(&a.id.id), true);
+
+    b.store.note_own_copy();
+    thread::sleep(Duration::from_millis(50));
+    a.text("copied there after ours");
+    b.feed.apply_page(&a.id.id, news()).unwrap();
+    assert_eq!(lock(&b.clip.writes).len(), 1);
+
+    a.text("copied there before ours");
+    thread::sleep(Duration::from_millis(50));
+    b.store.note_own_copy();
+    b.feed.apply_page(&a.id.id, news()).unwrap();
+    assert_eq!(lock(&b.clip.writes).len(), 1, "ours stays on the clipboard");
+    assert_eq!(b.history().len(), 3);
+}
+
+#[test]
+fn a_copy_made_here_while_the_answer_is_on_the_way_is_newer() {
+    let (a, b) = pair();
+    let conn = Connection::new(&b, &a);
+    a.text("before");
+    b.feed.apply_page(&a.id.id, conn.page(&None, false)).unwrap();
+    let copies = |there: u64, here: u64| {
+        let after = b.feed.cursor_for(&a.id.id).unwrap();
+        let path = format!("peer/feed?wait=5&live=1&after={after}");
+        let page = thread::scope(|scope| {
+            let page = scope.spawn(|| b.feed.ask(&conn, &path).unwrap().unwrap());
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(here));
+                b.store.note_own_copy();
+            });
+            thread::sleep(Duration::from_millis(there));
+            a.text(&format!("copied after {there} ms"));
+            page.join().unwrap()
+        });
+        assert!(page.live_group.is_some());
+        b.feed.apply_page(&a.id.id, page).unwrap();
+        lock(&b.clip.writes).len()
+    };
+    *lock(&conn.fault) = Fault::Late(Duration::from_millis(600));
+    assert_eq!(copies(100, 400), 0, "ours came later");
+    *lock(&conn.fault) = Fault::None;
+    assert_eq!(copies(601, 100), 1, "waiting for a copy does not make it old");
 }
 
 #[test]

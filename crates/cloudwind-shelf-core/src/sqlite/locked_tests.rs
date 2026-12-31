@@ -237,6 +237,12 @@ fn wire(store: &SqliteStore) -> String {
     out
 }
 
+/// Whole words only: three letters also turn up by chance in what is encrypted.
+fn sends_any(store: &SqliteStore, words: &[&str]) -> bool {
+    let wire = wire(store);
+    words.iter().any(|word| wire.contains(word))
+}
+
 fn drive(from: &SqliteStore, to: &SqliteStore) {
     let mut records = Vec::new();
     for kind in 0..2 {
@@ -609,7 +615,8 @@ fn protected_items_join_the_locked_collection_and_leave_it_protected() {
     both(&a, &b);
     assert_eq!(shown(&b), [""], "shown there without what is in them");
     lock(&a, &keys);
-    assert!(!wire(&a).contains("qzx"));
+    let words = ["protectedqzx", "safe-qzx"];
+    assert!(!sends_any(&a, &words));
     both(&a, &b);
     assert_eq!(inside(&b), ["protectedqzx", "safe-qzx.pdf"]);
     b.settle_stragglers(&mut BTreeMap::new(), 0, 0).unwrap();
@@ -618,7 +625,7 @@ fn protected_items_join_the_locked_collection_and_leave_it_protected() {
     assert!(a.protect_item(&text).is_err());
 
     unlock(&a, &keys);
-    assert!(!wire(&a).contains("qzx"), "readable for nobody on the way");
+    assert!(!sends_any(&a, &words), "readable for nobody on the way");
     both(&a, &b);
     assert_eq!(on_disk(dir.path(), "protectedqzx").len(), 0);
     for (id, name) in [(&text, "protectedqzx"), (&file, "safe-qzx.pdf")] {
@@ -909,7 +916,8 @@ fn secrets_reach_other_devices_encrypted_and_open_there() {
         }
         a.update_item(&text, None, Some(Some("Door".into())))
             .unwrap();
-        assert!(!wire(&a).contains("qzx"), "{}", wire(&a));
+        let words = ["sk-qzx", "qzx note", "qzx.example", "qzx plan"];
+        assert!(!sends_any(&a, &words), "{}", wire(&a));
         sync(&a, &b);
         let all = pairs(&[
             ("Door", "qzx note"),
@@ -993,7 +1001,7 @@ fn a_secret_goes_into_a_locked_collection_and_back_on_every_device() {
     both(&a, &b);
     lock(&a, &keys);
     a.set_category(&id, Some(keys.clone())).unwrap();
-    assert!(!wire(&a).contains("qzx"), "the title is hidden too");
+    assert!(!sends_any(&a, &["Bank qzx"]), "the title is hidden too");
     both(&a, &b);
     for store in [&a, &b] {
         assert!(shown(store).is_empty());
@@ -1128,7 +1136,7 @@ fn secrets_from_before_they_synced_sync_after_the_update() {
     a.settle_stragglers(&mut BTreeMap::new(), 0, 0).unwrap();
     assert!(!a.sealed_blob_path(&file).exists());
     assert_eq!(secrets(&a), all);
-    assert!(!wire(&a).contains("qzx"));
+    assert!(!sends_any(&a, &["sk-old-qzx", "old qzx"]));
     both(&a, &b);
     assert_eq!(secrets(&b), all);
     assert_eq!(on_disk(dir.path(), "qzx"), Vec::<PathBuf>::new());
