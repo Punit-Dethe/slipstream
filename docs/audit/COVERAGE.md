@@ -1,0 +1,47 @@
+# What has been checked, and how well
+
+Audits of Slipstream never finish. This file says what was looked at, how, and why we decided what we did, so that the
+next audit can go somewhere new. It does not say that anything is free of faults.
+
+Decisions compared with CrossPaste are in [CROSSPASTE.md](CROSSPASTE.md).
+
+## Rules
+
+1. **Look first, read this afterwards.** Whoever audits an area goes through it with fresh eyes, notes what they find,
+   and only then compares with the lines below. A fault that hides next to something listed here is found that way and
+   no other.
+2. **A line is evidence, not a tick.** It says what was tried, on what, and when. "Read" is the weakest kind.
+3. **A line expires** when the code around it changes. The everyday cases below are tried again before every release,
+   whatever this file says.
+4. **A fault has neighbours.** After fixing one, look for the same mistake in the other direction, on the other systems
+   and in the code next to it, and write down where you looked.
+5. A line that turns out to be wrong stays, with what was missed. That is the most useful thing in this file.
+
+Kinds of evidence, strongest first: **Real** (real devices and networks), **Lab** (the real app on virtual computers),
+**Simulator** (two or three app cores over real connections with faults put in), **Test** (one part alone), **Read**.
+
+## Everyday cases, before every release
+
+- Copy text, a link, a picture and a file on each computer. It is on the other one within a second or two.
+- Put each kind into a collection on every device. Open it on every other device.
+- Quick Send in both directions: a photo, a video of a few hundred megabytes, four files at once.
+- The same with the phone app behind other apps, closed, and with the screen off.
+- Switch Wi-Fi off and on in the middle of a large file, in both directions.
+- Leave home: the phone on mobile data gets a change to a collection, and sends one back.
+- Delete, rename and move on one device while another is off. Switch it on.
+
+## What was tried
+
+| When | Area | Evidence | What was tried | Result |
+|---|---|---|---|---|
+| 2026-12-31 | Computer to phone, app off | Real (Android 16, Wi-Fi, Google's push) | Small file to a phone in the background, with the screen off, locked, in forced deep sleep, with the app ended, and with the app ended while Wi-Fi was off | Was never woken when its last request was still parked on the computer. Fixed: 21 of 21 within 3.5 s |
+| 2026-12-31 | Computer to phone, network cut | Real | 60 MB with Wi-Fi off for 5 and 20 s, a change to mobile data, airplane mode, app ended, app left | Waited up to 45 s after the network was back, for the same reason. Fixed: goes on within a few seconds |
+| 2026-12-31 | Computer to computer | Lab, Simulator | Links replaced, programs killed, no name lookup, copies during large files, 200 random orders | Eight faults fixed |
+| 2026-12-31 | What stays in History | Test | Limits by number and by days, for text and files, with stars and collections | Rules changed on purpose, see CROSSPASTE.md |
+
+Not tried: a phone that slept for hours by itself, a phone without Google services, a computer that sleeps in the middle
+of a transfer, networks that keep devices apart, more than three computers.
+
+What to learn from the first two lines: they are one fault, and it had been looked for in the wrong place twice. A
+request that waits says that a device **was** there. Nothing may be concluded from it about now. The same mistake was
+found between computers on the same day.
