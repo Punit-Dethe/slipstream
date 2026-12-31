@@ -15,6 +15,10 @@ use std::{
 };
 
 use cloudwind_platform::{start_drag, ShelfWindowHandle};
+#[cfg(target_os = "linux")]
+use cloudwind_platform::linux::drag_in_progress;
+#[cfg(target_os = "macos")]
+use cloudwind_platform::macos::drag_in_progress;
 use cloudwind_shelf_core::{
     secrets::SecretKind, suggest_search_filters, CardSize, Category, CategoryId, Counts, DeviceId,
     Item, ItemId, ItemStore, Kind, Lane, Payload, Result, SearchFacets, SearchSuggestion,
@@ -6442,7 +6446,7 @@ impl ShelfController {
                                 }
                             }
                         }
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
                         if async_started {
                             let poll = Rc::new(RefCell::new(Some(Timer::default())));
                             let poll_ref = Rc::clone(&poll);
@@ -6453,7 +6457,7 @@ impl ShelfController {
                                     TimerMode::Repeated,
                                     Duration::from_millis(32),
                                     move || {
-                                        if !cloudwind_platform::macos::drag_in_progress() {
+                                        if !drag_in_progress() {
                                             poll_ref.borrow_mut().take();
                                             finish_drag(&weak_poll, &state_poll);
                                         }

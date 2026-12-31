@@ -8,7 +8,7 @@ use std::{
     thread,
 };
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -403,8 +403,8 @@ pub fn refresh(window: &MainWindow) {
     window.global::<SendState>().invoke_refresh();
 }
 
-/// Handle an OLE drop onto the desktop window while the Send page is active.
-#[cfg(windows)]
+/// Handle a drop onto the desktop window while the Send page is active.
+#[cfg(any(windows, target_os = "linux"))]
 pub fn create_drop_sink(window: &MainWindow, api: Api) -> Arc<dyn cloudwind_platform::DropSink> {
     Arc::new(DesktopDropSink {
         window: window.as_weak(),
@@ -412,13 +412,13 @@ pub fn create_drop_sink(window: &MainWindow, api: Api) -> Arc<dyn cloudwind_plat
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 struct DesktopDropSink {
     window: Weak<MainWindow>,
     api: Api,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl cloudwind_platform::DropSink for DesktopDropSink {
     fn on_enter(&self, p: cloudwind_platform::IncomingDrag) {
         let label = describe_incoming_drag(&p);
@@ -530,7 +530,7 @@ impl cloudwind_platform::DropSink for DesktopDropSink {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn describe_incoming_drag(p: &cloudwind_platform::IncomingDrag) -> String {
     if !p.files.is_empty() {
         let n = p.files.len();
@@ -544,7 +544,7 @@ fn describe_incoming_drag(p: &cloudwind_platform::IncomingDrag) -> String {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn write_temp_png(img: &cloudwind_platform::Image) -> anyhow::Result<PathBuf> {
     let dir = std::env::temp_dir();
     let ts = std::time::SystemTime::now()

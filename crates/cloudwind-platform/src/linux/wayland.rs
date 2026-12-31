@@ -487,7 +487,7 @@ impl State {
     }
 }
 
-fn read_offer(
+pub(super) fn read_offer(
     conn: &Connection,
     receive: impl FnOnce(std::os::fd::BorrowedFd<'_>),
 ) -> Option<Vec<u8>> {
@@ -515,7 +515,7 @@ fn read_offer(
     }
 }
 
-fn write_offer(mut file: File, mut bytes: &[u8]) {
+pub(super) fn write_offer(mut file: File, mut bytes: &[u8]) {
     let fd = file.as_raw_fd();
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {

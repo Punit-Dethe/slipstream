@@ -265,6 +265,34 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
+    // winit only knows file drops on X11 and none on Wayland: take text, links and pictures too.
+    #[cfg(target_os = "linux")]
+    let _drop_guard_slot = {
+        use std::{cell::RefCell, rc::Rc};
+        use slint::winit_030::WinitWindowAccessor;
+
+        cloudwind_platform::linux::set_ui_runner(|work| {
+            let _ = slint::invoke_from_event_loop(work);
+        });
+        let slot: Rc<RefCell<Option<cloudwind_platform::DropGuard>>> = Rc::new(RefCell::new(None));
+        let slot_bg = slot.clone();
+        let win_bg = window.clone_strong();
+        let api_bg = api.clone();
+        let _ = slint::spawn_local(async move {
+            if let Ok(winit) = win_bg.window().winit_window().await {
+                cloudwind_platform::linux::attach_display(winit.as_ref());
+                if let Ok(handle) = cloudwind_platform::ShelfWindowHandle::from_window(winit.as_ref()) {
+                    let sink = send::create_drop_sink(&win_bg, api_bg);
+                    match cloudwind_platform::register_drop_target(&handle, sink) {
+                        Ok(guard) => *slot_bg.borrow_mut() = Some(guard),
+                        Err(error) => eprintln!("Drops on the Send page: {error}"),
+                    }
+                }
+            }
+        });
+        slot
+    };
+
     #[cfg(windows)]
     let _drop_guard_slot = {
         use std::{cell::RefCell, rc::Rc};
@@ -355,7 +383,7 @@ fn main() -> anyhow::Result<()> {
                 if captured {
                     return EventResult::PreventDefault;
                 }
-                #[cfg(not(windows))]
+                #[cfg(target_os = "macos")]
                 if w.get_page() == "send" {
                     use slint::winit_030::winit::event::WindowEvent;
                     let send = w.global::<SendState>();

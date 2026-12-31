@@ -2,7 +2,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    path::PathBuf,
     rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -56,6 +55,9 @@ use crate::{
     shortcuts::{self, Binding, Wanted},
 };
 
+#[path = "linux_drop.rs"]
+mod linux_drop;
+
 thread_local! {
     static HOST: RefCell<Option<Rc<Host>>> = const { RefCell::new(None) };
     static ACTIVATION: RefCell<Option<ActivationToken>> = const { RefCell::new(None) };
@@ -68,6 +70,9 @@ fn with_host(callback: impl FnOnce(&Host)) {
 }
 
 pub(crate) fn select_backend() -> Result<()> {
+    linux::set_ui_runner(|work| {
+        let _ = slint::invoke_from_event_loop(work);
+    });
     let mut builder =
         winit::event_loop::EventLoop::<slint::winit_030::SlintEvent>::with_user_event();
     if linux::wayland_windows() {
@@ -236,7 +241,7 @@ impl DesktopShelf {
             pick_timer: Timer::default(),
             pick_keys: Cell::new(PickKeySample::default()),
             started: Instant::now(),
-            dropped_files: RefCell::new(Vec::new()),
+            drops: Default::default(),
             pending_window: RefCell::new(None),
             portal_prefers_light: Cell::new(None),
             previous_app: RefCell::new(None),
@@ -310,7 +315,7 @@ struct Host {
     pick_timer: Timer,
     pick_keys: Cell<PickKeySample>,
     started: Instant,
-    dropped_files: RefCell<Vec<PathBuf>>,
+    drops: linux_drop::DropState,
     pending_window: RefCell<Option<slint::JoinHandle<()>>>,
     portal_prefers_light: Cell<Option<bool>>,
     /// The X11 window that was active when the shelf opened, for keyboard auto-paste.
@@ -538,8 +543,9 @@ impl Host {
                 return;
             };
             if self.opened_for_drag.get() {
-                if sample.button_down
-                    && (self.bounds.get().is_some_and(|r| r.contains(sample.point))
+                if linux::drag_over()
+                    || sample.button_down
+                        && (self.bounds.get().is_some_and(|r| r.contains(sample.point))
                         || self.in_edge_band(sample, edge))
                 {
                     self.drag_close_timer.stop();
@@ -597,12 +603,7 @@ impl Host {
             {
                 self.hover.borrow_mut().reset();
                 self.hover_timer.stop();
-                self.report(self.show(ShowReason::Hotkey).map(|()| {
-                    if self.visibility.is_open() {
-                        self.opened_for_drag.set(true);
-                        self.set_drop_mode(true);
-                    }
-                }));
+                self.report(self.open_for_drag());
                 return;
             }
             if !hover {
@@ -659,16 +660,6 @@ impl Host {
             Default::default(),
         )
         .contains(sample.point)
-    }
-
-    fn schedule_drag_close(&self) {
-        if !self.drag_close_timer.running() {
-            // Give winit time to deliver DroppedFile after the X11 button release.
-            self.drag_close_timer
-                .start(TimerMode::SingleShot, Duration::from_millis(250), || {
-                    with_host(|host| host.report(host.hide()));
-                });
-        }
     }
 
     fn can_dismiss(&self) -> bool {
@@ -914,20 +905,6 @@ impl Host {
         controller.on_preview_canvas_changed(resize);
         ui.window().on_winit_window_event(move |_, event| {
             match event {
-                WindowEvent::HoveredFile(_) => with_host(|host| {
-                    host.sync_pick_keys();
-                    host.set_drop_mode(true);
-                }),
-                WindowEvent::HoveredFileCancelled => with_host(|host| {
-                    if host.opened_for_drag.get() {
-                        host.schedule_drag_close();
-                    } else {
-                        host.set_drop_mode(false);
-                    }
-                }),
-                WindowEvent::DroppedFile(path) => {
-                    with_host(|host| host.queue_dropped_file(path.clone()))
-                }
                 WindowEvent::ModifiersChanged(mods) => {
                     if linux::wayland_windows() {
                         let ctrl = mods.state().control_key()
@@ -1140,6 +1117,7 @@ impl Host {
                             native.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
                             linux::prepare_window(window)?;
                         }
+                        host.register_drops(&ui);
                         if let Some(controller) = host.controller.borrow().as_ref() {
                             let monitor = native
                                 .current_monitor()
@@ -1292,7 +1270,10 @@ impl Host {
             ui.set_os_pick_modifier_held(initial.modifier);
             self.pick_timer
                 .start(TimerMode::Repeated, Duration::from_millis(32), || {
-                    with_host(Host::sync_pick_keys);
+                    with_host(|host| {
+                        host.sync_pick_keys();
+                        host.drag_tick();
+                    });
                 });
         }
         self.runtime.set_shelf_open(true);
@@ -1313,6 +1294,7 @@ impl Host {
                             native.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
                             linux::prepare_window(window)?;
                         }
+                        host.register_drops(&ui);
                         if let Some(controller) = host.controller.borrow().as_ref() {
                             let monitor = native
                                 .current_monitor()
@@ -1459,16 +1441,6 @@ impl Host {
         Ok(())
     }
 
-    fn queue_dropped_file(&self, path: PathBuf) {
-        self.opened_for_drag.set(false);
-        self.drag_close_timer.stop();
-        let mut files = self.dropped_files.borrow_mut();
-        if files.is_empty() {
-            Timer::single_shot(Duration::ZERO, || with_host(Host::save_dropped_files));
-        }
-        files.push(path);
-    }
-
     fn set_drop_mode(&self, active: bool) {
         self.outside_press.set(false);
         if let Some(controller) = self.controller.borrow().as_ref() {
@@ -1478,61 +1450,6 @@ impl Host {
                 ShelfMode::Normal
             });
         }
-    }
-
-    fn save_dropped_files(&self) {
-        let files = self.dropped_files.take();
-        if files.is_empty() {
-            return;
-        }
-        let incoming = IncomingDrag {
-            files,
-            ..Default::default()
-        };
-        let controller = self.controller.borrow();
-        let Some(controller) = controller.as_ref() else {
-            return;
-        };
-        let target = (!linux::wayland_windows())
-            .then(|| linux::sample_pointer().ok())
-            .flatten()
-            .and_then(|sample| {
-                self.bounds.get().map(|bounds| {
-                    let scale = controller.window().window().scale_factor();
-                    controller.drop_target_at(
-                        (sample.point.x - bounds.x) as f32 / scale,
-                        (sample.point.y - bounds.y) as f32 / scale,
-                    )
-                })
-            })
-            .unwrap_or_else(|| "history".into());
-        controller.set_mode(ShelfMode::Normal);
-        if target.is_empty() {
-            return;
-        }
-        if target == "quick-send" {
-            if let Some(device) = controller.selected_device() {
-                let alias = controller.window().get_selected_device_alias().to_string();
-                controller.track_send(alias, send_drop(&self.api, incoming, device));
-            } else {
-                controller
-                    .show_toast_kind(cloudwind_shelf_ui::ToastKind::Error, "Add a device to send");
-            }
-            return;
-        }
-        let category = (target != "history").then(|| cloudwind_shelf_core::CategoryId(target));
-        let api = self.api.clone();
-        let result = std::thread::Builder::new()
-            .name("shelf-drop".into())
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                if let Err(error) = api.save_drop(&drop_input(incoming, None), category) {
-                    let _ = slint::invoke_from_event_loop(move || {
-                        with_host(|host| host.report(Err(error.into())))
-                    });
-                }
-            });
-        self.report(result.map(|_| ()).map_err(Into::into));
     }
 
     fn sync_pick_keys(&self) {
@@ -1579,7 +1496,7 @@ impl Host {
         self.hover_open.set(false);
         self.placement.set(None);
         self.bounds.set(None);
-        self.dropped_files.borrow_mut().clear();
+        self.end_drops();
         if let Some(pending) = self.pending_window.borrow_mut().take() {
             pending.abort();
         }
