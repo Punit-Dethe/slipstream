@@ -19,6 +19,8 @@ export struct LibCard {
     h: length,
     title: string,
     custom-title: string,
+    // Of a link: "youtube.com", unless that is the title already.
+    site: string,
     // Short text is set larger: 0 (normal), 1, 2.
     text-size: int,
     lines: [LibLine],

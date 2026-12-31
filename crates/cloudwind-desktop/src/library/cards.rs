@@ -77,10 +77,14 @@ pub(super) fn item_card(s: &Summary, thumb: Option<Image>) -> LibCard {
             card.title = text.into();
         }
         "link" => {
-            card.title = match s.link_title.as_deref().map(str::trim).filter(|title| !title.is_empty()) {
-                Some(title) => title.into(),
-                None => format::domain(&s.text).into(),
-            };
+            let site = format::domain(&s.text);
+            match s.link_title.as_deref().map(str::trim).filter(|title| !title.is_empty() && *title != site) {
+                Some(title) => {
+                    card.title = title.into();
+                    card.site = site.into();
+                }
+                None => card.title = site.into(),
+            }
         }
         "color" => {
             let rgba = format::parse_hex(&s.text).unwrap_or((0, 0, 0, 255));
@@ -348,6 +352,17 @@ mod tests {
         assert_eq!(text_size("East entrance, next to the bike racks. Bring the blue bag."), 1);
         assert_eq!(text_size("a\nb\nc"), 0);
         assert_eq!(text_size("averyveryverylongtokenwithoutspaces"), 0);
+    }
+
+    #[test]
+    fn a_link_names_its_site_once() {
+        let link = |title| item_card(&item(json!({ "kind": "link", "text": "https://www.youtube.com/watch?v=1", "link_title": title })), None);
+        let named = link(Some("A film"));
+        assert_eq!((named.site.as_str(), named.title.as_str()), ("youtube.com", "A film"));
+        for title in [None, Some(" "), Some("youtube.com")] {
+            let bare = link(title);
+            assert_eq!((bare.site.as_str(), bare.title.as_str()), ("", "youtube.com"));
+        }
     }
 
     #[test]

@@ -66,8 +66,8 @@ const GAP: f32 = 12.0;
 const MIN_CARD_W: f32 = 208.0;
 /// Room under the last row, where the bar with the selection lies.
 const BOTTOM_ROOM: f32 = 84.0;
-/// The title under the picture of a link (`ui/library/card.slint`).
-const LINK_TEXT_H: f32 = 43.0;
+/// The site and title under the picture of a link (`ui/library/card.slint`).
+const LINK_TEXT_H: f32 = 61.0;
 const CARD_RADIUS: f32 = 14.0;
 const ICON_SIZE: f32 = 16.0;
 const OVERSCAN_ROWS: usize = 1;
