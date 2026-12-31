@@ -222,80 +222,6 @@ fn populate_send_fake(w: &MainWindow) {
             progress: 0.0,
         },
     ])));
-
-    s.set_quick_count(2);
-    s.set_saved_count(1);
-    s.set_received_filter("all".into());
-    s.set_received(ModelRc::new(VecModel::from(vec![
-        ReceivedItemView {
-            card: LibCard {
-                id: "drop-1".into(),
-                kind: "file".into(),
-                title: "boarding-pass-SFO.pdf".into(),
-                size: "428 KB".into(),
-                ttl: "22h left".into(),
-                source_mono: "PH".into(),
-                source_color: slint::Color::from_rgb_u8(48, 48, 53),
-                is_quick_send: true,
-                can_save: true,
-                ..Default::default()
-            },
-            is_quick: true,
-        },
-        ReceivedItemView {
-            card: LibCard {
-                id: "drop-2".into(),
-                kind: "image".into(),
-                title: "Coastal trail.jpg".into(),
-                size: "4.6 MB".into(),
-                ttl: "18h left".into(),
-                source_mono: "PH".into(),
-                source_color: slint::Color::from_rgb_u8(48, 48, 53),
-                has_thumb: true,
-                thumb: received_artwork(),
-                is_quick_send: true,
-                can_save: true,
-                save_state: "saved".into(),
-                ..Default::default()
-            },
-            is_quick: true,
-        },
-        ReceivedItemView {
-            card: LibCard {
-                id: "drop-3".into(),
-                kind: "video".into(),
-                title: "Evening walk.mp4".into(),
-                size: "12 MB".into(),
-                time: "Yesterday".into(),
-                source_mono: "PH".into(),
-                source_color: slint::Color::from_rgb_u8(48, 48, 53),
-                has_thumb: true,
-                thumb: received_artwork(),
-                is_quick_send: true,
-                ..Default::default()
-            },
-            is_quick: false,
-        },
-    ])));
-}
-
-// Synthetic landscape fixture shared by the image and video poster.
-fn received_artwork() -> Image {
-    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(520, 280);
-    for (y, row) in pixels.make_mut_slice().chunks_mut(520).enumerate() {
-        for (x, pixel) in row.iter_mut().enumerate() {
-            let ridge = 155.0 + (x as f32 * 0.013).sin() * 34.0 + (x as f32 * 0.029).cos() * 15.0;
-            let shade = (y / 5) as u8;
-            *pixel = if y < 106 {
-                Rgba8Pixel::new(128 + shade, 157 + shade, 174 + shade, 255)
-            } else if (y as f32) < ridge {
-                Rgba8Pixel::new(65 - shade / 2, 117 - shade / 2, 133 - shade / 2, 255)
-            } else {
-                Rgba8Pixel::new(126 - shade / 2, 137 - shade / 2, 96 - shade / 2, 255)
-            };
-        }
-    }
-    Image::from_rgba8(pixels)
 }
 
 fn populate_send_empty(w: &MainWindow) {
@@ -310,10 +236,6 @@ fn populate_send_empty(w: &MainWindow) {
     s.set_drag_label("".into());
     s.set_compose_text("".into());
     s.set_outgoing(ModelRc::new(VecModel::<OutgoingItemView>::default()));
-    s.set_quick_count(0);
-    s.set_saved_count(0);
-    s.set_received_filter("all".into());
-    s.set_received(ModelRc::new(VecModel::<ReceivedItemView>::default()));
 }
 
 fn populate_devices_fake(w: &MainWindow) {

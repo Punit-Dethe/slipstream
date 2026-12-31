@@ -1,20 +1,5 @@
 //! Pure text/colour helpers for Library cards and the detail panel (no Slint types).
 
-/// "just now", "5 min ago", "3 hr ago", "Yesterday", "4 days ago", "3 wk ago", "5 mo ago".
-pub fn relative_time(created_at: u64, now: u64) -> String {
-    let s = now.saturating_sub(created_at);
-    match s {
-        0..=59 => "just now".into(),
-        60..=3_599 => format!("{} min ago", s / 60),
-        3_600..=86_399 => format!("{} hr ago", s / 3_600),
-        86_400..=172_799 => "Yesterday".into(),
-        172_800..=1_209_599 => format!("{} days ago", s / 86_400),
-        1_209_600..=5_183_999 => format!("{} wk ago", s / 604_800),
-        _ if s < 31_536_000 => format!("{} mo ago", s / 2_592_000),
-        _ => format!("{} yr ago", s / 31_536_000),
-    }
-}
-
 /// "512 B", "3.5 KB", "178 KB", "3.5 MB", "1.2 GB" (1024-based).
 pub fn size(bytes: u64) -> String {
     const K: f64 = 1024.0;
@@ -127,39 +112,6 @@ pub fn extension(name: &str) -> String {
     }
 }
 
-/// Monogram and badge colour for a source app or device name.
-pub fn badge(name: &str) -> (String, (u8, u8, u8)) {
-    // Letters and digits only, so "Phone (Pixel 8)" reads "PP", not "P(".
-    let mut words = name
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty());
-    let first = words.next().unwrap_or("");
-    let mut mono = String::new();
-    if let Some(c) = first.chars().next() {
-        mono.extend(c.to_uppercase());
-    }
-    match words.next().and_then(|w| w.chars().next()) {
-        Some(c) => mono.extend(c.to_uppercase()),
-        None => {
-            if let Some(c) = first.chars().nth(1) {
-                mono.extend(c.to_lowercase());
-            }
-        }
-    }
-    if mono.is_empty() {
-        mono.push('?');
-    }
-    const PALETTE: [(u8, u8, u8); 8] = [
-        (59, 130, 246), (139, 92, 246), (16, 185, 129), (245, 158, 11),
-        (239, 68, 68), (236, 72, 153), (14, 165, 233), (99, 102, 241),
-    ];
-    let mut h: u32 = 2_166_136_261;
-    for b in name.bytes() {
-        h = (h ^ b as u32).wrapping_mul(16_777_619);
-    }
-    (mono, PALETTE[h as usize % PALETTE.len()])
-}
-
 /// Card preview of a text: drop leading blank lines, cap the length.
 pub fn preview(text: &str, max_chars: usize) -> String {
     let start = text.find(|c: char| !c.is_whitespace()).map_or(text.len(), |i| text[..i].rfind('\n').map_or(0, |n| n + 1));
@@ -233,9 +185,6 @@ mod tests {
 
     #[test]
     fn formats() {
-        assert_eq!(relative_time(100, 130), "just now");
-        assert_eq!(relative_time(0, 3_700), "1 hr ago");
-        assert_eq!(relative_time(0, 90_000), "Yesterday");
         assert_eq!(size(512), "512 B");
         assert_eq!(size(3_670_016), "3.5 MB");
         assert_eq!(ttl_left(100, 40), "1 min left");
@@ -254,10 +203,6 @@ mod tests {
         assert_eq!(domain("https://www.example.com/a?b"), "example.com");
         assert_eq!(extension("report.final.pdf"), "PDF");
         assert_eq!(extension("Makefile"), "FILE");
-        assert_eq!(badge("Visual Studio Code").0, "VS");
-        assert_eq!(badge("Notepad").0, "No");
-        assert_eq!(badge("Phone (Test Phone)").0, "PT");
-        assert_eq!(badge("(+)").0, "?");
         assert_eq!(preview("\n\n  hello\nworld  \n", 100), "  hello\nworld");
         assert_eq!(preview("abcdef", 3), "abc…");
         assert_eq!(utc_parts(1_800_000_000), (2027, 1, 15, 8, 0));

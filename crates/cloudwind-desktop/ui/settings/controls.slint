@@ -290,6 +290,29 @@ export component FoldLine inherits HorizontalLayout {
     }
 }
 
+// What a button looks like, for a row that is the button itself.
+component FoldButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    height: 30px;
+    border-radius: 7px;
+    background: root.pressed ? DesktopTheme.btn-pressed : root.hovered ? DesktopTheme.btn-hover : DesktopTheme.btn-bg;
+    HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        Text {
+            accessible-role: none;
+            text: root.label;
+            color: DesktopTheme.ink;
+            font-family: Theme.font-sans;
+            font-size: 12.5px;
+            font-weight: 550;
+            vertical-alignment: center;
+        }
+    }
+}
+
 // A row that opens: what it is, how it is doing, its switch or button, and what is behind it below.
 export component FoldRow inherits Rectangle {
     in property <string> icon;
@@ -304,6 +327,8 @@ export component FoldRow inherits Rectangle {
     in property <string> tone;
     in property <bool> open;
     in property <bool> can-open: true;
+    // Opens with a button that says so instead of the small arrow.
+    in property <bool> configure;
     callback pressed();
 
     border-radius: 14px;
@@ -312,7 +337,7 @@ export component FoldRow inherits Rectangle {
     border-color: root.marked ? DesktopTheme.ink : DesktopTheme.focus;
     animate background { duration: Theme.reduced-motion ? 0ms : 90ms; }
     accessible-role: button;
-    accessible-label: root.title;
+    accessible-label: root.configure ? "Configure " + root.title : root.title;
     accessible-description: root.note;
     accessible-enabled: root.can-open;
     accessible-expandable: root.can-open;
@@ -329,7 +354,7 @@ export component FoldRow inherits Rectangle {
 
     HorizontalLayout {
         padding-left: 18px;
-        padding-right: 14px;
+        padding-right: root.configure ? 18px : 14px;
         padding-top: 14px;
         padding-bottom: 14px;
         spacing: root.figure != "" ? 16px : 14px;
@@ -360,12 +385,16 @@ export component FoldRow inherits Rectangle {
             if root.note != "" && root.tone == "": RowDetail { accessible-role: none; min-width: 0px; text: root.note; }
             if root.note != "" && root.tone != "": StatusText { text: root.note; tone: root.tone; wraps: true; silent: true; }
         }
+        if root.configure && root.can-open: VerticalLayout {
+            alignment: center;
+            FoldButton { label: root.open ? "Done" : "Configure"; hovered: ta.has-hover; pressed: ta.pressed; }
+        }
         VerticalLayout {
             horizontal-stretch: 0;
             alignment: center;
             @children
         }
-        VerticalLayout {
+        if !root.configure: VerticalLayout {
             alignment: center;
             Icon {
                 width: 14px;

@@ -1,5 +1,4 @@
 // Who gets what is sent from this computer, and what is on its way.
-import { LibCard } from "../library/types.slint";
 
 export struct SendTarget {
     id: string,
@@ -22,11 +21,6 @@ export struct OutgoingItemView {
     progress: float,
 }
 
-export struct ReceivedItemView {
-    card: LibCard,
-    is-quick: bool,
-}
-
 export global SendState {
     in property <bool> is-macos: false;
     in-out property <[SendTarget]> targets: [];
@@ -46,8 +40,6 @@ export global SendState {
 
     in-out property <string> compose-text: "";
     in-out property <bool> compose-sending;
-    in-out property <string> selected-received;
-    in-out property <string> confirm-delete;
     in-out property <string> load-error;
     in property <bool> paste-supported: true;
     in property <bool> rich-drop: true;
@@ -55,10 +47,6 @@ export global SendState {
     callback send-file(string);
 
     in-out property <[OutgoingItemView]> outgoing: [];
-    in-out property <[ReceivedItemView]> received: [];
-    in-out property <string> received-filter: "all";
-    in-out property <int> quick-count: 0;
-    in-out property <int> saved-count: 0;
 
     callback select-target(string);
     callback choose-files();
@@ -70,10 +58,5 @@ export global SendState {
 
     callback cancel-outgoing(string);
 
-    callback set-received-filter(string);
-    callback save-drop(string);
-    callback open-drop(string);
-    callback reveal-drop(string);
-    callback delete-drop(string);
     callback open-received-folder();
 }

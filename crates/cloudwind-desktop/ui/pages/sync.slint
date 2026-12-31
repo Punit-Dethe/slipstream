@@ -51,13 +51,13 @@ component ErrorNote inherits RowDetail {
 // Below an opened row: in line with its title and with its switch.
 component FoldBody inherits VerticalLayout {
     padding-left: 52px;
-    padding-right: 42px;
+    padding-right: 18px;
     padding-bottom: 18px;
 }
 
 component FoldHairline inherits Rectangle {
     height: 1px;
-    Rectangle { x: 52px; width: max(0px, root.width - 94px); background: DesktopTheme.hairline; }
+    Rectangle { x: 52px; width: max(0px, root.width - 70px); background: DesktopTheme.hairline; }
 }
 
 // All and every collection with one switch: what syncs with your devices, or what goes to Google Drive.
@@ -71,7 +71,7 @@ component CollectionList inherits VerticalLayout {
         HorizontalLayout {
             padding-left: 52px;
             // The switches stand below the one of the section.
-            padding-right: 42px;
+            padding-right: 18px;
             spacing: 12px;
             height: 42px;
             VerticalLayout {
@@ -151,7 +151,7 @@ component CollectionList inherits VerticalLayout {
         }
         if root.drive && SyncState.asking == row.id: VerticalLayout {
             padding-left: 80px;
-            padding-right: 42px;
+            padding-right: 18px;
             padding-top: 2px;
             padding-bottom: 14px;
             spacing: 10px;
@@ -194,6 +194,7 @@ component Sync inherits VerticalLayout {
     FoldRow {
         icon: "sync";
         title: "Sync with your devices";
+        configure: true;
         note: ComputersState.sync-collections ? LibraryState.sync-summary : "Off. Nothing syncs and nothing is backed up";
         open: SyncState.sync-open;
         pressed => { SyncState.sync-open = !SyncState.sync-open; }
@@ -379,6 +380,7 @@ component GoogleDrive inherits VerticalLayout {
     FoldRow {
         icon: "cloud";
         title: "Google Drive backup";
+        configure: root.signed-in;
         note: SettingsState.cloud-activity != "" ? SettingsState.cloud-activity
             : "Your collections, safe in your own Drive and in sync wherever you sign in";
         tone: SettingsState.cloud-activity == "" ? "" : SettingsState.cloud-delete-pending ? "red" : SettingsState.cloud-activity-tone;
@@ -550,6 +552,7 @@ component Clipboard inherits VerticalLayout {
     FoldRow {
         icon: "clipboard";
         title: "Clipboard between computers";
+        configure: true;
         note: !ComputersState.sync-on ? "Off"
             : ComputersState.write-clipboard ? "Copy on one computer, paste on another"
             : "What you copy goes to the history of your other computers";

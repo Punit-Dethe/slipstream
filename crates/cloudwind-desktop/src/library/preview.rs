@@ -41,6 +41,7 @@ impl Library {
         let Some(item) = item else { return };
         self.secret_timer.stop();
         let id = item.id.clone();
+        self.request_icon(&item);
         {
             let mut st = self.st.borrow_mut();
             st.preview_index = None;

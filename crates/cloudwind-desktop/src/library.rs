@@ -44,9 +44,9 @@ use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMo
 
 pub use backend::{Backend, HttpBackend};
 use backend::{error_text, get_json, is_offline, CategoryDto, DeviceDto, Overview, Page, Summary};
-pub(crate) use cards::item_card;
-use pictures::{Cache, Corners, Pixels};
-pub(crate) use pictures::decode_fit;
+use cards::item_card;
+use pictures::{Cache, Corners};
+use pictures::decode_fit;
 
 use crate::{LibCard, LibLine, LibMenuRow, LibSyncRow, LibTab, LibTag, LibraryState, MainWindow, SettingsState};
 
@@ -66,8 +66,8 @@ const GAP: f32 = 12.0;
 const MIN_CARD_W: f32 = 208.0;
 /// Room under the last row, where the bar with the selection lies.
 const BOTTOM_ROOM: f32 = 84.0;
-/// The title and site under the picture of a link (`ui/library/card.slint`).
-const LINK_TEXT_H: f32 = 62.0;
+/// The title under the picture of a link (`ui/library/card.slint`).
+const LINK_TEXT_H: f32 = 43.0;
 const CARD_RADIUS: f32 = 14.0;
 const ICON_SIZE: f32 = 16.0;
 const OVERSCAN_ROWS: usize = 1;
@@ -852,7 +852,6 @@ impl Library {
         let state = ui.global::<LibraryState>();
         let mut missing_pages = Vec::new();
         let mut pictures_needed = Vec::new();
-        let mut icons_needed = Vec::new();
         {
             let mut guard = self.st.borrow_mut();
             let st = &mut *guard;
@@ -875,7 +874,6 @@ impl Library {
             let range = if total == 0 { 0..0 } else { first..last.min(total - 1) + 1 };
             let mut used = vec![false; slot_count];
             let mut wanted = HashSet::new();
-            let now = now_secs();
             let columns = g.code_columns();
             for index in range {
                 let slot = index % slot_count;
@@ -896,12 +894,7 @@ impl Library {
                             }
                             picture = made;
                         }
-                        if let Some(app) = item.icon_cache_key() {
-                            if !st.icons.contains_key(&app) && st.icon_inflight.insert(app.clone()) {
-                                icons_needed.push((app, item.id.clone()));
-                            }
-                        }
-                        let mut card = item_card(item, now, picture);
+                        let mut card = item_card(item, picture);
                         if item.kind == "code" && !item.secret_concealed {
                             wanted.insert(item.id.clone());
                             let mut hasher = DefaultHasher::new();
@@ -913,9 +906,6 @@ impl Library {
                             }
                             card.lines = lines.1.clone();
                         }
-                        let icon = item.icon_cache_key().and_then(|app| st.icons.get(&app).cloned().flatten());
-                        card.has_icon = icon.is_some();
-                        card.icon = icon.unwrap_or_default();
                         card.downloading = st.downloading.contains(&item.id);
                         if st.saving.contains(&item.id) {
                             card.save_state = "saving".into();
@@ -954,9 +944,6 @@ impl Library {
         for (id, size, corners) in pictures_needed {
             self.request_picture(id, size, corners);
         }
-        for (app, id) in icons_needed {
-            self.request_icon(app, id);
-        }
         for page in missing_pages {
             self.request_page(page);
         }
@@ -991,8 +978,17 @@ impl Library {
         );
     }
 
-    fn request_icon(&self, app: String, id: String) {
-        let size = (ICON_SIZE * self.st.borrow().scale).round() as u32;
+    /// The icon of the app an item was copied in, for the preview.
+    fn request_icon(&self, item: &Summary) {
+        let size = {
+            let mut st = self.st.borrow_mut();
+            match item.icon_cache_key() {
+                Some(app) if !st.icons.contains_key(&app) && st.icon_inflight.insert(app.clone()) => {}
+                _ => return,
+            }
+            (ICON_SIZE * st.scale).round() as u32
+        };
+        let (Some(app), id) = (item.icon_cache_key(), item.id.clone()) else { return };
         self.spawn(
             false,
             move |b| b.get(&format!("/api/shelf/items/{id}/icon")).and_then(|bytes| decode_fit(&bytes, size, size, false)),
@@ -1010,7 +1006,6 @@ impl Library {
                     st.icon_order.push_back(app.clone());
                     st.icons.insert(app, res.ok().map(Image::from_rgba8));
                 }
-                l.render();
                 l.show_preview();
             },
         );
@@ -1447,12 +1442,6 @@ fn unlock_name() -> &'static str {
     } else {
         "your password"
     }
-}
-
-/// The small card of the Send page.
-pub(crate) fn load_card_thumbnail(b: &dyn Backend, id: &str, w: u32, h: u32) -> anyhow::Result<Pixels> {
-    let bytes = b.get(&format!("/api/shelf/items/{id}/thumb"))?;
-    decode_fit(&bytes, w, h, true)
 }
 
 /// `CLOUDWIND_LIBRARY_BENCH=1`: print how often the grid moved per second while scrolling (the

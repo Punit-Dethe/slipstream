@@ -48,9 +48,7 @@ fn computer_app(s: &Summary) -> Option<&str> {
     s.source_app.as_deref().filter(|app| s.source_device != "pc" && *app != "Clipboard")
 }
 
-pub(crate) fn item_card(s: &Summary, now: u64, thumb: Option<Image>) -> LibCard {
-    let source = source_name(s);
-    let (mono, badge_rgb) = format::badge(&source);
+pub(super) fn item_card(s: &Summary, thumb: Option<Image>) -> LibCard {
     let mut card = LibCard {
         pending_file: s.pending_file,
         id: s.id.clone().into(),
@@ -62,14 +60,6 @@ pub(crate) fn item_card(s: &Summary, now: u64, thumb: Option<Image>) -> LibCard 
         custom_title: s.custom_title.as_deref().unwrap_or("").into(),
         has_thumb: !s.secret_concealed && thumb.is_some(),
         thumb: if s.secret_concealed { Image::default() } else { thumb.unwrap_or_default() },
-        time: format::relative_time(s.created_at, now).into(),
-        ttl: match (s.secret_concealed, s.lane.as_str(), s.expires_at) {
-            (false, "quick_send", Some(at)) => format::ttl_left(at, now).into(),
-            _ => SharedString::new(),
-        },
-        source: source.into(),
-        source_mono: mono.into(),
-        source_color: rgb(badge_rgb),
         favorite: s.lane != "quick_send" && s.favorite,
         is_quick_send: s.lane == "quick_send",
         save_state: export_state(s.exported).into(),
@@ -87,17 +77,10 @@ pub(crate) fn item_card(s: &Summary, now: u64, thumb: Option<Image>) -> LibCard 
             card.title = text.into();
         }
         "link" => {
-            let domain = format::domain(&s.text);
-            match s.link_title.as_ref().filter(|t| !t.trim().is_empty()) {
-                Some(t) => {
-                    card.title = t.trim().into();
-                    card.subtitle = domain.into();
-                }
-                None => {
-                    card.title = domain.into();
-                    card.subtitle = s.text.trim().into();
-                }
-            }
+            card.title = match s.link_title.as_deref().map(str::trim).filter(|title| !title.is_empty()) {
+                Some(title) => title.into(),
+                None => format::domain(&s.text).into(),
+            };
         }
         "color" => {
             let rgba = format::parse_hex(&s.text).unwrap_or((0, 0, 0, 255));
@@ -370,7 +353,7 @@ mod tests {
     #[test]
     fn a_secret_shows_nothing_of_what_is_in_it() {
         let secret = item(json!({ "secret_concealed": true, "secret_label": "API key", "text": "sk-123" }));
-        let card = item_card(&secret, 5, None);
+        let card = item_card(&secret, None);
         assert_eq!((card.kind.as_str(), card.title.as_str()), ("secret", "API key"));
         let shown = preview(&secret, None, false, None);
         assert_eq!((shown.title.as_str(), shown.body.as_str()), ("API key", ""));

@@ -19,7 +19,6 @@ export struct LibCard {
     h: length,
     title: string,
     custom-title: string,
-    subtitle: string,
     // Short text is set larger: 0 (normal), 1, 2.
     text-size: int,
     lines: [LibLine],
@@ -29,14 +28,7 @@ export struct LibCard {
     swatch-dark-text: bool,
     // Which glyph a file gets (FileCardGlyph).
     file-family: string,
-    time: string,
     size: string,
-    ttl: string,
-    source: string,
-    source-mono: string,
-    source-color: color,
-    has-icon: bool,
-    icon: image,
     favorite: bool,
     is-quick-send: bool,
     selected: bool,
