@@ -376,8 +376,13 @@ fn main() -> anyhow::Result<()> {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 match event {
                     #[cfg(target_os = "linux")]
-                    slint::winit_030::winit::event::WindowEvent::Resized(_) => {
-                        let maximized = w.window().is_maximized();
+                    slint::winit_030::winit::event::WindowEvent::Resized(size) => {
+                        // Slint's own answer is one event behind.
+                        let maximized = w.window().with_winit_window(|w| w.is_maximized());
+                        let maximized = maximized.unwrap_or_default();
+                        if !maximized {
+                            NORMAL_SIZE.set(Some(slint::PhysicalSize::new(size.width, size.height)));
+                        }
                         w.global::<TitleBarState>().set_maximized(maximized);
                     }
                     slint::winit_030::winit::event::WindowEvent::Focused(active) => {
@@ -411,6 +416,13 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+thread_local! {
+    /// The size of the window while it is not maximised.
+    static NORMAL_SIZE: std::cell::Cell<Option<slint::PhysicalSize>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// winit cannot bring a Wayland window to the front. A window that is opened comes to the front,
 /// so ours is closed and opened again, with everything in it as it was.
 #[cfg(target_os = "linux")]
@@ -422,7 +434,17 @@ fn raise_wayland_window(window: &MainWindow, token: Option<String>) {
             && matches!(w.window_handle().map(|handle| handle.as_raw()), Ok(RawWindowHandle::Wayland(_)))
     });
     if behind == Some(true) {
+        let maximized = window.window().is_maximized();
         let _ = window.hide();
+        // The new window would start with the first size again.
+        if let Some(size) = NORMAL_SIZE.get() {
+            window.window().set_size(size);
+        }
+        if maximized {
+            // Slint hands only a change on to the new window.
+            window.window().set_maximized(false);
+            window.window().set_maximized(true);
+        }
         if let Some(token) = token {
             // Slint reads it when it makes the window, and removes it.
             std::env::set_var("XDG_ACTIVATION_TOKEN", token);

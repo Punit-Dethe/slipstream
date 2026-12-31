@@ -962,8 +962,9 @@ pub(crate) fn begin_shortcut_capture() -> Option<ShortcutCapture> {
     Some(ShortcutCapture { shared })
 }
 
-/// Leave images to an armed screenshot shortcut (Windows snips arrive on the clipboard).
-#[cfg(windows)]
+/// Leave images to an armed screenshot shortcut (Windows snips arrive on the clipboard, and GNOME
+/// puts a copy there next to the file).
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn set_screenshot_armed(armed: bool) {
     let shared = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(shared) = shared.and_then(|weak| weak.upgrade()) {

@@ -563,7 +563,15 @@ fn macos_screenshot(runtime: &Arc<Runtime>, ui: &Arc<dyn ShelfUiHandle>, target:
 
 #[cfg(target_os = "linux")]
 fn linux_screenshot(runtime: &Arc<Runtime>, ui: &Arc<dyn ShelfUiHandle>, target: Option<CategoryId>) {
-    match crate::shelf_ui::portal_screenshot() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    /// The copy GNOME puts on the clipboard can be read a moment after the file arrived.
+    const CLIPBOARD_COPY: std::time::Duration = std::time::Duration::from_millis(1500);
+    static LATEST: AtomicU32 = AtomicU32::new(0);
+    let this = LATEST.fetch_add(1, Ordering::AcqRel) + 1;
+    crate::shelf_services::set_screenshot_armed(true);
+    let shot = crate::shelf_ui::portal_screenshot();
+    let taken = matches!(shot, Ok(Some(_)));
+    match shot {
         // Copied into the shelf; the portal's file (e.g. ~/Pictures/Screenshots) stays.
         Ok(Some(path)) => {
             store_screenshot(runtime, ui, target, file_input(&path));
@@ -577,6 +585,13 @@ fn linux_screenshot(runtime: &Arc<Runtime>, ui: &Arc<dyn ShelfUiHandle>, target:
                 "Couldn't take a screenshot. Try again".into()
             }),
         }),
+    }
+    if taken {
+        std::thread::sleep(CLIPBOARD_COPY);
+    }
+    // A newer screenshot is still waiting for its picture.
+    if LATEST.load(Ordering::Acquire) == this {
+        crate::shelf_services::set_screenshot_armed(false);
     }
 }
 
