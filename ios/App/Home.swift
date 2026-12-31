@@ -81,7 +81,7 @@ struct HomePage<SendMenu: View>: View {
                         ForEach(clips) { clip in
                             Button { show(clip) } label: { ClipCard(clip, in: model, size: .story) }
                                 .buttonStyle(CardButtonStyle())
-                                .frame(width: 140 * grown)
+                                .frame(width: 150 * grown)
                         }
                     }
                     .scrollTargetLayout()
