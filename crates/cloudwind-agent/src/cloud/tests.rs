@@ -2812,6 +2812,59 @@ fn a_finished_removal_is_not_looked_for_at_every_start() {
 }
 
 #[test]
+fn the_whole_list_does_not_read_everything_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let shared = cat(&a, "Shared");
+    for i in 0..60 {
+        note(&a, &shared, &format!("note {i}"));
+    }
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    flush(&mut ca);
+    flush(&mut cb);
+    // How much B reads when the file with this text is away the first times, or when its place
+    // in the changes is lost, as after a program was killed in the middle.
+    let mut reads = |text: &str, away: usize, lost: bool| {
+        let before = cloud.keys();
+        note(&a, &shared, text);
+        flush(&mut ca);
+        let new = cloud
+            .keys()
+            .into_iter()
+            .find(|key| StateKey::parse(key).is_some() && !before.contains(key))
+            .unwrap();
+        for _ in 0..away {
+            cloud.file_fault(&new, false, Fault::Missing);
+        }
+        if lost {
+            b.cloud_checkpoint("lost").unwrap();
+        }
+        let before = cloud.offsets().len();
+        flush(&mut cb);
+        assert!(remote_texts(&b).contains(text));
+        cloud.offsets().len() - before
+    };
+    assert!(reads("replaced meanwhile", 1, false) < 5);
+    assert!(reads("replaced twice", 2, false) < 5);
+    assert!(reads("place lost", 0, true) < 5);
+
+    // What is gone from the list is still noticed.
+    let last = a.list(&cloudwind_shelf_core::Query::Category(shared.clone()), 1, 0).remove(0);
+    let text = last.payload.as_text().unwrap().to_owned();
+    assert!(remote_texts(&b).contains(&text));
+    a.delete(&last.id).unwrap();
+    flush(&mut ca);
+    b.cloud_checkpoint("lost").unwrap();
+    flush(&mut cb);
+    assert!(!remote_texts(&b).contains(&text));
+    let known = b.cloud_inventory_known().unwrap().0;
+    assert_eq!(known, cloud.keys().into_iter().filter(|key| StateKey::parse(key).is_some() || blob_key(key)).collect());
+}
+
+#[test]
 fn a_waiting_file_does_not_wait_for_changes_to_be_sent() {
     let dir = tempfile::tempdir().unwrap();
     let cloud = Fake::default();

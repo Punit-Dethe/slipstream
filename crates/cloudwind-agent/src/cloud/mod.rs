@@ -16,7 +16,7 @@ pub use store::{
 };
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::File,
     io::{self, BufWriter, Read, Seek, Write},
     path::{Path, PathBuf},
@@ -519,13 +519,15 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         removed: Option<&BTreeSet<String>>,
         expect_changes: bool,
     ) -> anyhow::Result<String> {
-        match self.refresh_once(writer, now, removed, expect_changes) {
-            Err(err) if missing(&err) => {
-                self.full = true;
-                self.refresh_once(writer, now, removed, expect_changes)
+        // Another device replaces its files with every change, also between the list and the
+        // reading.
+        for _ in 0..2 {
+            match self.refresh_once(writer, now, removed, expect_changes) {
+                Err(err) if missing(&err) => self.full = true,
+                result => return result,
             }
-            result => result,
         }
+        self.refresh_once(writer, now, removed, expect_changes)
     }
 
     fn refresh_once(
@@ -550,17 +552,29 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             }?
         };
         self.dirty = true;
+        // What was there and is not in the whole list.
+        let mut gone = HashSet::new();
         if full {
             if let Some(devices) = &self.devices {
                 devices.reset()?;
             }
-            self.shelf.cloud_inventory_reset()?;
-            for bucket in 0..=COLLECTIONS {
-                self.shelf.cloud_mark_rebuild(bucket)?;
+            // Only what is new or different is read again, however often the whole list is needed.
+            let (known, again) = self.shelf.cloud_inventory_known()?;
+            for key in again {
+                self.drop_cached(&key)?;
             }
+            if known.is_empty() {
+                for bucket in 0..=COLLECTIONS {
+                    self.shelf.cloud_mark_rebuild(bucket)?;
+                }
+            }
+            gone = known;
         }
         for change in entries {
             let change = change?;
+            if let Change::Put(object) = &change {
+                gone.remove(&object.key);
+            }
             self.observe_hub(&change);
             if let Some(devices) = &self.devices {
                 if devices.observe(&*self.store, &change, devices.peers.members.now_ms())? {
@@ -602,25 +616,11 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                         }
                     }
                 }
-                Change::Delete(key) => {
-                    if let Some(state) = StateKey::parse(&key) {
-                        if self.shelf.cloud_object_health(&key)?.is_some() {
-                            self.shelf.cloud_mark_rebuild(state.bucket)?;
-                            self.expand_deleted_aliases(
-                                state.bucket,
-                                self.shelf.cloud_object_aliases(&key)?,
-                            )?;
-                        }
-                    } else if let Some(hash) = key.strip_prefix(BLOB) {
-                        self.shelf.cloud_clear_file_error(hash, false)?;
-                        self.file_work.extend(self.shelf.cloud_file_buckets(hash)?);
-                    } else if let Some(hash) = key.strip_prefix(THUMB) {
-                        self.file_work.extend(self.shelf.cloud_file_buckets(hash)?);
-                    }
-                    self.drop_cached(&key)?;
-                    self.shelf.cloud_object_drop(&key)?;
-                }
+                Change::Delete(key) => self.forget_object(&key)?,
             }
+        }
+        for key in gone {
+            self.forget_object(&key)?;
         }
         let next_writer = self.rebuild(writer, now, removed)?;
         if let Some(devices) = &self.devices {
@@ -631,6 +631,24 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         self.full = false;
         self.dirty = false;
         Ok(next_writer)
+    }
+
+    /// An object is no longer in the store.
+    fn forget_object(&mut self, key: &str) -> anyhow::Result<()> {
+        if let Some(state) = StateKey::parse(key) {
+            if self.shelf.cloud_object_health(key)?.is_some() {
+                self.shelf.cloud_mark_rebuild(state.bucket)?;
+                self.expand_deleted_aliases(state.bucket, self.shelf.cloud_object_aliases(key)?)?;
+            }
+        } else if let Some(hash) = key.strip_prefix(BLOB) {
+            self.shelf.cloud_clear_file_error(hash, false)?;
+            self.file_work.extend(self.shelf.cloud_file_buckets(hash)?);
+        } else if let Some(hash) = key.strip_prefix(THUMB) {
+            self.file_work.extend(self.shelf.cloud_file_buckets(hash)?);
+        }
+        self.drop_cached(key)?;
+        self.shelf.cloud_object_drop(key)?;
+        Ok(())
     }
 
     fn expand_deleted_aliases(&self, bucket: u8, aliases: i64) -> anyhow::Result<()> {

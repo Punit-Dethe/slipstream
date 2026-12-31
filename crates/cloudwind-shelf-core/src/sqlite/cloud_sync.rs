@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::*;
 
@@ -410,11 +410,17 @@ impl SqliteStore {
         Ok(())
     }
 
-    pub fn cloud_inventory_reset(&self) -> Result<()> {
-        self.lock()
-            .execute("DELETE FROM cloud_inventory", [])
-            .db()?;
-        Ok(())
+    /// Prepares for a list of everything that is there. Whatever could not be read is read
+    /// again. Returns the keys known so far, and those to read again.
+    pub fn cloud_inventory_known(&self) -> Result<(HashSet<String>, Vec<String>)> {
+        let conn = self.lock();
+        let keys = |sql| -> rusqlite::Result<Vec<String>> {
+            conn.prepare(sql)?.query_map([], |r| r.get(0))?.collect()
+        };
+        let again =
+            keys("UPDATE cloud_inventory SET health = 0 WHERE health = -1 RETURNING key").db()?;
+        let known = keys("SELECT key FROM cloud_inventory").db()?;
+        Ok((known.into_iter().collect(), again))
     }
 
     pub fn cloud_object_put(&self, object: &CloudObject, state: Option<(&str, u8)>) -> Result<()> {

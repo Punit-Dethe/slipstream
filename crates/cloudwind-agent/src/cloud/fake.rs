@@ -42,6 +42,8 @@ pub enum Fault {
     NetworkDown,
     NotConnected,
     ReadNetworkDown,
+    /// Not there, as when its owner replaces it at that moment.
+    Missing,
     Cut(usize),
     CorruptPut,
     CrashBefore,
@@ -243,7 +245,12 @@ impl ObjectStore for Fake {
         if matches!(fault, Some(Fault::Fail)) {
             return Err(io::Error::other("fake download failure"));
         }
-        let Some((_, contents)) = data.objects.get(key).cloned() else {
+        let Some((_, contents)) = data
+            .objects
+            .get(key)
+            .cloned()
+            .filter(|_| !matches!(fault, Some(Fault::Missing)))
+        else {
             return Err(io::Error::from(io::ErrorKind::NotFound));
         };
         data.offsets.push(offset);
