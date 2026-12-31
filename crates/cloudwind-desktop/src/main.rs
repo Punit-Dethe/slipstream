@@ -269,31 +269,13 @@ fn main() -> anyhow::Result<()> {
 
     // winit only knows file drops on X11 and none on Wayland: take text, links and pictures too.
     #[cfg(target_os = "linux")]
-    let _drop_guard_slot = {
-        use std::{cell::RefCell, rc::Rc};
-        use slint::winit_030::WinitWindowAccessor;
-
+    {
         cloudwind_platform::linux::set_ui_runner(|work| {
             let _ = slint::invoke_from_event_loop(work);
         });
-        let slot: Rc<RefCell<Option<cloudwind_platform::DropGuard>>> = Rc::new(RefCell::new(None));
-        let slot_bg = slot.clone();
-        let win_bg = window.clone_strong();
-        let api_bg = api.clone();
-        let _ = slint::spawn_local(async move {
-            if let Ok(winit) = win_bg.window().winit_window().await {
-                cloudwind_platform::linux::attach_display(winit.as_ref());
-                if let Ok(handle) = cloudwind_platform::ShelfWindowHandle::from_window(winit.as_ref()) {
-                    let sink = send::create_drop_sink(&win_bg, api_bg);
-                    match cloudwind_platform::register_drop_target(&handle, sink) {
-                        Ok(guard) => *slot_bg.borrow_mut() = Some(guard),
-                        Err(error) => eprintln!("Drops on the Send page: {error}"),
-                    }
-                }
-            }
-        });
-        slot
-    };
+        DROP_SINK.set(Some(send::create_drop_sink(&window, api.clone())));
+        register_drops(&window);
+    }
 
     #[cfg(windows)]
     let _drop_guard_slot = {
@@ -449,6 +431,10 @@ thread_local! {
     /// The size of the window while it is not maximised.
     static NORMAL_SIZE: std::cell::Cell<Option<slint::PhysicalSize>> =
         const { std::cell::Cell::new(None) };
+    static DROP_SINK: std::cell::RefCell<Option<std::sync::Arc<dyn cloudwind_platform::DropSink>>> =
+        const { std::cell::RefCell::new(None) };
+    static DROP_GUARD: std::cell::RefCell<Option<cloudwind_platform::DropGuard>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// winit cannot bring a Wayland window to the front. A window that is opened comes to the front,
@@ -463,6 +449,7 @@ fn raise_wayland_window(window: &MainWindow, token: Option<String>) {
     });
     if behind == Some(true) {
         let maximized = window.window().is_maximized();
+        DROP_GUARD.take();
         let _ = window.hide();
         // The new window would start with the first size again.
         if let Some(size) = NORMAL_SIZE.get() {
@@ -478,7 +465,28 @@ fn raise_wayland_window(window: &MainWindow, token: Option<String>) {
             std::env::set_var("XDG_ACTIVATION_TOKEN", token);
         }
         let _ = window.show();
+        register_drops(window);
     }
+}
+
+/// Take drops with the window that is there now, or the next one.
+#[cfg(target_os = "linux")]
+fn register_drops(window: &MainWindow) {
+    use slint::winit_030::WinitWindowAccessor;
+    let window = window.clone_strong();
+    let _ = slint::spawn_local(async move {
+        let Ok(winit) = window.window().winit_window().await else {
+            return;
+        };
+        cloudwind_platform::linux::attach_display(winit.as_ref());
+        let handle = cloudwind_platform::ShelfWindowHandle::from_window(winit.as_ref());
+        if let (Ok(handle), Some(sink)) = (handle, DROP_SINK.with_borrow(Clone::clone)) {
+            match cloudwind_platform::register_drop_target(&handle, sink) {
+                Ok(guard) => DROP_GUARD.set(Some(guard)),
+                Err(error) => eprintln!("Drops on the Send page: {error}"),
+            }
+        }
+    });
 }
 
 fn apply_motion_preference(window: &MainWindow) {

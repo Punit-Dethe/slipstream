@@ -508,12 +508,12 @@ impl cloudwind_platform::DropSink for DesktopDropSink {
                     if res.is_ok() {
                         // Staging runs off-thread on the agent; wait briefly until staging finishes
                         // before removing the temporary PNG we wrote for the drag drop.
-                        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                        let deadline = std::time::Instant::now() + Duration::from_secs(60);
                         while std::time::Instant::now() < deadline {
                             let still_staging = api2
                                 .get::<Vec<OutboxSummary>>("/api/outbox")
                                 .map(|items| items.iter().any(|it| it.state == "staging"))
-                                .unwrap_or(false);
+                                .unwrap_or(true);
                             if !still_staging {
                                 break;
                             }
@@ -569,20 +569,19 @@ fn describe_incoming_drag(p: &cloudwind_platform::IncomingDrag) -> String {
 
 #[cfg(any(windows, target_os = "linux"))]
 fn write_temp_png(img: &cloudwind_platform::Image) -> anyhow::Result<PathBuf> {
-    let dir = std::env::temp_dir();
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let path = dir.join(format!("cloudwind-drop-{ts}.png"));
-    let file = std::fs::File::create(&path)?;
-    let w = std::io::BufWriter::new(file);
+    // Only this user can read it, and nobody can know its name before.
+    let mut file = tempfile::Builder::new()
+        .prefix("cloudwind-drop-")
+        .suffix(".png")
+        .tempfile()?;
+    let w = std::io::BufWriter::new(file.as_file_mut());
     let mut enc = png::Encoder::new(w, img.width, img.height);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     let mut writer = enc.write_header()?;
     writer.write_image_data(&img.rgba)?;
-    Ok(path)
+    writer.finish()?;
+    Ok(file.into_temp_path().keep()?)
 }
 
 fn send_payload_async(

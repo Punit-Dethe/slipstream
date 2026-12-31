@@ -20,6 +20,8 @@ pub(super) struct Found {
     pub(super) keys: Vec<Key>,
     /// There is a key, and the keyring wants its password first.
     pub(super) locked: bool,
+    /// There is a keyring, but it did not answer: there may be a key.
+    pub(super) unsure: bool,
 }
 
 pub(super) trait Keyring {
@@ -100,6 +102,7 @@ impl SecretService {
         Ok(Found {
             keys,
             locked: still_locked,
+            unsure: false,
         })
     }
 
@@ -142,14 +145,39 @@ impl SecretService {
 
 impl Keyring for SecretService {
     fn keys(&mut self, ask: bool) -> Found {
-        self.try_keys(ask).unwrap_or(Found {
+        self.try_keys(ask).unwrap_or_else(|error| Found {
             keys: Vec::new(),
             locked: false,
+            unsure: self.connection.is_some() && !no_keyring(&error),
         })
     }
 
     fn store(&mut self, key: &Key) -> bool {
         self.try_store(key).unwrap_or(false)
+    }
+}
+
+/// The answer of a session without a keyring, or with one that does not do this.
+fn no_keyring(error: &zbus::Error) -> bool {
+    match error {
+        zbus::Error::MethodError(name, _, _) => {
+            let name = name.as_str();
+            name.starts_with("org.freedesktop.DBus.Error.Spawn.")
+                || name
+                    .strip_prefix("org.freedesktop.DBus.Error.")
+                    .is_some_and(|name| {
+                        [
+                            "ServiceUnknown",
+                            "NameHasNoOwner",
+                            "UnknownMethod",
+                            "UnknownInterface",
+                            "UnknownObject",
+                            "NotSupported",
+                        ]
+                        .contains(&name)
+                    })
+        }
+        _ => false,
     }
 }
 

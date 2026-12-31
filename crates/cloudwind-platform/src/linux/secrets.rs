@@ -26,6 +26,7 @@ const ENVELOPE_VERSION: u8 = 1;
 const NONCE_LEN: usize = 12;
 const KEY_LEN: usize = 32;
 const KEY_FILE: &str = "secret.key";
+const NO_ANSWER: &str = "the keyring with the key for protected items does not answer. Try again";
 /// Says that this user's key went into a keyring once.
 const KEYRING_MARK: &str = "secret.keyring";
 
@@ -121,6 +122,9 @@ impl Keys<'_> {
                 .copied()
                 .ok_or_else(|| other("the keyring with the key for protected items is locked"));
         }
+        if found.unsure {
+            return Err(other(NO_ANSWER));
+        }
         let mut key = [0u8; KEY_LEN];
         rand::rngs::OsRng.fill_bytes(&mut key);
         // A second key goes to the file: the first one is in the keyring of another desktop, and
@@ -160,7 +164,9 @@ impl Keys<'_> {
                 return Ok(plain);
             }
         }
-        Err(other(if any {
+        Err(other(if found.unsure {
+            NO_ANSWER
+        } else if any {
             "the key for this protected item is not on this computer"
         } else {
             "the key for protected items was not found"
@@ -228,16 +234,21 @@ mod tests {
         /// The person enters the password when asked.
         opens: bool,
         takes: bool,
+        silent: bool,
         asked: usize,
     }
 
     impl Keyring for Fake {
         fn keys(&mut self, ask: bool) -> Found {
             self.asked += usize::from(ask);
+            if self.silent {
+                return Found { keys: Vec::new(), locked: false, unsure: true };
+            }
             let shown = !self.locked || (ask && self.opens);
             Found {
                 keys: if shown { self.keys.clone() } else { Vec::new() },
                 locked: !shown && !self.keys.is_empty(),
+                unsure: false,
             }
         }
         fn store(&mut self, key: &Key) -> bool {
@@ -274,6 +285,12 @@ mod tests {
         assert_eq!(keyring.asked, 3);
         keyring.locked = false;
         assert_eq!(keyring.keys.len(), 1);
+
+        // It does not answer: again no other key.
+        keyring.silent = true;
+        assert!(seal(dir.path(), &mut keyring).is_err());
+        assert!(!dir.path().join(KEY_FILE).exists());
+        keyring.silent = false;
 
         // Another desktop with a keyring of its own: a file both can read.
         let mut second = Fake { takes: true, ..Fake::default() };

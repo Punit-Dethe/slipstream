@@ -36,6 +36,8 @@ const MAX_TEXT: usize = 4 * 1024 * 1024;
 const MAX_PNG: usize = 64 * 1024 * 1024;
 /// A source may be silent this long while it prepares the data.
 const SOURCE_TIME: Duration = Duration::from_secs(5);
+/// How long one piece of data may take in all, however steadily it comes.
+const WHOLE_TIME: Duration = Duration::from_secs(60);
 /// How long a drop waits for the shelf to become the active window.
 const ACTIVATION_TIME: Duration = Duration::from_secs(1);
 
@@ -136,6 +138,17 @@ pub fn forget_dead_drag() {
     if dead {
         leave();
     }
+}
+
+/// The shelf closed in the middle of a drag over it.
+pub(super) fn window_gone(window: Window) {
+    let _ = SESSION.try_with(|session| {
+        if let Ok(mut session) = session.try_borrow_mut() {
+            if session.as_ref().is_some_and(|session| session.window == window) {
+                *session = None;
+            }
+        }
+    });
 }
 
 fn leave() {
@@ -461,6 +474,7 @@ fn convert(
         .ok()?;
     conn.flush().ok()?;
     let mut until = Instant::now() + SOURCE_TIME;
+    let end = Instant::now() + WHOLE_TIME;
     let mut pieces: Option<Vec<u8>> = None;
     loop {
         let Some(event) = conn.poll_for_event().ok()? else {
@@ -481,7 +495,7 @@ fn convert(
                     && pieces.is_some() => {}
             _ => continue,
         }
-        until = Instant::now() + SOURCE_TIME;
+        until = end.min(Instant::now() + SOURCE_TIME);
         let reply = conn
             .get_property(
                 true,

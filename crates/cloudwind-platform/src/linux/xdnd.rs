@@ -292,6 +292,7 @@ pub(super) fn register(window: Window, sink: Arc<dyn DropSink>) -> Result<Regist
 impl Drop for Registration {
     fn drop(&mut self) {
         targets(|targets| targets.remove(&self.0));
+        super::drop_in::window_gone(self.0);
     }
 }
 

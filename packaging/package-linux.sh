@@ -70,9 +70,17 @@ EOF
     cat > "$debroot/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
-if [ "$1" = remove ] && command -v pkill >/dev/null; then
-    pkill -x cloudwind-app || true
-    pkill -x cloudwind-deskt || true
+# Only copies that run from this package.
+end() {
+    for pid in $(pgrep -x "$1" || true); do
+        case "$(readlink "/proc/$pid/exe" || true)" in
+            /usr/bin/cloudwind-*) kill "$pid" 2>/dev/null || true ;;
+        esac
+    done
+}
+if [ "$1" = remove ] && command -v pgrep >/dev/null; then
+    end cloudwind-app
+    end cloudwind-deskt
     # Give the keyboard shortcuts back to GNOME, for everyone who is logged in.
     for bus in /run/user/*/bus; do
         [ -S "$bus" ] || continue
@@ -90,8 +98,12 @@ EOF
     cat > "$debroot/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
-if [ "$1" = configure ] && [ -n "$2" ] && command -v pkill >/dev/null; then
-    pkill -x cloudwind-deskt || true
+if [ "$1" = configure ] && [ -n "$2" ] && command -v pgrep >/dev/null; then
+    for pid in $(pgrep -x cloudwind-deskt || true); do
+        case "$(readlink "/proc/$pid/exe" || true)" in
+            /usr/bin/cloudwind-*) kill "$pid" 2>/dev/null || true ;;
+        esac
+    done
 fi
 EOF
     chmod 755 "$debroot/DEBIAN/prerm" "$debroot/DEBIAN/postinst"

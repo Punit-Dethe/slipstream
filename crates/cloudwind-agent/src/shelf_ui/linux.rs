@@ -29,7 +29,7 @@ use cloudwind_shelf_ui::{
     slint::{
         self,
         winit_030::{winit, EventResult, WinitWindowAccessor},
-        ComponentHandle, LogicalSize, PhysicalSize, Timer, TimerMode,
+        ComponentHandle, LogicalSize, PhysicalPosition, PhysicalSize, Timer, TimerMode,
     },
     NotchEvent, PickKeySample, ShelfController, ShelfMode, ShelfWindow, ThemeMode, UiShelfMode,
 };
@@ -1768,6 +1768,17 @@ impl Host {
             self.bounds.set(Some(bounds));
         } else {
             ui.window().set_size(LogicalSize::new(width, height));
+            if let Some((work, edge)) = self.placement.get() {
+                let size = Size {
+                    width: width.ceil() as u32,
+                    height: height.ceil() as u32,
+                };
+                let scale = linux::sample_pointer()?.scale;
+                // Some desktops would first show the coming window in the middle.
+                let bounds = edge_rect(work, size, scale, edge);
+                ui.window()
+                    .set_position(PhysicalPosition::new(bounds.x, bounds.y));
+            }
         }
         Ok(())
     }
@@ -2128,22 +2139,25 @@ fn stack_hooks(api: Arc<AgentShelfApi>) -> super::paste_stack_host::Hooks {
 fn notch_hooks() -> super::notch_presenter::Hooks {
     use cloudwind_shelf_ui::StatusNotch;
     fn place(ui: &StatusNotch) -> Result<()> {
-        let Some(window) = notch_window_id(ui) else {
+        if linux::wayland_windows() {
             return Ok(());
-        };
+        }
         let sample = linux::sample_pointer()?;
         let size = Size {
             width: ui.get_canvas_width().ceil() as u32,
             height: ui.get_canvas_height().ceil() as u32,
         };
+        let area = sample.dock_area(Edge::Top);
+        let Some(window) = notch_window_id(ui) else {
+            let rect = cloudwind_platform::top_center_rect(area, size, sample.scale);
+            ui.window()
+                .set_position(slint::PhysicalPosition::new(rect.x, rect.y));
+            return Ok(());
+        };
         linux::prepare_window(window, false)?;
         linux::place(
             window,
-            cloudwind_platform::top_center_rect(
-                sample.dock_area(Edge::Top),
-                size,
-                ui.window().scale_factor(),
-            ),
+            cloudwind_platform::top_center_rect(area, size, ui.window().scale_factor()),
         )?;
         Ok(())
     }

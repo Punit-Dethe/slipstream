@@ -65,11 +65,15 @@ pub(super) fn focused_output() -> Option<Rect> {
 pub(super) fn appear_at(window: u32, rect: Rect) {
     // Sway keeps the old one of two rules that are the same, and the newest one has to win.
     static COUNT: AtomicU32 = AtomicU32::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    // Sway keeps every rule until its settings are read again.
+    if count >= 2000 {
+        return;
+    }
     let _ = command(&format!(
         "for_window [id={window}] move absolute position {} px {} px, nop {}",
         rect.x,
-        rect.y,
-        COUNT.fetch_add(1, Ordering::Relaxed)
+        rect.y, count
     ));
 }
 

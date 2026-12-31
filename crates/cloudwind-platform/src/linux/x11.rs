@@ -500,7 +500,9 @@ pub fn window_id(handle: &ShelfWindowHandle) -> Option<u32> {
 /// `keyboard`: this window wants the keyboard. Some desktops only give it to a window that said so
 /// before it appeared.
 pub fn prepare_window(window: u32, keyboard: bool) -> Result<()> {
-    with_display(|conn, _, atoms| {
+    with_display(|conn, screen, atoms| {
+        let root = conn.setup().roots[screen].root;
+        // A desktop reads the property as the window appears, and later only takes requests.
         conn.change_property32(
             PropMode::REPLACE,
             window,
@@ -515,6 +517,21 @@ pub fn prepare_window(window: u32, keyboard: bool) -> Result<()> {
         .map_err(error)?
         .check()
         .map_err(error)?;
+        for states in [
+            [atoms._NET_WM_STATE_ABOVE, atoms._NET_WM_STATE_SKIP_TASKBAR],
+            [atoms._NET_WM_STATE_SKIP_PAGER, 0],
+        ] {
+            const ADD: u32 = 1;
+            let message = ClientMessageEvent::new(
+                32,
+                window,
+                atoms._NET_WM_STATE,
+                [ADD, states[0], states[1], 1, 0],
+            );
+            let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+            conn.send_event(false, root, mask, message)
+                .map_err(error)?;
+        }
         // ICCCM InputHint. The WM can still activate the shelf on an explicit request.
         conn.change_property32(
             PropMode::REPLACE,
@@ -636,12 +653,41 @@ pub fn raise(window: u32) -> Result<()> {
     })
 }
 
+/// Without this some desktops first show the window in the middle of the screen.
+fn appear_at(conn: &RustConnection, atoms: &Atoms, window: u32, rect: Rect) -> Result<()> {
+    let reply = conn
+        .get_property(false, window, atoms.WM_NORMAL_HINTS, atoms.WM_SIZE_HINTS, 0, 18)
+        .map_err(error)?
+        .reply()
+        .map_err(error)?;
+    let mut hints: Vec<u32> = reply.value32().map(Iterator::collect).unwrap_or_default();
+    hints.resize(18, 0);
+    // USPosition: the desktop does not look for a better place.
+    hints[0] |= 1;
+    hints[1] = rect.x as u32;
+    hints[2] = rect.y as u32;
+    conn.change_property32(
+        PropMode::REPLACE,
+        window,
+        atoms.WM_NORMAL_HINTS,
+        atoms.WM_SIZE_HINTS,
+        &hints,
+    )
+    .map_err(error)?
+    .check()
+    .map_err(error)
+}
+
 pub fn place(window: u32, rect: Rect) -> Result<()> {
     let sway = super::sway::running();
-    with_display(|conn, _, _| {
+    with_display(|conn, _, atoms| {
+        let state = conn.get_window_attributes(window).map_err(error)?;
+        let hidden = state.reply().map_err(error)?.map_state == MapState::UNMAPPED;
+        if hidden {
+            appear_at(conn, atoms, window, rect)?;
+        }
         if sway {
-            let state = conn.get_window_attributes(window).map_err(error)?;
-            if state.reply().map_err(error)?.map_state == MapState::UNMAPPED {
+            if hidden {
                 super::sway::appear_at(window, rect);
             }
             // Asking Sway for the size it already has puts the window in the middle again.

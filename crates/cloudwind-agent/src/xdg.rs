@@ -167,8 +167,9 @@ pub(crate) fn default_state_dir(config_path: &Path) -> anyhow::Result<PathBuf> {
     Ok(if legacy.exists() { legacy } else { state })
 }
 
-/// Up to 0.2.0 the first start at login opened a second, empty library in the legacy folder, and
-/// that one hid the library in use. Rename it while nothing was ever put into it.
+/// Up to 0.2.1 the first start at login opened a second, empty library in the legacy folder, and
+/// that one hid the library in use. Rename it while nothing was ever put into it: no item, no
+/// other device, no Google account and nothing waiting to be sent.
 #[cfg(all(target_os = "linux", feature = "shelf"))]
 fn set_empty_legacy_aside(legacy: &Path, state: &Path) {
     use cloudwind_shelf_core::sqlite::library_has_content;
@@ -177,10 +178,21 @@ fn set_empty_legacy_aside(legacy: &Path, state: &Path) {
         let members: serde_json::Value = serde_json::from_slice(&members).ok()?;
         Some(members["records"].as_object()?.len() <= 1)
     };
+    // No entries under `key` (or at the top); a file that was never written has none.
+    let none_in = |file: &str, key: Option<&str>| match std::fs::read(legacy.join(file)) {
+        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|all| {
+            let list = key.map_or(Some(&all), |key| all.get(key));
+            list.and_then(|list| list.as_array()).is_some_and(|list| list.is_empty())
+        }),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    };
     if legacy.exists()
         && library_has_content(state) == Some(true)
         && library_has_content(legacy) == Some(false)
         && alone() == Some(true)
+        && !legacy.join("google-drive.sealed").exists()
+        && none_in("paired_devices.json", Some("devices"))
+        && none_in("outbox/queue.json", None)
     {
         let aside = legacy.with_file_name("state-unused");
         if !aside.exists() {
@@ -358,6 +370,21 @@ XDG_DOCUMENTS_DIR="$HOME/Documents"
         set_empty_legacy_aside(&legacy, &state);
         assert!(legacy.exists());
         members(1);
+        // A Google account, a phone or something to send.
+        std::fs::create_dir_all(legacy.join("outbox")).unwrap();
+        for (file, used, unused) in [
+            ("google-drive.sealed", "x", None),
+            ("paired_devices.json", r#"{"devices":[{"id":"a"}]}"#, Some(r#"{"devices":[]}"#)),
+            ("outbox/queue.json", r#"[{"id":"a"}]"#, Some("[]")),
+        ] {
+            std::fs::write(legacy.join(file), used).unwrap();
+            set_empty_legacy_aside(&legacy, &state);
+            assert!(legacy.exists(), "{file}");
+            match unused {
+                Some(unused) => std::fs::write(legacy.join(file), unused).unwrap(),
+                None => std::fs::remove_file(legacy.join(file)).unwrap(),
+            }
+        }
         set_empty_legacy_aside(&legacy, &state);
         assert!(!legacy.exists() && aside.join("shelf.db").exists());
         // One in use stays.

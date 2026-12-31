@@ -42,10 +42,11 @@ pub(super) fn available() -> bool {
     })
 }
 
+static NEWEST: AtomicU64 = AtomicU64::new(0);
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 /// Make GNOME's list hold exactly these shortcuts of ours. Returns at once; the newest call wins.
 pub(super) fn sync(keys: Vec<Key>, config: Option<std::path::PathBuf>) {
-    static NEWEST: AtomicU64 = AtomicU64::new(0);
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let turn = NEWEST.fetch_add(1, Ordering::AcqRel) + 1;
     let _ = std::thread::Builder::new()
         .name("shelf-gnome-keys".into())
@@ -61,6 +62,9 @@ pub(super) fn sync(keys: Vec<Key>, config: Option<std::path::PathBuf>) {
 /// Take our shortcuts out of GNOME's list. While Slipstream does not run they would do nothing and
 /// still keep the keys from every app (Ctrl+Shift+V pastes in a terminal).
 pub(crate) fn forget() {
+    // What is still waiting to be written must not come after this.
+    NEWEST.fetch_add(1, Ordering::AcqRel);
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|poison| poison.into_inner());
     let list = gsettings(&["get", MEDIA_KEYS, "custom-keybindings"]).unwrap_or_default();
     if strings(&list).iter().any(|path| is_ours(path)) {
         write(&[], None);
