@@ -1206,11 +1206,14 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
             s.set_shelf_enabled(shelf.enabled);
             s.set_hotkey_label(shortcut_label(&shelf.hotkey).into());
             s.set_hot_zone_enabled(shelf.hot_zone_enabled);
-            s.set_shelf_position(if shelf.position.is_empty() {
-                "top".into()
-            } else {
-                shelf.position.into()
-            });
+            let position = if shelf.position.is_empty() { "top" } else { &shelf.position };
+            // Where the shelf really is: the desktop's own bar may have the chosen edge
+            // (the order of `EdgeCapabilities::resolve`).
+            let position = [position, "bottom", "left", "right", "top"]
+                .into_iter()
+                .find(|edge| allowed(edge))
+                .unwrap_or(position);
+            s.set_shelf_position(position.into());
             s.set_hover_open_enabled(shelf.hover_open_enabled);
             s.set_hover_open_delay_ms(shelf.hover_open_delay_ms as f32);
             s.set_auto_reveal(shelf.auto_reveal);

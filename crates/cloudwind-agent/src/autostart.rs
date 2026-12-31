@@ -262,8 +262,11 @@ pub fn set_enabled(enable: bool, config: Option<&std::path::Path>) -> Result<()>
     let executable = preferred_app_exe()?;
     let value = executable.to_str().ok_or_else(|| anyhow::anyhow!("launch at login requires a Unicode executable path"))?;
     let exec = desktop_exec(value)?;
+    // After the package is removed the entry is skipped.
+    let try_exec = value.replace('\\', "\\\\");
     let args = if executable.file_name().is_some_and(|name| name == "cloudwind") { " run" } else { "" };
-    let config = if let Some(config) = config {
+    // The usual config file is not named: that once opened a second, empty library.
+    let config = if let Some(config) = config.filter(|path| crate::is_custom_config(Some(path))) {
         let config = fs::canonicalize(config)?;
         let config = config.to_str().ok_or_else(|| anyhow::anyhow!("launch at login requires a Unicode config path"))?;
         format!(" --config {}", desktop_exec(config)?)
@@ -275,7 +278,7 @@ pub fn set_enabled(enable: bool, config: Option<&std::path::Path>) -> Result<()>
     let mut pending = tempfile::NamedTempFile::new_in(dir)?;
     write!(
         pending,
-        "[Desktop Entry]\nType=Application\nName=Slipstream\nComment=Clipboard shelf and LAN transfer\nIcon=app.slipstream.agent\nExec={exec}{config}{args}\nTerminal=false\nStartupNotify=false\nX-GNOME-Autostart-enabled=true\n"
+        "[Desktop Entry]\nType=Application\nName=Slipstream\nComment=Clipboard shelf and LAN transfer\nIcon=app.slipstream.agent\nExec={exec}{config}{args}\nTryExec={try_exec}\nTerminal=false\nStartupNotify=false\nX-GNOME-Autostart-enabled=true\n"
     )?;
     pending.persist(path)?;
     Ok(())

@@ -1,12 +1,16 @@
-//! Linux secret sealing (Freedesktop Secret Service via `secret-tool` or `0600` XDG key file +
-//! ChaCha20-Poly1305) and authentication (`pkexec` / polkit with clean desktop/headless fallback).
+//! Linux secret sealing (ChaCha20-Poly1305 with a key in the keyring, or in a `0600` file in the
+//! configuration folder) and the unlock (the user's own password, through polkit).
+//!
+//! A key is never replaced: losing it would make everything sealed with it unreadable. A new one
+//! is made only when neither the file nor the keyring has one, and what is sealed is opened with
+//! whichever key fits.
 
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::Write,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    path::PathBuf,
-    process::{Command, Stdio},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 use chacha20poly1305::{
@@ -15,21 +19,28 @@ use chacha20poly1305::{
 };
 use rand::RngCore;
 
+use super::keyring::{self, Keyring};
 use crate::{PlatformError, Result};
 
 const ENVELOPE_VERSION: u8 = 1;
 const NONCE_LEN: usize = 12;
 const KEY_LEN: usize = 32;
-const SECRET_SERVICE: &str = "slipstream-shelf";
-const SECRET_ACCOUNT: &str = "secret-master-key";
+const KEY_FILE: &str = "secret.key";
+/// Says that this user's key went into a keyring once.
+const KEYRING_MARK: &str = "secret.keyring";
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(super) type Key = [u8; KEY_LEN];
+
+/// One at a time: two callers must not both find no key and make one.
+static KEYS: Mutex<()> = Mutex::new(());
+
+pub(super) fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn hex_decode_key(raw: &str) -> Option<[u8; KEY_LEN]> {
+pub(super) fn hex_decode_key(raw: &str) -> Option<Key> {
     let s = raw.trim();
-    if s.len() != KEY_LEN * 2 {
+    if s.len() != KEY_LEN * 2 || !s.is_ascii() {
         return None;
     }
     let mut out = [0u8; KEY_LEN];
@@ -39,13 +50,11 @@ fn hex_decode_key(raw: &str) -> Option<[u8; KEY_LEN]> {
     Some(out)
 }
 
-fn zero_bytes(buf: &mut [u8]) {
-    for b in buf.iter_mut() {
-        unsafe { std::ptr::write_volatile(b, 0) };
-    }
+fn other(message: &'static str) -> PlatformError {
+    PlatformError::Io(std::io::Error::other(message))
 }
 
-fn key_file_path() -> Result<PathBuf> {
+fn key_dir() -> Result<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -54,133 +63,142 @@ fn key_file_path() -> Result<PathBuf> {
                 .filter(|v| !v.is_empty())
                 .map(|h| PathBuf::from(h).join(".config"))
         })
-        .ok_or_else(|| {
-            PlatformError::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "HOME / XDG_CONFIG_HOME is not set",
-            ))
-        })?;
-    Ok(base.join("cloudwind").join("secret.key"))
+        .ok_or_else(|| other("HOME / XDG_CONFIG_HOME is not set"))?;
+    Ok(base.join("cloudwind"))
 }
 
-fn try_secret_tool_lookup() -> Option<Option<[u8; KEY_LEN]>> {
-    let out = Command::new("secret-tool")
-        .args(["lookup", "service", SECRET_SERVICE, "account", SECRET_ACCOUNT])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if out.status.success() {
-        let text = String::from_utf8_lossy(&out.stdout);
-        return Some(hex_decode_key(&text));
-    }
-    // Exit status 1 means `secret-tool` is installed and reached the daemon, but item does not exist.
-    if out.status.code() == Some(1) {
-        Some(None)
-    } else {
-        None
-    }
-}
-
-fn try_secret_tool_store(key: &[u8; KEY_LEN]) -> bool {
-    let Ok(mut child) = Command::new("secret-tool")
-        .args([
-            "store",
-            "--label=Slipstream Shelf Secret Key",
-            "service",
-            SECRET_SERVICE,
-            "account",
-            SECRET_ACCOUNT,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        let hex = hex_encode(key);
-        if stdin.write_all(hex.as_bytes()).is_err() {
-            let _ = child.wait();
-            return false;
-        }
-    }
-    child.wait().is_ok_and(|s| s.success())
-}
-
-fn load_key_file() -> Result<Option<[u8; KEY_LEN]>> {
-    let path = key_file_path()?;
-    match fs::read_to_string(&path) {
-        Ok(content) => Ok(hex_decode_key(&content)),
+fn load_key_file(dir: &Path) -> Result<Option<Key>> {
+    match fs::read_to_string(dir.join(KEY_FILE)) {
+        // Nothing was ever sealed with a key that did not reach the disk.
+        Ok(content) if content.trim().is_empty() => Ok(None),
+        Ok(content) => hex_decode_key(&content)
+            .map(Some)
+            .ok_or_else(|| other("the key file for protected items is damaged")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(PlatformError::Io(e)),
     }
 }
 
-fn store_key_file(key: &[u8; KEY_LEN]) -> Result<()> {
-    let path = key_file_path()?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+/// Written beside its place and moved there, so that a full disk never leaves half a key.
+fn write_private(dir: &Path, name: &str, content: &[u8]) -> Result<()> {
+    if !dir.is_dir() {
+        fs::create_dir_all(dir)?;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
     }
-    let hex = hex_encode(key);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)?;
-    file.write_all(hex.as_bytes())?;
-    file.sync_all()?;
-    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    let mut file = tempfile::Builder::new()
+        .prefix(name)
+        .permissions(fs::Permissions::from_mode(0o600))
+        .tempfile_in(dir)?;
+    file.write_all(content)?;
+    file.as_file().sync_all()?;
+    file.persist(dir.join(name)).map_err(|error| error.error)?;
     Ok(())
 }
 
-fn get_or_create_key() -> Result<[u8; KEY_LEN]> {
-    if let Some(Some(key)) = try_secret_tool_lookup() {
-        return Ok(key);
-    }
-    if let Some(key) = load_key_file()? {
-        return Ok(key);
-    }
-    let mut key = [0u8; KEY_LEN];
-    rand::rngs::OsRng.fill_bytes(&mut key);
-    if !try_secret_tool_store(&key) {
-        store_key_file(&key)?;
-    }
-    Ok(key)
+/// Where the keys are.
+struct Keys<'a> {
+    dir: &'a Path,
+    keyring: &'a mut dyn Keyring,
 }
 
-fn load_existing_key() -> Result<[u8; KEY_LEN]> {
-    if let Some(Some(key)) = try_secret_tool_lookup() {
-        return Ok(key);
+impl Keys<'_> {
+    /// The key for something new. Made if there is none anywhere.
+    fn for_sealing(&mut self) -> Result<Key> {
+        let found = self.keyring.keys(false);
+        if let Some(key) = found.keys.first() {
+            return Ok(*key);
+        }
+        if let Some(key) = load_key_file(self.dir)? {
+            return Ok(key);
+        }
+        if found.locked {
+            // There is one, behind the password of the keyring.
+            return self
+                .keyring
+                .keys(true)
+                .keys
+                .first()
+                .copied()
+                .ok_or_else(|| other("the keyring with the key for protected items is locked"));
+        }
+        let mut key = [0u8; KEY_LEN];
+        rand::rngs::OsRng.fill_bytes(&mut key);
+        // A second key goes to the file: the first one is in the keyring of another desktop, and
+        // both desktops can read a file.
+        if !self.dir.join(KEYRING_MARK).exists() && self.keyring.store(&key) {
+            if let Err(error) = write_private(self.dir, KEYRING_MARK, b"") {
+                eprintln!("warning: could not note where the key for protected items is: {error}");
+            }
+            return Ok(key);
+        }
+        write_private(self.dir, KEY_FILE, hex_encode(&key).as_bytes())?;
+        Ok(key)
     }
-    load_key_file()?.ok_or_else(|| {
-        PlatformError::Io(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "secret master key not found",
-        ))
-    })
+
+    /// Open `sealed` with the key that fits. The password of a locked keyring is asked for only
+    /// when no other key does.
+    fn open(&mut self, sealed: &[u8]) -> Result<Vec<u8>> {
+        let mut found = self.keyring.keys(false);
+        let file = load_key_file(self.dir);
+        if let Ok(Some(key)) = &file {
+            found.keys.push(*key);
+        }
+        let mut any = !found.keys.is_empty();
+        if let Some(plain) = found.keys.iter().find_map(|key| decrypt(key, sealed)) {
+            return Ok(plain);
+        }
+        file?;
+        if found.locked {
+            let unlocked = self.keyring.keys(true).keys;
+            if unlocked.is_empty() {
+                return Err(other(
+                    "the keyring with the key for protected items is locked",
+                ));
+            }
+            any = true;
+            if let Some(plain) = unlocked.iter().find_map(|key| decrypt(key, sealed)) {
+                return Ok(plain);
+            }
+        }
+        Err(other(if any {
+            "the key for this protected item is not on this computer"
+        } else {
+            "the key for protected items was not found"
+        }))
+    }
 }
 
-pub(crate) fn seal_secret(plaintext: &[u8]) -> Result<Vec<u8>> {
-    let mut key = get_or_create_key()?;
-    let cipher = ChaCha20Poly1305::new((&key).into());
-    zero_bytes(&mut key);
-
+fn encrypt(key: &Key, plaintext: &[u8]) -> Result<Vec<u8>> {
     let mut nonce_bytes = [0u8; NONCE_LEN];
     rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
-    let ciphertext = cipher
-        .encrypt(nonce, plaintext)
-        .map_err(|_| PlatformError::Io(std::io::Error::other("secret encryption failed")))?;
-
+    let ciphertext = ChaCha20Poly1305::new(key.into())
+        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext)
+        .map_err(|_| other("secret encryption failed"))?;
     let mut out = Vec::with_capacity(1 + NONCE_LEN + ciphertext.len());
     out.push(ENVELOPE_VERSION);
     out.extend_from_slice(&nonce_bytes);
     out.extend_from_slice(&ciphertext);
     Ok(out)
+}
+
+fn decrypt(key: &Key, sealed: &[u8]) -> Option<Vec<u8>> {
+    let (nonce, ciphertext) = sealed[1..].split_at(NONCE_LEN);
+    ChaCha20Poly1305::new(key.into())
+        .decrypt(Nonce::from_slice(nonce), ciphertext)
+        .ok()
+}
+
+fn with_keys<T>(f: impl FnOnce(&mut Keys<'_>) -> Result<T>) -> Result<T> {
+    let _one = KEYS.lock().unwrap_or_else(|poison| poison.into_inner());
+    let dir = key_dir()?;
+    f(&mut Keys {
+        dir: &dir,
+        keyring: &mut keyring::SecretService::default(),
+    })
+}
+
+pub(crate) fn seal_secret(plaintext: &[u8]) -> Result<Vec<u8>> {
+    encrypt(&with_keys(|keys| keys.for_sealing())?, plaintext)
 }
 
 pub(crate) fn unseal_secret(sealed: &[u8]) -> Result<Vec<u8>> {
@@ -189,61 +207,97 @@ pub(crate) fn unseal_secret(sealed: &[u8]) -> Result<Vec<u8>> {
             "invalid sealed secret envelope".into(),
         ));
     }
-    let mut key = load_existing_key()?;
-    let cipher = ChaCha20Poly1305::new((&key).into());
-    zero_bytes(&mut key);
-
-    let nonce = Nonce::from_slice(&sealed[1..1 + NONCE_LEN]);
-    let plaintext = cipher
-        .decrypt(nonce, &sealed[1 + NONCE_LEN..])
-        .map_err(|_| PlatformError::Io(std::io::Error::other("secret decryption failed")))?;
-    Ok(plaintext)
+    with_keys(|keys| keys.open(sealed))
 }
 
-/// Prompt via polkit (`pkexec`), falling back to desktop confirmation (`zenity` / `kdialog`) or
-/// succeeding cleanly in headless environments with no authentication agent.
-pub(crate) fn authenticate_secret_access(reason: &str) -> Result<bool> {
-    let has_display = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
-        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-    if !has_display {
-        return Ok(true);
+/// Ask for the user's own password through polkit. `Ok(false)` when they cancel. An error when
+/// nothing on this desktop can ask: what is protected stays closed then.
+pub(crate) fn authenticate_secret_access(_reason: &str) -> Result<bool> {
+    keyring::ask_password()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::linux::keyring::Found;
+
+    #[derive(Default)]
+    struct Fake {
+        keys: Vec<Key>,
+        locked: bool,
+        /// The person enters the password when asked.
+        opens: bool,
+        takes: bool,
+        asked: usize,
     }
 
-    if let Ok(status) = Command::new("pkexec")
-        .arg("true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-    {
-        match status.code() {
-            Some(0) => return Ok(true),
-            // 126: user explicitly dismissed/cancelled the polkit prompt.
-            Some(126) => return Ok(false),
-            // 127 or other: no polkit agent available -> try desktop confirmation fallback.
-            _ => {}
+    impl Keyring for Fake {
+        fn keys(&mut self, ask: bool) -> Found {
+            self.asked += usize::from(ask);
+            let shown = !self.locked || (ask && self.opens);
+            Found {
+                keys: if shown { self.keys.clone() } else { Vec::new() },
+                locked: !shown && !self.keys.is_empty(),
+            }
+        }
+        fn store(&mut self, key: &Key) -> bool {
+            if self.takes {
+                self.keys.push(*key);
+            }
+            self.takes
         }
     }
 
-    if let Ok(status) = Command::new("zenity")
-        .args(["--question", "--title=Slipstream", "--text", reason])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-    {
-        return Ok(status.success());
+    fn seal(dir: &Path, keyring: &mut Fake) -> Result<Vec<u8>> {
+        encrypt(&Keys { dir, keyring }.for_sealing()?, b"secret")
     }
 
-    if let Ok(status) = Command::new("kdialog")
-        .args(["--title", "Slipstream", "--yesno", reason])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-    {
-        return Ok(status.success());
+    fn open(dir: &Path, keyring: &mut Fake, sealed: &[u8]) -> Result<Vec<u8>> {
+        Keys { dir, keyring }.open(sealed)
     }
 
-    Ok(true)
+    #[test]
+    fn a_locked_or_missing_keyring_never_loses_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut keyring = Fake { takes: true, ..Fake::default() };
+        let sealed = seal(dir.path(), &mut keyring).unwrap();
+        assert_eq!(keyring.keys.len(), 1);
+        assert!(!dir.path().join(KEY_FILE).exists());
+
+        // Locked, and the person cancels: no other key is made.
+        keyring.locked = true;
+        assert!(seal(dir.path(), &mut keyring).is_err());
+        assert!(open(dir.path(), &mut keyring, &sealed).is_err());
+        assert!(!dir.path().join(KEY_FILE).exists());
+        keyring.opens = true;
+        assert_eq!(open(dir.path(), &mut keyring, &sealed).unwrap(), b"secret");
+        assert_eq!(keyring.asked, 3);
+        keyring.locked = false;
+        assert_eq!(keyring.keys.len(), 1);
+
+        // Another desktop with a keyring of its own: a file both can read.
+        let mut second = Fake { takes: true, ..Fake::default() };
+        let there = seal(dir.path(), &mut second).unwrap();
+        assert!(second.keys.is_empty());
+        assert!(open(dir.path(), &mut second, &sealed).is_err());
+        assert_eq!(open(dir.path(), &mut keyring, &there).unwrap(), b"secret");
+        assert_eq!(open(dir.path(), &mut keyring, &sealed).unwrap(), b"secret");
+    }
+
+    #[test]
+    fn without_a_keyring_the_key_is_in_a_private_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut none = Fake::default();
+        let sealed = seal(dir.path(), &mut none).unwrap();
+        let file = dir.path().join(KEY_FILE);
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(open(dir.path(), &mut none, &sealed).unwrap(), b"secret");
+        // A key in both places (0.2.0 could make a second one): the one that fits opens.
+        let mut both = Fake { keys: vec![[7; KEY_LEN]], ..Fake::default() };
+        assert_eq!(open(dir.path(), &mut both, &sealed).unwrap(), b"secret");
+        // A damaged file is not replaced.
+        fs::write(&file, "half a k").unwrap();
+        assert!(seal(dir.path(), &mut none).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"half a k");
+    }
 }

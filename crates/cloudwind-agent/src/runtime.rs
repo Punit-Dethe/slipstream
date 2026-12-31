@@ -1610,13 +1610,14 @@ pub fn open_target(target: &str) {
 #[cfg(unix)]
 fn spawn_and_reap(program: &str, args: &[&std::ffi::OsStr]) {
     use std::process::{Command, Stdio};
-    if let Ok(mut child) = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
+    let mut command = Command::new(program);
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // Without it a program that runs already would open this behind the other windows.
+    #[cfg(all(target_os = "linux", feature = "shelf"))]
+    if let Some(token) = cloudwind_platform::linux::activation_token() {
+        command.env("XDG_ACTIVATION_TOKEN", &token).env("DESKTOP_STARTUP_ID", token);
+    }
+    if let Ok(mut child) = command.spawn() {
         let _ = child.wait();
     }
 }
@@ -1629,7 +1630,8 @@ fn dbus_show_item(uri: &str) -> bool {
     futures_lite::future::block_on(async {
         let conn = zbus::connection::Builder::session()
             .ok()?
-            .method_timeout(Duration::from_secs(2))
+            // A file manager that has to start first takes a few seconds.
+            .method_timeout(Duration::from_secs(10))
             .build()
             .await
             .ok()?;
@@ -1642,8 +1644,9 @@ fn dbus_show_item(uri: &str) -> bool {
         .await
         .ok()?;
         let uris = [uri];
+        let token = cloudwind_platform::linux::activation_token().unwrap_or_default();
         proxy
-            .call::<_, _, ()>("ShowItems", &(&uris[..], ""))
+            .call::<_, _, ()>("ShowItems", &(&uris[..], token))
             .await
             .ok()?;
         Some(())

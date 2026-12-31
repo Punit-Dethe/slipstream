@@ -263,7 +263,8 @@ export component MainWindow inherits Window {
     in property <length> least-height: 500px;
     min-width: root.least-width;
     min-height: root.least-height;
-    background: DesktopTheme.canvas-bg;
+    // Where we draw the frame ourselves, `frame` below is the background, with round corners.
+    background: TitleBarState.show-resize-handles ? transparent : DesktopTheme.canvas-bg;
 
     // "settings" | "send"
     in-out property <string> page: "settings";
@@ -296,6 +297,13 @@ export component MainWindow inherits Window {
         root.page-changed("send");
     }
 
+    if TitleBarState.show-resize-handles: Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: TitleBarState.corner;
+        background: DesktopTheme.canvas-bg;
+    }
+
     // Esc and the page keys, for whatever has the focus.
     forward-focus: keys;
     keys := FocusScope {
@@ -323,6 +331,8 @@ export component MainWindow inherits Window {
             sidebar := Rectangle {
                 width: 192px;
                 background: DesktopTheme.sidebar-bg;
+                border-top-left-radius: TitleBarState.corner;
+                border-bottom-left-radius: TitleBarState.corner;
 
                 VerticalLayout {
                     width: 100%;
@@ -492,7 +502,7 @@ export component MainWindow inherits Window {
                 Rectangle {
                     vertical-stretch: 1;
                     clip: true;
-                    background: DesktopTheme.canvas-bg;
+                    background: DesktopTheme.pane-bg;
 
                     if !root.agent-offline && root.page == "send": SendPage { }
                     if !root.agent-offline && root.page != "send": SettingsPage {
@@ -537,6 +547,14 @@ export component MainWindow inherits Window {
         }
     }
 
+    // No shadow of our own: a thin line keeps the window apart from what is behind it.
+    if TitleBarState.corner > 0px: Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: TitleBarState.corner;
+        border-width: 1px;
+        border-color: DesktopTheme.frame-line;
+    }
     if TitleBarState.show-resize-handles && !TitleBarState.maximized: ResizeHandles {
         width: 100%;
         height: 100%;

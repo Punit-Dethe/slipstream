@@ -30,7 +30,7 @@ use wayland_protocols_wlr::data_control::v1::client::{
 };
 
 use crate::{
-    linux_logic::{decode_html_bytes, is_excluded_mime, preferred_target},
+    linux_logic::{decode_html_bytes, is_excluded_mime, preferred_target, text_names_files},
     ClipboardSnapshot, PlatformError, Result,
 };
 
@@ -39,8 +39,11 @@ use super::{
     error,
 };
 
-const LIMIT: u64 = 32 * 1024 * 1024;
-const IO_TIMEOUT: Duration = Duration::from_millis(500);
+const LIMIT: u64 = 64 * 1024 * 1024;
+/// Without a byte moving for this long, the other program is given up on. A large picture is only
+/// made into a PNG once somebody asks for it.
+const IO_TIMEOUT: Duration = Duration::from_secs(2);
+const IO_TOTAL: Duration = Duration::from_secs(10);
 const OWN: &str = "application/x-slipstream-selection";
 const TRANSIENT: &str = "application/x-grain-transient-v1";
 const SENSITIVE: &str = "x-kde-passwordManagerHint";
@@ -435,7 +438,9 @@ impl State {
         }
         let text = preferred_target(&offered, &[TEXT, TEXT_UPPER, "UTF8_STRING", "text/plain"])
             .and_then(&mut read)
-            .and_then(|bytes| String::from_utf8(bytes).ok());
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            // File managers offer the paths as text too. That is not a second copy.
+            .filter(|text| !text_names_files(text, &files));
         if text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
             let grain_dictation_id = preferred_target(&offered, &[GRAIN])
                 .and_then(&mut read)
@@ -495,11 +500,11 @@ fn read_offer(
     receive(writer.as_fd());
     drop(writer);
     conn.flush().ok()?;
-    let deadline = Instant::now() + IO_TIMEOUT;
+    let end = Instant::now() + IO_TOTAL;
     let mut result = Vec::new();
-    let mut buffer = [0; 8192];
+    let mut buffer = [0; 65536];
     loop {
-        let remaining = deadline.checked_duration_since(Instant::now())?;
+        let remaining = end.checked_duration_since(Instant::now())?.min(IO_TIMEOUT);
         if remaining.is_zero() {
             return None;
         }
@@ -521,17 +526,17 @@ fn write_offer(mut file: File, mut bytes: &[u8]) {
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
         return;
     }
-    let deadline = Instant::now() + IO_TIMEOUT;
+    let end = Instant::now() + IO_TOTAL;
     let mut poll = libc::pollfd {
         fd,
         events: libc::POLLOUT,
         revents: 0,
     };
     while !bytes.is_empty() {
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        let Some(remaining) = end.checked_duration_since(Instant::now()) else {
             return;
         };
-        if unsafe { libc::poll(&mut poll, 1, remaining.as_millis() as _) } <= 0 {
+        if unsafe { libc::poll(&mut poll, 1, remaining.min(IO_TIMEOUT).as_millis() as _) } <= 0 {
             return;
         }
         match file.write(bytes) {

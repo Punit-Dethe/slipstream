@@ -167,7 +167,7 @@ fn pending_file_has_no_phone_asset_and_fake_download_starts_by_uid() {
     assert!(api.copy_to_clipboard(&item.id).is_err());
     assert!(api.copy_as_plain_text(&item.id).is_err());
     assert!(api.save_to_device(&item.id).is_err());
-    api.open(&item.id);
+    let _ = api.open(&item.id);
     api.reveal(&item.id);
     *env.runtime.item_files.write().unwrap() = Some(Arc::new(Files));
     let ticket = api.download_files(&[item.id]).unwrap();

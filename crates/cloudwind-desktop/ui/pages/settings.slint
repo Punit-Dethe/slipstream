@@ -1,6 +1,5 @@
 // Settings & Home pages: Home, Shelf, Clipboard, Shortcuts, General, About.
 // Clean Apple macOS System Settings design system in independent Light & Dark mode.
-import { ComboBox } from "std-widgets.slint";
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
 import { ComputerFigure, PhoneFigure } from "../figures.slint";
@@ -19,6 +18,7 @@ import {
     ToggleSwitch,
     PillButton,
     DarkInput,
+    MenuSelect,
     SegChoice,
     SegmentedTrack,
     FeedbackBar,
@@ -1083,7 +1083,7 @@ component CollectionName inherits HorizontalLayout {
 export component SettingsPage inherits Rectangle {
     callback open-send(bool);
     clip: true;
-    background: DesktopTheme.canvas-bg;
+    background: DesktopTheme.pane-bg;
 
     function format-hover-delay(ms: float) -> string {
         if ms <= 0 { return "0.0s"; }
@@ -1715,7 +1715,7 @@ export component SettingsPage inherits Rectangle {
                             Hairline { }
                             SettingRow {
                                 title: "Require authentication";
-                                subtitle: "Verify with system biometrics before revealing secrets";
+                                subtitle: SettingsState.is-linux ? "Ask for your password before revealing secrets" : "Verify with system biometrics before revealing secrets";
                                 ToggleSwitch {
                                     label: "Require authentication";
                                     enabled: SettingsState.detect-secrets;
@@ -2146,12 +2146,11 @@ export component SettingsPage inherits Rectangle {
                             if idx > 0: Hairline { }
                             SettingRow {
                                 title: "Capture slot " + (idx + 1);
-                                ComboBox {
-                                    accessible-label: "Capture slot " + (idx + 1);
-                                    width: 160px;
-                                    model: SettingsState.collection-names;
-                                    current-index: choice;
-                                    selected(_) => { SettingsState.set-portal-slot(idx, self.current-index); }
+                                MenuSelect {
+                                    label: "Capture slot " + (idx + 1);
+                                    options: SettingsState.collection-names;
+                                    current: choice;
+                                    picked(i) => { SettingsState.set-portal-slot(idx, i); }
                                 }
                             }
                         }

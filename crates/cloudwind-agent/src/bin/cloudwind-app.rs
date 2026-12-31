@@ -12,7 +12,10 @@ fn main() {
         std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1");
     }
     #[cfg(all(target_os = "linux", feature = "shelf"))]
-    cloudwind_platform::linux::init_x11_scale_env();
+    {
+        cloudwind_platform::linux::survive_xwayland_restart();
+        cloudwind_platform::linux::init_x11_scale_env();
+    }
     cloudwind_agent::init_process_memory();
     // The preview's video player runs as this same executable (docs/perf/VIDEO_PLAYBACK.md).
     #[cfg(feature = "shelf")]
@@ -34,4 +37,6 @@ fn main() {
         eprintln!("Slipstream error: {e:#}");
         std::process::exit(1);
     }
+    #[cfg(all(target_os = "linux", feature = "shelf"))]
+    cloudwind_agent::linux_remote::start_new_version();
 }

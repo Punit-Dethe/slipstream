@@ -36,6 +36,10 @@ fn x_server() -> Option<Server> {
     BufReader::new(child.stdout.take()?)
         .read_line(&mut number)
         .ok()?;
+    if number.trim().is_empty() {
+        // No place for its socket (a read-only /tmp/.X11-unix, as in WSL).
+        return None;
+    }
     std::env::set_var("DISPLAY", format!(":{}", number.trim()));
     std::env::set_var("XDG_SESSION_TYPE", "x11");
     Some(Server(child))

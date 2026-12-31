@@ -1,0 +1,4 @@
+[Slipstream]
+title=Slipstream
+description=Your phone and your other computers reach this computer
+ports=47615/tcp

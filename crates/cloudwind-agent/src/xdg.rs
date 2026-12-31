@@ -159,13 +159,34 @@ pub(crate) fn default_state_dir(config_path: &Path) -> anyhow::Result<PathBuf> {
         .parent()
         .context("config has no parent dir")?
         .join("state");
-    if legacy.exists() {
+    let Some(state) = data_home().map(|data| data.join("cloudwind").join("state")) else {
         return Ok(legacy);
+    };
+    #[cfg(feature = "shelf")]
+    set_empty_legacy_aside(&legacy, &state);
+    Ok(if legacy.exists() { legacy } else { state })
+}
+
+/// Up to 0.2.0 the first start at login opened a second, empty library in the legacy folder, and
+/// that one hid the library in use. Rename it while nothing was ever put into it.
+#[cfg(all(target_os = "linux", feature = "shelf"))]
+fn set_empty_legacy_aside(legacy: &Path, state: &Path) {
+    use cloudwind_shelf_core::sqlite::library_has_content;
+    let alone = || {
+        let members = std::fs::read(legacy.join("members.json")).ok()?;
+        let members: serde_json::Value = serde_json::from_slice(&members).ok()?;
+        Some(members["records"].as_object()?.len() <= 1)
+    };
+    if legacy.exists()
+        && library_has_content(state) == Some(true)
+        && library_has_content(legacy) == Some(false)
+        && alone() == Some(true)
+    {
+        let aside = legacy.with_file_name("state-unused");
+        if !aside.exists() {
+            let _ = std::fs::rename(legacy, aside);
+        }
     }
-    if let Some(data) = data_home() {
-        return Ok(data.join("cloudwind").join("state"));
-    }
-    Ok(legacy)
 }
 
 /// Default received-files directory on Linux: `<XDG_DOWNLOAD_DIR>/Slipstream` (usually `~/Downloads/Slipstream`).
@@ -304,6 +325,47 @@ XDG_DOCUMENTS_DIR="$HOME/Documents"
 
         let relative_ignored = "XDG_DOWNLOAD_DIR=\"Downloads\"\n";
         assert_eq!(parse_user_dirs_download(relative_ignored, Some("/home/alice")), None);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "shelf"))]
+    #[test]
+    fn only_an_empty_second_library_is_set_aside() {
+        use cloudwind_shelf_core::{sqlite::SqliteStore, Category, CategoryId, ItemStore};
+        let dir = tempfile::tempdir().unwrap();
+        let (legacy, state) = (dir.path().join("config/state"), dir.path().join("data/state"));
+        let aside = dir.path().join("config/state-unused");
+        let library = |at: &Path, used: bool| {
+            let store = SqliteStore::open_in_state_dir(at).unwrap();
+            if used {
+                let work = Category { id: CategoryId("work".into()), name: "Work".into(), position: 0, color: None };
+                store.upsert_category(work).unwrap();
+            }
+        };
+        let members = |count: usize| {
+            let records: serde_json::Map<_, _> =
+                (0..count).map(|n| (n.to_string(), serde_json::json!({}))).collect();
+            let all = serde_json::json!({ "records": records }).to_string();
+            std::fs::write(legacy.join("members.json"), all).unwrap();
+        };
+        library(&legacy, false);
+        members(1);
+        // Nothing to go back to.
+        set_empty_legacy_aside(&legacy, &state);
+        assert!(legacy.exists());
+        library(&state, true);
+        // Another device was added there.
+        members(2);
+        set_empty_legacy_aside(&legacy, &state);
+        assert!(legacy.exists());
+        members(1);
+        set_empty_legacy_aside(&legacy, &state);
+        assert!(!legacy.exists() && aside.join("shelf.db").exists());
+        // One in use stays.
+        std::fs::remove_dir_all(&aside).unwrap();
+        library(&legacy, true);
+        members(1);
+        set_empty_legacy_aside(&legacy, &state);
+        assert!(legacy.exists() && !aside.exists());
     }
 
     #[test]

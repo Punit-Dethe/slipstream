@@ -19,6 +19,8 @@ export global TitleBarState {
     in-out property <bool> no-frame: false;
     // Invisible edge and corner resize handles for client-side frameless windows (Linux).
     in-out property <bool> show-resize-handles: false;
+    // Round corners of such a window (0 while maximized, and where the system draws the frame).
+    out property <length> corner: self.show-resize-handles && !self.maximized ? 12px : 0px;
 
     callback minimize();
     callback toggle-maximize();
@@ -95,6 +97,7 @@ component CaptionButton inherits Rectangle {
     out property <bool> down: root.external-pressed || ta.pressed;
 
     width: 46px;
+    border-top-right-radius: root.is-close ? TitleBarState.corner : 0px;
     height: 36px;
     background: root.is-close
         ? (root.down ? #b02517 : root.hovered ? #c42b1c : transparent)

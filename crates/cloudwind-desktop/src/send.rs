@@ -140,7 +140,7 @@ pub fn attach(window: &MainWindow, api: Api) {
     let cached_drops = Arc::new(Mutex::new(CachedDrops::default()));
     let state = window.global::<SendState>();
     state.on_note_is_blank(|text| text.trim().is_empty());
-    state.set_paste_supported(cfg!(any(windows, target_os = "macos")));
+    state.set_paste_supported(cfg!(any(windows, target_os = "macos", target_os = "linux")));
     state.set_rich_drop(cfg!(windows));
     #[cfg(not(windows))]
     {
@@ -1137,18 +1137,12 @@ return output"#,
 
 #[cfg(target_os = "linux")]
 fn pick_files_dialog() -> anyhow::Result<Vec<PathBuf>> {
-    let output = std::process::Command::new("zenity")
-        .args(["--file-selection", "--multiple", "--separator=\n"])
-        .output();
-    if output.as_ref().is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
-        return picker_output(std::process::Command::new("kdialog")
-            .args(["--getopenfilename", ".", "--multiple", "--separate-output"])
-            .output(), 1, '\n');
-    }
-    picker_output(output, 1, '\n')
+    use cloudwind_platform::linux::{choose_files, FileDialog};
+    choose_files(FileDialog::OpenMany, "Choose files to send")
+        .map_err(|_| anyhow::anyhow!("Couldn't open the file window. Drop the files here instead"))
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn picker_output(
     output: std::io::Result<std::process::Output>, cancel_code: i32, separator: char,
 ) -> anyhow::Result<Vec<PathBuf>> {
@@ -1162,7 +1156,7 @@ fn picker_output(
     parse_picker_stdout(&output.stdout, separator)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", test))]
 fn parse_picker_stdout(stdout: &[u8], separator: char) -> anyhow::Result<Vec<PathBuf>> {
     let paths = String::from_utf8(stdout.to_vec())?;
     Ok(paths
@@ -1223,30 +1217,7 @@ fn read_clipboard_text() -> Option<String> {
 
 #[cfg(target_os = "linux")]
 fn read_clipboard_text() -> Option<String> {
-    use std::process::{Command, Stdio};
-
-    let try_cmd = |program: &str, args: &[&str]| -> Option<String> {
-        let out = Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8(out.stdout).ok())
-            .flatten()
-    };
-
-    if cloudwind_platform::linux::wayland_session() {
-        if let Some(text) = try_cmd("wl-paste", &["--no-newline", "--type", "text/plain;charset=utf-8"])
-            .or_else(|| try_cmd("wl-paste", &["--no-newline"]))
-        {
-            return Some(text);
-        }
-    }
-    try_cmd("xclip", &["-o", "-selection", "clipboard"])
-        .or_else(|| try_cmd("xsel", &["--clipboard", "--output"]))
+    cloudwind_platform::selection::read_clipboard_now()?.text
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]

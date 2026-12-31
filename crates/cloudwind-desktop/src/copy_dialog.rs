@@ -2,7 +2,7 @@
 //! files. Each one blocks, so call them off the UI thread. `Ok(None)` means the user cancelled.
 
 use std::path::PathBuf;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use std::process::{Command, Output, Stdio};
 
 const FAILED: &str = "Couldn't open the file window. Try again";
@@ -91,30 +91,13 @@ fn dialog(save: bool, name: &str) -> anyhow::Result<Option<PathBuf>> {
 
 #[cfg(target_os = "linux")]
 fn dialog(save: bool, name: &str) -> anyhow::Result<Option<PathBuf>> {
-    let mut zenity = Command::new("zenity");
-    zenity.stdin(Stdio::null()).arg("--file-selection");
-    if save {
-        zenity.args([
-            "--save",
-            "--confirm-overwrite",
-            &format!("--filename={name}"),
-        ]);
-    }
-    let output = zenity.output();
-    if output
-        .as_ref()
-        .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
-    {
-        let mut kdialog = Command::new("kdialog");
-        kdialog.stdin(Stdio::null());
-        if save {
-            kdialog.args(["--getsavefilename", name]);
-        } else {
-            kdialog.args(["--getopenfilename", "."]);
-        }
-        return picked(kdialog.output());
-    }
-    picked(output)
+    use cloudwind_platform::linux::{choose_files, FileDialog};
+    let picked = if save {
+        choose_files(FileDialog::Save(name), "Save a copy")
+    } else {
+        choose_files(FileDialog::Open, "Restore from a copy")
+    };
+    Ok(picked?.pop())
 }
 
 #[cfg(windows)]
@@ -140,27 +123,13 @@ fn folder_dialog(_start: &str) -> anyhow::Result<Option<PathBuf>> {
 
 #[cfg(target_os = "linux")]
 fn folder_dialog(start: &str) -> anyhow::Result<Option<PathBuf>> {
-    let output = Command::new("zenity")
-        .stdin(Stdio::null())
-        .args(["--file-selection", "--directory"])
-        .arg(format!("--filename={start}/"))
-        .output();
-    if output
-        .as_ref()
-        .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
-    {
-        return picked(
-            Command::new("kdialog")
-                .stdin(Stdio::null())
-                .args(["--getexistingdirectory", start])
-                .output(),
-        );
-    }
-    picked(output)
+    use cloudwind_platform::linux::{choose_files, FileDialog};
+    let start = FileDialog::Folder(std::path::Path::new(start));
+    Ok(choose_files(start, "Choose a folder for received files")?.pop())
 }
 
 /// Every picker here exits 1 on cancel and prints the path on success.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn picked(output: std::io::Result<Output>) -> anyhow::Result<Option<PathBuf>> {
     let output = output.map_err(|_| anyhow::anyhow!(FAILED))?;
     if output.status.code() == Some(1) {

@@ -20,15 +20,16 @@ use x11rb::{
 use crate::{
     linux_logic::{
         decode_file_uri_list, decode_gnome_copied_files, decode_html_bytes, encode_file_uri,
-        encode_gnome_copied_files, preferred_target,
+        encode_gnome_copied_files, preferred_target, text_names_files,
     },
     ClipboardSnapshot, Image, Result,
 };
 
 use super::{error, wayland_clipboard, x11::Worker};
 
-const MAX_SELECTION: usize = 32 * 1024 * 1024;
+const MAX_SELECTION: usize = 64 * 1024 * 1024;
 const MAX_TRANSFERS: usize = 4;
+const MAX_IMAGE_PIXELS: u64 = 25_000_000;
 
 x11rb::atom_manager! {
     Atoms: AtomCookie {
@@ -135,7 +136,9 @@ pub(crate) fn watch_clipboard(cb: Box<dyn Fn(ClipboardSnapshot) + Send>) -> Resu
                 if done {
                     let finished = pending.take().expect("active transfer");
                     conn.destroy_window(finished.window).map_err(error)?;
-                    cb(finished.snapshot);
+                    let mut snapshot = finished.snapshot;
+                    drop_path_text(&mut snapshot);
+                    cb(snapshot);
                 }
             }
         }
@@ -397,6 +400,15 @@ pub(super) fn file_paths(value: &[u8]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// File managers offer the paths of copied files as text too. That is not a second copy.
+pub(super) fn drop_path_text(snapshot: &mut ClipboardSnapshot) {
+    if snapshot.text.as_deref().is_some_and(|text| text_names_files(text, &snapshot.files)) {
+        snapshot.text = None;
+        snapshot.html = None;
+        snapshot.rtf = None;
+    }
+}
+
 pub(super) fn gnome_file_paths(value: &[u8]) -> Vec<PathBuf> {
     decode_gnome_copied_files(value)
         .into_iter()
@@ -407,12 +419,19 @@ pub(super) fn gnome_file_paths(value: &[u8]) -> Vec<PathBuf> {
 pub(super) fn decode_png(value: &[u8]) -> Option<Image> {
     let mut reader =
         image::ImageReader::with_format(std::io::Cursor::new(value), image::ImageFormat::Png);
+    // The same limits as on Windows: a screenshot of two 4K screens fits, also with 16 bits
+    // per channel.
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(MAX_IMAGE_PIXELS * 8);
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
     reader.limits(limits);
-    let rgba = reader.decode().ok()?.into_rgba8();
+    let decoder = reader.into_decoder().ok()?;
+    let (width, height) = image::ImageDecoder::dimensions(&decoder);
+    if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
+        return None;
+    }
+    let rgba = image::DynamicImage::from_decoder(decoder).ok()?.into_rgba8();
     let (width, height) = rgba.dimensions();
     Image::new(width, height, rgba.into_raw()).ok()
 }
@@ -700,7 +719,7 @@ fn set_selection(
                             .check()
                             .map_err(error)?;
                         } else if transfers.len() < MAX_TRANSFERS
-                            && value.len() <= if request.target == atoms.PNG { 64 << 20 } else { MAX_SELECTION }
+                            && value.len() <= MAX_SELECTION
                         {
                             conn.change_window_attributes(
                                 request.requestor,
@@ -853,6 +872,7 @@ pub(crate) fn read_now(primary: bool) -> Option<ClipboardSnapshot> {
     let _ = conn.destroy_window(window);
     let _ = conn.flush();
     finished?;
+    drop_path_text(&mut read.snapshot);
     Some(read.snapshot)
 }
 

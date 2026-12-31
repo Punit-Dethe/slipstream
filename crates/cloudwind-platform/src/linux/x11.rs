@@ -368,7 +368,24 @@ fn work_areas(conn: &RustConnection, root: Window, atoms: &Atoms) -> Vec<u32> {
         .map(|atom| read(atom, 0, 256))
         .unwrap_or_default();
     if per_monitor.is_empty() {
-        read(atoms._NET_WORKAREA, desktop.saturating_mul(4), 4)
+        let all = read(atoms._NET_WORKAREA, desktop.saturating_mul(4), 4);
+        let screen = conn.get_geometry(root).ok().and_then(|cookie| cookie.reply().ok());
+        match (&all[..], screen) {
+            // KDE on Wayland goes on in the old scale after the scale was changed. No panels take
+            // a third of the screen, or leave more free than there is.
+            (&[x, y, width, height], Some(screen)) if wayland_session() => {
+                let fits = |start: u32, size: u32, whole: u16| {
+                    let whole = u32::from(whole);
+                    start.saturating_add(size) <= whole && size >= whole / 3 * 2
+                };
+                if fits(x, width, screen.width) && fits(y, height, screen.height) {
+                    all
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => all,
+        }
     } else {
         per_monitor
     }

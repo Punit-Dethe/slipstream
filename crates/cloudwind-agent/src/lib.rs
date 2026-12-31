@@ -16,6 +16,8 @@ mod incoming_batch;
 mod install;
 mod lan;
 mod lan_http;
+#[cfg(all(target_os = "linux", feature = "shelf"))]
+pub mod linux_remote;
 mod linux_tray;
 mod macos_paths;
 mod os_memory;
@@ -245,6 +247,20 @@ fn default_config_path() -> Result<PathBuf> {
             .join("cloudwind")
             .join("config.json"))
     }
+}
+
+/// Whether `--config` names a profile of its own. On Linux the entry for the start at login
+/// may name the usual file too, and that must open the usual library.
+fn is_custom_config(config: Option<&Path>) -> bool {
+    let Some(config) = config else {
+        return false;
+    };
+    !cfg!(target_os = "linux")
+        || !default_config_path().is_ok_and(|usual| same_file(config, &usual))
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 fn config_path(cli: &Cli) -> Result<PathBuf> {
@@ -1284,7 +1300,19 @@ fn is_suspend_resume_jump(last_wall_s: u64, now_wall_s: u64) -> bool {
 pub fn run_desktop_app() -> Result<()> {
     run_app_action(
         parse_desktop_app_args(std::env::args_os().skip(1))?,
-        try_acquire_single_instance,
+        || {
+            #[allow(unused_mut)]
+            let mut guard = try_acquire_single_instance();
+            #[cfg(all(target_os = "linux", feature = "shelf"))]
+            if guard.is_none() && linux_remote::end_replaced_version() {
+                guard = try_acquire_single_instance();
+            }
+            #[cfg(all(target_os = "linux", feature = "shelf"))]
+            if !linux_remote::start(guard.is_some()) {
+                return None;
+            }
+            guard
+        },
     )
 }
 
@@ -1299,7 +1327,7 @@ fn run_app_action(
     let Some(_single_guard) = acquire() else {
         return Ok(());
     };
-    let custom_config = config.is_some();
+    let custom_config = is_custom_config(config.as_deref());
     let path = config.map_or_else(default_config_path, Ok)?;
     if !custom_config {
         ensure_default_config(&path)?;
@@ -1325,11 +1353,22 @@ fn run_app_action(
 #[cfg(target_os = "linux")]
 fn run_shortcut(config: &Path, keys: &str) -> Result<()> {
     use std::io::{Read, Write};
+    // The package asks for this when it is removed.
+    #[cfg(feature = "shelf")]
+    if keys == "none" {
+        shelf_ui::forget_gnome_keys();
+        return Ok(());
+    }
     let port = load(config)?.0.ui_port.unwrap_or(web::DEFAULT_UI_PORT);
     let token = fs::read_to_string(config.with_file_name("api-token"))
         .context("Slipstream is not running")?;
     let body = serde_json::json!({ "keys": keys }).to_string();
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
+        .inspect_err(|_| {
+            // It ended without a Quit, or was removed: give the keys back to the apps.
+            #[cfg(feature = "shelf")]
+            shelf_ui::forget_gnome_keys();
+        })
         .context("Slipstream is not running")?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     write!(
@@ -1386,7 +1425,7 @@ pub fn run_cli() -> Result<()> {
             no_tray,
         } => {
             let custom_ports = port.is_some() || ui_port.is_some();
-            let custom_config = cli.config.is_some();
+            let custom_config = is_custom_config(cli.config.as_deref());
             // Explicit CLI profiles support isolated diagnostics.
             let _single_guard = if custom_ports || custom_config {
                 None
@@ -1445,6 +1484,21 @@ mod tests {
         let first = fs::read(&path).unwrap();
         assert!(!ensure_default_config(&path).unwrap());
         assert_eq!(fs::read(&path).unwrap(), first);
+    }
+
+    #[test]
+    fn the_usual_config_file_is_no_profile_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!is_custom_config(None));
+        assert!(is_custom_config(Some(&dir.path().join("config.json"))));
+        #[cfg(target_os = "linux")]
+        assert!(!is_custom_config(Some(&default_config_path().unwrap())));
+        // The same file by another way.
+        let file = dir.path().join("config.json");
+        fs::write(&file, b"{}").unwrap();
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        assert!(same_file(&dir.path().join("sub/../config.json"), &file));
+        assert!(!same_file(&dir.path().join("other.json"), &file));
     }
 
     #[test]
