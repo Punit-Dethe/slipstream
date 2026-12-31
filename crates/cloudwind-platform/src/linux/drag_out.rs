@@ -156,6 +156,7 @@ fn begin(handle: &ShelfWindowHandle, payload: DragPayload) -> Result<DragOutcome
         types,
         content,
         icon,
+        helper: net.as_ref().and(xdnd::last_helper()),
         net,
         time,
         at: (pointer.root_x.into(), pointer.root_y.into()),
@@ -300,6 +301,8 @@ struct Drag {
     /// Large data going out in pieces: (requestor, property) -> (type, what, bytes sent).
     transfers: HashMap<(Window, Atom), (Atom, Part, usize)>,
     active: Option<Active>,
+    /// GNOME's helper window from before this drag.
+    helper: Option<xdnd::Helper>,
 }
 
 impl Drag {
@@ -444,7 +447,14 @@ impl Drag {
         hide(true);
         let found = find_target(&self.conn, &self.atoms, self.root, at);
         hide(false);
-        found
+        found.or_else(|| {
+            let helper = self.helper.filter(|helper| helper.listens(at))?;
+            Some(Target {
+                window: helper.window,
+                to: helper.window,
+                version: xdnd::VERSION,
+            })
+        })
     }
 
     fn is_shelf(&self, window: Window) -> bool {

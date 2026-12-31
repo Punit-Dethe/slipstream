@@ -8,6 +8,7 @@
 //! them. Nothing else of winit changes.
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     ffi::{c_int, c_void, CStr},
     sync::{Arc, Mutex, OnceLock},
@@ -23,7 +24,7 @@ use x11rb::{
     NONE,
 };
 
-use crate::{DropSink, PlatformError, Result};
+use crate::{DropSink, PlatformError, Point, Rect, Result};
 
 use super::error;
 
@@ -303,6 +304,8 @@ impl Drop for Registration {
 pub(super) struct OnTop {
     root: Window,
     wm_check: Atom,
+    /// The desktop's window that appeared last.
+    helper: Cell<Window>,
     strips: Arc<Mutex<Vec<Window>>>,
 }
 
@@ -314,7 +317,12 @@ impl OnTop {
             .reply()
             .map_err(error)?
             .atom;
-        Ok(Self { root, wm_check, strips: Arc::default() })
+        Ok(Self {
+            root,
+            wm_check,
+            helper: Cell::new(NONE),
+            strips: Arc::default(),
+        })
     }
 
     /// Where the strips that exist now have to be listed.
@@ -337,6 +345,7 @@ impl OnTop {
         if desktop.is_none_or(|desktop| desktop & program != event.window & program) {
             return;
         }
+        self.helper.set(event.window);
         let mut ours: Vec<Window> = targets(|targets| targets.keys().copied().collect());
         ours.extend(self.strips.lock().unwrap_or_else(|e| e.into_inner()).iter());
         let above = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
@@ -344,6 +353,52 @@ impl OnTop {
             let _ = conn.configure_window(window, &above);
         }
         let _ = conn.flush();
+    }
+
+    /// For every window that moves. The desktop makes a helper it hides tiny.
+    pub(super) fn moved(&self, event: &ConfigureNotifyEvent) {
+        if event.window == self.helper.get() && event.width > 1 && event.height > 1 {
+            let place = Rect::new(
+                event.x.into(),
+                event.y.into(),
+                event.width.into(),
+                event.height.into(),
+            );
+            let mut last = HELPER.lock().unwrap_or_else(|e| e.into_inner());
+            *last = Some(Helper {
+                window: event.window,
+                place,
+                count: last.map_or(0, |last| last.count.wrapping_add(1)),
+            });
+        }
+    }
+}
+
+/// The desktop's helper window, and the place of the app it stood for.
+///
+/// GNOME only shows its helper when the pointer comes to another window than before, counting
+/// from the last drag, and it does not count the shelf. So the second card in a row that goes
+/// straight to the same app finds no helper there. The hidden one still listens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Helper {
+    pub(super) window: Window,
+    place: Rect,
+    /// Tells one appearance from the next at the same place.
+    count: u32,
+}
+
+static HELPER: Mutex<Option<Helper>> = Mutex::new(None);
+
+/// The helper that appeared last, in this drag or one before.
+pub(super) fn last_helper() -> Option<Helper> {
+    *HELPER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Helper {
+    /// Whether it still listens at `at`: nothing appeared since, and there is no panel.
+    pub(super) fn listens(&self, at: (i32, i32)) -> bool {
+        let at = Point { x: at.0, y: at.1 };
+        self.place.contains(at) && last_helper() == Some(*self) && super::x11::in_work_area(at)
     }
 }
 

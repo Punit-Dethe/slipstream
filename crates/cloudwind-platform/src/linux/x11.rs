@@ -369,6 +369,17 @@ fn work_areas(conn: &RustConnection, root: Window, atoms: &Atoms) -> Vec<u32> {
     }
 }
 
+/// Whether a point is where windows go, and not on a panel or dock.
+pub(super) fn in_work_area(point: Point) -> bool {
+    with_display(|conn, index, atoms| {
+        let areas = work_areas(conn, conn.setup().roots[index].root, atoms);
+        Ok(areas.chunks_exact(4).any(|area| {
+            Rect::new(area[0] as i32, area[1] as i32, area[2], area[3]).contains(point)
+        }))
+    })
+    .unwrap_or(false)
+}
+
 /// Where the strips that feel the pointer belong for a shelf on `edge`: one per monitor, none
 /// while the active X11 window (a game, a video) fills the screen.
 pub fn edge_strips(edge: Edge) -> Vec<Rect> {
@@ -827,6 +838,11 @@ impl X11Inputs {
                 Event::MapNotify(event) => {
                     if let Some(on_top) = &on_top {
                         on_top.appeared(conn, &event);
+                    }
+                }
+                Event::ConfigureNotify(event) => {
+                    if let Some(on_top) = &on_top {
+                        on_top.moved(&event);
                     }
                 }
                 Event::RandrScreenChangeNotify(_) => callback(Input::Layout),
