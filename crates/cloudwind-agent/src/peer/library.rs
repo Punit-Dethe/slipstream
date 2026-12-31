@@ -9,7 +9,8 @@ use std::{
         mpsc::Receiver,
         Arc, Condvar, Mutex,
     },
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use cloudwind_shelf_core::{
@@ -35,7 +36,7 @@ pub(crate) struct LibrarySync {
     max_bytes: Box<Permission>,
     wake: Arc<Mutex<Option<Hook>>>,
     _events: Mutex<Receiver<ShelfEvent>>,
-    transfers: Mutex<BTreeMap<PathBuf, Arc<AtomicBool>>>,
+    transfers: Mutex<BTreeMap<PathBuf, Arc<Moving>>>,
     transfer_done: Condvar,
 }
 
@@ -44,21 +45,43 @@ enum Download {
     Busy,
 }
 
+/// An upload that has not moved for this long belongs to a connection that is gone, once the same
+/// device sends the file again. Without that the new one is refused until the old one times out.
+const STALLED: Duration = Duration::from_secs(1);
+
+struct Moving {
+    revoked: AtomicBool,
+    /// A newer upload has the file now.
+    replaced: AtomicBool,
+    last: Mutex<Instant>,
+}
+
 struct Transfer<'a> {
     sync: &'a LibrarySync,
     path: &'a Path,
-    revoked: Arc<AtomicBool>,
+    moving: Arc<Moving>,
 }
 
 impl Transfer<'_> {
     fn active(&self) -> bool {
-        !self.revoked.load(Ordering::Acquire)
+        !self.moving.revoked.load(Ordering::Acquire) && !self.replaced()
+    }
+
+    fn replaced(&self) -> bool {
+        self.moving.replaced.load(Ordering::Acquire)
+    }
+
+    fn moved(&self) {
+        *lock(&self.moving.last) = Instant::now();
     }
 }
 
 impl Drop for Transfer<'_> {
     fn drop(&mut self) {
         let mut transfers = lock(&self.sync.transfers);
+        if self.replaced() {
+            return;
+        }
         transfers.remove(self.path);
         if !self.active() {
             let _ = fs::remove_file(self.path);
@@ -493,9 +516,9 @@ impl LibrarySync {
             .collect();
         if !parts.is_empty() && matches!(self.store.library_blob_is_pending(hash), Ok(false)) {
             for path in parts {
-                if let Some(revoked) = transfers.get(&path) {
+                if let Some(moving) = transfers.get(&path) {
                     // The transfer owns the open file. Let its guard unlink it.
-                    revoked.store(true, Ordering::Release);
+                    moving.revoked.store(true, Ordering::Release);
                 } else {
                     let _ = fs::remove_file(path);
                 }
@@ -504,17 +527,40 @@ impl LibrarySync {
     }
 
     fn begin_transfer<'a>(&'a self, path: &'a Path) -> Result<Option<Transfer<'a>>, PeerError> {
+        self.begin(path, false)
+    }
+
+    /// An upload that comes again takes the place of its older one as soon as that does not move.
+    fn begin_upload<'a>(&'a self, path: &'a Path) -> Result<Option<Transfer<'a>>, PeerError> {
+        let start = Instant::now();
+        loop {
+            let transfer = self.begin(path, true)?;
+            if transfer.is_some() || start.elapsed() > STALLED {
+                return Ok(transfer);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn begin<'a>(&'a self, path: &'a Path, again: bool) -> Result<Option<Transfer<'a>>, PeerError> {
         let mut transfers = lock(&self.transfers);
-        if transfers.contains_key(path) {
-            return Ok(None);
+        if let Some(moving) = transfers.get(path) {
+            if !again || lock(&moving.last).elapsed() < STALLED {
+                return Ok(None);
+            }
+            moving.replaced.store(true, Ordering::Release);
         }
         fs::create_dir_all(path.parent().unwrap()).map_err(PeerError::Offline)?;
-        let revoked = Arc::new(AtomicBool::new(false));
-        transfers.insert(path.to_owned(), revoked.clone());
+        let moving = Arc::new(Moving {
+            revoked: AtomicBool::new(false),
+            replaced: AtomicBool::new(false),
+            last: Mutex::new(Instant::now()),
+        });
+        transfers.insert(path.to_owned(), moving.clone());
         Ok(Some(Transfer {
             sync: self,
             path,
-            revoked,
+            moving,
         }))
     }
 
@@ -709,9 +755,9 @@ impl LibrarySync {
     pub(crate) fn forget(&self, peer: &str) {
         let transfers = lock(&self.transfers);
         let parts = self.parts(peer);
-        for (path, revoked) in transfers.iter() {
+        for (path, moving) in transfers.iter() {
             if path.parent() == Some(parts.as_path()) {
-                revoked.store(true, Ordering::Release);
+                moving.revoked.store(true, Ordering::Release);
             }
         }
         let _ = self.store.library_forget(peer);
@@ -769,7 +815,7 @@ impl LibraryFeed for LibrarySync {
         }
         let path = self.parts(&peer.id).join(format!("{hash}-push.part"));
         let result: Result<u16, PeerError> = (|| {
-            let Some(transfer) = self.begin_transfer(&path)? else {
+            let Some(transfer) = self.begin_upload(&path)? else {
                 req.close_after();
                 return Ok(423);
             };
@@ -783,7 +829,11 @@ impl LibraryFeed for LibrarySync {
                 req.close_after();
                 return Ok(403);
             }
-            let result = receive_blob_part(&path, offset, size, hash, req, allowed, |_| {})?;
+            let result = receive_blob_part(&path, offset, size, hash, req, allowed, |_| transfer.moved())?;
+            if transfer.replaced() {
+                req.close_after();
+                return Ok(423);
+            }
             if let BlobPart::Complete(mut file) = result {
                 let guard = lock(&self.transfers);
                 if !allowed() {

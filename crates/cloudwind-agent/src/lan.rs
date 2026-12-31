@@ -35,6 +35,8 @@ const MAX_PAIR_BODY: u64 = 8192;
 const MAX_PUSH_BODY: u64 = 8192;
 const QUICK_IDEMPOTENCY_TTL_SECS: u64 = 24 * 3600;
 const PARTIAL_TTL: Duration = Duration::from_secs(24 * 3600);
+/// Checking a finished file and moving it to another disk takes no longer than this.
+const FINISH_LIMIT: Duration = Duration::from_secs(10 * 60);
 const MAX_QUICK_RECEIPTS: usize = 512;
 const MAX_CLIENT_ID_LEN: usize = 128;
 #[cfg(feature = "shelf")]
@@ -284,6 +286,8 @@ impl QuickReceiptStore {
 struct Slot {
     gen: u64,
     last: Instant,
+    /// Longest silence from now on, instead of `stale_after`.
+    keep: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -365,7 +369,7 @@ impl Lan {
             token: key.lan_auth_token(),
             flights: Mutex::new(Flights::default()),
             next_gen: AtomicU64::new(1),
-            stale_after: Duration::from_secs(15),
+            stale_after: Duration::from_secs(2),
             runtime: None,
             paired_devices: None,
             drops: None,
@@ -633,7 +637,7 @@ impl Lan {
         let mut f = self.flights.lock().unwrap_or_else(|e| e.into_inner());
         if f.slots
             .get(&sha)
-            .is_some_and(|s| s.last.elapsed() < self.stale_after)
+            .is_some_and(|s| s.last.elapsed() < s.keep.unwrap_or(self.stale_after))
         {
             return None;
         }
@@ -643,6 +647,7 @@ impl Lan {
             Slot {
                 gen,
                 last: Instant::now(),
+                keep: None,
             },
         );
         if let Some(partial) = partial {
@@ -745,6 +750,19 @@ impl Lan {
                 Ok(true)
             }
             _ => Ok(false),
+        }
+    }
+
+    /// All bytes are here. Checking them and moving the file into place must happen once.
+    fn finish_owned(&self, sha: &str, gen: u64) -> bool {
+        let mut f = self.flights.lock().unwrap_or_else(|e| e.into_inner());
+        match f.slots.get_mut(sha) {
+            Some(s) if s.gen == gen => {
+                s.last = Instant::now();
+                s.keep = Some(FINISH_LIMIT);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -1013,6 +1031,9 @@ impl Lan {
 
         if len < size {
             return Ok(Received::Progress { have: len });
+        }
+        if !self.finish_owned(&flight.sha, flight.gen) {
+            return Ok(Received::Busy);
         }
         let got = hex_lower(&hasher.finalize());
         if got != sha256 {
@@ -2963,6 +2984,25 @@ mod tests {
         assert!(!sidecar.exists());
         assert!(fresh.exists());
         assert!(active.exists());
+    }
+
+    #[test]
+    fn a_retry_takes_over_a_silent_upload_but_not_one_that_is_being_finished() {
+        let d = tempfile::tempdir().unwrap();
+        let state = Arc::new(State::load(&d.path().join("state")).unwrap());
+        let mut lan = Lan::new(state, &LibraryKey::generate());
+        lan.stale_after = Duration::from_millis(50);
+        let first = lan.acquire("job".into(), None).unwrap();
+        assert!(lan.acquire("job".into(), None).is_none());
+        std::thread::sleep(Duration::from_millis(80));
+        let second = lan.acquire("job".into(), None).unwrap();
+        assert!(!lan.finish_owned("job", first.gen));
+        drop(first);
+        assert!(lan.finish_owned("job", second.gen));
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(lan.acquire("job".into(), None).is_none());
+        drop(second);
+        assert!(lan.acquire("job".into(), None).is_some());
     }
 
     #[test]

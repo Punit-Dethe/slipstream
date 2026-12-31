@@ -387,6 +387,85 @@ fn slow_upload_does_not_block_another_hash_or_peer_removal() {
     });
 }
 
+/// The phone lost its network in the middle of a file. Its first connection stays open here, and
+/// the file that it sends again must not wait for that one to time out.
+#[test]
+fn a_file_sent_again_takes_over_from_a_dead_connection() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Arc::new(SqliteStore::open_in_memory(&root.path().join("source")).unwrap());
+    source.library_set_device(&"2".repeat(64)).unwrap();
+    let category = source
+        .sync_create_category("files", "Files", None)
+        .unwrap()
+        .category
+        .id;
+    let bytes: Vec<u8> = (0..192 * 1024u32).map(|i| (i / 7) as u8).collect();
+    shared_file(&source, &category, root.path().join("photo.bin"), &bytes);
+    let page = source.library_changes(None, 10).unwrap();
+    let peer = FakeConn {
+        source,
+        interrupt: false.into(),
+        resumed: false.into(),
+    }
+    .peer();
+    let dest = Arc::new(SqliteStore::open_in_memory(&root.path().join("dest")).unwrap());
+    let sync =
+        Arc::new(LibrarySync::new(dest.clone(), &"3".repeat(64), |_| Some(u64::MAX)).unwrap());
+    let hash = format!("{:x}", Sha256::digest(&bytes));
+    dest.apply_library_push(&peer.id, &page).unwrap();
+    let part = sync.parts(&peer.id).join(format!("{hash}-push.part"));
+    let server = {
+        let (sync, peer) = (sync.clone(), peer.clone());
+        TestServer::start(root.path(), move |req| {
+            let hash = req
+                .path
+                .strip_prefix("/lan/v1/peer/blob/")
+                .unwrap()
+                .to_owned();
+            assert!(sync.upload(&peer, &hash, req));
+        })
+    };
+    let upload = |offset: usize, reader: &mut dyn Read| {
+        let (size, len) = (bytes.len(), (bytes.len() - offset) as u64);
+        let path = format!("peer/blob/{hash}?size={size}&offset={offset}");
+        server
+            .client
+            .request("PUT", &path, &[], None, PeerBody::Stream { len, reader }, IDLE)
+            .map(|reply| reply.status)
+    };
+    thread::scope(|scope| {
+        let (release, wait) = flume::bounded::<()>(1);
+        let lost = scope.spawn(|| {
+            let (prefix, mut rest) = bytes.split_at(64 * 1024);
+            let mut wait = Some(wait);
+            let mut blocked = |buf: &mut [u8]| {
+                if let Some(wait) = wait.take() {
+                    let _ = wait.recv_timeout(Duration::from_secs(12));
+                }
+                rest.read(buf)
+            };
+            upload(0, &mut prefix.chain(ReadFn(&mut blocked)))
+        });
+        let start = Instant::now();
+        while part.metadata().map_or(0, |m| m.len()) < 64 * 1024 {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(5));
+        }
+        let start = Instant::now();
+        let again = upload(64 * 1024, &mut &bytes[64 * 1024..]);
+        let took = start.elapsed();
+        let _ = release.send(());
+        let lost = lost.join().unwrap();
+
+        assert_eq!(again.unwrap(), 200);
+        assert!(took < Duration::from_secs(4), "waited {took:?} for the dead connection");
+        assert!(!matches!(lost, Ok(200)));
+        assert!(!part.exists());
+        assert!(!dest.library_blob_is_pending(&hash).unwrap());
+        assert!(sync.transfers_idle());
+    });
+}
+
 #[test]
 fn concurrent_lan_fetch_waits_for_active_pull_instead_of_falling_back_to_drive() {
     let root = tempfile::tempdir().unwrap();

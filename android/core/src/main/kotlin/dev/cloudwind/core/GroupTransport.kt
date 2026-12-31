@@ -133,6 +133,8 @@ class LanLibraryRemote(private val lan: LanClient, override val id: String, priv
                 }
                 401 -> lan.throwAuthError(reply.code, body)
                 403 -> throw CollectionsOff()
+                // The computer has not noticed yet that the connection before this one broke off.
+                423 -> throw IOException("The computer is still busy with this file")
                 // Not wanted any more, or the file here is damaged. Neither improves by repeating it now.
                 else -> return false
             }
