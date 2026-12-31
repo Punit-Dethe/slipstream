@@ -23,6 +23,7 @@ How to run a comparison, and how far to trust a line below: the rules in [COVERA
 | A deliberate copy always goes out | Content that had just arrived was held back for 30 seconds, also when the person copied it again after something else | Test |
 | Try longer when another program holds the clipboard | A received copy went to history only, without a word | Test |
 | Put received pictures on the Windows clipboard as PNG as well | Some programs look only for PNG, or lose transparency with a bitmap | Test |
+| Large files never cost anything else its place | The size limit is about the disk: it covers only files stored for History alone, and the newest always stays. Text, files in collections and copied files still in their own folder neither count nor go. Dictations kept out of All don't use up its places | Test |
 | Keep text longer than files | A sentence costs nothing to keep. Files and pictures go after 15 days, text only by the item limit, now 1,000 for new installs. A shorter history that somebody chose still covers everything | Test |
 | One card for the same text from two computers | Two equal cards help nobody. The card moves to the top wherever it is copied next. Files stay separate, because each computer has its own | Test |
 | Pause leaves the clipboard alone in both directions | Somebody who pauses is handling something. A copy from another computer still goes to history | Reasoned |

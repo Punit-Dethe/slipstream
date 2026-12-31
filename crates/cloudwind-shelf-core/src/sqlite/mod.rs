@@ -1861,6 +1861,7 @@ impl SqliteStore {
                     SELECT created_at, id FROM items
                     WHERE lane = 'clipboard' AND favorite = 0 AND hidden_from_history = 0 AND saved_from IS NULL
                         AND secret_concealed = 0
+                        AND (NOT ?8 OR grain_dictation_id IS NULL)
                         AND (expires_at IS NULL OR NOT ((expires_at BETWEEN 0 AND ?5)
                             OR (?1 < 0 AND expires_at BETWEEN ?6 AND ?1)))
                     ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET ?2
@@ -1876,6 +1877,7 @@ impl SqliteStore {
                     SELECT seq FROM items
                     WHERE lane = 'clipboard' AND favorite = 0 AND hidden_from_history = 0 AND saved_from IS NULL
                         AND secret_concealed = 0
+                        AND (NOT ?8 OR grain_dictation_id IS NULL)
                         AND ((created_at <= ?3 AND (ptype IN ('file', 'pending_file') OR ?7))
                             OR (created_at, id) <= (SELECT created_at, id FROM cutoff))
                     ORDER BY created_at, id LIMIT ?4
@@ -1898,7 +1900,9 @@ impl SqliteStore {
                         RETENTION_BATCH,
                         if now < 0 { i64::MAX } else { now },
                         i64::MIN,
-                        policy.text_ages()
+                        policy.text_ages(),
+                        // Those that All does not show have no place in it to lose.
+                        self.hide_grain_in(&crate::LibraryTab::All)
                     ],
                     read_eviction,
                 )

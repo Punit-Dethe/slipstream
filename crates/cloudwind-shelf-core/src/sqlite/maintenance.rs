@@ -63,36 +63,47 @@ impl SqliteStore {
         })
     }
 
+    /// Whether this is a file that Slipstream keeps itself, rather than one it only points to.
+    fn is_inside(&self, path: &Path) -> bool {
+        path.starts_with(&self.shelf_dir) || path.starts_with(&self.shelf_dir_canon)
+    }
+
+    /// Keep the files that are here only for History within `budget`. Nothing else goes for its
+    /// size: text is small, a file in a collection stays on the disk anyway, and a copied file that
+    /// is still in its own folder takes no space here.
     pub(super) fn sweep_payload_budget(&self, budget: u64) -> Result<usize> {
         let conn = self.lock();
         let tx = conn.unchecked_transaction().db()?;
-        let mut total: f64 = tx
-            .query_row(
-                "SELECT total(payload_bytes) FROM items
-             WHERE lane = 'clipboard' AND favorite = 0 AND hidden_from_history = 0 AND saved_from IS NULL",
-                [],
-                |row| row.get(0),
-            )
-            .db()?;
-        if total <= budget as f64 {
-            return Ok(0);
-        }
         let gone = {
             let mut stmt = tx
                 .prepare(
                     "SELECT id, file_path, thumb, link_image, payload_bytes FROM items
                  WHERE lane = 'clipboard' AND favorite = 0 AND hidden_from_history = 0 AND saved_from IS NULL
-                   AND secret_concealed = 0
-                 ORDER BY created_at, id LIMIT ?1",
+                   AND secret_concealed = 0 AND category IS NULL AND ptype = 'file'
+                 ORDER BY created_at DESC, id DESC",
                 )
                 .db()?;
-            let mut rows = stmt.query([RETENTION_BATCH]).db()?;
+            let mut rows = stmt.query([]).db()?;
+            let mut left = budget;
+            let mut newest = true;
             let mut gone = Vec::new();
-            while total > budget as f64 {
-                let Some(row) = rows.next().db()? else { break };
-                total -= row.get::<_, i64>(4).db()? as f64;
-                gone.push(read_eviction(row).db()?);
+            while let Some(row) = rows.next().db()? {
+                let eviction = read_eviction(row).db()?;
+                if !eviction.1[0].as_deref().is_some_and(|path| self.is_inside(path)) {
+                    continue;
+                }
+                // What just arrived stays, however large it is, and does not cost the others their place.
+                if std::mem::take(&mut newest) {
+                    continue;
+                }
+                match left.checked_sub(row.get::<_, i64>(4).db()?.max(0) as u64) {
+                    Some(rest) => left = rest,
+                    None => gone.push(eviction),
+                }
             }
+            // The oldest first, should there be more than one round.
+            gone.reverse();
+            gone.truncate(RETENTION_BATCH);
             gone
         };
         self.expire_from_all(&conn, tx, gone)
@@ -124,8 +135,12 @@ impl SqliteStore {
                 "SELECT MIN(created_at) FROM items
                  WHERE lane = 'clipboard' AND favorite = 0 AND hidden_from_history = 0 AND saved_from IS NULL
                    AND secret_concealed = 0 AND created_at >= 0
-                   AND (ptype IN ('file', 'pending_file') OR ?1)",
-                [policy.text_ages()],
+                   AND (ptype IN ('file', 'pending_file') OR ?1)
+                   AND (NOT ?2 OR grain_dictation_id IS NULL)",
+                params![
+                    policy.text_ages(),
+                    self.hide_grain_in(&crate::LibraryTab::All)
+                ],
                 |row| row.get(0),
             )
             .ok()
@@ -308,6 +323,18 @@ mod tests {
         let recent = store
             .insert(NewItem::from_text(Lane::Clipboard, "??", origin.clone(), 2))
             .unwrap();
+        let newest_path = store.write_owned_file("new.pdf", b"1234567", false).unwrap();
+        store
+            .insert(NewItem::from_file(
+                Lane::Clipboard,
+                newest_path,
+                7,
+                "application/pdf",
+                None,
+                origin.clone(),
+                2,
+            ))
+            .unwrap();
         let favorite = store
             .insert(
                 NewItem::from_text(
@@ -355,10 +382,10 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(store.sweep(5, &policy), 3);
+        assert_eq!(store.sweep(5, &policy), 1);
         assert!(store.get(&old.id).is_none() && !old_path.exists());
-        assert!(store.get(&recent.id).is_none());
-        assert!(store.get(&kept.id).unwrap().hidden_from_history);
+        assert!(store.get(&recent.id).is_some());
+        assert!(!store.get(&kept.id).unwrap().hidden_from_history);
         store.maintain_idle(policy.preview_max_bytes).unwrap();
         assert!(store.get(&favorite.id).unwrap().thumb.is_none() && !thumb.exists());
         assert_eq!(
@@ -429,6 +456,95 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn large_files_do_not_push_out_the_rest_of_history() {
+        const MB: u64 = 1024 * 1024;
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open_in_state_dir(dir.path()).unwrap();
+        store
+            .upsert_category(Category {
+                id: "work".into(),
+                name: "Work".into(),
+                position: 0,
+                color: None,
+            })
+            .unwrap();
+        let text = store
+            .insert(NewItem::from_text(Lane::Clipboard, "a note", Origin::pc(None), 1))
+            .unwrap();
+        let file = |path: std::path::PathBuf, size: u64, at: u64| {
+            NewItem::from_file(
+                Lane::Clipboard,
+                path,
+                size,
+                "application/octet-stream",
+                None,
+                Origin::pc(None),
+                at,
+            )
+        };
+        let owned = |name: &str| store.write_owned_file(name, name.as_bytes(), false).unwrap();
+        let old_video = store.insert(file(owned("old.mp4"), 400 * MB, 2)).unwrap();
+        let picture = store.insert(file(owned("a.png"), MB, 3)).unwrap();
+        // Files in a collection stay on the disk whether or not All shows them.
+        let mut kept = Vec::new();
+        for i in 0..20 {
+            let new = file(owned(&format!("k{i}.bin")), 45 * MB, 4 + i);
+            kept.push(store.insert(new.in_category(Some("work".into()))).unwrap());
+        }
+        // Copied in the file manager: still in its own folder, nothing is stored here.
+        let copied = store
+            .insert(file(dir.path().join("elsewhere.iso"), 4_000 * MB, 30))
+            .unwrap();
+        let video = store.insert(file(owned("new.mp4"), 300 * MB, 31)).unwrap();
+        let policy = RetentionPolicy::default();
+        assert_eq!(store.sweep(40, &policy), 0, "everything has its place");
+        for item in kept.iter().chain([&text, &old_video, &picture, &copied, &video]) {
+            assert!(!store.get(&item.id).unwrap().hidden_from_history);
+        }
+
+        let latest = store.insert(file(owned("latest.mp4"), 600 * MB, 32)).unwrap();
+        assert_eq!(store.sweep(40, &policy), 1);
+        assert!(store.get(&old_video.id).is_none(), "the oldest video makes room");
+        for item in kept.iter().chain([&text, &picture, &copied, &video, &latest]) {
+            assert!(!store.get(&item.id).unwrap().hidden_from_history);
+        }
+    }
+
+    #[test]
+    fn dictations_kept_out_of_all_do_not_use_up_its_places() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open_in_state_dir(dir.path()).unwrap();
+        let old = store
+            .insert(NewItem::from_text(Lane::Clipboard, "mine", Origin::pc(None), 1))
+            .unwrap();
+        for i in 0..5u64 {
+            let mut said =
+                NewItem::from_text(Lane::Clipboard, format!("said {i}"), Origin::pc(None), 2 + i);
+            said.origin.grain_dictation_id = Some(format!("dictation-{i}"));
+            store.insert_grain_dictation(said).unwrap().unwrap();
+        }
+        let policy = RetentionPolicy {
+            clipboard_max_items: 3,
+            ..Default::default()
+        };
+        assert_eq!(store.sweep(10, &policy), 0);
+        assert!(store.get(&old.id).is_some());
+        // A short history has nothing to wait for either once only dictations are left.
+        let short = RetentionPolicy {
+            clipboard_max_age_secs: 86_400,
+            ..policy
+        };
+        assert_eq!(store.next_expiry_at(&short), Some(1 + 86_400));
+        store.set_favorite(&old.id, true).unwrap();
+        assert_eq!(store.next_expiry_at(&short), None);
+        store.set_favorite(&old.id, false).unwrap();
+
+        store.set_keep_grain_out_of_all(false);
+        assert_eq!(store.sweep(10, &policy), 3, "now All shows them, and they count");
+        assert!(store.get(&old.id).is_none());
     }
 
     #[test]

@@ -3,7 +3,9 @@
 //!
 //! Rules:
 //! - Favorites and concealed secrets stay. Collection membership prevents expiration of the file.
-//! - All has its own age, count and size limits, including files that also belong to collections.
+//! - All has its own age and count limits, including items that also belong to collections.
+//! - The size limit is about the disk. It covers only files that Slipstream keeps for All alone:
+//!   not text, not files in collections, not copied files that stay where they were.
 //! - Any non-exempt item whose `expires_at <= now` expires. Quick Send items get `expires_at` from
 //!   the Quick Send TTL at insert time ([`quick_send_expires_at`]); `None` means permanent ("Saved").
 //! - **Clipboard lane** (non-exempt only): an item survives only if it is among the newest
@@ -32,7 +34,7 @@ pub struct RetentionPolicy {
     pub clipboard_max_items: usize,
     /// Clipboard lane: drop (non-exempt) items at least this old.
     pub clipboard_max_age_secs: u64,
-    /// Total payload bytes for unprotected History rows.
+    /// Total bytes of the files stored only for History.
     pub clipboard_max_bytes: u64,
     /// Total bytes of rebuildable thumbnails and link preview images.
     pub preview_max_bytes: u64,
@@ -146,9 +148,11 @@ fn sort_newest_first(v: &mut [&Item]) {
     });
 }
 
-/// Which of `v`, sorted newest first, stay: young enough or text, and within the count and the size.
+/// Which of `v`, sorted newest first, stay: young enough or text, within the count, and for files
+/// that are here only for History also within the size. The newest of those always stays.
 fn clipboard_kept(v: &[&Item], now: u64, policy: &RetentionPolicy) -> Vec<bool> {
-    let mut remaining = Some(policy.clipboard_max_bytes);
+    let mut left = policy.clipboard_max_bytes;
+    let mut newest = true;
     v.iter()
         .enumerate()
         .map(|(rank, item)| {
@@ -161,8 +165,12 @@ fn clipboard_kept(v: &[&Item], now: u64, policy: &RetentionPolicy) -> Vec<bool> 
             if aged || rank >= policy.clipboard_max_items {
                 return false;
             }
-            remaining = remaining.and_then(|left| left.checked_sub(item.payload.size()));
-            remaining.is_some()
+            if !is_file || item.is_categorized() || std::mem::take(&mut newest) {
+                return true;
+            }
+            let rest = left.checked_sub(item.payload.size());
+            left = rest.unwrap_or(left);
+            rest.is_some()
         })
         .collect()
 }

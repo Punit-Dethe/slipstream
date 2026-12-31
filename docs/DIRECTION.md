@@ -56,8 +56,8 @@ Cloudwind is turning into a **clipboard-first app with fast two-way phone ↔ PC
 - **LocalSend interop is removed.** Cloudwind's own phone app and LAN protocol replace it.
 - **The desktop app is the only UI.** The HTML web dashboard is retired; its remaining useful settings
   move into the desktop app; settings that aren't useful are dropped. Dark only, no light mode.
-- **Hardening defaults** (from the audits): History keeps 500 items / 15 days / 512 MB of unprotected
-  payload (favorites, categories and kept items are never auto-deleted); phone → category files are capped
+- **Hardening defaults** (from the audits): History keeps 500 items / 15 days / 512 MB of files
+  that are stored only for History (favorites, categories and kept items are never auto-deleted); phone → category files are capped
   at 50 MB with a one-tap "Quick Send instead"; PC → phone sends auto-download up to 100 MB and ask above
   that; the outbox is per paired phone; data stays in `%USERPROFILE%\.config\cloudwind` for now.
 
