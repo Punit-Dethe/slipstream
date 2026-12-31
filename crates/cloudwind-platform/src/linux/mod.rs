@@ -16,7 +16,7 @@ pub use drag_out::drag_in_progress;
 pub(crate) use drag_out::start_drag;
 pub(crate) use drop_in::{register_drop_target, DropGuardInner};
 pub use drop_in::{drag_over, drop_pending, forget_dead_drag};
-pub use xdnd::{attach_display, set_ui_runner, EdgeDrag};
+pub use xdnd::{attach_display, set_ui_runner, DragWatch, EdgeDrag};
 
 pub use x11::{accept_keyboard, place, prepare_window, release_display, sample_pick_keys, window_id};
 pub use x11::{sample_pointer, xdnd_active, Input, PointerSample, PointerWatch, X11Inputs};

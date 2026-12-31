@@ -141,7 +141,7 @@ fn begin(handle: &ShelfWindowHandle, payload: DragPayload) -> Result<DragOutcome
         .check()
         .map_err(error)?;
     let icon = Icon::new(&conn, screen, &content, scale).ok();
-    let net = if super::wayland_session() {
+    let net = if super::wayland_session() && mutter(&conn, root) {
         Net::new(&conn, screen)?
     } else {
         None
@@ -321,6 +321,8 @@ impl Drag {
             }
             if let Some(motion) = motion {
                 self.motion(&motion)?;
+                // Its questions to the server may have brought more events along.
+                continue;
             }
             if self.phase == Phase::Done {
                 break;
@@ -940,7 +942,22 @@ impl Icon {
     }
 }
 
-/// A clear window that lies under the pointer for the whole drag, on Wayland desktops only.
+/// GNOME's window manager and the ones built on it (Budgie, elementary, Cinnamon).
+fn mutter(conn: &RustConnection, root: Window) -> bool {
+    let read = |window, name: &[u8]| -> Option<Vec<u8>> {
+        let atom = conn.intern_atom(true, name).ok()?.reply().ok()?.atom;
+        let property = conn.get_property(false, window, atom, AtomEnum::ANY, 0, 64).ok()?;
+        Some(property.reply().ok()?.value)
+    };
+    let name = read(root, b"_NET_SUPPORTING_WM_CHECK")
+        .and_then(|window| Some(u32::from_ne_bytes(window.get(..4)?.try_into().ok()?)))
+        .and_then(|window| read(window, b"_NET_WM_NAME"))
+        .unwrap_or_default();
+    let name = String::from_utf8_lossy(&name);
+    name.contains("GNOME Shell") || name.contains("Mutter")
+}
+
+/// A clear window that lies under the pointer for the whole drag, on GNOME Wayland only.
 ///
 /// When the button goes up over something that takes no drop, GNOME ends the drag on its
 /// side and gives the pointer to whatever is there. Over the desktop or a Wayland window

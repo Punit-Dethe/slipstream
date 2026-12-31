@@ -421,6 +421,12 @@ struct DesktopDropSink {
 #[cfg(any(windows, target_os = "linux"))]
 impl cloudwind_platform::DropSink for DesktopDropSink {
     fn on_enter(&self, p: cloudwind_platform::IncomingDrag) {
+        #[cfg(target_os = "linux")]
+        let label = match describe_offered_drag(&p.formats) {
+            Some(label) => label,
+            None => return,
+        };
+        #[cfg(windows)]
         let label = describe_incoming_drag(&p);
         let weak = self.window.clone();
         let _ = slint::invoke_from_event_loop(move || {
@@ -530,7 +536,24 @@ impl cloudwind_platform::DropSink for DesktopDropSink {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+/// Before the drop only the names of the formats are known. `None`: nothing we can send.
+#[cfg(target_os = "linux")]
+fn describe_offered_drag(formats: &[String]) -> Option<&'static str> {
+    let has = |name: &str| formats.iter().any(|format| format == name);
+    if has("text/x-moz-url") {
+        Some("Release to send link")
+    } else if has("text/uri-list") {
+        Some("Release to send files")
+    } else if formats.iter().any(|f| f.starts_with("text/plain") || f.ends_with("STRING")) {
+        Some("Release to send text")
+    } else if has("image/png") {
+        Some("Release to send image")
+    } else {
+        has("text/html").then_some("Release to send text")
+    }
+}
+
+#[cfg(windows)]
 fn describe_incoming_drag(p: &cloudwind_platform::IncomingDrag) -> String {
     if !p.files.is_empty() {
         let n = p.files.len();
@@ -1257,6 +1280,21 @@ fn read_clipboard_text() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_hint_names_what_is_dragged_before_its_data_is_known() {
+        let hint = |formats: &[&str]| {
+            let formats: Vec<_> = formats.iter().map(|&format| format.to_owned()).collect();
+            describe_offered_drag(&formats)
+        };
+        let files = ["application/vnd.portal.files", "text/uri-list", "text/plain;charset=utf-8"];
+        assert_eq!(hint(&files), Some("Release to send files"));
+        assert_eq!(hint(&["text/x-moz-url", "text/uri-list"]), Some("Release to send link"));
+        assert_eq!(hint(&["UTF8_STRING", "text/html"]), Some("Release to send text"));
+        assert_eq!(hint(&["image/png"]), Some("Release to send image"));
+        assert_eq!(hint(&["application/x-strange"]), None);
+    }
 
     #[test]
     fn finish_compose_keeps_draft_on_failure_and_clears_on_success() {

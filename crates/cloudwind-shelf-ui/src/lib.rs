@@ -6451,7 +6451,9 @@ impl ShelfController {
                             let poll = Rc::new(RefCell::new(Some(Timer::default())));
                             let poll_ref = Rc::clone(&poll);
                             let weak_poll = weak.clone();
-                            let state_poll = Rc::clone(&state);
+                            // Weak: Slint drops this closure while it holds its list of timers, and
+                            // the state owns timers too. The shelf may close during the drag.
+                            let state_poll = Rc::downgrade(&state);
                             if let Some(timer) = poll.borrow().as_ref() {
                                 timer.start(
                                     TimerMode::Repeated,
@@ -6459,7 +6461,9 @@ impl ShelfController {
                                     move || {
                                         if !drag_in_progress() {
                                             poll_ref.borrow_mut().take();
-                                            finish_drag(&weak_poll, &state_poll);
+                                            if let Some(state) = state_poll.upgrade() {
+                                                finish_drag(&weak_poll, &state);
+                                            }
                                         }
                                     },
                                 );

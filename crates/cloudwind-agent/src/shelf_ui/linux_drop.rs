@@ -9,6 +9,8 @@ use super::*;
 const ARRIVAL_TIME: Duration = Duration::from_millis(2500);
 /// A drag that leaves may come straight back.
 const LEAVE_GRACE: Duration = Duration::from_millis(250);
+/// How soon after a press in another app its drag begins, or the press was just a click.
+const DRAG_START_TIME: Duration = Duration::from_millis(350);
 
 #[derive(Default)]
 pub(super) struct DropState {
@@ -17,6 +19,11 @@ pub(super) struct DropState {
     at: Cell<Option<LogicalPosition>>,
     saving: Cell<bool>,
     ticks: Cell<u32>,
+    /// The keyboard went to another app: for a click there, or for a drag to the shelf.
+    press: RefCell<Option<linux::DragWatch>>,
+    press_timer: Timer,
+    /// The shelf was open before the drag began.
+    was_open: Cell<bool>,
 }
 
 impl Host {
@@ -37,6 +44,33 @@ impl Host {
         self.drops.guard.borrow_mut().take();
         self.drops.at.set(None);
         self.drops.saving.set(false);
+        self.keyboard_is_back();
+    }
+
+    pub(super) fn keyboard_is_back(&self) {
+        self.drops.press_timer.stop();
+        self.drops.press.borrow_mut().take();
+    }
+
+    /// X11 tells when a press in another app ends: the shelf closes then, or stays for a drag.
+    /// On a Wayland desktop only the lost keyboard tells of the press, so see whether a drag
+    /// follows it.
+    pub(super) fn close_unless_dragging(&self) {
+        *self.drops.press.borrow_mut() = linux::DragWatch::new().ok();
+        self.drops.press_timer.start(TimerMode::SingleShot, DRAG_START_TIME, || {
+            with_host(|host| {
+                let watch = host.drops.press.borrow_mut().take();
+                if !host.can_dismiss() {
+                    // The drag is here already, or something else keeps the shelf open.
+                    return;
+                }
+                if watch.is_some_and(|watch| watch.started()) {
+                    host.wait_for_drag(true);
+                } else {
+                    host.report(host.hide());
+                }
+            });
+        });
     }
 
     /// A drag from another app reached the closed shelf's edge.
@@ -46,11 +80,17 @@ impl Host {
         }
         self.show(ShowReason::Hotkey)?;
         if self.visibility.is_open() {
-            self.opened_for_drag.set(true);
-            self.set_drop_mode(true);
-            self.close_drag_after(ARRIVAL_TIME);
+            self.wait_for_drag(false);
         }
         Ok(())
+    }
+
+    /// Show where to drop, and close again if the drag does not come.
+    fn wait_for_drag(&self, was_open: bool) {
+        self.drops.was_open.set(was_open);
+        self.opened_for_drag.set(true);
+        self.set_drop_mode(true);
+        self.close_drag_after(ARRIVAL_TIME);
     }
 
     /// The drag left the shelf (or ended elsewhere): close a shelf that only opened for it, give
@@ -139,7 +179,12 @@ impl Host {
         self.drag_close_timer.stop();
         if self.opened_for_drag.replace(false) {
             // Like a shelf opened by resting at the edge: it closes when the pointer has left.
-            self.hover_open.set(true);
+            self.hover_open.set(!self.drops.was_open.get());
+        }
+        if linux::wayland_session() && !linux::wayland_windows() {
+            // The other app has the keyboard. Only when the shelf loses it do we hear of a click
+            // elsewhere, which closes the shelf.
+            self.report(self.focus(false));
         }
         if target.is_empty() {
             self.set_drop_mode(false);

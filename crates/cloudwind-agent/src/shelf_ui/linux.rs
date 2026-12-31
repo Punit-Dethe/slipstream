@@ -560,7 +560,7 @@ impl Host {
                 || self.controller.borrow().as_ref().is_some_and(|controller| {
                     let ui = controller.window();
                     controller.is_dragging()
-                        || ui.get_keyboard_active()
+                        || (ui.get_keyboard_active() && !self.hover_open.get())
                         || ui.get_category_menu_open()
                         || ui.get_pill_menu_open()
                         || ui.get_secret_auth_in_flight()
@@ -704,6 +704,16 @@ impl Host {
             ui.set_keyboard_active(focused && ui.get_mode() == UiShelfMode::Normal);
             was_active
         });
+        if focused {
+            self.keyboard_is_back();
+        } else if was_active
+            && self.can_dismiss()
+            && linux::wayland_session()
+            && !linux::wayland_windows()
+        {
+            self.close_unless_dragging();
+            return;
+        }
         // On X11, an outside press can become a drag into the shelf. Wait for button release.
         if !focused
             && was_active

@@ -36,6 +36,8 @@ const MAX_TEXT: usize = 4 * 1024 * 1024;
 const MAX_PNG: usize = 64 * 1024 * 1024;
 /// A source may be silent this long while it prepares the data.
 const SOURCE_TIME: Duration = Duration::from_secs(5);
+/// How long a drop waits for the shelf to become the active window.
+const ACTIVATION_TIME: Duration = Duration::from_secs(1);
 
 pub(crate) struct DropGuardInner {
     _x11: Option<xdnd::Registration>,
@@ -83,6 +85,43 @@ struct Session {
 /// Another app is dragging over one of our windows right now.
 pub fn drag_over() -> bool {
     SESSION.with_borrow(Option::is_some)
+}
+
+impl Session {
+    fn fetch(&self, time: Timestamp) -> Result<IncomingDrag> {
+        let until = Instant::now() + ACTIVATION_TIME;
+        let mut drop = fetch(self, time)?;
+        // KDE hands the data of Wayland apps only to an active X11 window, and the shelf does
+        // not become active by a drag over it.
+        if drop.is_empty() && super::wayland_session() && Instant::now() < until {
+            self.activate()?;
+            while drop.is_empty() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(40));
+                drop = fetch(self, time)?;
+            }
+        }
+        Ok(drop)
+    }
+
+    fn activate(&self) -> Result<()> {
+        super::accept_keyboard(self.window)?;
+        let root = self.conn.setup().roots[self.screen].root;
+        // 2: on behalf of the user, who just dropped something here.
+        let words = [2, x11rb::CURRENT_TIME, 0, 0, 0];
+        let event = ClientMessageEvent::new(32, self.window, self.atoms._NET_ACTIVE_WINDOW, words);
+        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        self.conn.send_event(false, root, mask, event).map_err(error)?;
+        self.conn.flush().map_err(error)
+    }
+
+    /// The last word to the source. The connection closes after it, so wait until it is out.
+    fn finish(&self, accepted: bool) -> Result<()> {
+        let answer = xdnd::finished(&self.atoms, self.window, accepted);
+        let (to, kind) = (self.source, self.atoms.XdndFinished);
+        xdnd::send(&self.conn, to, to, kind, answer)?;
+        self.conn.get_input_focus().map_err(error)?.reply().map_err(error)?;
+        Ok(())
+    }
 }
 
 thread_local! {
@@ -239,11 +278,7 @@ fn dropped_here(sink: &Arc<dyn DropSink>, time: Timestamp) -> Result<()> {
     let Some(session) = SESSION.with_borrow_mut(Option::take) else {
         return Ok(());
     };
-    let done = |accepted| {
-        let answer = xdnd::finished(&session.atoms, session.window, accepted);
-        let (to, kind) = (session.source, session.atoms.XdndFinished);
-        xdnd::send(&session.conn, to, to, kind, answer)
-    };
+    let done = |accepted| session.finish(accepted);
     if !session.accepted {
         sink.on_leave();
         return done(false);
@@ -263,16 +298,12 @@ fn dropped_here(sink: &Arc<dyn DropSink>, time: Timestamp) -> Result<()> {
         .stack_size(512 * 1024)
         .spawn(move || {
             let drop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                fetch(&session, time)
+                session.fetch(time)
             }))
             .ok()
             .and_then(Result::ok)
             .filter(|drop| !drop.is_empty());
-            trace(format_args!("in: fetched {drop:?}"));
-            let answer = xdnd::finished(&session.atoms, session.window, drop.is_some());
-            let (to, kind) = (session.source, session.atoms.XdndFinished);
-            let _ = xdnd::send(&session.conn, to, to, kind, answer);
-            let _ = session.conn.get_input_focus().map(|cookie| cookie.reply());
+            let _ = session.finish(drop.is_some());
             let at = session.at;
             deliver(sink, drop, at);
         });
@@ -284,6 +315,10 @@ fn dropped_here(sink: &Arc<dyn DropSink>, time: Timestamp) -> Result<()> {
 
 /// Hand a fetched drop to its window on the UI thread.
 pub(super) fn deliver(sink: Arc<dyn DropSink>, drop: Option<IncomingDrag>, at: Point) {
+    trace(format_args!(
+        "in: fetched {:?}",
+        drop.as_ref().map(|d| (d.files.len(), d.text.as_ref().map(String::len), d.url.is_some(), d.image.is_some()))
+    ));
     xdnd::on_ui(move || {
         match drop {
             Some(drop) => sink.on_drop(drop, at),

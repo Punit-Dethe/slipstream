@@ -33,6 +33,7 @@ x11rb::atom_manager! {
     pub(super) Atoms: AtomCookie {
         XdndAware,
         XdndProxy,
+        _NET_ACTIVE_WINDOW,
         XdndSelection,
         XdndTypeList,
         XdndEnter,
@@ -340,6 +341,35 @@ impl EdgeDrag {
             send(conn, words[0], words[0], self.atoms.XdndFinished, reply)?;
         }
         Ok(false)
+    }
+}
+
+/// Notices that some program begins a drag: it takes `XdndSelection`, and compositors take it for
+/// Wayland apps. Nothing says when the drag ends without coming here.
+pub struct DragWatch(RustConnection);
+
+impl DragWatch {
+    pub fn new() -> Result<Self> {
+        use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
+        let (conn, screen) = x11rb::connect(None).map_err(error)?;
+        let root = conn.setup().roots[screen].root;
+        let atom = conn.intern_atom(false, b"XdndSelection").map_err(error)?;
+        conn.xfixes_query_version(5, 0).map_err(error)?.reply().map_err(error)?;
+        let atom = atom.reply().map_err(error)?.atom;
+        conn.xfixes_select_selection_input(root, atom, SelectionEventMask::SET_SELECTION_OWNER)
+            .map_err(error)?
+            .check()
+            .map_err(error)?;
+        Ok(Self(conn))
+    }
+
+    pub fn started(&self) -> bool {
+        while let Ok(Some(event)) = self.0.poll_for_event() {
+            if matches!(event, Event::XfixesSelectionNotify(event) if event.owner != x11rb::NONE) {
+                return true;
+            }
+        }
+        false
     }
 }
 
