@@ -903,7 +903,7 @@ struct ItemDetail: View {
             formatter.unitsStyle = .short
             parts.append(formatter.localizedString(for: Date(timeIntervalSince1970: seconds), relativeTo: Date()))
         }
-        if fileSize > 0 && (isFileHero || isMedia) {
+        if fileSize > 0 && isMedia {
             parts.append(ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file))
         } else if let bodyText, !isColor && link == nil {
             let words = bodyText.split(whereSeparator: \.isWhitespace).count
@@ -1149,7 +1149,7 @@ struct ItemDetail: View {
                         .resizable()
                         .scaledToFit()
                         .clipShape(.rect(cornerRadius: 22, style: .continuous))
-                        .frame(maxWidth: .infinity, maxHeight: 420)
+                        .frame(maxWidth: .infinity, maxHeight: 460)
                 } else if let thumbnail {
                     Image(uiImage: thumbnail)
                         .resizable()
@@ -1159,13 +1159,14 @@ struct ItemDetail: View {
                             if isVideo {
                                 Image(systemName: "play.fill")
                                     .font(.system(size: 21, weight: .semibold))
+                                    .foregroundStyle(.white)
                                     .offset(x: 2)
                                     .frame(width: 58, height: 58)
-                                    .background(.ultraThinMaterial, in: Circle())
+                                    .background(Color.black.opacity(0.62), in: Circle())
                                     .accessibilityHidden(true)
                             }
                         }
-                        .frame(maxWidth: .infinity, maxHeight: 420)
+                        .frame(maxWidth: .infinity, maxHeight: 460)
                 } else {
                     MetallicFileGlyph(symbol: clipIcon(current?.kind ?? "file", mime), size: 60)
                         .frame(maxWidth: .infinity)

@@ -74,6 +74,7 @@ struct RoundToolbarIcon: View {
 
     var body: some View {
         Image(systemName: symbol)
+            .symbolRenderingMode(.monochrome)
             .font(.system(size: 15, weight: .medium))
             .foregroundStyle(faded ? Theme.ink3 : Theme.ink)
             .frame(width: 34, height: 34)
@@ -91,7 +92,7 @@ struct ConnectionButton: View {
     var body: some View {
         if let status = model.connectionStatus {
             Button { isOpen = true } label: {
-                RoundToolbarIcon(symbol: status.cloudOnly ? "icloud" : "desktopcomputer", faded: status.tone == .away)
+                RoundToolbarIcon(symbol: status.cloudOnly ? "icloud" : "display", faded: status.tone == .away)
                     .overlay(alignment: .center) {
                         if status.tone != .away {
                             Circle()

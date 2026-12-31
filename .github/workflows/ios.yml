@@ -103,7 +103,7 @@ jobs:
             for screen in "$@"; do
               xcrun simctl terminate "$device" app.slipstream.ios || true
               xcrun simctl launch "$device" app.slipstream.ios "--screenshot-$screen"
-              sleep 3
+              sleep 4
               xcrun simctl io "$device" screenshot "ios/build/screenshots/$prefix$screen.png"
             done
           }

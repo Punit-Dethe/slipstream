@@ -263,20 +263,21 @@ struct PlaceTile: View {
     var isNew = false
 
     @ScaledMetric(relativeTo: .subheadline) private var scale: CGFloat = 1
+    private var grown: CGFloat { min(scale, 1.6) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 8) {
                 Group {
                     if let lock {
-                        MetallicFileGlyph(symbol: lock == .open ? "lock.open" : "lock", size: 25)
+                        MetallicFileGlyph(symbol: lock == .open ? "lock.open" : "lock", size: 25 * grown)
                     } else {
                         Image(systemName: symbol)
-                            .font(.system(size: 21, weight: isNew ? .light : .regular))
+                            .font(.system(size: 21 * grown, weight: isNew ? .light : .regular))
                             .foregroundStyle(tint)
                     }
                 }
-                .frame(height: 26)
+                .frame(height: 26 * grown)
                 Spacer(minLength: 0)
                 if lock == nil, count > 0 {
                     Text("\(count)").font(.footnote).foregroundStyle(Theme.ink2).monospacedDigit()
@@ -291,7 +292,7 @@ struct PlaceTile: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 92 * min(scale, 1.6))
+        .frame(height: 92 * grown)
         .background(Theme.card, in: .rect(cornerRadius: Theme.cardRadius, style: .continuous))
         .contentShape(.rect(cornerRadius: Theme.cardRadius, style: .continuous))
         .accessibilityElement(children: .ignore)
