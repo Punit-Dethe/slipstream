@@ -5,6 +5,8 @@ pub(crate) use clipboard::{clipboard_token, write_peer_clipboard};
 mod file_dialog;
 pub use file_dialog::{choose_files, FileDialog};
 mod keyring;
+mod launch;
+pub use launch::activation_token;
 mod media_facts;
 mod paste_watch;
 mod relaunch;

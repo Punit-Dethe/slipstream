@@ -196,6 +196,8 @@ pub fn attach(window: &MainWindow) {
                 w.window().with_winit_window(|ww| {
                     let _ = ww.drag_window();
                 });
+                #[cfg(target_os = "linux")]
+                end_press(&w);
             }
         });
     }
@@ -213,10 +215,29 @@ pub fn attach(window: &MainWindow) {
                     w.window().with_winit_window(|ww| {
                         let _ = ww.drag_resize_window(direction);
                     });
+                    end_press(&w);
                 }
             }
         });
     }
+}
+
+/// The desktop moves or resizes the window from here on and keeps the release of the button to
+/// itself. Without one the strip that was pressed would get every later press too.
+#[cfg(target_os = "linux")]
+fn end_press(window: &MainWindow) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let weak = window.as_weak();
+    // Not from inside the press itself.
+    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+        if let Some(window) = weak.upgrade() {
+            window.window().dispatch_event(WindowEvent::PointerReleased {
+                position: slint::LogicalPosition::new(-1.0, -1.0),
+                button: PointerEventButton::Left,
+            });
+            window.window().dispatch_event(WindowEvent::PointerExited);
+        }
+    });
 }
 
 #[cfg(target_os = "macos")]

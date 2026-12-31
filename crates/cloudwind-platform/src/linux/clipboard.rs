@@ -419,13 +419,19 @@ pub(super) fn gnome_file_paths(value: &[u8]) -> Vec<PathBuf> {
 pub(super) fn decode_png(value: &[u8]) -> Option<Image> {
     let mut reader =
         image::ImageReader::with_format(std::io::Cursor::new(value), image::ImageFormat::Png);
-    // The same limits as on Windows: a screenshot of two 4K screens fits.
+    // The same limits as on Windows: a screenshot of two 4K screens fits, also with 16 bits
+    // per channel.
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(MAX_IMAGE_PIXELS * 4);
+    limits.max_alloc = Some(MAX_IMAGE_PIXELS * 8);
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
     reader.limits(limits);
-    let rgba = reader.decode().ok()?.into_rgba8();
+    let decoder = reader.into_decoder().ok()?;
+    let (width, height) = image::ImageDecoder::dimensions(&decoder);
+    if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
+        return None;
+    }
+    let rgba = image::DynamicImage::from_decoder(decoder).ok()?.into_rgba8();
     let (width, height) = rgba.dimensions();
     Image::new(width, height, rgba.into_raw()).ok()
 }
