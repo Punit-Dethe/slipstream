@@ -2865,6 +2865,32 @@ fn the_whole_list_does_not_read_everything_again() {
 }
 
 #[test]
+fn a_start_with_much_to_merge_reads_the_files_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let shared = cat(&a, "Shared");
+    for i in 0..60 {
+        note(&a, &shared, &format!("note {i}"));
+    }
+    flush(&mut computer(a, &cloud, 1));
+    flush(&mut computer(b.clone(), &cloud, 2));
+    // The program was closed before it had merged what it knew of.
+    for bucket in 0..=COLLECTIONS {
+        b.cloud_mark_rebuild(bucket).unwrap();
+    }
+    let mut again = computer(b, &cloud, 2);
+    let before = cloud.offsets().len();
+    cloud.slow_downloads(std::time::Duration::from_millis(20));
+    flush(&mut again);
+    let reads = cloud.offsets().len() - before;
+    let alone = cloud.downloads_alone();
+    assert!(reads > 12, "{reads}");
+    assert!(alone * 4 < reads, "{alone} of {reads} one at a time");
+}
+
+#[test]
 fn a_waiting_file_does_not_wait_for_changes_to_be_sent() {
     let dir = tempfile::tempdir().unwrap();
     let cloud = Fake::default();

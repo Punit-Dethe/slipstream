@@ -35,7 +35,9 @@ use wire::*;
 const SILENT: i64 = 180 * 24 * 60 * 60;
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
-const STATE_READERS: usize = 4;
+const STATE_WRITERS: usize = 4;
+/// As many as Drive's connections that are kept open.
+const STATE_READERS: usize = 6;
 const REMOVAL_CHECKED: &str = "cloud_removal_checked";
 
 fn poll_interval(quiet: bool) -> i64 {
@@ -810,6 +812,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             return Ok(());
         }
         self.files.interrupt();
+        self.prefetch_buckets(buckets)?;
         let stage = tempfile::tempdir_in(self.cache.path())?;
         let aggregate =
             SqliteStore::open(&stage.path().join("merge.db"), &stage.path().join("shelf"))?;
@@ -845,6 +848,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                     self.shelf.cloud_mark_rebuild(bucket)?;
                 }
                 buckets.extend(0..COLLECTIONS);
+                self.prefetch_buckets(buckets)?;
             }
             collection_alias_digest = Some(digest);
         }
@@ -963,6 +967,21 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         });
     }
 
+    /// A merge needs the files of every device, also those that did not change. After a start
+    /// none of them is here.
+    fn prefetch_buckets(&self, buckets: &BTreeSet<u8>) -> anyhow::Result<()> {
+        let mut wanted = Vec::new();
+        for &bucket in buckets {
+            let mut after = String::new();
+            while let Some(object) = self.shelf.cloud_bucket_objects(bucket, &after)? {
+                after.clone_from(&object.key);
+                wanted.push(object);
+            }
+        }
+        self.prefetch_states(wanted);
+        Ok(())
+    }
+
     fn drop_cached(&self, key: &str) -> io::Result<()> {
         match std::fs::remove_file(self.cache_path(key)) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -1049,7 +1068,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         let mut changed = false;
         let mut failure = None;
         let buckets = self.work.iter().rev().copied().collect::<Vec<_>>();
-        for batch in buckets.chunks(STATE_READERS) {
+        for batch in buckets.chunks(STATE_WRITERS) {
             let mut pending = Vec::new();
             for &bucket in batch {
                 if let Some(write) =
@@ -1422,7 +1441,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         }
         let mut pending = pending.into_iter();
         loop {
-            let batch: Vec<_> = pending.by_ref().take(STATE_READERS).collect();
+            let batch: Vec<_> = pending.by_ref().take(STATE_WRITERS).collect();
             if batch.is_empty() {
                 return Ok(());
             }

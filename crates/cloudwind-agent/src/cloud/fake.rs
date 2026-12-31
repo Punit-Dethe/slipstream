@@ -34,6 +34,10 @@ struct Data {
     delay: usize,
     quota: Option<u64>,
     offsets: Vec<u64>,
+    /// How long a download takes, how many run now, and how many began with no other running.
+    slow: std::time::Duration,
+    reading: usize,
+    alone: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -101,6 +105,16 @@ impl Fake {
             },
         )
         .unwrap();
+    }
+
+    pub fn slow_downloads(&self, each: std::time::Duration) {
+        let mut data = self.0.lock().unwrap();
+        data.slow = each;
+        data.alone = 0;
+    }
+
+    pub fn downloads_alone(&self) -> usize {
+        self.0.lock().unwrap().alone
     }
 
     pub fn quota(&self, limit: Option<u64>) {
@@ -237,6 +251,16 @@ impl ObjectStore for Fake {
     }
 
     fn get(&self, key: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
+        let slow = {
+            let mut data = self.0.lock().unwrap();
+            data.alone += usize::from(data.reading == 0);
+            data.reading += 1;
+            data.slow
+        };
+        if !slow.is_zero() {
+            std::thread::sleep(slow);
+        }
+        self.0.lock().unwrap().reading -= 1;
         let (mut data, fault) = self.begin()?;
         let fault = data.get_faults.get_mut(key).and_then(Vec::pop).or(fault);
         if matches!(fault, Some(Fault::NetworkDown)) {
