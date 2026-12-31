@@ -2507,6 +2507,9 @@ impl Lan {
             self.incoming_batch_item_done(device_id, b.id, &batch_item_key, size);
         }
         self.quick_receipts.record(device_id, cid, &entry.id, now);
+        // The sender may have pushed a part of it before this computer fetched it.
+        let pushed = drop_transfer_key(device_id, Some(cid), sha256);
+        let _ = fs::remove_file(self.state.lan_drop_part_path(&pushed));
         self.schedule_idle_release();
         Ok(Received::DropStored {
             path: Some(entry.path),

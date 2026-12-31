@@ -1163,6 +1163,8 @@ mod tests {
         CorruptDownload,
         DropAck,
         TruncatePutOnce(usize),
+        /// A part of the upload arrives, then the connection is gone.
+        CutPut(usize),
         /// The connection ends while the upload is being read.
         StopInPut,
     }
@@ -1312,9 +1314,12 @@ mod tests {
                         assert_ne!(error.kind(), io::ErrorKind::Interrupted);
                         return Err(PeerError::Stopped);
                     }
-                    if let Fault::TruncatePutOnce(limit) = fault {
+                    if let Fault::TruncatePutOnce(limit) | Fault::CutPut(limit) = fault {
                         let mut partial = Vec::new();
                         reader.take(limit as u64).read_to_end(&mut partial).unwrap();
+                        if matches!(fault, Fault::CutPut(_)) {
+                            self.stopped.store(true, Ordering::Release);
+                        }
                         req.set("Content-Length", &partial.len().to_string())
                             .send_bytes(&partial)
                     } else {
@@ -1667,6 +1672,37 @@ mod tests {
         assert_eq!(fs::read(&b.drops.items()[0].path).unwrap(), payload);
         assert_eq!(b.quick_items().len(), 2);
         assert!(b.quick_items().iter().all(|it| it.origin.device == "Studio"));
+    }
+
+    #[test]
+    fn a_broken_off_push_leaves_nothing_once_the_file_was_fetched() {
+        let (a, b) = pair();
+        let push_conn = LoopbackConn::new(&a, &b);
+        let src = a.write_source("half.bin", &vec![0x5Au8; LARGE_FILE_BYTES]);
+        a.enqueue(
+            &b,
+            vec![Outgoing::File {
+                path: src,
+                name: "half.bin".into(),
+                mime: "application/octet-stream".into(),
+            }],
+        );
+        let pushed_parts = || {
+            fs::read_dir(b.lan.lan_dir())
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("drop-"))
+                .count()
+        };
+
+        *lock(&push_conn.fault) = Fault::CutPut(16_384);
+        assert!(a.quick_send.push_once(&*push_conn).is_err());
+        assert_eq!(pushed_parts(), 1);
+
+        let pull_conn = LoopbackConn::new(&b, &a);
+        b.quick_send.pull_once(&*pull_conn).unwrap();
+        assert_eq!(b.drops.items().len(), 1);
+        assert_eq!(pushed_parts(), 0);
     }
 
     #[test]
