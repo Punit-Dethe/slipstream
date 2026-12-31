@@ -23,6 +23,7 @@ The reports from people using 0.2.0 on Ubuntu, all fixed after 0.2.1:
 
 - Opening on hover needs an invisible strip at the edge, one mouse step deep: XWayland only tells where the pointer is
   while it is over an X11 window. A click on the strip is not passed on; the strip then gets out of the way.
+- The desktop app is a Wayland window, except on KDE: there only an X11 window of ours is offered drags (DRAG.md).
 - New installs on Linux use Alt+Shift+V: Ctrl+Shift+V pastes in every Linux terminal.
 - `SLIPSTREAM_NATIVE_WAYLAND=1` keeps the shelf a Wayland window. Without XWayland it is one anyway: it opens where the
   desktop puts it and cannot open on hover.
@@ -35,6 +36,8 @@ The reports from people using 0.2.0 on Ubuntu, all fixed after 0.2.1:
 | The bottom edge opens just above KDE's own panel | The panel gets the pointer first |
 | A full-screen Wayland app is not noticed | XWayland does not tell |
 | KDE: after "Cancel" in its question about shortcuts it never asks again | Allow them in KDE's own settings |
+| Moving quickly onto a panel or dock at the shelf's edge can skip the strip | It is two pixels deep there |
+| Files whose names are not valid UTF-8 cannot be sent from the desktop app | It says so |
 | Hyprland, Cinnamon on Wayland and other small Wayland desktops | Not tried |
 
 ## Tests
