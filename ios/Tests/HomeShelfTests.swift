@@ -23,7 +23,7 @@ final class HomeShelfTests: XCTestCase {
     }
 
     private func everything(on home: HomeShelf) -> Set<String> {
-        Set(home.recent.map(\.id)).union(home.glimpses.values.flatMap { $0 }.map(\.id))
+        Set(home.recent.map(\.id))
     }
 
     func testRecentIsTheNewestFirstAndEndsSomewhere() {
@@ -43,9 +43,7 @@ final class HomeShelfTests: XCTestCase {
             clip("both", kind: "image", places: ["open", "closed"], star: true, picture: true)
         ]))
         XCTAssertEqual(everything(on: home), ["fine"])
-        XCTAssertNil(home.glimpses["closed"])
         XCTAssertNil(home.counts.byCategory["closed"], "A locked collection does not say how much is in it")
-        XCTAssertNil(home.glimpses[HomeShelf.favorites])
     }
 
     func testNoProtectedItemIsShown() {
@@ -76,12 +74,21 @@ final class HomeShelfTests: XCTestCase {
         XCTAssertEqual(home.counts.byCategory["dictation"], 1)
     }
 
-    func testGlimpsesAreTheNewestPicturesOfAPlace() {
-        let home = HomeShelf(shelf([category("open")], (0..<9).map {
-            clip("\($0)", kind: $0 == 8 ? "text" : "image", created: Int64($0), places: ["open"], picture: $0 != 7)
-        }))
-        XCTAssertEqual(home.glimpses["open"]?.map(\.id), (1..<7).reversed().prefix(HomeShelf.glimpseLimit).map(String.init))
-        XCTAssertEqual(home.glimpses[LibraryState.allUID]?.count, HomeShelf.glimpseLimit)
+    func testTheConnectionInWords() {
+        func status(_ state: ConnectionState, _ others: [(name: String, online: Bool)], drive: String? = nil, queued: Int = 0) -> ConnectionStatus? {
+            ConnectionStatus(paired: true, state: state, others: others, drive: drive, queued: queued)
+        }
+        XCTAssertEqual(status(.connected, [("Studio PC", true)])?.spoken, "Studio PC, Online")
+        XCTAssertEqual(status(.offline, [("Studio PC", false)], queued: 1)?.detail, "Offline · Waiting to send")
+        XCTAssertEqual(status(.connecting, [("Studio PC", false)])?.tone, .connecting)
+        let several = status(.connected, [("Studio PC", true), ("Laptop", false)], drive: "Up to date")
+        XCTAssertEqual(several?.spoken, "Your devices, 1 of 2 online")
+        XCTAssertEqual(several?.cloud, "Up to date")
+        // Without another device there is only Google Drive, and without that there is nothing to say.
+        XCTAssertEqual(status(.offline, [], drive: "Sign in again")?.cloudOnly, true)
+        XCTAssertEqual(status(.offline, [], drive: "Sign in again")?.tone, .away)
+        XCTAssertEqual(status(.offline, [])?.title, "No other device yet")
+        XCTAssertNil(ConnectionStatus(paired: false, state: .needsPairing, others: [], drive: nil, queued: 0))
     }
 
     /// The state of the app while locked collections are open and a protected item is on the screen.
@@ -113,37 +120,6 @@ final class HomeShelfTests: XCTestCase {
         let model = ShelfModel(demo: "--screenshot-locked")
         XCTAssertNil(model.opened)
         XCTAssertTrue(model.home.recent.allSatisfy { HomeShelf.mayShow($0, in: model.shelf) })
-        XCTAssertTrue(model.home.glimpses.values.flatMap { $0 }.allSatisfy { HomeShelf.mayShow($0, in: model.shelf) })
-    }
-
-    func testAges() {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        func age(_ seconds: Int64) -> String { cardAge((1_800_000_000 - seconds) * 1000, now: now) }
-        XCTAssertEqual(age(20), "Now")
-        XCTAssertEqual(age(180), "3 min")
-        XCTAssertEqual(age(7_300), "2 hr")
-        XCTAssertEqual(age(90_000), "1 day")
-        XCTAssertEqual(age(400_000), "4 days")
-        XCTAssertEqual(cardAge(1_800_000_000 - 180, now: now), "3 min", "Quick Send counts in seconds")
-        XCTAssertEqual(cardAge(0, now: now), "")
-    }
-
-    func testAPictureMeltsIntoItsOwnLowerEdge() throws {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 80), format: format).image { context in
-            UIColor.white.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: 80, height: 60))
-            UIColor(hex: 0x102040).setFill()
-            context.fill(CGRect(x: 0, y: 60, width: 80, height: 20))
-        }
-        let picture = CardPicture(try XCTUnwrap(image.cgImage))
-        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
-        picture.melt.getRed(&red, green: &green, blue: &blue, alpha: nil)
-        XCTAssertEqual(red, 0x10 / 255, accuracy: 0.03)
-        XCTAssertEqual(green, 0x20 / 255, accuracy: 0.03)
-        XCTAssertEqual(blue, 0x40 / 255, accuracy: 0.03)
-        XCTAssertFalse(picture.darkInk)
     }
 
     func testLightIsTheDefault() {

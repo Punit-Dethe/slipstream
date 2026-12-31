@@ -617,7 +617,7 @@ struct SettingsView: View {
     }
 }
 
-private func relativeSyncTime(_ date: Date, now: Date) -> String {
+func relativeSyncTime(_ date: Date, now: Date) -> String {
     let diff = max(0, Int(now.timeIntervalSince(date)))
     if diff < 45 { return "Just now" }
     if diff < 3600 { return "\(max(1, diff / 60)) min ago" }

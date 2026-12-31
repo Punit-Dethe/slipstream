@@ -1,21 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// How long ago, in as few words as possible. Library times are milliseconds, Quick Send times are seconds.
-func cardAge(_ created: Int64, now: Date = Date()) -> String {
-    guard created > 0 else { return "" }
-    let date = Date(timeIntervalSince1970: created > 10_000_000_000 ? TimeInterval(created) / 1000 : TimeInterval(created))
-    let seconds = max(0, now.timeIntervalSince(date))
-    if seconds < 60 { return "Now" }
-    if seconds < 3600 { return "\(Int(seconds / 60)) min" }
-    if seconds < 86400 { return "\(Int(seconds / 3600)) hr" }
-    let days = Int(seconds / 86400)
-    if days < 7 { return days == 1 ? "1 day" : "\(days) days" }
-    let day = Date.FormatStyle.dateTime.day().month(.abbreviated)
-    return date.formatted(Calendar.current.isDate(date, equalTo: now, toGranularity: .year) ? day : day.year())
-}
-
-/// One item as a card. The same card everywhere: large in Recent, small in a grid or a row.
+/// One item as a card, the same everywhere: large in Recent, small in a grid or a row. It shows only what the item is,
+/// and the name of a link or a file. Where it came from and when is on its page.
 struct ClipCard: View {
     enum Size { case tile, feature }
 
@@ -34,10 +21,11 @@ struct ClipCard: View {
 
     private var large: Bool { size == .feature }
     private var isDark: Bool { colorScheme == .dark }
-    private var radius: CGFloat { large ? 26 : Theme.cardRadius }
-    private var inset: CGFloat { large ? 20 : 13 }
-    private var titleFont: Font { large ? .title3.weight(.semibold) : .subheadline.weight(.semibold) }
-    private var footerFont: Font { large ? .footnote : .caption }
+    private var radius: CGFloat { large ? 24 : Theme.cardRadius }
+    private var inset: CGFloat { large ? 18 : 13 }
+    private var titleFont: Font { large ? .headline : .subheadline.weight(.semibold) }
+
+    private var glyph: CGFloat { large ? 54 : 38 }
 
     private var isSealed: Bool { clip.isProtected && !clip.isOpened }
     private var isVideo: Bool { clip.mime?.hasPrefix("video/") == true }
@@ -49,16 +37,18 @@ struct ClipCard: View {
     }
 
     private var customTitle: String? { clean(clip.custom_title) }
-    private var origin: [String] { [clean(clip.source), clean(cardAge(clip.created))].compactMap { $0 } }
+    /// Something fills the whole card.
+    private var isCovered: Bool { !isSealed && (isColor || (picture != nil && !isFavicon)) }
 
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.card)
             .clipShape(.rect(cornerRadius: radius, style: .continuous))
+            .overlay(alignment: .topTrailing) { marks }
             .overlay {
                 // A white picture or a white colour still ends somewhere on a white page.
-                if !isSealed, isColor || (picture != nil && !isFavicon) {
+                if isCovered {
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .strokeBorder(Theme.ink.opacity(0.07), lineWidth: 0.5)
                 }
@@ -76,9 +66,7 @@ struct ClipCard: View {
     @ViewBuilder
     private var content: some View {
         if isSealed {
-            iconCard(title: clip.label, footer: [clip.custom_title == nil ? "Protected" : clip.title ?? "Protected"]) {
-                MetallicFileGlyph(symbol: "lock", size: large ? 60 : 38)
-            }
+            iconCard(title: clip.label) { MetallicFileGlyph(symbol: "lock", size: glyph) }
         } else if isColor {
             colorCard
         } else if isMedia {
@@ -96,96 +84,102 @@ struct ClipCard: View {
         }
     }
 
+    /// Star and cloud in the corner. On a picture they need something dark behind them.
+    private var marks: some View {
+        HStack(spacing: isCovered ? 6 : 2) {
+            if remote { mark("icloud.fill") }
+            if clip.favorite { mark("star.fill") }
+        }
+        .padding(large ? 14 : 9)
+    }
+
+    private func mark(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: large ? 14 : 11, weight: .semibold))
+            .foregroundStyle(isCovered ? Color.white : Theme.ink)
+            .frame(width: large ? 32 : 24, height: large ? 32 : 24)
+            .background { if isCovered { Circle().fill(Color.black.opacity(0.62)) } }
+    }
+
     // MARK: - Kinds
 
     private func pictureCard(_ picture: CardPicture) -> some View {
-        Color.clear
-            .overlay { Image(uiImage: picture.image).resizable().scaledToFill() }
-            .overlay {
+        titled(customTitle, lines: 1) {
+            fill(picture).overlay {
                 if isVideo {
                     Image(systemName: "play.fill")
                         .font(.system(size: large ? 21 : 14, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(.white)
                         .offset(x: large ? 2 : 1)
-                        .frame(width: large ? 58 : 38, height: large ? 58 : 38)
-                        .background(.ultraThinMaterial, in: Circle())
-                }
-            }
-            .overlay(alignment: .bottom) {
-                caption(title: customTitle ?? clean(clip.name) ?? clip.label, lines: 1, footer: origin,
-                        ink: picture.darkInk ? .black : .white)
-                    .padding(.top, large ? 74 : 46)
-                    .background { Melt(color: Color(uiColor: picture.melt)) }
-            }
-            .clipped()
-    }
-
-    @ViewBuilder
-    private var linkCard: some View {
-        let host = clip.link?.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
-            ?? clip.url ?? clip.text ?? ""
-        let title = customTitle ?? clean(clip.title)
-        let footer = title == nil ? origin : [clean(host), clean(cardAge(clip.created))].compactMap { $0 }
-        if let picture, !isFavicon {
-            let melt = Color(uiColor: picture.melt)
-            GeometryReader { geo in
-                VStack(spacing: 0) {
-                    Color.clear
-                        .overlay { Image(uiImage: picture.image).resizable().scaledToFill() }
-                        .clipped()
-                        .overlay(alignment: .bottom) { Melt(color: melt).frame(height: geo.size.height * 0.2) }
-                    caption(title: title ?? address(host), lines: 2, footer: footer, ink: picture.darkInk ? .black : .white)
-                        .padding(.top, 2)
-                }
-            }
-            .background(melt)
-        } else {
-            iconCard(title: title ?? address(host), footer: footer) {
-                if let picture, isFavicon {
-                    Image(uiImage: picture.image).resizable().scaledToFit()
-                        .frame(width: large ? 60 : 38, height: large ? 60 : 38)
-                        .clipShape(.rect(cornerRadius: large ? 13 : 9, style: .continuous))
-                } else {
-                    MetallicFileGlyph(symbol: "globe", size: large ? 60 : 38)
+                        .frame(width: large ? 52 : 38, height: large ? 52 : 38)
+                        .background(Color.black.opacity(0.62), in: Circle())
                 }
             }
         }
     }
 
+    @ViewBuilder
+    private var linkCard: some View {
+        // A link without a title shows its whole address, so its site is not said twice.
+        let named = customTitle ?? clean(clip.title)
+        let title = named ?? address
+        let site = named == nil ? nil : self.site
+        if let picture, !isFavicon {
+            titled(title, lines: large ? 2 : 1, site: site) { fill(picture) }
+        } else {
+            iconCard(title: title, site: site) {
+                if let picture, isFavicon {
+                    Image(uiImage: picture.image).resizable().scaledToFit()
+                        .frame(width: glyph, height: glyph)
+                        .clipShape(.rect(cornerRadius: large ? 13 : 9, style: .continuous))
+                } else {
+                    MetallicFileGlyph(symbol: "globe", size: glyph)
+                }
+            }
+        }
+    }
+
+    private var site: String? {
+        guard let host = clip.link?.host, !host.isEmpty else { return nil }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
     /// The address as people read it, without its scheme.
-    private func address(_ host: String) -> String {
-        guard let link = clip.link, !host.isEmpty else { return clip.label }
-        return link.path.count > 1 ? host + link.path : host
+    private var address: String {
+        guard let site, let path = clip.link?.path else { return clip.label }
+        return path.count > 1 ? site + path : site
     }
 
     private var fileCard: some View {
         let name = clean(clip.name) ?? clip.label
-        return iconCard(title: customTitle ?? name,
-                        footer: [clean(fileFooter(name: name, mime: clip.mime, size: clip.size)), clean(cardAge(clip.created))].compactMap { $0 },
-                        truncation: .middle) {
+        return iconCard(title: customTitle ?? name, truncation: .middle) {
             if isMedia {
-                MetallicFileGlyph(symbol: isVideo ? "play.rectangle" : "photo", size: large ? 60 : 38)
+                MetallicFileGlyph(symbol: isVideo ? "play.rectangle" : "photo", size: glyph)
             } else {
-                MetallicFileGlyph(name: name, mime: clip.mime, size: large ? 60 : 38)
+                MetallicFileGlyph(name: name, mime: clip.mime, size: glyph)
             }
         }
     }
 
     private var colorCard: some View {
-        let darkInk = useDarkTextOnCardColor(colorValue, isDarkBackground: isDark)
-        return VStack(alignment: .leading, spacing: 0) {
+        let ink: Color = useDarkTextOnCardColor(colorValue, isDarkBackground: isDark) ? .black.opacity(0.92) : .white
+        return VStack(alignment: .leading, spacing: 2) {
             Spacer(minLength: 0)
-            caption(title: customTitle ?? colorValue.uppercased(), lines: 1,
-                    footer: customTitle == nil ? origin : [colorValue.uppercased(), clean(cardAge(clip.created))].compactMap { $0 },
-                    ink: darkInk ? .black : .white, titleFont: large ? Font.title.weight(.semibold) : nil)
+            if let customTitle { Text(customTitle).font(titleFont) }
+            Text(colorValue.uppercased())
+                .font(customTitle != nil ? titleFont.weight(.regular) : large ? .title2.weight(.semibold) : .callout.weight(.semibold))
         }
+        .lineLimit(1)
+        .foregroundStyle(ink)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(inset)
         .background(swatch(colorValue) ?? Theme.card)
     }
 
     private var codeCard: some View {
         let text = clip.text ?? clip.label
         let font = large ? largeCodeSize : codeSize
-        return writing(footer: [detectCodeLanguage(text), clean(cardAge(clip.created))].compactMap { $0 }) {
+        return writing {
             GeometryReader { geo in
                 let line = UIFont.monospacedSystemFont(ofSize: font, weight: .regular).lineHeight + 4
                 let lines = max(1, Int(((geo.size.height + 4) / line).rounded(.down)))
@@ -205,8 +199,8 @@ struct ClipCard: View {
     }
 
     private var richCard: some View {
-        writing(footer: origin) {
-            Text(parseRichHTML(clip.rich_html ?? "", fallback: clip.text ?? clip.label, baseSize: large ? 19 : 14.5, isDark: isDark))
+        writing {
+            Text(parseRichHTML(clip.rich_html ?? "", fallback: clip.text ?? clip.label, baseSize: large ? 17 : 14.5, isDark: isDark))
                 .foregroundStyle(Theme.ink)
                 .lineSpacing(large ? 3 : 1)
         }
@@ -214,7 +208,7 @@ struct ClipCard: View {
 
     private var textCard: some View {
         let text = String((clip.text ?? clip.label).trimmingCharacters(in: .whitespacesAndNewlines).prefix(large ? 900 : 360))
-        return writing(footer: origin) {
+        return writing {
             Text(text.isEmpty ? "(empty)" : text)
                 .font(textFont(text))
                 .foregroundStyle(Theme.ink)
@@ -226,9 +220,9 @@ struct ClipCard: View {
     private func textFont(_ text: String) -> Font {
         let length = text.contains("\n") ? max(text.count, 90) : text.count
         if large {
-            if length <= 44 { return .title.weight(.semibold) }
-            if length <= 120 { return .title2.weight(.medium) }
-            return length <= 240 ? .title3 : .body
+            if length <= 44 { return .title2.weight(.semibold) }
+            if length <= 120 { return .title3.weight(.medium) }
+            return length <= 240 ? .body : .callout
         }
         if length <= 26 { return .title3.weight(.semibold) }
         return length <= 64 ? .body.weight(.medium) : .subheadline
@@ -236,62 +230,71 @@ struct ClipCard: View {
 
     // MARK: - Frames
 
-    private func writing(footer: [String], @ViewBuilder _ body: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: large ? 14 : 9) {
+    private func fill(_ picture: CardPicture) -> some View {
+        Color.clear
+            .overlay { Image(uiImage: picture.image).resizable().scaledToFill() }
+            .clipped()
+    }
+
+    /// A picture, with a name under it when it has one.
+    private func titled(_ title: String?, lines: Int, site: String? = nil, @ViewBuilder _ picture: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            picture()
+            if let title {
+                VStack(alignment: .leading, spacing: large ? 4 : 2) {
+                    if let site { siteLine(site) }
+                    Text(title)
+                        .font(titleFont)
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(lines)
+                        .multilineTextAlignment(.leading)
+                }
+                .padding(.horizontal, inset)
+                .padding(.vertical, large ? 15 : 11)
+                .layoutPriority(1)
+            }
+        }
+    }
+
+    /// Where a link leads, above its title.
+    private func siteLine(_ site: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "globe").imageScale(.small)
+            Text(site).lineLimit(1)
+        }
+        .font(large ? .footnote : .caption)
+        .foregroundStyle(Theme.ink2)
+    }
+
+    private func writing(@ViewBuilder _ body: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: large ? 12 : 7) {
             if let customTitle {
                 Text(customTitle).font(titleFont).foregroundStyle(Theme.ink).lineLimit(1)
             }
             body()
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            footerRow(footer, ink: Theme.ink2, star: Theme.star)
         }
         .padding(inset)
+        // Leaves the corner to the star and the cloud.
+        .padding(.trailing, clip.favorite || remote ? (large ? 16 : 12) : 0)
     }
 
-    private func iconCard(title: String, footer: [String], truncation: Text.TruncationMode = .tail,
-                          @ViewBuilder icon: () -> some View) -> some View {
+    private func iconCard(title: String, site: String? = nil, truncation: Text.TruncationMode = .tail, @ViewBuilder icon: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Color.clear.overlay { icon() }
-            VStack(alignment: .leading, spacing: large ? 5 : 3) {
+            VStack(alignment: .leading, spacing: large ? 4 : 2) {
+                if let site { siteLine(site) }
                 Text(title)
                     .font(titleFont)
                     .foregroundStyle(Theme.ink)
-                    .lineLimit(2)
+                    .lineLimit(site != nil && !large ? 1 : 2)
                     .truncationMode(truncation)
                     .multilineTextAlignment(.leading)
-                footerRow(footer, ink: Theme.ink2, star: Theme.star)
             }
             .layoutPriority(1)
         }
         .padding(inset)
-    }
-
-    /// Words on a picture or a colour. `ink` is the one that can be read there.
-    private func caption(title: String, lines: Int, footer: [String], ink: Color, titleFont: Font? = nil) -> some View {
-        VStack(alignment: .leading, spacing: large ? 4 : 2) {
-            Text(title)
-                .font(titleFont ?? self.titleFont)
-                .foregroundStyle(ink.opacity(0.94))
-                .lineLimit(lines)
-                .multilineTextAlignment(.leading)
-            footerRow(footer, ink: ink.opacity(0.78), star: ink.opacity(0.9))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, inset)
-        .padding(.bottom, inset - 1)
-    }
-
-    private func footerRow(_ parts: [String], ink: Color, star: Color) -> some View {
-        HStack(spacing: 5) {
-            Text(parts.joined(separator: " · ")).lineLimit(1)
-            Spacer(minLength: 0)
-            if remote { Image(systemName: "icloud").foregroundStyle(ink) }
-            if clip.favorite { Image(systemName: "star.fill").foregroundStyle(star) }
-        }
-        .font(footerFont)
-        .imageScale(.small)
-        .foregroundStyle(ink)
     }
 
     private var spoken: String {
@@ -301,7 +304,7 @@ struct ClipCard: View {
         } else {
             let kind = isVideo ? "Video" : isMedia ? "Photo" : isColor ? "Color" : clip.kind == "link" ? "Link"
                 : clip.kind == "file" ? "File" : isCodeClip(clip) ? "Code" : "Text"
-            parts = [kind, String(clip.label.prefix(200))] + origin
+            parts = [kind, String(clip.label.prefix(200))]
         }
         if clip.favorite { parts.append("Favorite") }
         if remote { parts.append("In Google Drive") }
@@ -314,24 +317,11 @@ struct ClipCard: View {
     }
 }
 
-/// A picture's lower edge runs into its own colour, so that words can be read there without a dark shade.
-struct Melt: View {
-    var color: Color
-
-    var body: some View {
-        LinearGradient(stops: [
-            .init(color: color.opacity(0), location: 0), .init(color: color.opacity(0.10), location: 0.12),
-            .init(color: color.opacity(0.42), location: 0.28), .init(color: color.opacity(0.80), location: 0.43),
-            .init(color: color.opacity(0.96), location: 0.58), .init(color: color, location: 0.72)
-        ], startPoint: .top, endPoint: .bottom)
-    }
-}
-
 extension ClipCard {
     init(_ clip: Clip, in model: ShelfModel, size: Size = .tile) {
         self.init(clip: clip, size: size, remote: model.cloudFileIsRemote(clip),
                   pictureID: "\(model.connected)-\(model.hasThumbnail(clip))",
-                  load: { [weak model] in await model?.picture(of: clip, pixels: size == .feature ? 900 : 480) })
+                  load: { [weak model] in await model?.picture(of: clip, pixels: size == .feature ? 800 : 480) })
     }
 
     init(_ entry: Received, in model: ShelfModel) {
@@ -357,7 +347,13 @@ struct PendingCard: View {
     var body: some View {
         Button(action: download) {
             VStack(alignment: .leading, spacing: 0) {
-                Color.clear.overlay { MetallicFileGlyph(name: item.name, mime: item.mime, size: 38) }
+                Color.clear.overlay {
+                    if item.mime?.hasPrefix("video/") == true {
+                        MetallicFileGlyph(symbol: "play.rectangle", size: 38)
+                    } else {
+                        MetallicFileGlyph(name: item.name, mime: item.mime, size: 38)
+                    }
+                }
                 Text(item.name ?? "File")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.ink)

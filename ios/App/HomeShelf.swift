@@ -1,49 +1,31 @@
 import Foundation
 
-/// What the home page shows of the library: the newest items, the counts and the pictures on the collection tiles.
+/// What the home page shows of the library: the newest items and the counts.
 ///
 /// It is made only from what may be seen without an unlock. Nothing from a locked collection and no protected item gets
 /// in here, also while they are open somewhere else in the app (docs/LOCKED_COLLECTIONS.md).
 struct HomeShelf {
     static let recentLimit = 12
-    /// More than a tile shows, because a picture may not have reached this phone yet.
-    static let glimpseLimit = 6
-    /// The key of Favorites in `glimpses`. All uses `LibraryState.allUID`, a collection its own ID.
-    static let favorites = "favorites"
 
     private(set) var recent: [Clip] = []
     private(set) var counts = Shelf.Counts()
-    private(set) var glimpses: [String: [Clip]] = [:]
 
     init() {}
 
     init(_ shelf: Shelf) {
         counts = shelf.counts()
         let hidden = Set(shelf.categories.values.filter(\.isExcludedFromAll).map(\.id))
-        let newest = shelf.items.values
-            .filter { Self.mayShow($0, in: shelf) }
-            .sorted { ($0.created, $0.id) > ($1.created, $1.id) }
-        for clip in newest {
-            let inAll = shelf.isInAll(clip, excluded: hidden)
-            let places = clip.effectiveCategories
-            // A collection that is left out of All stays out of the way here too.
-            if recent.count < Self.recentLimit, inAll || places.contains(where: { !hidden.contains($0) }) {
-                recent.append(clip)
+        recent = Array(shelf.items.values
+            .filter { clip in
+                // A collection that is left out of All stays out of the way here too.
+                Self.mayShow(clip, in: shelf)
+                    && (shelf.isInAll(clip, excluded: hidden) || clip.effectiveCategories.contains { !hidden.contains($0) })
             }
-            guard Self.hasPicture(clip) else { continue }
-            if inAll { add(clip, to: LibraryState.allUID) }
-            if clip.favorite { add(clip, to: Self.favorites) }
-            for place in places { add(clip, to: place) }
-        }
+            .sorted { ($0.created, $0.id) > ($1.created, $1.id) }
+            .prefix(Self.recentLimit))
         for category in shelf.categories.values where category.isLocked {
-            glimpses[category.id] = nil
             counts.byCategory[category.id] = nil
         }
-    }
-
-    private mutating func add(_ clip: Clip, to place: String) {
-        guard glimpses[place, default: []].count < Self.glimpseLimit else { return }
-        glimpses[place, default: []].append(clip)
     }
 
     static func mayShow(_ clip: Clip, in shelf: Shelf) -> Bool {

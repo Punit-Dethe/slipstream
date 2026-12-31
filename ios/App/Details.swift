@@ -894,7 +894,7 @@ struct ItemDetail: View {
         if let source = current?.source, !source.isEmpty {
             parts.append(source)
         } else if received != nil {
-            parts.append(model.usesGroup ? "From Your Devices" : "From Computer")
+            parts.append(droppedToYou)
         }
         let epoch = current?.created ?? received?.item.created ?? 0
         if epoch > 0 {
@@ -1048,7 +1048,7 @@ struct ItemDetail: View {
                     }
                 } else {
                     ToolbarItem(placement: .principal) {
-                        Text(model.usesGroup ? "From Your Devices" : "From Computer").font(.headline)
+                        Text(droppedToYou).font(.headline)
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done") { dismiss() }

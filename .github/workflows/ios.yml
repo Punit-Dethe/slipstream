@@ -107,7 +107,7 @@ jobs:
               xcrun simctl io "$device" screenshot "ios/build/screenshots/$prefix$screen.png"
             done
           }
-          shoot "$SIMULATOR" "" home home-end home-dark home-end-dark home-empty home-new home-one home-long home-long-end \
+          shoot "$SIMULATOR" "" home home-end home-dark home-end-dark home-empty home-new home-one home-long home-long-end home-status \
             cards cards-dark category inbox settings settings-dark \
             item-photo item-video item-text item-note item-code item-link item-color item-file item-photo-dark item-code-dark \
             locked locked-end locked-closed locked-open protected protected-item splash

@@ -41,6 +41,8 @@ enum Theme {
     /// Text on ink.
     static let onInk = dynamic(0xFFFFFF, 0x111113)
     static let online = dynamic(0x1F9D4C, 0x30D158)
+    /// The dot of the connection while it is being made.
+    static let connecting = dynamic(0x007AFF, 0x0A84FF)
     static let warning = dynamic(0xB25A00, 0xFF9F0A)
     static let star = dynamic(0xD98A00, 0xFFB31A)
 

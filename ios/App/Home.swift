@@ -1,5 +1,9 @@
 import SwiftUI
 
+/// What the list of received things is called. Several computers can drop to one iPhone, so it never has the name of one.
+let droppedToYou = "Dropped to you"
+let droppedEmpty = "What you drop on this iPhone from your computers appears here."
+
 enum Route: Hashable {
     case settings, inbox, all, favorites, category(String)
 }
@@ -27,18 +31,14 @@ struct HomePage<SendMenu: View>: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
-                VStack(alignment: .leading, spacing: 20) {
-                    if model.pairing != nil { status }
-                    if model.pairing == nil { JoinCard(model: model, scan: scan) }
-                }
-                .padding(.horizontal, margin)
+                if model.pairing == nil { JoinCard(model: model, scan: scan).padding(.horizontal, margin) }
                 if hasLibrary {
                     recent
                     if model.pairing != nil { inbox }
                     collections
                 }
             }
-            .padding(.top, 2)
+            .padding(.top, 8)
             .padding(.bottom, 24)
         }
         .defaultScrollAnchor(model.demo?.contains("-end") == true ? .bottom : nil)
@@ -54,55 +54,13 @@ struct HomePage<SendMenu: View>: View {
         }
         .navigationTitle("Slipstream")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { open(.settings) } label: { Image(systemName: "gearshape").accessibilityLabel("Settings") }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                ConnectionButton(model: model)
+                Button { open(.settings) } label: { RoundToolbarIcon(symbol: "gearshape") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Settings")
             }
         }
-    }
-
-    // MARK: - Header
-
-    private var status: some View {
-        Button { open(.settings) } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(isOnline ? Theme.online : Theme.ink3)
-                        .frame(width: 7, height: 7)
-                    Text(statusText).lineLimit(1)
-                }
-                if model.queued > 0 {
-                    Label("Waiting to send", systemImage: "clock").imageScale(.small)
-                }
-            }
-            .font(.subheadline)
-            .foregroundStyle(Theme.ink2)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("Opens your devices in Settings")
-    }
-
-    private var onlineDevices: [DeviceMember] {
-        guard let own = model.pairing?.deviceID else { return [] }
-        return model.devices.wire.filter {
-            $0.live && $0.id != own && !model.devices.setAside($0.id, own: own) && model.deviceOnline($0.id)
-        }
-    }
-
-    private var isOnline: Bool { model.connected || (model.usesGroup && !onlineDevices.isEmpty) }
-
-    private var statusText: String {
-        if model.usesGroup {
-            let online = onlineDevices
-            if online.count == 1 { return "\(online[0].name.v) is online" }
-            if online.count > 1 { return "\(online.count) devices online" }
-            if model.connected { return "Online" }
-            return model.connectionState == .offline ? "Your devices are offline" : model.connectionState.label
-        }
-        let name = model.pairing?.pcName ?? "Your computer"
-        if model.connected { return "\(name) is online" }
-        return model.connectionState == .offline ? "\(name) is offline" : model.connectionState.label
     }
 
     // MARK: - Recent
@@ -123,7 +81,7 @@ struct HomePage<SendMenu: View>: View {
                             Button { show(clip) } label: { ClipCard(clip, in: model, size: .feature) }
                                 .buttonStyle(CardButtonStyle())
                                 .containerRelativeFrame(.horizontal) { width, _ in
-                                    clips.count == 1 ? min(width, 460) : min(width * 0.76, 320)
+                                    clips.count == 1 ? min(width, 460) : min(width * 0.7, 290)
                                 }
                         }
                     }
@@ -131,23 +89,20 @@ struct HomePage<SendMenu: View>: View {
                 }
                 .contentMargins(.horizontal, margin, for: .scrollContent)
                 .scrollTargetBehavior(.viewAligned)
-                .frame(height: min(312 * featureScale, 400))
+                // A few words alone do not need the room of a picture.
+                .frame(height: min((clips.count == 1 && !HomeShelf.hasPicture(clips[0]) ? 176 : 264) * featureScale, 350))
             }
         }
     }
 
     // MARK: - Sent to this phone
 
-    private var inboxTitle: String {
-        model.usesGroup ? "From Your Devices" : model.pairing?.pcName.map { "From \($0)" } ?? "From Computer"
-    }
-
     private var inbox: some View {
         VStack(alignment: .leading, spacing: 13) {
-            SectionTitle(inboxTitle) { open(.inbox) }
+            SectionTitle(droppedToYou) { open(.inbox) }
                 .padding(.horizontal, margin)
             if received == 0 {
-                QuietNote(symbol: "tray.and.arrow.down", text: "Things you send from your computer appear here.")
+                QuietNote(symbol: "tray.and.arrow.down", text: droppedEmpty)
                     .padding(.horizontal, margin)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -182,19 +137,16 @@ struct HomePage<SendMenu: View>: View {
         return VStack(alignment: .leading, spacing: 13) {
             SectionTitle("Collections")
             LazyVGrid(columns: columns, spacing: 12) {
-                place(.all, name: "All", symbol: "square.grid.2x2.fill", tint: Theme.ink2, count: home.counts.all,
-                      glimpses: home.glimpses[LibraryState.allUID] ?? [])
+                place(.all, name: "All", symbol: "square.grid.2x2.fill", tint: Theme.ink2, count: home.counts.all)
                     .contextMenu {
                         if model.hasLocalLibrary { syncButton(LibraryState.allUID) }
                     }
-                place(.favorites, name: "Favorites", symbol: "star.fill", tint: Theme.star, count: home.counts.favorites,
-                      glimpses: home.glimpses[HomeShelf.favorites] ?? [])
+                place(.favorites, name: "Favorites", symbol: "star.fill", tint: Theme.star, count: home.counts.favorites)
                 ForEach(model.shelf.ordered) { category in
                     place(.category(category.id), name: category.name,
                           symbol: category.isExcludedFromAll ? "mic.fill" : "folder.fill",
                           tint: collectionDisplayColor(category.color) ?? Theme.ink2,
                           count: home.counts.byCategory[category.id] ?? 0,
-                          glimpses: home.glimpses[category.id] ?? [],
                           lock: !category.isLocked ? nil : model.opened == nil ? PlaceTile.Lock.closed : PlaceTile.Lock.open)
                         .contextMenu {
                             if category.isLocked && model.opened != nil {
@@ -212,12 +164,10 @@ struct HomePage<SendMenu: View>: View {
         .padding(.horizontal, margin)
     }
 
-    private func place(_ route: Route, name: String, symbol: String, tint: Color, count: Int, glimpses: [Clip],
+    private func place(_ route: Route, name: String, symbol: String, tint: Color, count: Int,
                        lock: PlaceTile.Lock? = nil) -> some View {
         Button { open(route) } label: {
-            PlaceTile(name: name, symbol: symbol, tint: tint, count: count, glimpses: glimpses, lock: lock,
-                      attempt: "\(model.connected)-\(model.cloudState.thumbnails.count)",
-                      load: { [weak model] in await model?.picture(of: $0, pixels: 320) })
+            PlaceTile(name: name, symbol: symbol, tint: tint, count: count, lock: lock)
         }
         .buttonStyle(CardButtonStyle())
         .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.cardRadius, style: .continuous))
@@ -301,7 +251,7 @@ struct QuietNote: View {
     }
 }
 
-/// All, Favorites or a collection: its newest pictures, its colour, its name and how much is in it.
+/// All, Favorites or a collection: its icon, its name and how much is in it.
 struct PlaceTile: View {
     enum Lock { case closed, open }
 
@@ -309,91 +259,43 @@ struct PlaceTile: View {
     var symbol: String
     var tint: Color = Theme.ink2
     var count = 0
-    var glimpses: [Clip] = []
     var lock: Lock?
     var isNew = false
-    var attempt = ""
-    var load: (Clip) async -> CardPicture? = { _ in nil }
 
-    @State private var pictures: [CardPicture] = []
-    @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .subheadline) private var scale: CGFloat = 1
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Group {
-                if lock != nil {
-                    centred { MetallicFileGlyph(symbol: lock == .open ? "lock.open" : "lock", size: 34) }
-                } else if isNew {
-                    centred { Image(systemName: symbol).font(.system(size: 26, weight: .light)).foregroundStyle(Theme.ink2) }
-                } else if pictures.isEmpty {
-                    centred { Image(systemName: symbol).font(.system(size: 30, weight: .regular)).foregroundStyle(tint) }
-                } else {
-                    mosaic
+            HStack(alignment: .top, spacing: 8) {
+                Group {
+                    if let lock {
+                        MetallicFileGlyph(symbol: lock == .open ? "lock.open" : "lock", size: 25)
+                    } else {
+                        Image(systemName: symbol)
+                            .font(.system(size: 21, weight: isNew ? .light : .regular))
+                            .foregroundStyle(tint)
+                    }
                 }
-            }
-            .frame(maxHeight: .infinity)
-            .padding([.horizontal, .top], 7)
-
-            HStack(spacing: 6) {
-                if !pictures.isEmpty, lock == nil {
-                    Image(systemName: symbol).font(.caption).foregroundStyle(tint)
-                }
-                Text(name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.ink)
-                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                Spacer(minLength: 4)
+                .frame(height: 26)
+                Spacer(minLength: 0)
                 if lock == nil, count > 0 {
                     Text("\(count)").font(.footnote).foregroundStyle(Theme.ink2).monospacedDigit()
                 }
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 12)
+            Spacer(minLength: 0)
+            Text(name)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.ink)
+                .lineLimit(1)
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 146 * min(scale, 1.5))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 92 * min(scale, 1.6))
         .background(Theme.card, in: .rect(cornerRadius: Theme.cardRadius, style: .continuous))
         .contentShape(.rect(cornerRadius: Theme.cardRadius, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
-        .task(id: lock != nil ? "" : glimpses.map { "\($0.id)-\($0.updated)" }.joined(separator: " ") + attempt) {
-            var found: [CardPicture] = []
-            if lock == nil {
-                for clip in glimpses where found.count < 3 {
-                    if let picture = await load(clip) { found.append(picture) }
-                    if Task.isCancelled { return }
-                }
-            }
-            pictures = found
-        }
-    }
-
-    private func centred(@ViewBuilder _ icon: () -> some View) -> some View {
-        Color.clear.overlay { icon() }
-    }
-
-    /// One picture fills it, two share it, a third goes under the second.
-    private var mosaic: some View {
-        GeometryReader { geo in
-            let gap: CGFloat = 2, side = (geo.size.width - gap) * (pictures.count == 2 ? 0.5 : 0.36)
-            HStack(spacing: gap) {
-                piece(pictures[0])
-                if pictures.count > 1 {
-                    VStack(spacing: gap) {
-                        ForEach(1..<pictures.count, id: \.self) { piece(pictures[$0]) }
-                    }
-                    .frame(width: side)
-                }
-            }
-        }
-        .clipShape(.rect(cornerRadius: 12, style: .continuous))
-    }
-
-    private func piece(_ picture: CardPicture) -> some View {
-        Color.clear
-            .overlay { Image(uiImage: picture.image).resizable().scaledToFill() }
-            .clipped()
     }
 
     private var spoken: String {
@@ -506,7 +408,7 @@ struct InboxPage: View {
         ScrollView {
             if model.inbox.pending.isEmpty && model.inbox.received.isEmpty {
                 ContentUnavailableView("Nothing Yet", systemImage: "tray.and.arrow.down",
-                                       description: Text("Things you send from your computer appear here."))
+                                       description: Text(droppedEmpty))
                     .padding(.top, 70)
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 280 : 155), spacing: 12)], spacing: 12) {
@@ -535,6 +437,6 @@ struct InboxPage: View {
                 ProgressCard(progress: progress).padding(.horizontal, 20).padding(.bottom, 8)
             }
         }
-        .navigationTitle(model.usesGroup ? "From Your Devices" : model.pairing?.pcName.map { "From \($0)" } ?? "From Computer")
+        .navigationTitle(droppedToYou)
     }
 }

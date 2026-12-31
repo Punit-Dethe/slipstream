@@ -4,47 +4,11 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// A small picture for a card and the colour its lower edge melts into.
+/// A small picture for a card.
 final class CardPicture: @unchecked Sendable {
     let image: UIImage
-    /// Taken from the lower edge of the picture itself.
-    let melt: UIColor
-    /// Whether dark text is the readable one on `melt`.
-    let darkInk: Bool
 
-    init(_ image: CGImage) {
-        self.image = UIImage(cgImage: image)
-        let edge = Self.edge(of: image)
-        melt = UIColor(red: edge.r, green: edge.g, blue: edge.b, alpha: 1)
-        darkInk = Self.luminance(edge) > 0.19
-    }
-
-    /// The mean colour of the lowest eighth.
-    private static func edge(of image: CGImage) -> (r: Double, g: Double, b: Double) {
-        let height = max(1, image.height / 8), columns = 6
-        guard let strip = image.cropping(to: CGRect(x: 0, y: image.height - height, width: image.width, height: height)),
-              let context = CGContext(data: nil, width: columns, height: 1, bitsPerComponent: 8, bytesPerRow: columns * 4,
-                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return (0.95, 0.95, 0.96) }
-        // Pictures with a see-through background lie on white.
-        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: columns, height: 1))
-        context.interpolationQuality = .medium
-        context.draw(strip, in: CGRect(x: 0, y: 0, width: columns, height: 1))
-        var sum = (0.0, 0.0, 0.0)
-        for column in 0..<columns {
-            sum.0 += Double(bytes[column * 4])
-            sum.1 += Double(bytes[column * 4 + 1])
-            sum.2 += Double(bytes[column * 4 + 2])
-        }
-        let scale = 255.0 * Double(columns)
-        return (sum.0 / scale, sum.1 / scale, sum.2 / scale)
-    }
-
-    static func luminance(_ c: (r: Double, g: Double, b: Double)) -> Double {
-        func linear(_ v: Double) -> Double { v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
-        return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
-    }
+    init(_ image: CGImage) { self.image = UIImage(cgImage: image) }
 }
 
 /// Makes small pictures off the main thread and keeps the last ones. Nothing is decoded at its full size.

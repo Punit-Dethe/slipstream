@@ -1588,7 +1588,7 @@ final class ShelfModel: ObservableObject {
             item("text", "text", 12, ["ideas"], text: "Keep the header quiet. The pictures do the talking.", source: "Notes"),
             item("link", "link", 26, ["reading"], text: "https://fieldnotes.example.org/north-coast",
                  title: "Walking the North Coast in Nine Days", source: "Safari", picture: DemoArt.walk),
-            item("code", "code", 48, ["studio"], text: "func melt(_ edge: Color, at height: CGFloat) -> some View {\n  // The picture ends in its own colour.\n  let steps = [0.0, 0.42, 0.96]\n  return LinearGradient(\n    colors: steps.map(edge.opacity),\n    startPoint: .top,\n    endPoint: .bottom\n  )\n  .frame(height: height)\n}",
+            item("code", "code", 48, ["studio"], text: "func newest(_ items: [Clip], limit: Int) -> [Clip] {\n  // The newest come first.\n  let ready = items.filter(\\.isReady)\n  let sorted = ready.sorted {\n    $0.created > $1.created\n  }\n  return Array(sorted.prefix(limit))\n}",
                  source: "Xcode", size: 260),
             item("color", "color", 75, ["studio"], text: "#E4572E", source: "Figma", star: true),
             item("video", "file", 130, ["travel"], name: "Fog lifting.mp4", mime: "video/mp4", source: "Photos", size: 48_200_000,
