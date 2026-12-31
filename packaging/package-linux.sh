@@ -73,6 +73,16 @@ set -e
 if [ "$1" = remove ] && command -v pkill >/dev/null; then
     pkill -x cloudwind-app || true
     pkill -x cloudwind-deskt || true
+    # Give the keyboard shortcuts back to GNOME, for everyone who is logged in.
+    for bus in /run/user/*/bus; do
+        [ -S "$bus" ] || continue
+        uid=$(basename "$(dirname "$bus")")
+        user=$(id -nu "$uid" 2>/dev/null) || continue
+        home=$(getent passwd "$uid" | cut -d: -f6)
+        runuser -u "$user" -- env HOME="$home" XDG_RUNTIME_DIR="/run/user/$uid" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" \
+            timeout 5 /usr/bin/cloudwind shortcut none >/dev/null 2>&1 || true
+    done
 fi
 EOF
     # The window of the version before would stay in front of the new one. (Its X does nothing on

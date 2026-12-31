@@ -66,6 +66,8 @@ fn portal(dialog: &FileDialog, title: &str) -> zbus::Result<Vec<PathBuf>> {
         }
         FileDialog::Folder(start) => {
             options.insert("directory", true.into());
+            // GNOME shows an error for a folder that is not there (yet).
+            let start = start.ancestors().find(|folder| folder.is_dir()).unwrap_or(start);
             let mut start = start.as_os_str().as_bytes().to_vec();
             start.push(0);
             options.insert("current_folder", Value::from(start));

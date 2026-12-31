@@ -1353,11 +1353,22 @@ fn run_app_action(
 #[cfg(target_os = "linux")]
 fn run_shortcut(config: &Path, keys: &str) -> Result<()> {
     use std::io::{Read, Write};
+    // The package asks for this when it is removed.
+    #[cfg(feature = "shelf")]
+    if keys == "none" {
+        shelf_ui::forget_gnome_keys();
+        return Ok(());
+    }
     let port = load(config)?.0.ui_port.unwrap_or(web::DEFAULT_UI_PORT);
     let token = fs::read_to_string(config.with_file_name("api-token"))
         .context("Slipstream is not running")?;
     let body = serde_json::json!({ "keys": keys }).to_string();
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
+        .inspect_err(|_| {
+            // It ended without a Quit, or was removed: give the keys back to the apps.
+            #[cfg(feature = "shelf")]
+            shelf_ui::forget_gnome_keys();
+        })
         .context("Slipstream is not running")?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     write!(

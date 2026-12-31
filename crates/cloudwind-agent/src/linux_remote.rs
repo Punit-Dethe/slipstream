@@ -213,6 +213,7 @@ pub(crate) fn perform(runtime: &Arc<Runtime>, has_ui: bool, request: Request) {
         Request::Open | Request::Send => {}
         Request::Quit => {
             desktop_launch::close_desktop(runtime);
+            crate::shelf_ui::forget_gnome_keys();
             runtime.request_shutdown();
         }
     }

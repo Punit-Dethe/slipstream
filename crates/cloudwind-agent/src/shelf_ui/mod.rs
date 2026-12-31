@@ -35,6 +35,8 @@ mod paste_stack_host;
 use linux as native;
 #[cfg(target_os = "linux")]
 pub(crate) use linux_portal::portal_screenshot;
+#[cfg(target_os = "linux")]
+pub(crate) use linux_gnome_keys::forget as forget_gnome_keys;
 
 pub(crate) use native::{select_backend, DesktopShelf};
 

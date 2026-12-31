@@ -58,6 +58,15 @@ pub(super) fn sync(keys: Vec<Key>, config: Option<std::path::PathBuf>) {
         });
 }
 
+/// Take our shortcuts out of GNOME's list. While Slipstream does not run they would do nothing and
+/// still keep the keys from every app (Ctrl+Shift+V pastes in a terminal).
+pub(crate) fn forget() {
+    let list = gsettings(&["get", MEDIA_KEYS, "custom-keybindings"]).unwrap_or_default();
+    if strings(&list).iter().any(|path| is_ours(path)) {
+        write(&[], None);
+    }
+}
+
 fn write(keys: &[Key], config: Option<&std::path::Path>) {
     let Some(list) = gsettings(&["get", MEDIA_KEYS, "custom-keybindings"]) else {
         return;
