@@ -34,7 +34,6 @@ x11rb::atom_manager! {
     pub(super) Atoms: AtomCookie {
         XdndAware,
         XdndProxy,
-        _NET_ACTIVE_WINDOW,
         XdndSelection,
         XdndTypeList,
         XdndEnter,

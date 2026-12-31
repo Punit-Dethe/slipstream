@@ -20,7 +20,7 @@ use xkeysym::key;
 
 use crate::{Edge, HotkeySpec, Point, Rect, Result, ShelfWindowHandle};
 
-use super::{error, wayland_session, xdnd::{EdgeDrag, OnTop}};
+use super::{error, kde_desktop, wayland_session, xdnd::{EdgeDrag, OnTop}};
 
 /// On a Wayland desktop X11 only knows where the pointer is while it is over an X11 window. These
 /// two say whether it is over one of ours: the strips at the edge (X11 worker) or the shelf (UI).
@@ -60,6 +60,10 @@ x11rb::atom_manager! {
         _NET_WM_STATE_SKIP_TASKBAR,
         _NET_WM_STATE_SKIP_PAGER,
         WM_HINTS,
+        WM_NORMAL_HINTS,
+        WM_SIZE_HINTS,
+        _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_DOCK,
         XdndSelection,
     }
 }
@@ -653,6 +657,7 @@ struct Strips {
     visual: Visualid,
     colormap: Colormap,
     drags: EdgeDrag,
+    atoms: Atoms,
     /// The same windows, for the worker.
     listed: Arc<Mutex<Vec<Window>>>,
     windows: RefCell<Vec<(Window, Rect)>>,
@@ -677,6 +682,7 @@ impl Strips {
             .map(|visual| visual.visual_id)
             .ok_or_else(|| error("X11 has no transparent windows"))?;
         let drags = EdgeDrag::new(&conn)?;
+        let atoms = Atoms::new(&conn).map_err(error)?.reply().map_err(error)?;
         let colormap = conn.generate_id().map_err(error)?;
         conn.create_colormap(ColormapAlloc::NONE, colormap, root, visual)
             .map_err(error)?;
@@ -695,9 +701,43 @@ impl Strips {
             visual,
             colormap,
             drags,
+            atoms,
             listed,
             windows: RefCell::new(Vec::new()),
         })
+    }
+
+    /// KDE offers what a Wayland app drags only to windows it manages: be a panel there.
+    fn manage(&self, window: Window, rect: Rect) -> Result<()> {
+        let atoms = &self.atoms;
+        // Position and size are the user's: the desktop does not look for a better place.
+        let size = [1 | 2, rect.x as u32, rect.y as u32, rect.width, rect.height];
+        let mut hints = [0; 18];
+        hints[..5].copy_from_slice(&size);
+        for (property, kind, values) in [
+            (
+                atoms._NET_WM_WINDOW_TYPE,
+                u32::from(AtomEnum::ATOM),
+                &[atoms._NET_WM_WINDOW_TYPE_DOCK][..],
+            ),
+            (atoms.WM_NORMAL_HINTS, atoms.WM_SIZE_HINTS, &hints[..]),
+            // Never the keyboard.
+            (atoms.WM_HINTS, atoms.WM_HINTS, &[1, 0, 0, 0, 0, 0, 0, 0, 0][..]),
+            (
+                atoms._NET_WM_STATE,
+                u32::from(AtomEnum::ATOM),
+                &[
+                    atoms._NET_WM_STATE_ABOVE,
+                    atoms._NET_WM_STATE_SKIP_TASKBAR,
+                    atoms._NET_WM_STATE_SKIP_PAGER,
+                ][..],
+            ),
+        ] {
+            self.conn
+                .change_property32(PropMode::REPLACE, window, property, kind, values)
+                .map_err(error)?;
+        }
+        Ok(())
     }
 
     /// Whether anything had to move.
@@ -728,7 +768,7 @@ impl Strips {
                         .background_pixel(0)
                         .border_pixel(0)
                         .colormap(self.colormap)
-                        .override_redirect(1)
+                        .override_redirect(u32::from(!kde_desktop()))
                         .event_mask(
                             EventMask::LEAVE_WINDOW
                                 | EventMask::POINTER_MOTION
@@ -745,6 +785,9 @@ impl Strips {
                     b"Slipstream edge",
                 )
                 .map_err(error)?;
+            if kde_desktop() {
+                self.manage(window, rect)?;
+            }
             self.drags.watch(&self.conn, window)?;
             self.conn.map_window(window).map_err(error)?;
             windows.push((window, rect));

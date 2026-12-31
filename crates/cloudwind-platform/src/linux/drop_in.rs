@@ -94,24 +94,13 @@ impl Session {
         // KDE hands the data of Wayland apps only to an active X11 window, and the shelf does
         // not become active by a drag over it.
         if drop.is_empty() && super::wayland_session() && Instant::now() < until {
-            self.activate()?;
+            super::take_keyboard(self.window)?;
             while drop.is_empty() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(40));
                 drop = fetch(self, time)?;
             }
         }
         Ok(drop)
-    }
-
-    fn activate(&self) -> Result<()> {
-        super::accept_keyboard(self.window)?;
-        let root = self.conn.setup().roots[self.screen].root;
-        // 2: on behalf of the user, who just dropped something here.
-        let words = [2, x11rb::CURRENT_TIME, 0, 0, 0];
-        let event = ClientMessageEvent::new(32, self.window, self.atoms._NET_ACTIVE_WINDOW, words);
-        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
-        self.conn.send_event(false, root, mask, event).map_err(error)?;
-        self.conn.flush().map_err(error)
     }
 
     /// The last word to the source. The connection closes after it, so wait until it is out.
