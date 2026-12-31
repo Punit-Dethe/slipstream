@@ -256,6 +256,14 @@ impl SyncFeed {
             .flatten()
     }
 
+    /// The news of a copy can be late, for example behind a large file of the collections. What was
+    /// copied here in the meantime is the newer one.
+    fn copied_here_since(&self, age_ms: u64) -> bool {
+        self.store
+            .since_own_copy()
+            .is_some_and(|own| own < Duration::from_millis(age_ms))
+    }
+
     fn apply_serial(
         &self,
         source: &str,
@@ -291,10 +299,11 @@ impl SyncFeed {
         let mut present = BTreeSet::new();
         let candidate = page.live_group.as_deref().filter(|group| {
             !page.reset
-                && page
-                    .entries
-                    .last()
-                    .is_some_and(|last| last.group == *group && last.age_ms <= LIVE_MS)
+                && page.entries.last().is_some_and(|last| {
+                    last.group == *group
+                        && last.age_ms <= LIVE_MS
+                        && !self.copied_here_since(last.age_ms)
+                })
         });
         let mut eligible_live = candidate.is_some();
         for entry in page.entries.iter().filter(|entry| entry.seq > after) {

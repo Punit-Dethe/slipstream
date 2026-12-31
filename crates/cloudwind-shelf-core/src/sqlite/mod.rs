@@ -190,6 +190,8 @@ pub struct SqliteStore {
     fts: bool,
     keep_grain_out_of_all: AtomicBool,
     peer_feed_wake: (Mutex<u64>, Condvar),
+    /// When something was last copied on this computer.
+    own_copy: Mutex<Option<std::time::Instant>>,
     gc_scan: Mutex<Option<(fs::ReadDir, fs::ReadDir)>>,
     /// Something readable was replaced by its encrypted form, and older versions of its row may
     /// still be in unused parts of the database file.
@@ -615,6 +617,7 @@ impl SqliteStore {
                     fts,
                     keep_grain_out_of_all: AtomicBool::new(true),
                     peer_feed_wake: Default::default(),
+                    own_copy: Default::default(),
                     gc_scan: Mutex::new(None),
             purge_due: AtomicBool::new(false),
             old_secrets: AtomicBool::new(true),
@@ -685,6 +688,7 @@ impl SqliteStore {
                     fts,
                     keep_grain_out_of_all: AtomicBool::new(true),
                     peer_feed_wake: Default::default(),
+                    own_copy: Default::default(),
                     gc_scan: Mutex::new(None),
             purge_due: AtomicBool::new(false),
             old_secrets: AtomicBool::new(true),
@@ -722,6 +726,7 @@ impl SqliteStore {
             fts,
             keep_grain_out_of_all: AtomicBool::new(true),
                     peer_feed_wake: Default::default(),
+                    own_copy: Default::default(),
             gc_scan: Mutex::new(None),
             purge_due: AtomicBool::new(false),
             old_secrets: AtomicBool::new(true),

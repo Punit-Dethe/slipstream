@@ -153,7 +153,8 @@ entry is applied exactly once whichever way it arrives.
 3. Items use the source computer's name for `Origin.device` and the captured application for `Origin.app`. They follow
    History retention. Repeated copies with the same UID refresh the existing item and keep its collection memberships. Files up to 50 MiB and images up to 64 MiB are shelf-owned. Larger files go to the Received folder and are referenced.
 4. **Clipboard**: only the newest **live** group (`age_ms` ≤ 15 000 on arrival) is written to the OS clipboard, with all its
-   formats, once its blobs are complete, and only if nothing newer was copied here or received since it arrived.
+   formats, once its blobs are complete, and only if nothing newer was copied here or received since it arrived. News
+   can be late (behind a large file of the collections): what was copied here after the received copy was made is newer.
    Catch-up items never touch the clipboard. Writing can be switched off (`write_clipboard`). On Wayland this works where
    the desktop offers a data-control protocol (KDE Plasma, sway and others based on wlroots). That protocol has no
    conditional write, so the check for a newer copy runs directly before the write. GNOME offers no such protocol: there

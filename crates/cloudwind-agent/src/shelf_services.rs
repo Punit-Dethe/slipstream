@@ -590,6 +590,10 @@ impl Shared {
     /// Store a clipboard update and retry missing previews when History reuses a row.
     /// Never logs content; errors are reported without details.
     fn capture(&self, input: CaptureInput, policy: &CapturePolicy) -> Option<CaptureOutcome> {
+        // Marked entries can be our own writes of received copies, so they do not count.
+        if !input.excluded {
+            self.store.note_own_copy();
+        }
         let collector = self.stack_collector();
         let sequence = input.sequence;
         let _work = self.runtime.begin_background_work();

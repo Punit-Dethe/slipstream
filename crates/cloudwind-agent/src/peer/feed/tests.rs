@@ -1039,6 +1039,28 @@ fn a_new_copy_does_not_wait_for_the_collections() {
 }
 
 #[test]
+fn a_copy_made_here_meanwhile_is_newer_than_late_news() {
+    let (a, b) = pair();
+    let conn = Connection::new(&b, &a);
+    a.text("before");
+    b.feed.apply_page(&a.id.id, conn.page(&None, false)).unwrap();
+    let news = || conn.page(&b.feed.cursor_for(&a.id.id), true);
+
+    b.store.note_own_copy();
+    thread::sleep(Duration::from_millis(50));
+    a.text("copied there after ours");
+    b.feed.apply_page(&a.id.id, news()).unwrap();
+    assert_eq!(lock(&b.clip.writes).len(), 1);
+
+    a.text("copied there before ours");
+    thread::sleep(Duration::from_millis(50));
+    b.store.note_own_copy();
+    b.feed.apply_page(&a.id.id, news()).unwrap();
+    assert_eq!(lock(&b.clip.writes).len(), 1, "ours stays on the clipboard");
+    assert_eq!(b.history().len(), 3);
+}
+
+#[test]
 fn a_file_that_came_with_the_clipboard_leaves_no_half_from_the_collections() {
     let (a, mut b) = pair();
     let library = crate::peer::library::LibrarySync::new(b.store.clone(), &b.id.id, |_| Some(u64::MAX));
