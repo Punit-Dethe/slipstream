@@ -42,9 +42,11 @@ pub(crate) fn dock_area(monitor: Rect, work: Rect, edge: Edge) -> Rect {
 
 /// The invisible strip that feels the pointer at the shelf's edge on a Wayland desktop. It is as
 /// long as the hover band and one pixel deep (two next to a panel), because it takes the clicks
-/// on those pixels.
-pub(crate) fn edge_strip_rect(band: Rect, edge: Edge, physical: bool) -> Rect {
-    let depth = if physical { 1 } else { 2 };
+/// on those pixels. On an enlarged screen the pointer moves in larger steps and stops before the
+/// last pixels.
+pub(crate) fn edge_strip_rect(band: Rect, edge: Edge, physical: bool, scale: f32) -> Rect {
+    let step = scale.clamp(1.0, 4.0).ceil() as u32;
+    let depth = if physical { step } else { 2 * step };
     match edge {
         Edge::Top => Rect::new(band.x, band.y, band.width, depth),
         Edge::Bottom => Rect::new(
@@ -278,6 +280,15 @@ pub(crate) fn is_excluded_mime(mime: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edge_strip_is_as_deep_as_a_step_of_the_pointer() {
+        let band = Rect::new(100, 1700, 600, 100);
+        let strip = |physical, scale| edge_strip_rect(band, Edge::Bottom, physical, scale);
+        assert_eq!(strip(true, 1.0), Rect::new(100, 1799, 600, 1));
+        assert_eq!(strip(true, 1.5), Rect::new(100, 1798, 600, 2));
+        assert_eq!(strip(false, 2.0), Rect::new(100, 1796, 600, 4));
+    }
 
     #[test]
     fn text_that_repeats_the_files_is_recognised() {

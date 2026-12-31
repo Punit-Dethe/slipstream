@@ -17,6 +17,16 @@ pub(crate) use thumbs::{media_info, shell_thumbnail};
 mod wayland;
 mod x11;
 pub(crate) mod selection;
+mod drag_out;
+mod drop_in;
+mod wayland_dnd;
+mod xdnd;
+
+pub use drag_out::drag_in_progress;
+pub(crate) use drag_out::start_drag;
+pub(crate) use drop_in::{register_drop_target, DropGuardInner};
+pub use drop_in::{drag_over, drop_pending, forget_dead_drag};
+pub use xdnd::{attach_display, set_ui_runner, DragWatch};
 
 pub use sway::expect_window;
 pub use relaunch::survive_xwayland_restart;

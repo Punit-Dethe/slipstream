@@ -4,7 +4,7 @@ use std::{
     os::{fd::AsRawFd, unix::net::UnixStream},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     thread::{self, JoinHandle},
 };
@@ -20,7 +20,7 @@ use xkeysym::key;
 
 use crate::{Edge, HotkeySpec, Point, Rect, Result, ShelfWindowHandle};
 
-use super::{error, wayland_session};
+use super::{error, kde_desktop, wayland_session, xdnd::{EdgeDrag, OnTop}};
 
 /// On a Wayland desktop X11 only knows where the pointer is while it is over an X11 window. These
 /// two say whether it is over one of ours: the strips at the edge (X11 worker) or the shelf (UI).
@@ -60,6 +60,10 @@ x11rb::atom_manager! {
         _NET_WM_STATE_SKIP_TASKBAR,
         _NET_WM_STATE_SKIP_PAGER,
         WM_HINTS,
+        WM_NORMAL_HINTS,
+        WM_SIZE_HINTS,
+        _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_DOCK,
         XdndSelection,
     }
 }
@@ -391,6 +395,17 @@ fn work_areas(conn: &RustConnection, root: Window, atoms: &Atoms) -> Vec<u32> {
     }
 }
 
+/// Whether a point is where windows go, and not on a panel or dock.
+pub(super) fn in_work_area(point: Point) -> bool {
+    with_display(|conn, index, atoms| {
+        let areas = work_areas(conn, conn.setup().roots[index].root, atoms);
+        Ok(areas.chunks_exact(4).any(|area| {
+            Rect::new(area[0] as i32, area[1] as i32, area[2], area[3]).contains(point)
+        }))
+    })
+    .unwrap_or(false)
+}
+
 /// Where the strips that feel the pointer belong for a shelf on `edge`: one per monitor, none
 /// while the active X11 window (a game, a video) fills the screen.
 pub fn edge_strips(edge: Edge) -> Vec<Rect> {
@@ -417,6 +432,7 @@ pub fn edge_strips(edge: Edge) -> Vec<Rect> {
                     ),
                     edge,
                     crate::geometry::edge_is_physical(monitor, area, edge),
+                    scale,
                 )
             })
             .collect())
@@ -658,6 +674,8 @@ pub enum Input {
     Button { pressed: bool },
     /// A click on a strip: it was meant for whatever is below.
     StripPressed,
+    /// Another app's drag came over a strip.
+    StripDrag,
     /// Monitors, panels or the active window changed: the strips may belong elsewhere.
     Layout,
 }
@@ -682,11 +700,19 @@ struct Strips {
     root: Window,
     visual: Visualid,
     colormap: Colormap,
+    drags: EdgeDrag,
+    atoms: Atoms,
+    /// The same windows, for the worker.
+    listed: Arc<Mutex<Vec<Window>>>,
     windows: RefCell<Vec<(Window, Rect)>>,
 }
 
 impl Strips {
-    fn new(conn: Arc<RustConnection>, index: usize) -> Result<Self> {
+    fn new(
+        conn: Arc<RustConnection>,
+        index: usize,
+        listed: Arc<Mutex<Vec<Window>>>,
+    ) -> Result<Self> {
         use randr::ConnectionExt as _;
         let screen = &conn.setup().roots[index];
         let root = screen.root;
@@ -699,12 +725,15 @@ impl Strips {
             .find(|visual| visual.class == VisualClass::TRUE_COLOR)
             .map(|visual| visual.visual_id)
             .ok_or_else(|| error("X11 has no transparent windows"))?;
+        let drags = EdgeDrag::new(&conn)?;
+        let atoms = Atoms::new(&conn).map_err(error)?.reply().map_err(error)?;
         let colormap = conn.generate_id().map_err(error)?;
         conn.create_colormap(ColormapAlloc::NONE, colormap, root, visual)
             .map_err(error)?;
         conn.change_window_attributes(
             root,
-            &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+            &ChangeWindowAttributesAux::new()
+                .event_mask(EventMask::PROPERTY_CHANGE | EventMask::SUBSTRUCTURE_NOTIFY),
         )
         .map_err(error)?;
         conn.randr_select_input(root, randr::NotifyMask::SCREEN_CHANGE)
@@ -715,8 +744,44 @@ impl Strips {
             root,
             visual,
             colormap,
+            drags,
+            atoms,
+            listed,
             windows: RefCell::new(Vec::new()),
         })
+    }
+
+    /// KDE offers what a Wayland app drags only to windows it manages: be a panel there.
+    fn manage(&self, window: Window, rect: Rect) -> Result<()> {
+        let atoms = &self.atoms;
+        // Position and size are the user's: the desktop does not look for a better place.
+        let size = [1 | 2, rect.x as u32, rect.y as u32, rect.width, rect.height];
+        let mut hints = [0; 18];
+        hints[..5].copy_from_slice(&size);
+        for (property, kind, values) in [
+            (
+                atoms._NET_WM_WINDOW_TYPE,
+                u32::from(AtomEnum::ATOM),
+                &[atoms._NET_WM_WINDOW_TYPE_DOCK][..],
+            ),
+            (atoms.WM_NORMAL_HINTS, atoms.WM_SIZE_HINTS, &hints[..]),
+            // Never the keyboard.
+            (atoms.WM_HINTS, atoms.WM_HINTS, &[1, 0, 0, 0, 0, 0, 0, 0, 0][..]),
+            (
+                atoms._NET_WM_STATE,
+                u32::from(AtomEnum::ATOM),
+                &[
+                    atoms._NET_WM_STATE_ABOVE,
+                    atoms._NET_WM_STATE_SKIP_TASKBAR,
+                    atoms._NET_WM_STATE_SKIP_PAGER,
+                ][..],
+            ),
+        ] {
+            self.conn
+                .change_property32(PropMode::REPLACE, window, property, kind, values)
+                .map_err(error)?;
+        }
+        Ok(())
     }
 
     /// Whether anything had to move.
@@ -747,7 +812,7 @@ impl Strips {
                         .background_pixel(0)
                         .border_pixel(0)
                         .colormap(self.colormap)
-                        .override_redirect(1)
+                        .override_redirect(u32::from(!kde_desktop()))
                         .event_mask(
                             EventMask::LEAVE_WINDOW
                                 | EventMask::POINTER_MOTION
@@ -764,9 +829,15 @@ impl Strips {
                     b"Slipstream edge",
                 )
                 .map_err(error)?;
+            if kde_desktop() {
+                self.manage(window, rect)?;
+            }
+            self.drags.watch(&self.conn, window)?;
             self.conn.map_window(window).map_err(error)?;
             windows.push((window, rect));
         }
+        *self.listed.lock().unwrap_or_else(|e| e.into_inner()) =
+            windows.iter().map(|&(window, _)| window).collect();
         self.conn.flush().map_err(error)?;
         Ok(true)
     }
@@ -820,18 +891,29 @@ impl X11Inputs {
                 failures.push((None, format!("Shelf pointer input: {err}")));
             }
         }
-        // Only a Wayland desktop hides the pointer from us.
-        let strips = if matches!(pointer, Some(PointerWatch::ButtonsAndMotion)) && wayland_session()
-        {
-            Strips::new(conn.clone(), index)
-                .inspect_err(|err| failures.push((None, format!("Shelf edge: {err}"))))
-                .ok()
+        let on_top = if wayland_session() {
+            conn.change_window_attributes(
+                root,
+                &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY),
+            )
+            .map_err(error)?;
+            Some(OnTop::new(&conn, root)?)
         } else {
             None
         };
+        // Only a Wayland desktop hides the pointer from us.
+        let strips = match &on_top {
+            Some(on_top) if matches!(pointer, Some(PointerWatch::ButtonsAndMotion)) => {
+                Strips::new(conn.clone(), index, on_top.strips())
+                    .inspect_err(|err| failures.push((None, format!("Shelf edge: {err}"))))
+                    .ok()
+            }
+            _ => None,
+        };
         let layout = Atoms::new(&conn).map_err(error)?.reply().map_err(error)?;
         let has_strips = strips.is_some();
-        let worker = Worker::start(conn, "shelf-x11-input", 128 * 1024, move |_, event| {
+        let drags = strips.as_ref().map(|strips| strips.drags);
+        let worker = Worker::start(conn, "shelf-x11-input", 128 * 1024, move |conn, event| {
             match event {
                 Event::KeyPress(event) => {
                     for ((code, masks), action) in &bindings {
@@ -853,6 +935,21 @@ impl X11Inputs {
                     callback(Input::Motion);
                 }
                 Event::ButtonPress(_) => callback(Input::StripPressed),
+                Event::ClientMessage(event)
+                    if drags.is_some_and(|drags| drags.entered(conn, &event)) =>
+                {
+                    callback(Input::StripDrag);
+                }
+                Event::MapNotify(event) => {
+                    if let Some(on_top) = &on_top {
+                        on_top.appeared(conn, &event);
+                    }
+                }
+                Event::ConfigureNotify(event) => {
+                    if let Some(on_top) = &on_top {
+                        on_top.moved(&event);
+                    }
+                }
                 Event::RandrScreenChangeNotify(_) => callback(Input::Layout),
                 Event::PropertyNotify(event)
                     if has_strips

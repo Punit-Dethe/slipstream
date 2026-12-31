@@ -28,7 +28,8 @@ use thiserror::Error;
 
 pub use cloudwind_shelf_core::SourceApp;
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod drag;
 pub mod geometry;
 pub mod hotkey;
@@ -347,6 +348,9 @@ pub trait DropSink: Send + Sync {
 /// Keeps a drop target registered; revokes it on drop.
 #[must_use = "the drop target is revoked when the guard is dropped"]
 pub struct DropGuard {
+    #[cfg(target_os = "linux")]
+    _inner: linux::DropGuardInner,
+    #[cfg(not(target_os = "linux"))]
     _inner: imp::DropGuardInner,
 }
 
@@ -478,13 +482,20 @@ pub fn place_top_center(h: &ShelfWindowHandle, size: Size, monitor: MonitorChoic
 }
 
 /// Start a native drag-out on the window's UI thread while the primary mouse button is held.
-/// Windows runs a modal event loop until completion. macOS starts an asynchronous session.
+/// Windows runs a modal event loop until completion. macOS and Linux start an asynchronous session
+/// (see their `drag_in_progress`).
 /// Files are offered for copy.
 pub fn start_drag(
     h: &ShelfWindowHandle,
     p: DragPayload,
     preview: Option<Image>,
 ) -> Result<DragOutcome> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = preview; // a small neutral picture is drawn instead
+        linux::start_drag(h, p)
+    }
+    #[cfg(not(target_os = "linux"))]
     imp::start_drag(h, p, preview)
 }
 
@@ -492,6 +503,9 @@ pub fn start_drag(
 /// and exclusive ownership of the window's OLE drop registration. Drop the guard before the
 /// window is destroyed.
 pub fn register_drop_target(h: &ShelfWindowHandle, sink: Arc<dyn DropSink>) -> Result<DropGuard> {
+    #[cfg(target_os = "linux")]
+    return linux::register_drop_target(h, sink).map(|i| DropGuard { _inner: i });
+    #[cfg(not(target_os = "linux"))]
     imp::register_drop_target(h, sink).map(|i| DropGuard { _inner: i })
 }
 
