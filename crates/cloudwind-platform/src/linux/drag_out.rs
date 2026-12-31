@@ -141,6 +141,11 @@ fn begin(handle: &ShelfWindowHandle, payload: DragPayload) -> Result<DragOutcome
         .check()
         .map_err(error)?;
     let icon = Icon::new(&conn, screen, &content, scale).ok();
+    let net = if super::wayland_session() {
+        Net::new(&conn, screen)?
+    } else {
+        None
+    };
     let mut drag = Drag {
         root,
         source,
@@ -151,6 +156,7 @@ fn begin(handle: &ShelfWindowHandle, payload: DragPayload) -> Result<DragOutcome
         types,
         content,
         icon,
+        net,
         time,
         at: (pointer.root_x.into(), pointer.root_y.into()),
         target: None,
@@ -285,6 +291,7 @@ struct Drag {
     types: Vec<(Atom, Part)>,
     cursors: Cursors,
     icon: Option<Icon>,
+    net: Option<Net>,
     escape: u8,
     time: Timestamp,
     at: (i32, i32),
@@ -396,7 +403,10 @@ impl Drag {
         if let Some(icon) = &self.icon {
             icon.follow(&self.conn, self.at)?;
         }
-        let found = find_target(&self.conn, &self.atoms, self.root, self.at)
+        if let Some(net) = &self.net {
+            net.follow(&self.conn, self.at)?;
+        }
+        let found = self.under(self.at)
             .filter(|target| !self.opaque || self.is_shelf(target.window));
         if self.target.as_ref().map(|over| over.target) != found {
             trace(format_args!("over {found:?} at {:?}", self.at));
@@ -425,6 +435,14 @@ impl Drag {
         }
         self.tell_position()?;
         self.show_cursor()
+    }
+
+    fn under(&self, at: (i32, i32)) -> Option<Target> {
+        let hide = |hidden| self.net.as_ref().map(|net| net.hide(&self.conn, hidden));
+        hide(true);
+        let found = find_target(&self.conn, &self.atoms, self.root, at);
+        hide(false);
+        found
     }
 
     fn is_shelf(&self, window: Window) -> bool {
@@ -525,7 +543,7 @@ impl Drag {
             .map_err(error)?;
         let at = (pointer.root_x.into(), pointer.root_y.into());
         let moved = std::mem::replace(&mut self.at, at) != at;
-        let found = find_target(&self.conn, &self.atoms, self.root, at)
+        let found = self.under(at)
             .filter(|target| !self.opaque || self.is_shelf(target.window));
         if moved || self.target.as_ref().map(|over| over.target) != found {
             self.follow()?;
@@ -563,6 +581,9 @@ impl Drag {
     fn let_go(&mut self) -> Result<()> {
         if let Some(icon) = self.icon.take() {
             self.conn.destroy_window(icon.window).map_err(error)?;
+        }
+        if let Some(net) = self.net.take() {
+            self.conn.destroy_window(net.window).map_err(error)?;
         }
         self.conn.ungrab_pointer(CURRENT_TIME).map_err(error)?;
         self.conn.ungrab_keyboard(CURRENT_TIME).map_err(error)?;
@@ -913,6 +934,89 @@ impl Icon {
         let aux = ConfigureWindowAux::new()
             .x(x + self.offset)
             .y(y + self.offset)
+            .stack_mode(StackMode::ABOVE);
+        conn.configure_window(self.window, &aux).map_err(error)?;
+        Ok(())
+    }
+}
+
+/// A clear window that lies under the pointer for the whole drag, on Wayland desktops only.
+///
+/// When the button goes up over something that takes no drop, GNOME ends the drag on its
+/// side and gives the pointer to whatever is there. Over the desktop or a Wayland window
+/// that is not us: X never hears of the release, and the drag would go on until the pointer
+/// comes back to an X window. With this one below the pointer it always does.
+struct Net {
+    window: Window,
+    all: xfixes::Region,
+    nothing: xfixes::Region,
+}
+
+impl Net {
+    const SIZE: u16 = 320;
+
+    fn new(conn: &RustConnection, screen: usize) -> Result<Option<Self>> {
+        let setup = &conn.setup().roots[screen];
+        let Some(visual) = setup
+            .allowed_depths
+            .iter()
+            .filter(|depth| depth.depth == 32)
+            .flat_map(|depth| &depth.visuals)
+            .find(|visual| visual.class == VisualClass::TRUE_COLOR)
+        else {
+            return Ok(None);
+        };
+        use xfixes::ConnectionExt as _;
+        conn.xfixes_query_version(5, 0).map_err(error)?.reply().map_err(error)?;
+        let new_id = || conn.generate_id().map_err(error);
+        let (window, colors, all, nothing) = (new_id()?, new_id()?, new_id()?, new_id()?);
+        conn.create_colormap(ColormapAlloc::NONE, colors, setup.root, visual.visual_id)
+            .map_err(error)?;
+        let aux = CreateWindowAux::new()
+            .override_redirect(1)
+            .background_pixel(0)
+            .border_pixel(0)
+            .colormap(colors);
+        let far = -2 * Self::SIZE as i16;
+        conn.create_window(
+            32,
+            window,
+            setup.root,
+            far,
+            far,
+            Self::SIZE,
+            Self::SIZE,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            visual.visual_id,
+            &aux,
+        )
+        .map_err(error)?
+        .check()
+        .map_err(error)?;
+        let whole = Rectangle { x: 0, y: 0, width: Self::SIZE, height: Self::SIZE };
+        conn.xfixes_create_region(all, &[whole]).map_err(error)?;
+        conn.xfixes_create_region(nothing, &[]).map_err(error)?;
+        conn.map_window(window).map_err(error)?;
+        Ok(Some(Self { window, all, nothing }))
+    }
+
+    /// Out of the way while we look for what is really under the pointer.
+    fn hide(&self, conn: &RustConnection, hidden: bool) {
+        use xfixes::ConnectionExt as _;
+        let region = if hidden { self.nothing } else { self.all };
+        let _ = conn.xfixes_set_window_shape_region(self.window, shape::SK::INPUT, 0, 0, region);
+        if !hidden {
+            // XWayland passes a new shape on with the next change of the picture only.
+            let _ = conn.clear_area(false, self.window, 0, 0, 1, 1);
+        }
+    }
+
+    fn follow(&self, conn: &RustConnection, (x, y): (i32, i32)) -> Result<()> {
+        let half = i32::from(Self::SIZE / 2);
+        let aux = ConfigureWindowAux::new()
+            .x(x - half)
+            .y(y - half)
             .stack_mode(StackMode::ABOVE);
         conn.configure_window(self.window, &aux).map_err(error)?;
         Ok(())
