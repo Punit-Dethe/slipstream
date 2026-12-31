@@ -289,7 +289,12 @@ fn a_computer_whose_program_was_killed_is_not_shown_connected() {
         entry.state = PeerState::Connected;
     }
     a.manager.wake_link(&peer.id, false);
-    wait_until(|| state() == PeerState::Offline);
+    // Windows takes a few seconds to believe a refusal.
+    let start = Instant::now();
+    while state() != PeerState::Offline {
+        assert!(start.elapsed() < Duration::from_secs(20), "still shown as connected");
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
