@@ -115,6 +115,10 @@ pub(crate) trait ShelfUiHandle: Send + Sync {
     fn set_keep_open(&self, _enabled: bool) {}
     /// Temporarily suspend (or resume) global shortcuts while Settings is recording a chord.
     fn set_shortcuts_suspended(&self, _suspended: bool) {}
+    /// Do what this shortcut stands for (`cloudwind shortcut`, for desktops that run a command
+    /// for a key): the keys as in Settings, or `open`.
+    #[cfg(target_os = "linux")]
+    fn run_shortcut(&self, _keys: String) {}
     /// Snapshot of window visibility, hover-open origin, engagement and native HWND for the
     /// hover auto-close monitor. Safe to call from any thread.
     #[cfg_attr(not(windows), allow(dead_code))]

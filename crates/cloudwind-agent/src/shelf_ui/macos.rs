@@ -266,10 +266,12 @@ impl Host {
                 s.hover_open_enabled,
             )
         });
+        // Not inside the `if let`: hiding takes the controller while the borrow would still last.
+        let controller = self.controller.borrow().clone();
         if !enabled {
             super::paste_stack_host::stop();
             self.report(self.hide());
-        } else if let Some(controller) = self.controller.borrow().clone() {
+        } else if let Some(controller) = controller {
             let settings = self.runtime.shelf_settings();
             let floating = settings.style == ShelfStyle::Floating;
             let edge_changed = self.placement.get().is_some_and(|(_, edge)| {

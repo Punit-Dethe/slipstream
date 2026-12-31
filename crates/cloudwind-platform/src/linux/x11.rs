@@ -2,6 +2,10 @@ use std::{
     cell::RefCell,
     io,
     os::{fd::AsRawFd, unix::net::UnixStream},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread::{self, JoinHandle},
 };
 
@@ -14,14 +18,43 @@ use x11rb::{
 };
 use xkeysym::key;
 
-use crate::{EdgeCapabilities, HotkeySpec, Point, Rect, Result, ShelfWindowHandle};
+use crate::{Edge, HotkeySpec, Point, Rect, Result, ShelfWindowHandle};
 
-use super::error;
+use super::{error, wayland_session};
+
+/// On a Wayland desktop X11 only knows where the pointer is while it is over an X11 window. These
+/// two say whether it is over one of ours: the strips at the edge (X11 worker) or the shelf (UI).
+static OVER_STRIP: AtomicBool = AtomicBool::new(false);
+static OVER_SHELF: AtomicBool = AtomicBool::new(false);
+
+/// The pointer entered or left the shelf's window.
+/// Where X11 last saw the pointer. On a Wayland desktop it may have gone elsewhere since.
+pub fn last_pointer() -> Option<Point> {
+    with_display(|conn, index, _| {
+        let root = conn.setup().roots[index].root;
+        let pointer = conn
+            .query_pointer(root)
+            .map_err(error)?
+            .reply()
+            .map_err(error)?;
+        Ok(Point {
+            x: pointer.root_x.into(),
+            y: pointer.root_y.into(),
+        })
+    })
+    .ok()
+}
+
+pub fn set_pointer_over_shelf(over: bool) {
+    OVER_SHELF.store(over, Ordering::Release);
+}
 
 x11rb::atom_manager! {
     Atoms: AtomCookie {
         _NET_CURRENT_DESKTOP,
         _NET_WORKAREA,
+        _NET_ACTIVE_WINDOW,
+        _NET_WM_STATE_FULLSCREEN,
         _NET_WM_STATE,
         _NET_WM_STATE_ABOVE,
         _NET_WM_STATE_SKIP_TASKBAR,
@@ -38,11 +71,12 @@ pub(super) struct Worker {
 
 impl Worker {
     pub(super) fn start(
-        conn: RustConnection,
+        conn: impl Into<Arc<RustConnection>>,
         name: &str,
         stack_size: usize,
         mut handle: impl FnMut(&RustConnection, Event) -> Result<()> + Send + 'static,
     ) -> Result<Self> {
+        let conn = conn.into();
         let (stop, wake) = UnixStream::pair()?;
         let thread = thread::Builder::new()
             .name(name.into())
@@ -102,9 +136,15 @@ pub struct PointerSample {
     pub point: Point,
     pub monitor: Rect,
     pub work: Rect,
-    pub edges: EdgeCapabilities,
     pub scale: f32,
     pub button_down: bool,
+}
+
+impl PointerSample {
+    /// Where on this monitor a shelf on `edge` is mounted.
+    pub fn dock_area(&self, edge: Edge) -> Rect {
+        crate::linux_logic::dock_area(self.monitor, self.work, edge)
+    }
 }
 
 struct DisplayState {
@@ -245,75 +285,146 @@ fn read_pointer(conn: &RustConnection, index: usize, atoms: &Atoms) -> Result<Po
         .map_err(error)?
         .reply()
         .map_err(error)?;
-    let point = Point {
+    let known = !wayland_session()
+        || OVER_STRIP.load(Ordering::Acquire)
+        || OVER_SHELF.load(Ordering::Acquire);
+    let mut point = Point {
         x: pointer.root_x.into(),
         y: pointer.root_y.into(),
     };
-    use randr::ConnectionExt as _;
-    let output = conn
-        .randr_get_monitors(root, true)
-        .ok()
-        .and_then(|cookie| cookie.reply().ok())
-        .and_then(|reply| {
-            let monitors: Vec<Rect> = reply
-                .monitors
-                .into_iter()
-                .map(|m| Rect::new(m.x.into(), m.y.into(), m.width.into(), m.height.into()))
-                .collect();
-            crate::monitor_for_point(&monitors, point).map(|idx| monitors[idx])
-        })
-        .unwrap_or_else(|| {
-            Rect::new(
-                0,
-                0,
-                screen.width_in_pixels.into(),
-                screen.height_in_pixels.into(),
-            )
-        });
-    let xft_dpi = read_xft_dpi(conn, root);
-    let scale = crate::linux_logic::resolve_x11_scale(
-        std::env::var("WINIT_X11_SCALE_FACTOR").ok().as_deref(),
-        xft_dpi,
-        std::env::var("GDK_SCALE").ok().as_deref(),
-    );
-    let desktop = conn
-        .get_property(
-            false,
-            root,
-            atoms._NET_CURRENT_DESKTOP,
-            AtomEnum::CARDINAL,
-            0,
-            1,
-        )
-        .map_err(error)?
-        .reply()
-        .map_err(error)?
-        .value32()
-        .and_then(|mut values| values.next())
-        .unwrap_or(0);
-    let reserved = conn
-        .get_property(
-            false,
-            root,
-            atoms._NET_WORKAREA,
-            AtomEnum::CARDINAL,
-            desktop.saturating_mul(4),
-            4,
-        )
-        .map_err(error)?
-        .reply()
-        .map_err(error)?;
-    let area = reserved.value32().map(Iterator::collect::<Vec<_>>);
-    let (work, edges) = crate::linux_logic::output_work_area(output, area.as_deref());
+    let (monitors, primary) = monitors(conn, screen);
+    // Where the pointer really is stays unknown while it is over a Wayland window: take the
+    // primary monitor, and a point that is outside everything.
+    let output = if known {
+        monitors[crate::monitor_for_point(&monitors, point).unwrap_or(primary)]
+    } else {
+        monitors[primary]
+    };
+    if !known {
+        point = Point {
+            x: i32::MIN / 2,
+            y: i32::MIN / 2,
+        };
+    }
+    let scale = read_scale(conn, root);
+    let work = crate::linux_logic::output_work_area(output, &work_areas(conn, root, atoms));
     let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3;
     Ok(PointerSample {
         point,
         monitor: output,
         work,
-        edges,
         scale,
-        button_down: u16::from(pointer.mask & buttons) != 0,
+        button_down: known && u16::from(pointer.mask & buttons) != 0,
     })
+}
+
+/// Every monitor, and which one is the primary (never empty).
+fn monitors(conn: &RustConnection, screen: &Screen) -> (Vec<Rect>, usize) {
+    use randr::ConnectionExt as _;
+    let found = conn
+        .randr_get_monitors(screen.root, true)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .map(|reply| reply.monitors)
+        .unwrap_or_default();
+    let primary = found.iter().position(|m| m.primary).unwrap_or(0);
+    let mut all: Vec<Rect> = found
+        .into_iter()
+        .map(|m| Rect::new(m.x.into(), m.y.into(), m.width.into(), m.height.into()))
+        .collect();
+    if all.is_empty() {
+        all.push(Rect::new(
+            0,
+            0,
+            screen.width_in_pixels.into(),
+            screen.height_in_pixels.into(),
+        ));
+    }
+    (all, primary)
+}
+
+/// The areas that panels leave free on the current workspace: GNOME's list with one per monitor,
+/// or else the one for the whole desktop.
+fn work_areas(conn: &RustConnection, root: Window, atoms: &Atoms) -> Vec<u32> {
+    let read = |property: Atom, offset: u32, length: u32| -> Vec<u32> {
+        conn.get_property(false, root, property, AtomEnum::CARDINAL, offset, length)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .and_then(|reply| reply.value32().map(Iterator::collect))
+            .unwrap_or_default()
+    };
+    let desktop = read(atoms._NET_CURRENT_DESKTOP, 0, 1).first().copied().unwrap_or(0);
+    let per_monitor = conn
+        .intern_atom(true, format!("_GTK_WORKAREAS_D{desktop}").as_bytes())
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .map(|reply| reply.atom)
+        .filter(|&atom| atom != x11rb::NONE)
+        .map(|atom| read(atom, 0, 256))
+        .unwrap_or_default();
+    if per_monitor.is_empty() {
+        read(atoms._NET_WORKAREA, desktop.saturating_mul(4), 4)
+    } else {
+        per_monitor
+    }
+}
+
+/// Where the strips that feel the pointer belong for a shelf on `edge`: one per monitor, none
+/// while the active X11 window (a game, a video) fills the screen.
+pub fn edge_strips(edge: Edge) -> Vec<Rect> {
+    with_display(|conn, index, atoms| {
+        let screen = &conn.setup().roots[index];
+        if active_window_is_fullscreen(conn, screen.root, atoms) {
+            return Ok(Vec::new());
+        }
+        let areas = work_areas(conn, screen.root, atoms);
+        let scale = read_scale(conn, screen.root);
+        Ok(monitors(conn, screen)
+            .0
+            .into_iter()
+            .map(|monitor| {
+                let work = crate::linux_logic::output_work_area(monitor, &areas);
+                let area = crate::linux_logic::dock_area(monitor, work, edge);
+                crate::linux_logic::edge_strip_rect(
+                    crate::hover::hover_activation_band_on(
+                        monitor,
+                        area,
+                        edge,
+                        scale,
+                        Default::default(),
+                    ),
+                    edge,
+                    crate::geometry::edge_is_physical(monitor, area, edge),
+                )
+            })
+            .collect())
+    })
+    .unwrap_or_default()
+}
+
+fn active_window_is_fullscreen(conn: &RustConnection, root: Window, atoms: &Atoms) -> bool {
+    let read = |window: Window, property: Atom, kind: AtomEnum| -> Vec<u32> {
+        conn.get_property(false, window, property, kind, 0, 32)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .and_then(|reply| reply.value32().map(Iterator::collect))
+            .unwrap_or_default()
+    };
+    read(root, atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW)
+        .first()
+        .filter(|&&window| window != x11rb::NONE)
+        .is_some_and(|&window| {
+            read(window, atoms._NET_WM_STATE, AtomEnum::ATOM)
+                .contains(&atoms._NET_WM_STATE_FULLSCREEN)
+        })
+}
+
+fn read_scale(conn: &RustConnection, root: Window) -> f32 {
+    crate::linux_logic::resolve_x11_scale(
+        std::env::var("WINIT_X11_SCALE_FACTOR").ok().as_deref(),
+        read_xft_dpi(conn, root),
+        std::env::var("GDK_SCALE").ok().as_deref(),
+    )
 }
 
 fn read_xft_dpi(conn: &RustConnection, root: Window) -> Option<f32> {
@@ -403,6 +514,67 @@ pub fn accept_keyboard(window: u32) -> Result<()> {
     })
 }
 
+/// Give the keyboard to one of our windows. The desktop does not manage them
+/// ([`crate::linux::unmanaged_windows`]), so nobody else does it for us. `false` while the window
+/// is not on the screen yet.
+pub fn take_keyboard(window: u32) -> Result<bool> {
+    with_display(|conn, _, _| {
+        let shown = conn
+            .get_window_attributes(window)
+            .map_err(error)?
+            .reply()
+            .map_err(error)?
+            .map_state
+            == MapState::VIEWABLE;
+        if shown {
+            conn.set_input_focus(InputFocus::PARENT, window, x11rb::CURRENT_TIME)
+                .map_err(error)?
+                .check()
+                .map_err(error)?;
+        }
+        Ok(shown)
+    })
+}
+
+/// Give the keyboard up before our window goes away. A Wayland desktop hands it to the window that
+/// had it before; nobody else can.
+pub fn release_keyboard() -> Result<()> {
+    with_display(|conn, _, _| {
+        conn.set_input_focus(
+            InputFocus::POINTER_ROOT,
+            u32::from(InputFocus::POINTER_ROOT),
+            x11rb::CURRENT_TIME,
+        )
+        .map_err(error)?
+        .check()
+        .map_err(error)
+    })
+}
+
+/// Whether the pointer rests on a strip at the edge.
+pub fn pointer_over_strip() -> bool {
+    OVER_STRIP.load(Ordering::Acquire)
+}
+
+/// Whether `window` has the keyboard.
+pub fn has_keyboard(window: u32) -> bool {
+    with_display(|conn, _, _| {
+        let focus = conn.get_input_focus().map_err(error)?.reply().map_err(error)?;
+        Ok(focus.focus == window)
+    })
+    .unwrap_or(false)
+}
+
+/// Put `window` above the other windows the desktop does not manage.
+pub fn raise(window: u32) -> Result<()> {
+    with_display(|conn, _, _| {
+        conn.configure_window(window, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))
+            .map_err(error)?
+            .check()
+            .map_err(error)
+    })
+}
+
 pub fn place(window: u32, rect: Rect) -> Result<()> {
     with_display(|conn, _, _| {
         let mut aux = ConfigureWindowAux::new().x(rect.x).y(rect.y);
@@ -423,8 +595,13 @@ pub enum Input {
     Shortcut(usize),
     Motion,
     Button { pressed: bool },
+    /// A click on a strip: it was meant for whatever is below.
+    StripPressed,
+    /// Monitors, panels or the active window changed: the strips may belong elsewhere.
+    Layout,
 }
 
+#[derive(Clone, Copy)]
 pub enum PointerWatch {
     Buttons,
     ButtonsAndMotion,
@@ -432,6 +609,106 @@ pub enum PointerWatch {
 
 pub struct X11Inputs {
     _worker: Worker,
+    strips: Option<Strips>,
+}
+
+/// Invisible windows at the shelf's edge that feel the pointer on a Wayland desktop, where X11
+/// hears nothing of it elsewhere. They live on the worker's connection, which gets their events.
+/// Only requests without a reply are allowed here: waiting for one would take events away from
+/// the worker's `poll`.
+struct Strips {
+    conn: Arc<RustConnection>,
+    root: Window,
+    visual: Visualid,
+    colormap: Colormap,
+    windows: RefCell<Vec<(Window, Rect)>>,
+}
+
+impl Strips {
+    fn new(conn: Arc<RustConnection>, index: usize) -> Result<Self> {
+        use randr::ConnectionExt as _;
+        let screen = &conn.setup().roots[index];
+        let root = screen.root;
+        // A picture without colour or cover: the desktop draws nothing, but it takes the pointer.
+        let visual = screen
+            .allowed_depths
+            .iter()
+            .filter(|depth| depth.depth == 32)
+            .flat_map(|depth| &depth.visuals)
+            .find(|visual| visual.class == VisualClass::TRUE_COLOR)
+            .map(|visual| visual.visual_id)
+            .ok_or_else(|| error("X11 has no transparent windows"))?;
+        let colormap = conn.generate_id().map_err(error)?;
+        conn.create_colormap(ColormapAlloc::NONE, colormap, root, visual)
+            .map_err(error)?;
+        conn.change_window_attributes(
+            root,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )
+        .map_err(error)?;
+        conn.randr_select_input(root, randr::NotifyMask::SCREEN_CHANGE)
+            .map_err(error)?;
+        conn.flush().map_err(error)?;
+        Ok(Self {
+            conn,
+            root,
+            visual,
+            colormap,
+            windows: RefCell::new(Vec::new()),
+        })
+    }
+
+    /// Whether anything had to move.
+    fn set(&self, wanted: &[Rect]) -> Result<bool> {
+        let mut windows = self.windows.borrow_mut();
+        if windows.iter().map(|(_, rect)| rect).eq(wanted) {
+            return Ok(false);
+        }
+        for (window, _) in windows.drain(..) {
+            self.conn.destroy_window(window).map_err(error)?;
+        }
+        OVER_STRIP.store(false, Ordering::Release);
+        for &rect in wanted {
+            let window = self.conn.generate_id().map_err(error)?;
+            self.conn
+                .create_window(
+                    32,
+                    window,
+                    self.root,
+                    rect.x as i16,
+                    rect.y as i16,
+                    rect.width as u16,
+                    rect.height as u16,
+                    0,
+                    WindowClass::INPUT_OUTPUT,
+                    self.visual,
+                    &CreateWindowAux::new()
+                        .background_pixel(0)
+                        .border_pixel(0)
+                        .colormap(self.colormap)
+                        .override_redirect(1)
+                        .event_mask(
+                            EventMask::LEAVE_WINDOW
+                                | EventMask::POINTER_MOTION
+                                | EventMask::BUTTON_PRESS,
+                        ),
+                )
+                .map_err(error)?;
+            self.conn
+                .change_property8(
+                    PropMode::REPLACE,
+                    window,
+                    AtomEnum::WM_NAME,
+                    AtomEnum::STRING,
+                    b"Slipstream edge",
+                )
+                .map_err(error)?;
+            self.conn.map_window(window).map_err(error)?;
+            windows.push((window, rect));
+        }
+        self.conn.flush().map_err(error)?;
+        Ok(true)
+    }
 }
 
 impl X11Inputs {
@@ -443,6 +720,7 @@ impl X11Inputs {
         callback: impl Fn(Input) + Send + 'static,
     ) -> Result<(Self, Vec<(Option<usize>, String)>)> {
         let (conn, index) = x11rb::connect(None).map_err(error)?;
+        let conn = Arc::new(conn);
         let root = conn.setup().roots[index].root;
         let mut bindings = Vec::new();
         let mut failures = Vec::new();
@@ -481,6 +759,17 @@ impl X11Inputs {
                 failures.push((None, format!("Shelf pointer input: {err}")));
             }
         }
+        // Only a Wayland desktop hides the pointer from us.
+        let strips = if matches!(pointer, Some(PointerWatch::ButtonsAndMotion)) && wayland_session()
+        {
+            Strips::new(conn.clone(), index)
+                .inspect_err(|err| failures.push((None, format!("Shelf edge: {err}"))))
+                .ok()
+        } else {
+            None
+        };
+        let layout = Atoms::new(&conn).map_err(error)?.reply().map_err(error)?;
+        let has_strips = strips.is_some();
         let worker = Worker::start(conn, "shelf-x11-input", 128 * 1024, move |_, event| {
             match event {
                 Event::KeyPress(event) => {
@@ -490,6 +779,30 @@ impl X11Inputs {
                             callback(*action);
                         }
                     }
+                }
+                // Core pointer events only come from the strips.
+                Event::LeaveNotify(_) => {
+                    OVER_STRIP.store(false, Ordering::Release);
+                    callback(Input::Motion);
+                }
+                // Not EnterNotify: that also comes when our shelf closes over the place where X11 last
+                // saw the pointer, however long ago it went on to a Wayland window.
+                Event::MotionNotify(_) => {
+                    OVER_STRIP.store(true, Ordering::Release);
+                    callback(Input::Motion);
+                }
+                Event::ButtonPress(_) => callback(Input::StripPressed),
+                Event::RandrScreenChangeNotify(_) => callback(Input::Layout),
+                Event::PropertyNotify(event)
+                    if has_strips
+                        && [
+                            layout._NET_WORKAREA,
+                            layout._NET_CURRENT_DESKTOP,
+                            layout._NET_ACTIVE_WINDOW,
+                        ]
+                        .contains(&event.atom) =>
+                {
+                    callback(Input::Layout);
                 }
                 Event::XinputRawMotion(_) => callback(Input::Motion),
                 Event::XinputRawButtonPress(event) if (1..=3).contains(&event.detail) => {
@@ -502,7 +815,33 @@ impl X11Inputs {
             }
             Ok(())
         })?;
-        Ok((Self { _worker: worker }, failures))
+        Ok((
+            Self {
+                _worker: worker,
+                strips,
+            },
+            failures,
+        ))
+    }
+
+    /// Whether this session needs [`Self::set_strips`] to feel the pointer at the edge.
+    pub fn has_strips(&self) -> bool {
+        self.strips.is_some()
+    }
+
+    /// Move the strips to these places ([`edge_strips`]), or remove them.
+    pub fn set_strips(&self, wanted: &[Rect]) -> Result<bool> {
+        self.strips
+            .as_ref()
+            .map_or(Ok(false), |strips| strips.set(wanted))
+    }
+}
+
+impl Drop for X11Inputs {
+    fn drop(&mut self) {
+        if self.set_strips(&[]).is_ok() {
+            OVER_STRIP.store(false, Ordering::Release);
+        }
     }
 }
 

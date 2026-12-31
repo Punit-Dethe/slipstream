@@ -25,6 +25,8 @@ use macos as native;
 mod linux;
 #[cfg(target_os = "linux")]
 mod linux_portal;
+#[cfg(target_os = "linux")]
+mod linux_gnome_keys;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod notch_presenter;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -58,6 +60,9 @@ enum Command {
     KeepOpen(bool),
     /// Temporarily suspend or resume global OS hotkeys while recording a shortcut.
     SuspendShortcuts(bool),
+    /// Do what these keys stand for (`cloudwind shortcut`).
+    #[cfg(target_os = "linux")]
+    RunShortcut(String),
 }
 
 pub(crate) struct SlintShelfUi;
@@ -104,6 +109,11 @@ impl ShelfUiHandle for SlintShelfUi {
 
     fn set_shortcuts_suspended(&self, suspended: bool) {
         native::dispatch(Command::SuspendShortcuts(suspended));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_shortcut(&self, keys: String) {
+        native::dispatch(Command::RunShortcut(keys));
     }
 
     fn hover_window_state(&self) -> HoverWindowState {

@@ -1,4 +1,4 @@
-use crate::{Edge, EdgeCapabilities, Rect};
+use crate::{Edge, Rect};
 
 pub(crate) fn prefer_wayland(session: Option<&str>, wayland_available: bool) -> bool {
     match session {
@@ -8,39 +8,59 @@ pub(crate) fn prefer_wayland(session: Option<&str>, wayland_available: bool) -> 
     }
 }
 
-pub(crate) fn output_work_area(output: Rect, desktop: Option<&[u32]>) -> (Rect, EdgeCapabilities) {
-    let Some([x, y, width, height]) = desktop else {
-        return (output, EdgeCapabilities::ALL);
-    };
-    if *width == 0 || *height == 0 {
-        return (output, EdgeCapabilities::ALL);
+fn overlap(a: Rect, b: Rect) -> Option<Rect> {
+    let x = a.x.max(b.x);
+    let y = a.y.max(b.y);
+    let width = a.right().min(b.right()) - i64::from(x);
+    let height = a.bottom().min(b.bottom()) - i64::from(y);
+    (width > 0 && height > 0).then(|| Rect::new(x, y, width as u32, height as u32))
+}
+
+/// The part of `output` that panels and docks leave free. `areas` are the x, y, width, height
+/// quadruples of `_GTK_WORKAREAS_D<n>` (one per monitor) or `_NET_WORKAREA` (one for the whole
+/// desktop). Without a usable one it is the whole output.
+pub(crate) fn output_work_area(output: Rect, areas: &[u32]) -> Rect {
+    areas
+        .chunks_exact(4)
+        .filter_map(|area| {
+            overlap(output, Rect::new(area[0] as i32, area[1] as i32, area[2], area[3]))
+        })
+        .max_by_key(|area| u64::from(area.width) * u64::from(area.height))
+        .unwrap_or(output)
+}
+
+/// Where a shelf on `edge` is mounted. At the top it covers a panel and is centred on the screen,
+/// as it covers the menu bar on a Mac. On the other edges it stands next to a panel or dock.
+pub(crate) fn dock_area(monitor: Rect, work: Rect, edge: Edge) -> Rect {
+    if edge == Edge::Top {
+        let height = (work.bottom() - i64::from(monitor.y)).max(0) as u32;
+        Rect::new(monitor.x, monitor.y, monitor.width, height)
+    } else {
+        work
     }
-    let desktop = Rect::new(*x as i32, *y as i32, *width, *height);
-    let left = output.x.max(desktop.x);
-    let top = output.y.max(desktop.y);
-    let right = output.right().min(desktop.right());
-    let bottom = output.bottom().min(desktop.bottom());
-    if right <= i64::from(left) || bottom <= i64::from(top) {
-        return (output, EdgeCapabilities::NONE);
+}
+
+/// The invisible strip that feels the pointer at the shelf's edge on a Wayland desktop. It is as
+/// long as the hover band and one pixel deep (two next to a panel), because it takes the clicks
+/// on those pixels.
+pub(crate) fn edge_strip_rect(band: Rect, edge: Edge, physical: bool) -> Rect {
+    let depth = if physical { 1 } else { 2 };
+    match edge {
+        Edge::Top => Rect::new(band.x, band.y, band.width, depth),
+        Edge::Bottom => Rect::new(
+            band.x,
+            (band.bottom() - i64::from(depth)) as i32,
+            band.width,
+            depth,
+        ),
+        Edge::Left => Rect::new(band.x, band.y, depth, band.height),
+        Edge::Right => Rect::new(
+            (band.right() - i64::from(depth)) as i32,
+            band.y,
+            depth,
+            band.height,
+        ),
     }
-    let work = Rect::new(
-        left,
-        top,
-        (right - i64::from(left)) as u32,
-        (bottom - i64::from(top)) as u32,
-    );
-    let mut edges = EdgeCapabilities::NONE;
-    for (same, edge) in [
-        (work.y == output.y, Edge::Top),
-        (work.bottom() == output.bottom(), Edge::Bottom),
-        (work.x == output.x, Edge::Left),
-        (work.right() == output.right(), Edge::Right),
-    ] {
-        if same {
-            edges = edges.with(edge);
-        }
-    }
-    (work, edges)
 }
 
 pub(crate) fn preferred_target<T: Copy + Eq>(offered: &[T], preferences: &[T]) -> Option<T> {
@@ -253,15 +273,6 @@ mod tests {
     }
 
     #[test]
-    fn reserved_edges_fall_back_in_shared_order() {
-        let (work, edges) =
-            output_work_area(Rect::new(0, 0, 1920, 1080), Some(&[0, 32, 1920, 1048]));
-        assert_eq!(work, Rect::new(0, 32, 1920, 1048));
-        assert!(!edges.allows(Edge::Top));
-        assert_eq!(edges.resolve(Edge::Top), Some(Edge::Bottom));
-    }
-
-    #[test]
     fn uses_preference_order_and_accepts_empty_offers() {
         assert_eq!(preferred_target(&[1, 3, 2], &[3, 2]), Some(3));
         assert_eq!(preferred_target::<u32>(&[], &[2]), None);
@@ -328,11 +339,45 @@ mod tests {
     }
 
     #[test]
-    fn zero_sized_net_workarea_falls_back_to_full_output() {
-        let output = Rect::new(0, 0, 1920, 1080);
-        let (work, edges) = output_work_area(output, Some(&[0, 0, 0, 0]));
-        assert_eq!(work, output);
-        assert_eq!(edges, EdgeCapabilities::ALL);
+    fn work_area_is_the_free_part_of_this_monitor() {
+        let left = Rect::new(0, 0, 1920, 1080);
+        let right = Rect::new(1920, 0, 2560, 1440);
+        assert_eq!(output_work_area(left, &[]), left);
+        assert_eq!(output_work_area(left, &[0, 0, 0, 0]), left);
+        // One area for the whole desktop.
+        assert_eq!(
+            output_work_area(left, &[0, 32, 1920, 1048]),
+            Rect::new(0, 32, 1920, 1048)
+        );
+        // GNOME gives one per monitor: only the first has the top bar and the dock.
+        let areas = [66, 32, 1854, 1048, 1920, 0, 2560, 1440];
+        assert_eq!(output_work_area(left, &areas), Rect::new(66, 32, 1854, 1048));
+        assert_eq!(output_work_area(right, &areas), right);
+    }
+
+    #[test]
+    fn a_top_shelf_covers_the_panel_and_the_others_stand_next_to_it() {
+        let monitor = Rect::new(1920, 0, 1920, 1080);
+        let work = Rect::new(1986, 32, 1854, 1000);
+        assert_eq!(dock_area(monitor, work, Edge::Top), Rect::new(1920, 0, 1920, 1032));
+        for edge in [Edge::Bottom, Edge::Left, Edge::Right] {
+            assert_eq!(dock_area(monitor, work, edge), work);
+        }
+    }
+
+    #[test]
+    fn the_strip_lies_on_the_outermost_pixels() {
+        let strip = edge_strip_rect;
+        assert_eq!(strip(Rect::new(810, 0, 300, 3), Edge::Top, true), Rect::new(810, 0, 300, 1));
+        assert_eq!(
+            strip(Rect::new(810, 1077, 300, 3), Edge::Bottom, true),
+            Rect::new(810, 1079, 300, 1)
+        );
+        assert_eq!(strip(Rect::new(66, 300, 8, 300), Edge::Left, false), Rect::new(66, 300, 2, 300));
+        assert_eq!(
+            strip(Rect::new(1917, 300, 3, 300), Edge::Right, true),
+            Rect::new(1919, 300, 1, 300)
+        );
     }
 
     #[test]
