@@ -975,6 +975,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun copyFromPc(e: ReceivedEntry) { e.text?.let { FromPcIntents.copy(getApplication(), it) } }
 
+    fun finishDownloads() {
+        viewModelScope.launch(Dispatchers.IO) { OutboxScheduler.finishDownloads(getApplication()) }
+    }
+
     /** Approves a >100 MB pending outbox file from the in-app list and starts downloading it. */
     fun downloadPendingFromPc(item: PendingOutboxDownload, onStatus: (String) -> Unit = {}) {
         val app = getApplication<Application>()

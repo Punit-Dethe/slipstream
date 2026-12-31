@@ -8,15 +8,17 @@
 //!   the Quick Send TTL at insert time ([`quick_send_expires_at`]); `None` means permanent ("Saved").
 //! - **Clipboard lane** (non-exempt only): an item survives only if it is among the newest
 //!   `clipboard_max_items` **and** younger than `clipboard_max_age_secs` (age `>= max_age` expires).
+//!   Text, links and colours are small, so their age does not count, unless a history shorter than
+//!   the default was chosen ([`RetentionPolicy::text_ages`]).
 //!   Exempt items do not count toward the item limit. "Newest" orders by `created_at` descending,
 //!   ties broken by id descending so the result is deterministic.
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Item, ItemId, Lane};
+use crate::model::{Item, ItemId, Lane, Payload};
 
 pub const DEFAULT_QUICK_SEND_TTL_SECS: u64 = 24 * 3600;
-pub const DEFAULT_CLIPBOARD_MAX_ITEMS: usize = 500;
+pub const DEFAULT_CLIPBOARD_MAX_ITEMS: usize = 1_000;
 pub const DEFAULT_CLIPBOARD_MAX_AGE_SECS: u64 = 15 * 86_400;
 pub const DEFAULT_CLIPBOARD_MAX_BYTES: u64 = 512 * 1024 * 1024;
 pub const DEFAULT_PREVIEW_MAX_BYTES: u64 = 512 * 1024 * 1024;
@@ -53,6 +55,11 @@ pub const MIN_CLIPBOARD_MAX_ITEMS: usize = 1;
 pub const MIN_CLIPBOARD_MAX_AGE_SECS: u64 = 86_400;
 
 impl RetentionPolicy {
+    /// Whether text goes by age too. Somebody who asks for a short history wants that for everything.
+    pub fn text_ages(&self) -> bool {
+        text_ages(self.clipboard_max_age_secs)
+    }
+
     /// The policy with History limits raised to their minimums, so a stored or sent `0` can never
     /// wipe all of History.
     pub fn normalized(mut self) -> Self {
@@ -60,6 +67,10 @@ impl RetentionPolicy {
         self.clipboard_max_age_secs = self.clipboard_max_age_secs.max(MIN_CLIPBOARD_MAX_AGE_SECS);
         self
     }
+}
+
+pub(crate) fn text_ages(max_age_secs: u64) -> bool {
+    max_age_secs < DEFAULT_CLIPBOARD_MAX_AGE_SECS
 }
 
 /// Favorites, categorized items and concealed secrets are exempt from expiry of the file.
@@ -91,8 +102,14 @@ pub fn items_to_expire(items: &[Item], now: u64, policy: &RetentionPolicy) -> Ve
         }
     }
     sort_newest_first(&mut clip);
-    let keep = clipboard_keep_count(&clip, now, policy);
-    out.extend(clip[keep..].iter().rev().map(|it| it.id.clone()));
+    let keep = clipboard_kept(&clip, now, policy);
+    out.extend(
+        clip.iter()
+            .zip(keep)
+            .rev()
+            .filter(|(_, keep)| !keep)
+            .map(|(it, _)| it.id.clone()),
+    );
     out
 }
 
@@ -114,9 +131,11 @@ pub fn clipboard_survivors<'a>(
         })
         .collect();
     sort_newest_first(&mut clip);
-    let keep = clipboard_keep_count(&clip, now, policy);
-    clip.truncate(keep);
-    clip
+    let keep = clipboard_kept(&clip, now, policy);
+    clip.into_iter()
+        .zip(keep)
+        .filter_map(|(it, keep)| keep.then_some(it))
+        .collect()
 }
 
 fn sort_newest_first(v: &mut [&Item]) {
@@ -127,23 +146,25 @@ fn sort_newest_first(v: &mut [&Item]) {
     });
 }
 
-/// `v` is sorted newest first: the survivors are a prefix (young enough and within the count).
-fn clipboard_keep_count(v: &[&Item], now: u64, policy: &RetentionPolicy) -> usize {
-    let young = v
-        .iter()
-        .take_while(|it| now.saturating_sub(it.created_at) < policy.clipboard_max_age_secs)
-        .count();
-    let mut remaining = policy.clipboard_max_bytes;
+/// Which of `v`, sorted newest first, stay: young enough or text, and within the count and the size.
+fn clipboard_kept(v: &[&Item], now: u64, policy: &RetentionPolicy) -> Vec<bool> {
+    let mut remaining = Some(policy.clipboard_max_bytes);
     v.iter()
-        .take(young.min(policy.clipboard_max_items))
-        .take_while(|item| {
-            let Some(bytes) = remaining.checked_sub(item.payload.size()) else {
+        .enumerate()
+        .map(|(rank, item)| {
+            let is_file = matches!(
+                item.payload,
+                Payload::File { .. } | Payload::PendingFile { .. }
+            );
+            let aged = (is_file || policy.text_ages())
+                && now.saturating_sub(item.created_at) >= policy.clipboard_max_age_secs;
+            if aged || rank >= policy.clipboard_max_items {
                 return false;
-            };
-            remaining = bytes;
-            true
+            }
+            remaining = remaining.and_then(|left| left.checked_sub(item.payload.size()));
+            remaining.is_some()
         })
-        .count()
+        .collect()
 }
 
 #[cfg(test)]
@@ -166,6 +187,18 @@ mod tests {
         )
     }
 
+    fn picture(id: usize, created_at: u64) -> Item {
+        let mut item = clip(id, created_at);
+        item.payload = Payload::File {
+            path: "a.png".into(),
+            name: "a.png".into(),
+            mime: "image/png".into(),
+            size: 1,
+            sha256: None,
+        };
+        item
+    }
+
     fn quick(id: &str, created_at: u64, expires_at: Option<u64>) -> Item {
         Item::from_new(
             ItemId(id.into()),
@@ -181,7 +214,7 @@ mod tests {
     #[test]
     fn defaults() {
         let p = p();
-        assert_eq!(p.clipboard_max_items, 500);
+        assert_eq!(p.clipboard_max_items, 1_000);
         assert_eq!(p.clipboard_max_age_secs, 15 * DAY);
         assert_eq!(p.quick_send_ttl_secs, 24 * 3600);
         assert_eq!(quick_send_expires_at(10, &p), 10 + 24 * 3600);
@@ -189,25 +222,25 @@ mod tests {
     }
 
     #[test]
-    fn exactly_500_kept() {
-        let items: Vec<Item> = (0..500).map(|i| clip(i, NOW - i as u64)).collect();
+    fn exactly_1000_kept() {
+        let items: Vec<Item> = (0..1000).map(|i| clip(i, NOW - i as u64)).collect();
         assert!(items_to_expire(&items, NOW, &p()).is_empty());
-        assert_eq!(clipboard_survivors(&items, NOW, &p()).len(), 500);
+        assert_eq!(clipboard_survivors(&items, NOW, &p()).len(), 1000);
     }
 
     #[test]
-    fn item_501_evicts_oldest() {
-        let items: Vec<Item> = (0..501).map(|i| clip(i, NOW - i as u64)).collect();
+    fn item_1001_evicts_oldest() {
+        let items: Vec<Item> = (0..1001).map(|i| clip(i, NOW - i as u64)).collect();
         assert_eq!(
             items_to_expire(&items, NOW, &p()),
-            vec![ItemId("c0500".into())]
+            vec![ItemId("c1000".into())]
         );
     }
 
     #[test]
     fn overflow_evicted_oldest_first_and_ties_deterministic() {
-        // 503 items all created at the same second: the three with the smallest ids go.
-        let items: Vec<Item> = (0..503).map(|i| clip(i, NOW)).collect();
+        // 1003 items all created at the same second: the three with the smallest ids go.
+        let items: Vec<Item> = (0..1003).map(|i| clip(i, NOW)).collect();
         let gone = items_to_expire(&items, NOW, &p());
         assert_eq!(
             gone,
@@ -223,19 +256,28 @@ mod tests {
     fn fifteen_day_boundary() {
         let max = 15 * DAY;
         let items = vec![
-            clip(1, NOW - max + 1),
-            clip(2, NOW - max),
-            clip(3, NOW - max - 1),
+            picture(1, NOW - max + 1),
+            picture(2, NOW - max),
+            clip(4, NOW - max),
+            picture(3, NOW - max - 1),
         ];
         let gone = items_to_expire(&items, NOW, &p());
         assert_eq!(gone, vec![ItemId("c0003".into()), ItemId("c0002".into())]);
+        assert_eq!(clipboard_survivors(&items, NOW, &p()).len(), 2);
+
+        // A shorter history than usual was chosen on purpose, so it covers text.
+        let week = RetentionPolicy {
+            clipboard_max_age_secs: 7 * DAY,
+            ..p()
+        };
+        assert_eq!(items_to_expire(&items, NOW, &week).len(), 4);
     }
 
     #[test]
     fn retention_expires_all_membership_without_touching_categories() {
         let mut fav_old = clip(1, NOW - 40 * DAY);
         fav_old.favorite = true;
-        let mut cat_old = clip(2, NOW - 40 * DAY);
+        let mut cat_old = picture(2, NOW - 40 * DAY);
         cat_old.category = Some(CategoryId("prompts".into()));
         let mut items = vec![fav_old, cat_old];
         // 500 newer regular items: exempt ones do not count toward the limit.
@@ -295,7 +337,7 @@ mod tests {
 
     #[test]
     fn clipboard_with_explicit_expiry_counted_once() {
-        let mut c = clip(1, NOW - 20 * DAY);
+        let mut c = picture(1, NOW - 20 * DAY);
         c.expires_at = Some(NOW - 1);
         assert_eq!(
             items_to_expire(&[c], NOW, &p()),

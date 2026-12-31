@@ -895,8 +895,14 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                                 capture: Default::default(),
                             },
                             |rt| {
+                                let paused = shelf_services::capture_paused().unwrap_or(false);
                                 rt.with_shelf_settings(|s| peer::feed::FeedPolicy {
-                                    settings: s.device_sync.clone(),
+                                    settings: cloudwind_shelf_core::DeviceSyncSettings {
+                                        // A pause leaves the clipboard alone in both directions.
+                                        // Copies from other computers still go to history.
+                                        write_clipboard: s.device_sync.write_clipboard && !paused,
+                                        ..s.device_sync.clone()
+                                    },
                                     capture: cloudwind_shelf_core::CapturePolicy {
                                         blocklist: cloudwind_shelf_core::effective_blocklist(
                                             &s.excluded_apps,

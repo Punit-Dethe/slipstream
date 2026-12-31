@@ -113,7 +113,7 @@ sequenceDiagram
 
     Note over P,C: Wake (only when the phone isn't connected)
     C->>C: items ready in the phone's outbox
-    C->>C: 3 s grace (skipped when the phone has been silent for 30 s): did the open app fetch them?
+    C->>C: 250 ms grace (1 s for a listening phone, none for a silent one): did the open app fetch them?
     C->>R: POST /v1/wake {token, ticket, pc:<device id>}
     R->>R: verify HMAC, per-token rate limit
     R->>G: high-priority data {t:"wake", p:<device id>}, TTL 60 s
@@ -236,7 +236,8 @@ Every time the app is opened, and every time it connects to the PC, it checks ag
 | `push registration withdrawn by the phone (notifications off)` | Turn notifications on for Slipstream. |
 | `push registration refused (malformed or unknown version)` | The app and the PC versions don't match. Update both. |
 | `no push registration from this phone, cannot wake it …` | The registration never reached the PC. Check the phone's Settings footnote and logcat (steps 1 and 3). |
-| `phone connected by itself (app open), no wake needed` / `phone is listening (Instant receive), skipping wake` / `nothing pending any more, no wake needed` | No wake was needed. |
+| `phone connected by itself (app open), no wake needed` / `phone is listening, no wake needed` / `nothing pending any more, no wake needed` | No wake was needed. |
+| `phone was listening but does not react, waking it` | The app was closed or the network lost without a goodbye. The wake follows. |
 | `wake sent (relay accepted it)` then `phone connected N ms after the wake` | Push wake worked. |
 | `wake sent (relay accepted it)` then `phone did not connect within 45 s of the wake` | FCM didn't deliver the wake, or the phone couldn't start or reach the PC. See step 5. |
 | `relay returned 410 …` | FCM says the token is dead. The PC forgets it, and the phone registers again on its next start. |

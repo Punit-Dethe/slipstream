@@ -124,6 +124,9 @@ impl WakeQueue for crate::outbox::Outbox {
 pub(crate) struct Timing {
     /// Time for an open app or Instant receive listener to fetch the items before waking.
     pub grace: Duration,
+    /// How long a phone that is listening has to react. One that does not has gone: a closed app
+    /// or a lost network leaves its last request parked here for up to 45 s.
+    pub listener_grace: Duration,
     /// When the phone has not contacted the PC for this long (or never since the PC started) it is
     /// not running the app, so the wake goes out at once instead of after `grace`. `None` always
     /// waits out `grace`.
@@ -146,6 +149,7 @@ impl Default for Timing {
             // long-polls). A parked `/outbox?wait=` or `/events?wait=` skips wake immediately;
             // a silent phone skips even this 250 ms grace.
             grace: Duration::from_millis(250),
+            listener_grace: Duration::from_secs(1),
             idle_skip_grace_after: Some(Duration::from_secs(5)),
             connect_timeout: Duration::from_secs(20),
             min_interval: Duration::from_secs(10),
@@ -345,6 +349,7 @@ impl PushWake {
             return;
         }
         let mut attempts = 0;
+        let mut left = false;
         loop {
             {
                 let Some(queue) = self.queue.upgrade() else {
@@ -354,12 +359,15 @@ impl PushWake {
                     self.log(device_id, "nothing pending any more, no wake needed");
                     return;
                 }
-                if queue.has_event_listener(device_id) {
-                    self.log(
-                        device_id,
-                        "phone is listening (Instant receive), skipping wake",
-                    );
-                    return;
+                if !left && queue.has_event_listener(device_id) {
+                    drop(queue);
+                    if self.wait_for_contact(device_id, started, self.timing.listener_grace) {
+                        self.log(device_id, "phone is listening, no wake needed");
+                        return;
+                    }
+                    self.log(device_id, "phone was listening but does not react, waking it");
+                    left = true;
+                    continue;
                 }
             }
             let group = self.group.get().and_then(Weak::upgrade);
@@ -543,6 +551,7 @@ mod tests {
     fn fast() -> Timing {
         Timing {
             grace: Duration::from_millis(60),
+            listener_grace: Duration::from_millis(60),
             idle_skip_grace_after: None,
             connect_timeout: Duration::from_millis(150),
             min_interval: Duration::from_millis(40),
@@ -706,10 +715,16 @@ mod tests {
         wait_idle(&r);
         assert_eq!(sent(&r), 0);
 
-        // An Instant receive listener is parked.
-        let r = rig(WakeOutcome::Sent, fast(), true);
+        // The phone is listening and asks for the items.
+        let timing = Timing {
+            listener_grace: Duration::from_secs(5),
+            ..fast()
+        };
+        let r = rig(WakeOutcome::Sent, timing, true);
         r.queue.listener.store(true, Ordering::SeqCst);
         r.wake.on_ready(&r.dev);
+        std::thread::sleep(Duration::from_millis(100));
+        r.wake.note_contact(&r.dev);
         wait_idle(&r);
         assert_eq!(sent(&r), 0);
 
@@ -725,6 +740,16 @@ mod tests {
         r.wake.on_ready(&r.dev);
         wait_idle(&r);
         assert_eq!(sent(&r), 0);
+    }
+
+    #[test]
+    fn a_phone_that_left_while_listening_is_woken() {
+        let r = rig(WakeOutcome::Sent, fast(), true);
+        r.queue.listener.store(true, Ordering::SeqCst);
+        r.wake.on_ready(&r.dev);
+        wait_idle(&r);
+        assert!(sent(&r) >= 1);
+        assert!(log_text(&r).contains("does not react"));
     }
 
     #[test]

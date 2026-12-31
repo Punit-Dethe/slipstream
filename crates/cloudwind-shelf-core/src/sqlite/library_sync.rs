@@ -1692,19 +1692,26 @@ fn project_item(
         let local_cutoff = super::schema::get_meta(conn, "library_all_max_age")
             .db()?
             .and_then(|age| age.parse::<u64>().ok())
-            .map(|age| crate::now_secs().saturating_sub(age).saturating_mul(1000));
+            .map(|age| {
+                let cutoff = crate::now_secs().saturating_sub(age).saturating_mul(1000);
+                (cutoff, crate::retention::text_ages(age))
+            });
         let created = get::<u64>(fields, "created")?;
         let retained_out = fields.get("local:all_retained").is_some_and(|retained| {
             all_membership.is_some_and(|member| member.t.as_str() <= retained.v.as_str())
         });
         let aged = local_cutoff
             .zip(created)
-            .is_some_and(|(cutoff, created)| created.v <= cutoff);
-        // Like here, a protected item stays until somebody deletes it.
+            .is_some_and(|((cutoff, _), created)| created.v <= cutoff);
+        let text_ages = local_cutoff.is_none_or(|(_, text_ages)| text_ages);
+        // Like here, a protected item stays until somebody deletes it, and text until there is
+        // too much of it.
         in_all &= !retained_out
             && !(aged
-                && get::<LibraryContent>(fields, "content")?
-                    .is_none_or(|content| content.v.secret.is_none()));
+                && get::<LibraryContent>(fields, "content")?.is_none_or(|content| {
+                    let is_text = matches!(content.v.kind.as_str(), "text" | "link" | "color");
+                    content.v.secret.is_none() && (text_ages || !is_text)
+                }));
     }
     let in_no_place = !in_all && cats.is_empty();
     if in_no_place && (all_membership.is_some() || all_private) && !waiting_category {

@@ -32,6 +32,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 
 sealed interface ShelfFileResult {
     data class Ready(val file: File) : ShelfFileResult
@@ -100,7 +102,7 @@ object ShelfCache {
         }
     }
 
-    private fun saveThumb(ctx: Context, itemId: String, bytes: ByteArray): String {
+    @Synchronized private fun saveThumb(ctx: Context, itemId: String, bytes: ByteArray): String {
         val dst = thumbFile(ctx, itemId)
         val tmp = File(dst.parentFile, "${dst.name}.tmp")
         tmp.writeBytes(bytes)
@@ -217,6 +219,34 @@ object ShelfCache {
         expectedSize: Long,
         expectedSha256: String? = null,
         shouldStop: () -> Boolean = { false },
+    ): ShelfFileResult = oneAtATime(Outbox.normalizeSha256(expectedSha256) ?: safeKey(itemId), shouldStop) {
+        fetchAlone(ctx, itemId, displayName, expectedSize, expectedSha256, shouldStop)
+    } ?: ShelfFileResult.Failed(INCOMPLETE)
+
+    private class Turn { val lock = ReentrantLock(); var users = 0 }
+    private val turns = HashMap<String, Turn>()
+
+    /**
+     * A picture can be opened while its preview is still loading. The second one waits and then finds the
+     * file here, instead of both writing the same partial download. Null if [shouldStop] ends the wait.
+     */
+    internal fun <T> oneAtATime(key: String, shouldStop: () -> Boolean = { false }, body: () -> T): T? {
+        val turn = synchronized(turns) { turns.getOrPut(key, ::Turn).also { it.users++ } }
+        try {
+            while (!turn.lock.tryLock(100, TimeUnit.MILLISECONDS)) if (shouldStop()) return null
+            try { return body() } finally { turn.lock.unlock() }
+        } finally {
+            synchronized(turns) { if (--turn.users == 0) turns.remove(key) }
+        }
+    }
+
+    private fun fetchAlone(
+        ctx: Context,
+        itemId: String,
+        displayName: String?,
+        expectedSize: Long,
+        expectedSha256: String?,
+        shouldStop: () -> Boolean,
     ): ShelfFileResult {
         val library = ShelfDb(ctx).library
         val hash = Outbox.normalizeSha256(expectedSha256)
@@ -383,7 +413,10 @@ object ShelfCache {
     }
 
     /** Downloads a file the user asked for, if needed, and keeps it on the phone in Downloads/Slipstream. */
-    fun keepFile(ctx: Context, item: ShelfItem): KeptFile {
+    fun keepFile(ctx: Context, item: ShelfItem): KeptFile =
+        oneAtATime(Outbox.normalizeSha256(item.sha256) ?: safeKey(item.id)) { keepAlone(ctx, item) }!!
+
+    private fun keepAlone(ctx: Context, item: ShelfItem): KeptFile {
         val key = SavedFiles.key(item)
         SavedFiles.find(ctx, key)?.let { return KeptFile.Ready(it.uri, it.mime, saved = true) }
         val file = when (val result = fetchFullFileResult(ctx, item.id, item.name, item.size, item.sha256)) {

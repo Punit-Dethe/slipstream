@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, HashSet},
     io::{self, Read},
-    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream},
     path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -427,6 +427,25 @@ impl PeerManager {
         let mut peer = record.peer(settings.enabled);
         peer.sync_collections &= settings.collections;
         Some(peer)
+    }
+
+    /// Whether a connected computer takes this one's copies right now.
+    #[cfg(feature = "shelf")]
+    pub(crate) fn clipboard_reaches_computer(&self) -> bool {
+        let connected: Vec<String> = self
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, entry)| {
+                entry.current_state() == PeerState::Connected && entry.remote.accepts
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        connected.iter().any(|id| {
+            self.feed_peer(id)
+                .is_some_and(|peer| peer.is_computer() && peer.allow_send)
+        })
     }
 
     #[cfg(feature = "shelf")]
@@ -1136,6 +1155,48 @@ impl PeerManager {
         }
     }
 
+    /// Windows asks three times before it believes a refusal. That takes longer than a dial may, so
+    /// a computer that still counts as connected is asked once more on the side.
+    fn ask_again(self: &Arc<Self>, id: &str, address: SocketAddr) {
+        let heard = |manager: &Self| {
+            let entries = manager.entries.lock().unwrap();
+            let entry = entries.get(id)?;
+            entry.inbound.filter(|_| !entry.dial_ok && entry.inbound_recent())
+        };
+        let Some(before) = heard(self) else {
+            return;
+        };
+        let (manager, id) = (Arc::downgrade(self), id.to_owned());
+        let _ = thread::Builder::new()
+            .name("peer-ask".into())
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                let asked = TcpStream::connect_timeout(&address, Duration::from_secs(4));
+                if !asked.is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused) {
+                    return;
+                }
+                let Some(manager) = manager.upgrade() else {
+                    return;
+                };
+                let mut entries = manager.entries.lock().unwrap();
+                let Some(entry) = entries.get_mut(&id) else {
+                    return;
+                };
+                if entry.dial_ok || entry.inbound != Some(before) {
+                    return;
+                }
+                entry.inbound = None;
+                let changed = entry.state == PeerState::Connected;
+                if changed {
+                    entry.state = PeerState::Offline;
+                }
+                drop(entries);
+                if changed {
+                    manager.notify();
+                }
+            });
+    }
+
     fn run_link(self: Arc<Self>, id: &str, control: &Arc<Control>) {
         let mut failures = 0;
         let mut last_dialed = None;
@@ -1179,6 +1240,9 @@ impl PeerManager {
                 _ => AttemptState::Offline,
             };
             self.publish_state(id, control, attempt);
+            if let (true, AttemptState::Offline, Some(address)) = (cfg!(windows), attempt, last_dialed) {
+                self.ask_again(id, address);
+            }
             let refused = opened.is_some_and(|at| at.elapsed() < STEADY);
             if opened.is_some() && !refused {
                 failures = 0;
