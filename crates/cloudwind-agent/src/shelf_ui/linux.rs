@@ -1510,7 +1510,9 @@ impl Host {
         self.visibility.open();
         // As on Windows: a shelf that somebody opened gets the keyboard, one that opens by itself
         // does not. Hovering starts in the search field.
+        // A window the desktop manages gets it from there (`focus_changed`).
         let keyboard = match reason {
+            _ if !linux::unmanaged_windows() => None,
             ShowReason::Hover(_) => Some(true),
             ShowReason::Hotkey => Some(false),
             _ => None,
