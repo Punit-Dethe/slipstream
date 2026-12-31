@@ -937,7 +937,8 @@ impl PeerQuickSend {
 
             let mut checked = |buf: &mut [u8]| {
                 if self.stopping.load(Ordering::Acquire) || conn.stopped() {
-                    return Err(io::ErrorKind::Interrupted.into());
+                    // Not `Interrupted`: the copy to the socket would try that again for ever.
+                    return Err(io::ErrorKind::ConnectionAborted.into());
                 }
                 reader.read(buf)
             };
@@ -1162,6 +1163,8 @@ mod tests {
         CorruptDownload,
         DropAck,
         TruncatePutOnce(usize),
+        /// The connection ends while the upload is being read.
+        StopInPut,
     }
 
     struct LoopbackConn {
@@ -1302,6 +1305,13 @@ mod tests {
                     .set("Content-Type", "application/json")
                     .send_bytes(bytes),
                 PeerBody::Stream { len, reader } => {
+                    if let Fault::StopInPut = fault {
+                        self.stopped.store(true, Ordering::Release);
+                        let error = reader.read(&mut [0; 16]).unwrap_err();
+                        // `io::copy`, which the real connection uses, never gives up on this one.
+                        assert_ne!(error.kind(), io::ErrorKind::Interrupted);
+                        return Err(PeerError::Stopped);
+                    }
                     if let Fault::TruncatePutOnce(limit) = fault {
                         let mut partial = Vec::new();
                         reader.take(limit as u64).read_to_end(&mut partial).unwrap();
@@ -1657,6 +1667,24 @@ mod tests {
         assert_eq!(fs::read(&b.drops.items()[0].path).unwrap(), payload);
         assert_eq!(b.quick_items().len(), 2);
         assert!(b.quick_items().iter().all(|it| it.origin.device == "Studio"));
+    }
+
+    #[test]
+    fn a_push_ends_when_the_connection_ends_in_the_middle() {
+        let (a, b) = pair();
+        let conn = LoopbackConn::new(&a, &b);
+        let src = a.write_source("large.bin", &vec![0x5Au8; LARGE_FILE_BYTES]);
+        a.enqueue(
+            &b,
+            vec![Outgoing::File {
+                path: src,
+                name: "large.bin".into(),
+                mime: "application/octet-stream".into(),
+            }],
+        );
+        *lock(&conn.fault) = Fault::StopInPut;
+        assert!(a.quick_send.push_once(&*conn).is_err());
+        assert!(a.outbox.has_pending_for(&peer_device_id(&b.peer.id)));
     }
 
     #[test]
