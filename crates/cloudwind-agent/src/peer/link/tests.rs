@@ -307,23 +307,20 @@ fn a_computer_whose_address_went_to_another_one_is_only_offline() {
     wait_until(|| state() == PeerState::Connected);
     drop(b);
     wait_until(|| state() == PeerState::Offline);
-    a.manager.discovery.lock().unwrap().nearby.insert(
-        other.id.clone(),
-        Nearby {
-            id: other.id.clone(),
-            fullname: "test".into(),
-            name: "Third".into(),
-            os: other.os,
-            endpoints: vec![c.address()],
-            add: None,
-        },
-    );
-    let mut record = a.manager.store.get(&away.id).unwrap();
-    record.addresses = vec![Ipv4Addr::LOCALHOST];
-    for port in [c.address().port(), a.address().port()] {
-        record.port = port;
-        assert!(a.manager.endpoints(&record).is_empty());
+    let dial = |id: &str, address: SocketAddr| {
+        let others = a.manager.others(id);
+        dial(&[address], id, &others, &Arc::new(Stop::default())).err()
+    };
+    for address in [c.address(), a.address()] {
+        assert!(matches!(dial(&away.id, address), Some(PeerError::Offline(_))));
     }
+    // Somebody unknown there can be the same computer, installed anew.
+    let stranger = Agent::new("Stranger", false);
+    assert!(matches!(
+        dial(&away.id, stranger.address()),
+        Some(PeerError::NeedsPairing)
+    ));
+    assert!(dial(&other.id, c.address()).is_none());
 }
 
 #[test]
