@@ -1056,6 +1056,10 @@ impl ObjectStore for Drive {
         })))
     }
 
+    fn known(&self, prefix: &str) -> io::Result<Option<Vec<String>>> {
+        self.index.known(prefix).map_err(db)
+    }
+
     fn changed(&self, token: Option<&str>) -> io::Result<Changes<'_>> {
         self.check_changes(token, false)
     }

@@ -80,6 +80,24 @@ impl Index {
             .db()
     }
 
+    /// The keys that begin with this, or None before the first complete list.
+    pub fn known(&self, prefix: &str) -> Result<Option<Vec<String>>> {
+        if self.checkpoint()?.is_none() {
+            return Ok(None);
+        }
+        let conn = self.shelf.lock();
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT DISTINCT key FROM drive_objects
+                 WHERE account = ?1 AND substr(key, 1, length(?2)) = ?2 ORDER BY key",
+            )
+            .db()?;
+        let keys = stmt
+            .query_map(params![self.account, prefix], |row| row.get(0))
+            .db()?;
+        keys.collect::<rusqlite::Result<_>>().map(Some).db()
+    }
+
     pub fn first_object(&self, key: &str) -> Result<Option<(String, u64)>> {
         self.shelf
             .lock()

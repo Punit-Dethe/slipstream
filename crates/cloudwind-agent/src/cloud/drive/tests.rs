@@ -1993,6 +1993,47 @@ fn transfers_use_progress_timeouts_not_overall_deadline() {
 }
 
 #[test]
+fn the_key_in_use_is_found_without_listing_everything() {
+    use crate::{cloud::hub::KeySync, peer::members::GroupKey};
+    let server = Mock::new();
+    let auth = server.auth(None);
+    server.login(&auth);
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = Arc::new(
+        SqliteStore::open_in_state_dir(dir.path())
+            .unwrap()
+            .with_sealer(Arc::new(cloudwind_shelf_core::TestSealer::default())),
+    );
+    let drive = Drive::new(auth, shelf.clone()).unwrap();
+    let latest = crate::cloud::devices::wall_ms();
+    let start = |key: &GroupKey| {
+        let mut keys = KeySync::new("account");
+        keys.refresh_with_local(&drive, &shelf, "pc", true, Some(key.clone()), latest, |_| {})
+            .unwrap();
+        keys.selected_name().unwrap().to_owned()
+    };
+    let requests = || std::mem::take(&mut server.data.lock().unwrap().requests);
+    let first = GroupKey::fresh(1);
+    assert_eq!(start(&first), first.name);
+    let token = checkpoint(&drive, None).0;
+    requests();
+    assert_eq!(start(&first), first.name);
+    assert_eq!(requests(), 1);
+
+    // Another computer made a newer one. Whether that is known here yet or not, a key is only
+    // taken over after everything was listed.
+    let newer = GroupKey::fresh(2);
+    drive.delete(&format!("{}{}.json", crate::cloud::hub::KEY_PREFIX, first.name)).unwrap();
+    let mut other = KeySync::new("other");
+    other
+        .refresh_with_local(&drive, &shelf, "other", false, Some(newer.clone()), latest, |_| {})
+        .unwrap();
+    assert_eq!(start(&first), newer.name);
+    checkpoint(&drive, Some(&token));
+    assert_eq!(start(&first), newer.name);
+}
+
+#[test]
 fn indexed_get_uses_single_request_and_falls_back_on_404() {
     let server = Mock::new();
     let auth = server.auth(None);

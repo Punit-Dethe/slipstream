@@ -624,13 +624,15 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         for key in gone {
             self.forget_object(&key)?;
         }
-        let next_writer = self.rebuild(writer, now, removed)?;
+        // What is still to be read and merged is stored by now. The store has moved on to this
+        // place too, and a program closed before the end of the merge would not find it again.
         if let Some(devices) = &self.devices {
             devices.checkpoint()?;
         }
         self.shelf.cloud_checkpoint(&next)?;
-        self.hub_looked = true;
         self.full = false;
+        let next_writer = self.rebuild(writer, now, removed)?;
+        self.hub_looked = true;
         self.dirty = false;
         Ok(next_writer)
     }

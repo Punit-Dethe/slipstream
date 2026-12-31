@@ -51,6 +51,10 @@ pub trait ObjectStore: Send + Sync + 'static {
     }
     fn get(&self, key: &str, offset: u64) -> io::Result<Box<dyn Read + Send>>;
     fn list(&self, prefix: &str) -> io::Result<Listing<'_, Object>>;
+    /// The keys as of the last look at the changes, without asking again. None if not known.
+    fn known(&self, _prefix: &str) -> io::Result<Option<Vec<String>>> {
+        Ok(None)
+    }
     /// None or an expired token yields a complete inventory (full = true). Otherwise report
     /// the final outcome per key at the returned checkpoint. Entries may repeat or be reordered.
     fn changed(&self, token: Option<&str>) -> io::Result<Changes<'_>>;

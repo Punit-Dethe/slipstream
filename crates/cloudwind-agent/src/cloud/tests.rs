@@ -2891,6 +2891,45 @@ fn a_start_with_much_to_merge_reads_the_files_together() {
 }
 
 #[test]
+fn a_merge_cut_off_goes_on_after_a_start_from_the_same_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let shared = cat(&a, "Shared");
+    let gone = note(&a, &shared, "deleted meanwhile");
+    let mut ca = computer(a.clone(), &cloud, 1);
+    flush(&mut ca);
+    flush(&mut computer(b.clone(), &cloud, 2));
+    let before = b.cloud_identity().unwrap().1.unwrap();
+
+    a.delete(&gone.id).unwrap();
+    for i in 0..20 {
+        note(&a, &shared, &format!("note {i}"));
+    }
+    flush(&mut ca);
+    for key in cloud.keys() {
+        if StateKey::parse(&key).is_some() {
+            cloud.file_fault(&key, false, Fault::NetworkDown);
+            cloud.file_fault(&key, false, Fault::NetworkDown);
+        }
+    }
+    let mut engine = computer(b.clone(), &cloud, 2);
+    assert!(engine.tick(Tick::default()).is_err());
+    drop(engine);
+    let place = b.cloud_identity().unwrap().1.unwrap();
+    assert_ne!(place, before);
+    assert!(!b.cloud_rebuild_buckets().unwrap().is_empty());
+
+    let mut again = computer(b.clone(), &cloud, 2);
+    while again.tick(Tick::default()).is_err() {}
+    let here = remote_texts(&b);
+    assert!((0..20).all(|i| here.contains(&format!("note {i}"))), "{here:?}");
+    assert!(!here.contains("deleted meanwhile"));
+    assert!(b.cloud_rebuild_buckets().unwrap().is_empty());
+}
+
+#[test]
 fn a_file_known_from_a_device_nearby_does_not_wait_for_the_merge() {
     let dir = tempfile::tempdir().unwrap();
     let cloud = Fake::default();

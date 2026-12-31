@@ -329,28 +329,50 @@ impl KeySync {
             .pending
             .filter(|(_, key)| counts(&key.path, latest));
         self.current = self.current.take().filter(|(path, _)| counts(path, latest));
-        let mut paths = store
-            .list(PREFIX)?
-            .map(|object| object.map(|object| object.key))
-            .collect::<io::Result<Vec<_>>>()?;
-        paths.sort_unstable();
-        paths.dedup();
-        let mut chosen = None;
-        let mut protect = None;
-        for path in paths.iter().rev().filter(|path| counts(path, latest)) {
-            if let Some(key) = load(store, path)? {
-                let room = Room::new(&key, device);
-                if self
-                    .current
-                    .as_ref()
-                    .is_none_or(|(current, old)| current != path || old.address != room.address)
-                {
-                    protect = Some(ProtectedKey::new(shelf, path.clone(), &*key)?);
+        // At most starts the newest key is the one in use here, which the last look at the changes
+        // has shown already. Only if anything is different, everything there is listed.
+        let quiet = rotation.pending.is_none()
+            && (!rotate
+                || shelf.try_meta(&self.request)?.unwrap_or_default() == rotation.completed);
+        let own = local
+            .as_ref()
+            .filter(|_| quiet)
+            .map(|local| format!("{PREFIX}{}.json", local.name));
+        let mut known = match &own {
+            Some(own) => store.known(PREFIX)?.filter(|known| {
+                known.iter().filter(|path| counts(path, latest)).max() == Some(own)
+            }),
+            None => None,
+        };
+        let (paths, mut chosen, mut protect) = loop {
+            let listed = known.is_none();
+            let mut paths = match known.take() {
+                Some(known) => known,
+                None => store
+                    .list(PREFIX)?
+                    .map(|object| object.map(|object| object.key))
+                    .collect::<io::Result<Vec<_>>>()?,
+            };
+            paths.sort_unstable();
+            paths.dedup();
+            let mut chosen = None;
+            let mut protect = None;
+            for path in paths.iter().rev().filter(|path| counts(path, latest)) {
+                if let Some(key) = load(store, path)? {
+                    let room = Room::new(&key, device);
+                    if self.current.as_ref().is_none_or(|(current, old)| {
+                        current != path || old.address != room.address
+                    }) {
+                        protect = Some(ProtectedKey::new(shelf, path.clone(), &*key)?);
+                    }
+                    chosen = Some((path.clone(), Arc::new(room)));
+                    break;
                 }
-                chosen = Some((path.clone(), Arc::new(room)));
-                break;
             }
-        }
+            if listed || chosen.as_ref().map(|(path, _)| path) == own.as_ref() {
+                break (paths, chosen, protect);
+            }
+        };
         if let Some(local) = local {
             let path = format!("{PREFIX}{}.json", local.name);
             if chosen.as_ref().is_none_or(|(current, _)| current < &path) {
