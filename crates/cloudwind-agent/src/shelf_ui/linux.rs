@@ -61,6 +61,8 @@ use crate::{
 thread_local! {
     static HOST: RefCell<Option<Rc<Host>>> = const { RefCell::new(None) };
     static ACTIVATION: RefCell<Option<ActivationToken>> = const { RefCell::new(None) };
+    /// The next window to be created wants the keyboard.
+    static WANTS_KEYBOARD: Cell<bool> = const { Cell::new(false) };
 }
 
 fn with_host(callback: impl FnOnce(&Host)) {
@@ -92,8 +94,15 @@ pub(crate) fn select_backend() -> Result<()> {
                 attrs,
                 linux::unmanaged_windows(),
             );
-            // For a desktop that manages the window: like its own panel, without a frame.
-            let attrs = WindowAttributesExtX11::with_x11_window_type(attrs, vec![WindowType::Dock]);
+            // For a desktop that manages the window: like its own panel, without a frame. Sway
+            // gives the keyboard to every window as it appears, except to a notification.
+            linux::expect_window("app.slipstream.agent");
+            let kind = if WANTS_KEYBOARD.take() {
+                WindowType::Dock
+            } else {
+                WindowType::Notification
+            };
+            let attrs = WindowAttributesExtX11::with_x11_window_type(attrs, vec![kind]);
             WindowAttributesExtWayland::with_name(attrs, "app.slipstream.agent", "slipstream")
                 .with_active(false)
                 .with_decorations(false)
@@ -259,6 +268,7 @@ impl DesktopShelf {
             strip_timer: Timer::default(),
             strip_visit: Cell::new(StripVisit::New),
             focus_timer: Timer::default(),
+            focus_lost_timer: Timer::default(),
             suspended: Cell::new(false),
             pick_keys: Cell::new(PickKeySample::default()),
             started: Instant::now(),
@@ -354,6 +364,7 @@ struct Host {
     strip_timer: Timer,
     strip_visit: Cell<StripVisit>,
     focus_timer: Timer,
+    focus_lost_timer: Timer,
     /// Settings is recording a shortcut: the keys must reach it.
     suspended: Cell<bool>,
     pick_keys: Cell<PickKeySample>,
@@ -572,7 +583,16 @@ impl Host {
                         });
                     }
                 },
-                move |error| failed.record_error(format!("Global shortcut unavailable: {error:#}")),
+                move |error| {
+                    let text = format!("{error:#}");
+                    failed.record_error(if text.contains("No such interface") {
+                        "This desktop does not let apps set shortcuts. In its settings, bind a \
+                         key to this command: cloudwind shortcut open"
+                            .to_owned()
+                    } else {
+                        format!("Global shortcut unavailable: {text}")
+                    });
+                },
             )?;
             *self.portal.borrow_mut() = Some(portal);
             if linux::wayland_windows() {
@@ -949,6 +969,18 @@ impl Host {
     }
 
     fn focus_changed(&self, focused: bool) {
+        // A desktop that hands the keyboard over does it in steps: for a moment nobody has it.
+        if !focused && !linux::wayland_windows() && linux::keyboard_on_request() {
+            self.focus_lost_timer
+                .start(TimerMode::SingleShot, Duration::from_millis(40), || {
+                    with_host(|host| host.focus_settled(false));
+                });
+        } else {
+            self.focus_settled(focused);
+        }
+    }
+
+    fn focus_settled(&self, focused: bool) {
         // Taking the keyboard ourselves makes a late "lost" arrive after it. Ask how it really is.
         let focused = if !linux::wayland_windows() {
             self.has_keyboard()
@@ -1282,7 +1314,7 @@ impl Host {
             ui.set_os_pick_modifier_held(false);
             controller.set_mode(ShelfMode::Stack);
             if let Some(window) = window_id(ui) {
-                let _ = linux::prepare_window(window);
+                let _ = linux::prepare_window(window, false);
             }
         }
         self.fit_canvas()?;
@@ -1381,7 +1413,7 @@ impl Host {
         let result = (|| {
             self.fit_canvas()?;
             if let Some(window) = window_id(ui) {
-                linux::prepare_window(window)?;
+                linux::prepare_window(window, false)?;
             }
             ui.show()?;
             let ui = ui.clone_strong();
@@ -1392,7 +1424,7 @@ impl Host {
                     let result = ready.map_err(anyhow::Error::from).and_then(|native| {
                         if let Some(window) = window_id(&ui) {
                             native.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
-                            linux::prepare_window(window)?;
+                            linux::prepare_window(window, false)?;
                         }
                         if let Some(controller) = host.controller.borrow().as_ref() {
                             let monitor = native
@@ -1487,6 +1519,8 @@ impl Host {
         let edge = platform_edge(settings.position);
         let placement = sample.map(|sample| (sample.dock_area(edge), edge));
         self.placement.set(placement);
+        let wants_keyboard = !matches!(reason, ShowReason::Arrival(_));
+        WANTS_KEYBOARD.set(wants_keyboard);
         let controller = self.create_controller()?;
         let ui = controller.window();
         let x11_scale = sample.map(|sample| sample.scale);
@@ -1559,7 +1593,7 @@ impl Host {
         let result = (|| {
             self.fit_canvas()?;
             if let Some(window) = window_id(ui) {
-                linux::prepare_window(window)?;
+                linux::prepare_window(window, wants_keyboard)?;
             }
             ui.show()?;
             ui.invoke_focus_cards();
@@ -1571,7 +1605,7 @@ impl Host {
                     let result = ready.map_err(anyhow::Error::from).and_then(|native| {
                         if let Some(window) = window_id(&ui) {
                             native.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
-                            linux::prepare_window(window)?;
+                            linux::prepare_window(window, wants_keyboard)?;
                         }
                         if let Some(controller) = host.controller.borrow().as_ref() {
                             let monitor = native
@@ -1865,6 +1899,7 @@ impl Host {
         self.hover_timer.stop();
         self.drag_close_timer.stop();
         self.focus_timer.stop();
+        self.focus_lost_timer.stop();
         self.keep_open.set(false);
         linux::set_pointer_over_shelf(false);
         self.outside_press.set(false);
@@ -1873,8 +1908,10 @@ impl Host {
         self.pick_timer.stop();
         self.pick_keys.set(PickKeySample::default());
         self.paste_in_flight.set(0);
-        // Nobody gives the keyboard back for a window the desktop does not manage.
-        let had_keyboard = linux::unmanaged_windows() && self.has_keyboard();
+        // Nobody gives the keyboard back when we have taken it ourselves.
+        let had_keyboard = !linux::wayland_windows()
+            && !linux::keyboard_on_request()
+            && self.has_keyboard();
         let previous = self.previous_app.borrow_mut().take();
         self.hover_open.set(false);
         self.placement.set(None);
@@ -2124,7 +2161,7 @@ fn notch_hooks() -> super::notch_presenter::Hooks {
             width: ui.get_canvas_width().ceil() as u32,
             height: ui.get_canvas_height().ceil() as u32,
         };
-        linux::prepare_window(window)?;
+        linux::prepare_window(window, false)?;
         linux::place(
             window,
             cloudwind_platform::top_center_rect(

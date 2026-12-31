@@ -4,10 +4,12 @@ mod clipboard;
 pub(crate) use clipboard::{clipboard_token, write_peer_clipboard};
 mod paste_watch;
 mod secrets;
+mod sway;
 mod wayland;
 mod x11;
 pub(crate) mod selection;
 
+pub use sway::expect_window;
 pub use x11::{
     edge_strips, has_keyboard, last_pointer, place,
     pointer_over_strip, prepare_window, raise,
@@ -49,9 +51,10 @@ pub fn wayland_windows() -> bool {
 /// The desktop does not manage the shelf's windows (X11 override-redirect): they stay exactly
 /// where we put them, above panels, on every workspace, out of the dock and the window switcher.
 ///
-/// KDE on Wayland never gives such a window the keyboard. There they are managed like a panel.
+/// KDE and Sway on Wayland never give such a window the keyboard. There they are managed: like a
+/// panel on KDE, as floating windows on Sway.
 pub fn unmanaged_windows() -> bool {
-    !wayland_windows() && !(wayland_session() && kde_desktop())
+    !wayland_windows() && !(wayland_session() && (kde_desktop() || sway::running()))
 }
 
 /// The clipboard goes through the compositor's data-control protocol. Desktops without it
@@ -65,6 +68,13 @@ fn wayland_clipboard() -> bool {
 /// GNOME, or a desktop built on it that keeps its shortcuts the same way (Ubuntu).
 pub fn gnome_desktop() -> bool {
     desktop_is("gnome")
+}
+
+/// The desktop gives the keyboard to one of our X11 windows when it is asked, and takes it back
+/// from one that helps itself: Wayland desktops other than GNOME and those built like it.
+pub fn keyboard_on_request() -> bool {
+    wayland_session()
+        && !["gnome", "x-cinnamon", "pantheon", "budgie"].into_iter().any(desktop_is)
 }
 
 pub fn kde_desktop() -> bool {

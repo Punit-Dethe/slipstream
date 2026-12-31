@@ -678,7 +678,9 @@ fn two_hundred_rapid_items() {
         a.pc().note("Burst", text);
         a.pc().capture(text);
     }
-    // A slow computer may take long for all of them, but they never stop coming.
+    // A busy computer may take long for all of them, but they never stop coming. What came in
+    // together shows up together: seen 7 s for one such batch beside other tests.
+    let limit = Duration::from_secs(30);
     let (mut arrived, mut last) = (0, Instant::now());
     loop {
         let received: BTreeSet<_> = b
@@ -696,8 +698,8 @@ fn two_hundred_rapid_items() {
             (arrived, last) = (received.len(), Instant::now());
         }
         assert!(
-            last.elapsed() < SYNC_LIMIT,
-            "nothing new for {SYNC_LIMIT:?} after {arrived} of 200 items"
+            last.elapsed() < limit,
+            "nothing new for {limit:?} after {arrived} of 200 items"
         );
         assert!(
             start.elapsed() < Duration::from_secs(90),
