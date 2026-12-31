@@ -83,6 +83,7 @@ fn portal(dialog: &FileDialog, title: &str) -> zbus::Result<Vec<PathBuf>> {
         "org.freedesktop.portal.FileChooser",
     )?;
     let _: OwnedObjectPath = chooser.call(method, &("", title, options))?;
+    let shown = std::time::Instant::now();
     let Some(answer) = responses.next() else {
         return Ok(Vec::new());
     };
@@ -90,6 +91,9 @@ fn portal(dialog: &FileDialog, title: &str) -> zbus::Result<Vec<PathBuf>> {
     match code {
         0 => {}
         1 => return Ok(Vec::new()),
+        // Closing it with Esc counts as "ended in another way", like a window that could not be
+        // opened at all. That one ends at once.
+        _ if shown.elapsed() > std::time::Duration::from_millis(300) => return Ok(Vec::new()),
         _ => return Err(zbus::Error::Failure("the file window ended".into())),
     }
     let uris = match results.remove("uris") {

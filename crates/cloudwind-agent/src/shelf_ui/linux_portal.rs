@@ -385,6 +385,7 @@ pub(crate) fn portal_screenshot() -> Result<Option<std::path::PathBuf>> {
         )
         .await?;
         let handle = token();
+        let asked = std::time::Instant::now();
         let (status, mut results) = request_status(
             &connection,
             &portal,
@@ -400,8 +401,10 @@ pub(crate) fn portal_screenshot() -> Result<Option<std::path::PathBuf>> {
         )
         .await
         .context("Screenshot portal")?;
-        // 1 = cancelled by the user.
-        if status == 1 {
+        // 1 = cancelled by the user. GNOME answers 2 when Esc closes its picker, but also when it
+        // could not open it, which is known at once.
+        let closed = status == 2 && asked.elapsed() > std::time::Duration::from_millis(700);
+        if status == 1 || closed {
             return Ok(None);
         }
         if status != 0 {
