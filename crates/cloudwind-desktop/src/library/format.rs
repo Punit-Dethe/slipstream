@@ -61,6 +61,42 @@ pub fn parse_hex(hex: &str) -> Option<(u8, u8, u8, u8)> {
     }
 }
 
+/// The colour of a collection as a mark in the sidebar. The Shelf's own colours are dark glass,
+/// too dark for a dot: they get lighter and keep their hue.
+pub fn collection_mark(hex: &str) -> Option<(u8, u8, u8)> {
+    let (r, g, b, _) = parse_hex(hex)?;
+    let [r1, g1, b1] = [r, g, b].map(|v| f32::from(v) / 255.0);
+    let (max, min) = (r1.max(g1).max(b1), r1.min(g1).min(b1));
+    let light = (max + min) / 2.0;
+    if light > 0.36 {
+        return Some((r, g, b));
+    }
+    let span = max - min;
+    let saturation = if span == 0.0 { 0.0 } else { (span / (max + min) * 1.4).min(0.5) };
+    let hue = if span == 0.0 {
+        0.0
+    } else if max == r1 {
+        ((g1 - b1) / span).rem_euclid(6.0)
+    } else if max == g1 {
+        (b1 - r1) / span + 2.0
+    } else {
+        (r1 - g1) / span + 4.0
+    };
+    const LIGHT: f32 = 0.52;
+    let c = (1.0 - (2.0 * LIGHT - 1.0).abs()) * saturation;
+    let x = c * (1.0 - (hue % 2.0 - 1.0).abs());
+    let (r, g, b) = match hue as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let to = |v: f32| ((v + LIGHT - c / 2.0) * 255.0).round() as u8;
+    Some((to(r), to(g), to(b)))
+}
+
 /// Dark text reads better on this colour (composited over black).
 pub fn dark_text_on(rgba: (u8, u8, u8, u8)) -> bool {
     let a = rgba.3 as f32 / 255.0;
@@ -178,6 +214,14 @@ fn local_parts(unix: u64) -> (u32, u32, u32, u32, u32) {
 
 #[cfg(not(windows))]
 fn local_parts(unix: u64) -> (u32, u32, u32, u32, u32) {
+    let time = unix as libc::time_t;
+    // SAFETY: plain out-parameter call on a stack value.
+    unsafe {
+        let mut local: libc::tm = std::mem::zeroed();
+        if !libc::localtime_r(&time, &mut local).is_null() {
+            return (local.tm_year as u32 + 1900, local.tm_mon as u32 + 1, local.tm_mday as u32, local.tm_hour as u32, local.tm_min as u32);
+        }
+    }
     utc_parts(unix)
 }
 
@@ -215,6 +259,12 @@ mod tests {
         assert_eq!(parse_hex("nope"), None);
         assert!(dark_text_on((255, 255, 0, 255)));
         assert!(!dark_text_on((0, 0, 128, 255)));
+        assert_eq!(collection_mark("#E06D53"), Some((224, 109, 83)));
+        let (r, g, b) = collection_mark("#1A2B45").unwrap();
+        assert!(b > g && g > r && b > 150, "navy stays blue: {r} {g} {b}");
+        let (r, g, b) = collection_mark("#3E1D24").unwrap();
+        assert!(r > b && b > g && r > 150, "wine stays red: {r} {g} {b}");
+        assert_eq!(collection_mark("red"), None);
         assert_eq!(domain("https://www.example.com/a?b"), "example.com");
         assert_eq!(extension("report.final.pdf"), "PDF");
         assert_eq!(extension("Makefile"), "FILE");

@@ -54,10 +54,13 @@ fn default_token_file() -> Option<PathBuf> {
     native.filter(|path| path.is_file()).or(shared)
 }
 
+pub fn token_file() -> Option<PathBuf> {
+    TOKEN_FILE.get().cloned().or_else(default_token_file)
+}
+
 /// Adds the token. It is read for every request because each start of the agent writes a new one.
 pub fn authorized(request: ureq::Request) -> ureq::Request {
-    let path = TOKEN_FILE.get().cloned().or_else(default_token_file);
-    match path.and_then(|path| std::fs::read_to_string(path).ok()) {
+    match token_file().and_then(|path| std::fs::read_to_string(path).ok()) {
         Some(token) => request.set("X-Slipstream-Token", token.trim()),
         None => request,
     }

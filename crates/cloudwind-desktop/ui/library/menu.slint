@@ -1,0 +1,160 @@
+// The menus of the Library. src/library/menu.rs fills them.
+import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
+import { DesktopTheme } from "../desktop_theme.slint";
+import { Icon } from "../icon.slint";
+import { LibraryState, LibMenuRow } from "types.slint";
+
+component Row inherits Rectangle {
+    in property <LibMenuRow> entry;
+    in property <bool> marked;
+    callback hovered();
+    callback clicked();
+    property <color> ink: entry.danger ? DesktopTheme.danger-fg : DesktopTheme.ink;
+
+    height: 32px;
+    border-radius: 8px;
+    background: root.marked && entry.enabled ? DesktopTheme.nav-hover-bg : transparent;
+    opacity: entry.enabled ? 1 : 0.45;
+    accessible-role: list-item;
+    accessible-label: entry.label;
+    accessible-item-selectable: entry.kind == "" && entry.checked;
+    accessible-item-selected: entry.checked;
+    accessible-action-default => { root.clicked(); }
+
+    TouchArea {
+        enabled: entry.enabled;
+        mouse-cursor: pointer;
+        changed has-hover => { if self.has-hover { root.hovered(); } }
+        clicked => { root.clicked(); }
+        HorizontalLayout {
+            padding-left: 9px;
+            padding-right: 9px;
+            spacing: 10px;
+            if entry.has-color: VerticalLayout {
+                alignment: center;
+                Rectangle { width: 16px; height: 16px; border-radius: 5px; background: entry.color; }
+            }
+            if !entry.has-color && entry.icon != "": VerticalLayout {
+                alignment: center;
+                Icon { name: entry.icon; ink: entry.danger ? DesktopTheme.danger-fg : DesktopTheme.nav-icon; }
+            }
+            Text {
+                horizontal-stretch: 1;
+                accessible-role: none;
+                text: entry.label;
+                overflow: elide;
+                color: root.ink;
+                font-family: Theme.font-sans;
+                font-size: 13px;
+                font-weight: entry.kind == "back" ? 600 : 420;
+                vertical-alignment: center;
+            }
+            if entry.detail != "": Text {
+                accessible-role: none;
+                text: entry.detail;
+                color: DesktopTheme.ink-3;
+                font-family: Theme.font-sans;
+                font-size: 11.5px;
+                vertical-alignment: center;
+            }
+            if entry.checked: VerticalLayout {
+                alignment: center;
+                Icon { name: "check"; ink: DesktopTheme.ink; }
+            }
+            if entry.submenu: VerticalLayout {
+                alignment: center;
+                Icon { name: "right"; width: 13px; height: 13px; }
+            }
+        }
+    }
+}
+
+export component LibraryMenu inherits Rectangle {
+    property <int> marked: -1;
+    property <string> kind: LibraryState.menu-kind;
+    changed kind => { root.marked = -1; }
+
+    function step(by: int) {
+        root.marked = LibraryState.menu-next(root.marked, by);
+    }
+
+    TouchArea {
+        clicked => { LibraryState.close-menu(); }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right { LibraryState.close-menu(); }
+        }
+        scroll-event(ev) => { LibraryState.close-menu(); accept }
+    }
+
+    Rectangle {
+        width: 236px;
+        height: min(rows.preferred-height, root.height - 16px);
+        x: clamp(LibraryState.menu-x, 8px, root.width - self.width - 8px);
+        // From the bar at the bottom the menu opens upwards.
+        property <bool> up: LibraryState.menu-for == "" && (LibraryState.menu-kind == "add" || LibraryState.menu-kind == "send");
+        y: clamp(LibraryState.menu-y - (self.up ? self.height : 0px), 8px, max(8px, root.height - self.height - 8px));
+        border-radius: 12px;
+        background: DesktopTheme.raised-bg;
+        border-width: 1px;
+        border-color: DesktopTheme.card-border;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: DesktopTheme.dark ? #00000080 : #00000026;
+        TouchArea { }
+
+        FocusScope {
+            accessible-role: list;
+            accessible-label: "Menu";
+            accessible-delegate-focus: root.marked;
+            init => { self.focus(); }
+            key-pressed(e) => {
+                if e.text == Key.Escape {
+                    LibraryState.close-menu();
+                } else if e.text == Key.DownArrow || e.text == Key.Tab {
+                    root.step(1);
+                } else if e.text == Key.UpArrow || e.text == Key.Backtab {
+                    root.step(-1);
+                } else if (e.text == Key.Return || e.text == Key.Space || e.text == Key.RightArrow) && root.marked >= 0 {
+                    LibraryState.pick-menu(LibraryState.menu[root.marked].id);
+                } else if e.text == Key.LeftArrow && LibraryState.menu.length > 0 && LibraryState.menu[0].kind == "back" {
+                    LibraryState.pick-menu(LibraryState.menu[0].id);
+                }
+                accept
+            }
+
+            Flickable {
+                content-width: self.width;
+                content-height: rows.preferred-height;
+                rows := VerticalLayout {
+                    width: parent.width;
+                    padding: 5px;
+                    for row[i] in LibraryState.menu: VerticalLayout {
+                        if row.kind == "line": Rectangle {
+                            height: 9px;
+                            Rectangle { x: 9px; y: 4px; width: parent.width - 18px; height: 1px; background: DesktopTheme.hairline; }
+                        }
+                        if row.kind == "text": HorizontalLayout {
+                            padding: 6px;
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-bottom: 8px;
+                            Text {
+                                text: row.label;
+                                wrap: word-wrap;
+                                color: DesktopTheme.ink-2;
+                                font-family: Theme.font-sans;
+                                font-size: 12.5px;
+                            }
+                        }
+                        if row.kind == "" || row.kind == "back": Row {
+                            entry: row;
+                            marked: root.marked == i;
+                            hovered => { root.marked = i; }
+                            clicked => { LibraryState.pick-menu(row.id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

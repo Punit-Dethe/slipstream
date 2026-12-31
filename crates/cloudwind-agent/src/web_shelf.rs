@@ -7,7 +7,8 @@
 //!
 //! Routes (ids are path segments, JSON bodies are small):
 //! - `GET  /api/shelf/overview` -> counts per tab and the category list
-//! - `GET  /api/shelf/items?tab=&type=&q=&offset=&limit=` -> one page of item summaries
+//! - `GET  /api/shelf/items?tab=&type=&where=&q=&offset=&limit=` -> one page of item summaries.
+//!   `where`: `here` (on this computer) or `away` (the file is still elsewhere)
 //! - `POST /api/shelf/items` `{"text","custom_title"?,"category"?}` -> create a manual text clip
 //! - `GET  /api/shelf/items/{id}` -> full detail (whole text, file path, link, colour)
 //! - `POST /api/shelf/items/{id}/update` `{"text"?,"custom_title"?}` -> edit text / custom title
@@ -19,6 +20,10 @@
 //! - `GET  /api/shelf/devices`
 //! - `POST /api/shelf/categories` `{"name"}`; `POST /api/shelf/categories/{id}/rename` `{"name"}`;
 //!   `POST /api/shelf/categories/{id}/delete` (items stay, uncategorized)
+//! - `POST /api/shelf/categories/{id}/unlock` | `/lock` | `/remove-lock` and `POST /api/shelf/close-locked`:
+//!   locked collections (docs/LOCKED_COLLECTIONS.md); the first three may ask the person
+//! - `POST /api/shelf/copy` `{"ids":[..]}` copies several items at once
+//! - `POST /api/shelf/categories/{id}/color` `{"color":"#RRGGBB"|null}` and `/cloud` `{"cloud":bool,"remove"?:bool}`
 //! - `GET /api/shelf/categories` and `POST /api/shelf/categories/{id}/shared` belong to the
 //!   shared-category sync work (`shelf_sync.rs`, routed in `web.rs`); see [`owns`].
 //! - `GET  /api/shelf/events?since=REV&wait=SECS` -> `{"rev"}` once the shelf changed (long poll)
@@ -35,7 +40,7 @@ use std::{
 };
 
 use cloudwind_shelf_core::{
-    looks_like_code, sqlite::SqliteStore, Category, CategoryId, DeviceId, Item, ItemId, ItemStore,
+    looks_like_code, sqlite::SqliteStore, Category, CategoryId, CollectionLock, CATEGORY_COLORS_MUTED, CATEGORY_COLORS_TONAL, DeviceId, Item, ItemId, ItemStore,
     Kind, LibraryFilter, LibraryTab, Payload, ShelfApi, ShelfError, TypeFilter,
 };
 use serde::{Deserialize, Serialize};
@@ -124,6 +129,10 @@ struct CategoryView {
     /// `false`: private, stays on this PC (not synced to the phone).
     shared: bool,
     color: Option<String>,
+    /// "Back up to Google Drive".
+    cloud: bool,
+    /// `none`, `closed`, `open` or `no_key`.
+    lock: &'static str,
 }
 
 #[derive(Serialize)]
@@ -180,6 +189,12 @@ struct ItemDetail {
     file_provenance: Option<cloudwind_shelf_core::FileProvenance>,
     /// Whether "Show in folder" applies (a user-visible file; see `ShelfApi::can_reveal`).
     can_reveal: bool,
+    /// Its copy in Google Drive: `backed_up`, `waiting`, `over_limit`, `error`, or none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drive: Option<&'static str>,
+    /// Width and height of a picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pixels: Option<(u32, u32)>,
 }
 
 fn kind_name(item: &Item) -> &'static str {
@@ -279,7 +294,14 @@ fn detail_of(item: &Item, api: &AgentShelfApi) -> ItemDetail {
         summary: summary(item, api),
         full_text,
         truncated,
-        file_exists: path.is_some(),
+        // The readable copy of a locked file is only made when somebody asks for it.
+        file_exists: path.is_some()
+            || (matches!(item.payload, Payload::File { .. }) && api.is_locked_item(&item.id)),
+        drive: api.drive_state(&item.id),
+        pixels: match &path {
+            Some(path) if item.kind == Kind::Image => cloudwind_shelf_core::thumbs::picture_size(path),
+            _ => None,
+        },
         file_provenance: match &item.payload {
             Payload::File { path, .. } => Some(api.file_provenance(&item.id, path)),
             _ => None,
@@ -421,7 +443,73 @@ pub(crate) fn handle(
         );
         return;
     };
+    // Items of locked collections are only found while those are open.
+    let find = |id: &ItemId| api.store().try_get(id);
     match (method, segments.as_slice()) {
+        ("POST", ["categories", id, action @ ("unlock" | "lock" | "remove-lock")]) => {
+            let (id, action) = (CategoryId(percent_decode(id)), (*action).to_owned());
+            // May show an OS prompt: run off the single-threaded API loop.
+            std::thread::spawn(move || {
+                let result = match action.as_str() {
+                    "unlock" => api.open_locked_collections(),
+                    "lock" => api.lock_collection(&id),
+                    _ => api.remove_collection_lock(&id),
+                };
+                match result {
+                    Ok(()) => ok(&mut stream),
+                    Err(err) => send_shelf_error(&mut stream, err),
+                }
+            });
+        }
+        // Several items at once, as the Shelf copies them.
+        ("POST", ["copy"]) => {
+            #[derive(Deserialize)]
+            struct Req {
+                ids: Vec<String>,
+            }
+            let Some(req) = parse_body::<Req>(&mut stream, body) else { return };
+            let ids: Vec<ItemId> = req.ids.into_iter().map(ItemId).collect();
+            // May ask the person.
+            std::thread::spawn(move || match api.copy_items_to_clipboard(&ids) {
+                Ok(()) => ok(&mut stream),
+                Err(e) => send_shelf_error(&mut stream, e),
+            });
+        }
+        ("POST", ["close-locked"]) => {
+            api.close_locked_collections();
+            ok(&mut stream);
+        }
+        ("POST", ["categories", id, "color"]) => {
+            #[derive(Deserialize)]
+            struct Req {
+                color: Option<String>,
+            }
+            let Some(req) = parse_body::<Req>(&mut stream, body) else { return };
+            match api.set_category_color(&CategoryId(percent_decode(id)), req.color) {
+                Ok(()) => ok(&mut stream),
+                Err(e) => send_shelf_error(&mut stream, e),
+            }
+        }
+        ("POST", ["categories", id, "cloud"]) => {
+            #[derive(Deserialize)]
+            struct Req {
+                cloud: bool,
+                /// With `cloud` off: also remove what is in Google Drive.
+                #[serde(default)]
+                remove: bool,
+            }
+            let Some(req) = parse_body::<Req>(&mut stream, body) else { return };
+            let id = CategoryId(percent_decode(id));
+            let result = if req.cloud {
+                api.set_category_cloud(&id, true)
+            } else {
+                api.turn_off_category_backup(&id, req.remove)
+            };
+            match result {
+                Ok(()) => ok(&mut stream),
+                Err(e) => send_shelf_error(&mut stream, e),
+            }
+        }
         ("POST", ["categories", id, "prioritize"]) => {
             api.prioritize_collection_files(&CategoryId((*id).to_owned()));
             ok(&mut stream);
@@ -684,7 +772,7 @@ pub(crate) fn handle(
         ("GET", ["items", id, asset @ ("thumb" | "preview")]) => {
             let thumb_request = *asset == "thumb";
             let id = ItemId((*id).to_owned());
-            std::thread::spawn(move || match store.try_get_item(&id) {
+            std::thread::spawn(move || match api.store().try_get(&id) {
                 Ok(Some(item)) => item_route(
                     &mut stream,
                     &api,
@@ -699,7 +787,7 @@ pub(crate) fn handle(
         }
         (_, ["items", id, rest @ ..]) => {
             let id = ItemId((*id).to_owned());
-            let item = match store.try_get_item(&id) {
+            let item = match find(&id) {
                 Ok(Some(item)) => item,
                 Ok(None) => {
                     send_error(&mut stream, "404 Not Found", "not_found");
@@ -761,6 +849,9 @@ fn item_route(
         }
         ("GET", ["thumb"]) => {
             let link_previews = api.settings().link_preview_opt_in;
+            if let Some(picture) = item.thumb.as_deref().and_then(cloudwind_shelf_core::locked_picture) {
+                return write_response(stream, "200 OK", "application/octet-stream", &picture);
+            }
             let thumb = item
                 .thumb
                 .clone()
@@ -788,6 +879,12 @@ fn item_route(
             }
         }
         ("GET", ["preview"]) => {
+            if item.kind == Kind::Image && api.is_locked_item(&id) {
+                return match api.with_readable_file(item).payload {
+                    Payload::File { path, .. } => send_file(stream, &path),
+                    _ => send_error(stream, "404 Not Found", "not_found"),
+                };
+            }
             let link_previews = api.settings().link_preview_opt_in;
             let source = match item.kind {
                 Kind::Image => api
@@ -909,6 +1006,15 @@ fn truncate_bytes(s: &str, max: usize) -> (String, bool) {
     (s[..end].to_owned(), true)
 }
 
+fn lock_name(lock: CollectionLock) -> &'static str {
+    match lock {
+        CollectionLock::None => "none",
+        CollectionLock::Closed => "closed",
+        CollectionLock::Open => "open",
+        CollectionLock::NoKey => "no_key",
+    }
+}
+
 fn overview(stream: &mut TcpStream, runtime: &Runtime, store: Option<&Arc<SqliteStore>>) {
     let Some(store) = store else {
         let health = runtime.shelf_health();
@@ -924,7 +1030,8 @@ fn overview(stream: &mut TcpStream, runtime: &Runtime, store: Option<&Arc<Sqlite
         );
         return;
     };
-    if let Some(api) = runtime.shelf_api() {
+    let api = runtime.shelf_api();
+    if let Some(api) = &api {
         api.reconcile_drops();
     }
     let rev = revision(store).get();
@@ -934,10 +1041,12 @@ fn overview(stream: &mut TcpStream, runtime: &Runtime, store: Option<&Arc<Sqlite
                 let categories: Vec<CategoryView> = cats
                     .into_iter()
                     .map(|c| CategoryView {
+                        lock: api.as_ref().map_or("none", |api| lock_name(api.collection_lock(&c.id))),
                         count: counts.category(&c.id),
                         id: c.id.0,
                         name: c.name,
                         shared: c.shared,
+                        cloud: c.cloud,
                         color: c.color,
                     })
                     .collect();
@@ -957,6 +1066,11 @@ fn overview(stream: &mut TcpStream, runtime: &Runtime, store: Option<&Arc<Sqlite
             },
             "categories": categories,
             "storage_health": health,
+            "colors": CATEGORY_COLORS_MUTED
+                .iter()
+                .chain(&CATEGORY_COLORS_TONAL)
+                .map(|color| json!({ "name": color.name, "hex": color.hex }))
+                .collect::<Vec<_>>(),
         }),
     );
 }
@@ -981,22 +1095,29 @@ fn list(stream: &mut TcpStream, api: &AgentShelfApi, store: &Arc<SqliteStore>, q
         },
         None => None,
     };
+    let pending = match query_param(query, "where").as_deref() {
+        None | Some("") => None,
+        Some("here") => Some(false),
+        Some("away") => Some(true),
+        Some(_) => {
+            send_error(stream, "400 Bad Request", "unknown_place");
+            return;
+        }
+    };
     let search = query_param(query, "q").unwrap_or_default();
     let offset = query_param(query, "offset").and_then(|v| v.parse().ok()).unwrap_or(0);
     let limit = query_param(query, "limit")
         .and_then(|v| v.parse().ok())
         .unwrap_or(100)
         .min(MAX_PAGE);
-    match store.library_page(
-        &LibraryFilter {
-            tab,
-            kind,
-            search,
-            ..Default::default()
-        },
-        limit,
-        offset,
-    ) {
+    let locked = matches!(&tab, LibraryTab::Category(id) if store.category_locked(id));
+    let filter = LibraryFilter { tab, kind, pending, search, ..Default::default() };
+    let page = if locked {
+        api.store().try_list_cards_page(&filter, limit, offset, &[])
+    } else {
+        store.library_page(&filter, limit, offset)
+    };
+    match page {
         Ok(page) => {
             let items: Vec<ItemSummary> = page.items.iter().map(|item| summary(item, api)).collect();
             send_json(stream, &json!({ "rev": rev, "total": page.total, "offset": offset, "items": items }));
@@ -1093,6 +1214,9 @@ mod tests {
         assert_eq!(get("/items?tab=all&type=code")["items"][0]["kind"], "code");
         assert_eq!(get("/items?tab=all&type=image")["items"][0]["id"], img.id.0);
         assert_eq!(get("/items?tab=all&q=hello%20wor")["total"], 1);
+        assert_eq!(get("/items?tab=all&where=here")["total"], 5);
+        assert_eq!(get("/items?tab=all&where=away")["total"], 0);
+        assert!(matches!(ureq::get(&format!("{base}/items?where=moon")).call(), Err(ureq::Error::Status(400, _))));
         assert!(matches!(ureq::get(&format!("{base}/items?tab=bogus")).call(), Err(ureq::Error::Status(400, _))));
 
         let detail = get(&format!("/items/{}", ids[0]));
@@ -1130,6 +1254,13 @@ mod tests {
         assert_eq!(ov["categories"][0]["name"], "Jobs");
         assert_eq!(ov["categories"][0]["count"], 1);
         assert_eq!(ov["categories"][0]["shared"], true);
+        assert_eq!(ov["categories"][0]["lock"], "none");
+        let cloud = ov["categories"][0]["cloud"].as_bool().unwrap();
+        post(&format!("/categories/{cat_id}/cloud"), json!({"cloud": !cloud})).unwrap();
+        post(&format!("/categories/{cat_id}/color"), json!({"color": "#1A2B45"})).unwrap();
+        let changed = &get("/overview")["categories"][0];
+        assert_eq!((changed["cloud"].as_bool(), changed["color"].as_str()), (Some(!cloud), Some("#1A2B45")));
+        post("/close-locked", json!({})).unwrap();
         // The shared-category routes (shelf_sync.rs) still answer under the same prefix.
         post(&format!("/categories/{cat_id}/shared"), json!({"shared": false})).unwrap();
         assert_eq!(get("/overview")["categories"][0]["shared"], false);

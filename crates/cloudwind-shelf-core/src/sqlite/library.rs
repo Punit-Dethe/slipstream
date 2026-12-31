@@ -195,6 +195,9 @@ impl SqliteStore {
                 args.len()
             ));
         }
+        if let Some(pending) = filter.pending {
+            clauses.push(format!("ptype {} 'pending_file'", if pending { "=" } else { "!=" }));
+        }
         if include_grain_hide && self.hide_grain_in(&filter.tab) {
             clauses.push("grain_dictation_id IS NULL".into());
         }
@@ -278,6 +281,7 @@ impl SqliteStore {
             || filter.date.is_some()
             || filter.domain.is_some()
             || filter.device.is_some()
+            || filter.pending.is_some()
             || !matches!(filter.tab, LibraryTab::History | LibraryTab::QuickSend)
         {
             return false;
@@ -1410,6 +1414,15 @@ mod tests {
         assert_eq!(page(LibraryTab::Favorites, None, "").items[0].id, ids[2]);
         assert_eq!(page(LibraryTab::QuickSend, None, "wo").total, 1);
         assert_eq!(page(LibraryTab::Category("c1".into()), None, "").items[0].id, ids[0]);
+        for (pending, search, total) in [(true, "", 0), (false, "", 5), (true, "world", 0), (false, "world", 3), (false, "wo", 3)] {
+            let filter = LibraryFilter {
+                tab: LibraryTab::All,
+                pending: Some(pending),
+                search: search.into(),
+                ..Default::default()
+            };
+            assert_eq!(store.library_page(&filter, 10, 0).unwrap().total, total, "{pending} {search}");
+        }
         let f = LibraryFilter { tab: LibraryTab::All, ..Default::default() };
         let second = store.library_page(&f, 2, 2).unwrap();
         assert_eq!((second.total, second.items.len()), (5, 2));

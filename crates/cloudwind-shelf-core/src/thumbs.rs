@@ -27,6 +27,18 @@ pub use image::RgbaImage as Thumbnail;
 
 /// Fits the shelf's roughly 130×100 logical-pixel cards at up to 200% scaling.
 pub const MAX_THUMBNAIL_DIMENSION: u32 = 512;
+
+/// Width and height of a picture, from its first bytes.
+pub fn picture_size(path: &Path) -> Option<(u32, u32)> {
+    let size = match crate::locked_picture(path) {
+        Some(bytes) => image::ImageReader::new(io::Cursor::new(bytes.as_slice()))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions(),
+        None => image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_dimensions(),
+    };
+    size.ok().filter(|(width, height)| *width > 0 && *height > 0)
+}
 /// What thumbnails had until 0.1.7: too small for wide pictures and high-DPI screens.
 const OLD_THUMBNAIL_DIMENSION: u32 = 256;
 /// Where the small copies for the backup and for locked collections start.

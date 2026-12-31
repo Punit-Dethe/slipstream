@@ -1,11 +1,15 @@
 import { NotificationToast, NotificationState } from "notification.slint";
-// Slipstream desktop app shell: unified Home, Send (phones + QR + queue), and Settings.
+// Slipstream desktop app shell: the Library, Send (devices + queue) and Settings.
 import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
+import { ShelfTheme } from "../../cloudwind-shelf-ui/ui/types.slint";
 import { DesktopTheme } from "desktop_theme.slint";
-import { SendIcon } from "../../cloudwind-shelf-ui/ui/icons.slint";
-import { ButtonFocus, FocusSpot, PageScroll, PathDisplay, PillButton } from "settings/controls.slint";
-import { CustomTitleBar, ResizeHandles, TitleBarState, TitleDragArea } from "titlebar.slint";
-import { LibraryState } from "pages/library.slint";
+import { FocusSpot, PathDisplay, PillButton } from "settings/controls.slint";
+import { CustomTitleBar, ResizeHandles, TitleBarState } from "titlebar.slint";
+import { Sidebar, SidebarState } from "sidebar.slint";
+import { LibraryPage, LibraryState, LibDrag } from "pages/library.slint";
+import { PreviewView } from "library/preview.slint";
+import { LibraryMenu } from "library/menu.slint";
+import { LibraryEditor } from "library/editor.slint";
 import { SendPage, SendState, SendTarget, OutgoingItemView, ReceivedItemView } from "pages/send.slint";
 import { DevicesState, PairedPhoneView } from "pages/devices.slint";
 import { ComputersState, DeviceView } from "pages/computers.slint";
@@ -30,234 +34,15 @@ export {
     ActivityView,
     ShortcutRowView,
     LibraryState,
-}
-
-// ---- Crisp 15x15 vector icons (1.65px stroke, 24x24 viewbox) ----
-
-component HomeNavIcon inherits Path {
-    in property <color> icon-color: #6b7280;
-    width: 15px;
-    height: 15px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.65px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 4 10.5 L 12 4 L 20 10.5 V 19 A 1.5 1.5 0 0 1 18.5 20.5 H 14.5 V 15 A 1.5 1.5 0 0 0 13 13.5 H 11 A 1.5 1.5 0 0 0 9.5 15 V 20.5 H 5.5 A 1.5 1.5 0 0 1 4 19 Z";
-}
-
-component GeneralNavIcon inherits Path {
-    in property <color> icon-color: #6b7280;
-    width: 15px;
-    height: 15px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.65px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 4 7 H 10 M 14 7 H 20 M 10 5 V 9 M 4 17 H 14 M 18 17 H 20 M 14 15 V 19 M 4 12 H 7 M 11 12 H 20 M 7 10 V 14";
-}
-
-component ShelfNavIcon inherits Path {
-    in property <color> icon-color: #6b7280;
-    width: 15px;
-    height: 15px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.65px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 4 6 A 2 2 0 0 1 6 4 H 18 A 2 2 0 0 1 20 6 V 18 A 2 2 0 0 1 18 20 H 6 A 2 2 0 0 1 4 18 Z M 4 9.5 H 20";
-}
-
-component ClipboardNavIcon inherits Path {
-    in property <color> icon-color: #6b7280;
-    width: 15px;
-    height: 15px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.65px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 9 5 H 7 A 2 2 0 0 0 5 7 V 19 A 2 2 0 0 0 7 21 H 17 A 2 2 0 0 0 19 19 V 7 A 2 2 0 0 0 17 5 H 15 M 9 3 H 15 A 1 1 0 0 1 16 4 V 6 A 1 1 0 0 1 15 7 H 9 A 1 1 0 0 1 8 6 V 4 A 1 1 0 0 1 9 3 Z";
-}
-
-component ShortcutsNavIcon inherits Path {
-    in property <color> icon-color: #6b7280;
-    width: 15px;
-    height: 15px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.65px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 18 3 A 3 3 0 0 0 15 6 V 18 A 3 3 0 1 0 18 15 H 6 A 3 3 0 1 0 9 18 V 6 A 3 3 0 1 0 6 9 H 18 A 3 3 0 0 0 18 3 Z";
-}
-
-component AboutNavIcon inherits Path {
-    in property <color> icon-color: #6b7280;
-    width: 15px;
-    height: 15px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.65px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 12 21 A 9 9 0 1 0 12 3 A 9 9 0 1 0 12 21 Z M 12 16 V 11.5 M 12 8.2 V 8";
-}
-
-component SunIcon inherits Path {
-    in property <color> icon-color: #6b7280;
-    width: 13px;
-    height: 13px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.8px;
-    stroke-line-cap: round;
-    commands: "M 12 16 A 4 4 0 1 0 12 8 A 4 4 0 1 0 12 16 Z M 12 3 V 5 M 12 19 V 21 M 3 12 H 5 M 19 12 H 21 M 5.6 5.6 L 7 7 M 17 17 L 18.4 18.4 M 18.4 5.6 L 17 7 M 7 17 L 5.6 18.4";
-}
-
-component MoonIcon inherits Path {
-    in property <color> icon-color: #6b7280;
-    width: 13px;
-    height: 13px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.8px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 20 14.5 A 8.5 8.5 0 1 1 9.5 4 A 6.8 6.8 0 0 0 20 14.5 Z";
-}
-
-component SidebarItem inherits Rectangle {
-    in property <string> label;
-    in property <bool> active;
-    callback clicked();
-
-    height: 33px;
-    border-radius: 8px;
-    background: root.active ? DesktopTheme.nav-active-bg : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-    border-width: focus.ring ? 2px : 0px;
-    border-color: DesktopTheme.focus;
-    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; }
-    accessible-role: tab;
-    accessible-label: root.label;
-    accessible-item-selectable: true;
-    accessible-item-selected: root.active;
-    accessible-action-default => { root.clicked(); }
-
-    // Takes the focus when the control that had it is gone from the page.
-    property <string> wanted: FocusSpot.wanted;
-    changed wanted => {
-        if self.wanted == "nav" && root.active {
-            FocusSpot.wanted = "";
-            focus.focus();
-        }
-    }
-
-    focus := ButtonFocus { activate => { root.clicked(); } }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { focus.click-focus(); root.clicked(); } }
-
-    HorizontalLayout {
-        padding-left: 11px;
-        padding-right: 10px;
-        spacing: 9px;
-        alignment: start;
-
-        Rectangle {
-            width: 15px;
-            height: 15px;
-            y: (parent.height - self.height) / 2;
-            @children
-        }
-
-        Text {
-            accessible-role: none;
-            text: root.label;
-            color: root.active ? DesktopTheme.nav-active-fg : ta.has-hover ? DesktopTheme.ink : DesktopTheme.nav-ink;
-            font-family: Theme.font-sans;
-            font-size: 13px;
-            font-weight: root.active ? 550 : 450;
-            vertical-alignment: center;
-        }
-    }
-}
-
-component AppearanceChoice inherits Rectangle {
-    in property <string> label;
-    in property <bool> active;
-    callback clicked();
-
-    horizontal-stretch: 1;
-    border-radius: 6px;
-    background: root.active ? DesktopTheme.seg-thumb : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
-    border-width: focus.ring ? 2px : 0px;
-    border-color: DesktopTheme.focus;
-    accessible-role: radio-button;
-    accessible-label: root.label;
-    accessible-checkable: true;
-    accessible-checked: root.active;
-    accessible-action-default => { root.clicked(); }
-
-    focus := ButtonFocus { activate => { root.clicked(); } }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { focus.click-focus(); root.clicked(); }
-    }
-    HorizontalLayout {
-        alignment: center;
-        spacing: 5px;
-        @children
-        Text {
-            accessible-role: none;
-            text: root.label;
-            color: root.active ? DesktopTheme.ink : DesktopTheme.ink-2;
-            font-family: Theme.font-sans;
-            font-size: 11.5px;
-            font-weight: root.active ? 600 : 450;
-            vertical-alignment: center;
-        }
-    }
+    SidebarState,
 }
 
 export component MainWindow inherits Window {
     title: "Slipstream";
     icon: @image-url("../../../assets/brand/slipstream-icon-64.png");
     no-frame: TitleBarState.no-frame;
-    preferred-width: 820px;
-    preferred-height: 620px;
+    preferred-width: 1180px;
+    preferred-height: 760px;
     // Lowered on a screen that has less room than this (1280x720 at 200 %).
     in property <length> least-width: 720px;
     in property <length> least-height: 500px;
@@ -266,8 +51,8 @@ export component MainWindow inherits Window {
     // Where we draw the frame ourselves, `frame` below is the background, with round corners.
     background: TitleBarState.show-resize-handles ? transparent : DesktopTheme.canvas-bg;
 
-    // "settings" | "send"
-    in-out property <string> page: "settings";
+    // "library" | "settings" | "send"
+    in-out property <string> page: "library";
     callback page-changed(string);
     in property <bool> agent-offline: false;
     in property <string> agent-message: "Start Slipstream to manage devices and settings.";
@@ -282,6 +67,17 @@ export component MainWindow inherits Window {
         if root.page != "settings" {
             root.page = "settings";
             root.page-changed("settings");
+        }
+    }
+
+    function open-library() {
+        SettingsState.set-recording(false);
+        if SettingsState.keep-shelf-open {
+            SettingsState.set-keep-shelf-open(false);
+        }
+        if root.page != "library" {
+            root.page = "library";
+            root.page-changed("library");
         }
     }
 
@@ -311,7 +107,8 @@ export component MainWindow inherits Window {
         focus-on-tab-navigation: false;
         key-pressed(e) => {
             if e.text == Key.Escape && !root.agent-offline {
-                if root.page == "send" ? ComputersState.close-question() : SettingsState.close-cloud-question() {
+                if root.page == "send" ? ComputersState.close-question()
+                    : root.page == "settings" && SettingsState.close-cloud-question() {
                     return accept;
                 }
             }
@@ -323,167 +120,21 @@ export component MainWindow inherits Window {
         }
 
         HorizontalLayout {
+            // A preview covers all of it: neither Tab nor a screen reader finds what is behind.
+            visible: !(root.on-library && LibraryState.preview-open);
             x: 0px;
             width: 100%;
             height: 100%;
 
-            // Clean unified macOS sidebar
-            sidebar := Rectangle {
-                width: 192px;
-                background: DesktopTheme.sidebar-bg;
-                border-top-left-radius: TitleBarState.corner;
-                border-bottom-left-radius: TitleBarState.corner;
-
-                VerticalLayout {
-                    width: 100%;
-                    height: 100%;
-                    spacing: 0px;
-
-                    Rectangle {
-                        height: TitleBarState.bar-height;
-                        visible: TitleBarState.bar-height > 0px;
-                        background: transparent;
-                        TitleDragArea { }
-                    }
-
-                    // Brand lockup
-                    HorizontalLayout {
-                        height: 36px;
-                        padding-left: 16px;
-                        padding-right: 12px;
-                        spacing: 8px;
-                        alignment: start;
-
-                        Image {
-                            width: 20px;
-                            height: 20px;
-                            y: (parent.height - self.height) / 2;
-                            accessible-role: none;
-                            source: DesktopTheme.logo(self.width / 1phx);
-                            image-fit: contain;
-                        }
-
-                        Text {
-                            text: "Slipstream";
-                            color: DesktopTheme.ink;
-                            font-family: Theme.font-sans;
-                            font-size: 14.5px;
-                            font-weight: 650;
-                            letter-spacing: -0.2px;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    // Scrolls only in a window too low for it.
-                    if !root.agent-offline: PageScroll {
-                        vertical-stretch: 1;
-                        page-keys: false;
-                        interactive: self.content-height > self.height;
-                        content-width: self.width;
-                        content-height: max(self.height, nav.min-height);
-                        nav := VerticalLayout {
-                            width: 100%;
-                            height: parent.content-height;
-                            accessible-role: tab-list;
-                            accessible-label: "Pages";
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            padding-top: 10px;
-                            padding-bottom: 12px;
-                            spacing: 2px;
-
-                            // Primary hub
-                            SidebarItem {
-                                label: "Home";
-                                active: root.page == "settings" && SettingsState.category == "Home";
-                                clicked => { root.select-settings-tab("Home"); }
-                                HomeNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Home") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
-                            }
-
-                            SidebarItem {
-                                label: "Send";
-                                active: root.page == "send";
-                                clicked => { root.open-send-tab(false); }
-                                SendIcon { icon-color: root.page == "send" ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
-                            }
-
-                            Rectangle { height: 8px; }
-                            Rectangle { height: 1px; background: DesktopTheme.hairline; }
-                            Rectangle { height: 8px; }
-
-                            // Settings group
-                            if SettingsState.shelf-available: SidebarItem {
-                                label: "Shelf";
-                                active: root.page == "settings" && SettingsState.category == "Shelf";
-                                clicked => { root.select-settings-tab("Shelf"); }
-                                ShelfNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Shelf") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
-                            }
-
-                            if SettingsState.shelf-available: SidebarItem {
-                                label: "Clipboard";
-                                active: root.page == "settings" && SettingsState.category == "Clipboard";
-                                clicked => { root.select-settings-tab("Clipboard"); }
-                                ClipboardNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Clipboard") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
-                            }
-
-                            if SettingsState.shelf-available: SidebarItem {
-                                label: "Shortcuts";
-                                active: root.page == "settings" && SettingsState.category == "Shortcuts";
-                                clicked => { root.select-settings-tab("Shortcuts"); }
-                                ShortcutsNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Shortcuts") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
-                            }
-
-                            SidebarItem {
-                                label: "General";
-                                active: root.page == "settings" && SettingsState.category == "General";
-                                clicked => { root.select-settings-tab("General"); }
-                                GeneralNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "General") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
-                            }
-
-                            Rectangle { vertical-stretch: 1; }
-
-                            Rectangle { height: 1px; background: DesktopTheme.hairline; }
-                            Rectangle { height: 8px; }
-
-                            SidebarItem {
-                                label: "About";
-                                active: root.page == "settings" && SettingsState.category == "About";
-                                clicked => { root.select-settings-tab("About"); }
-                                AboutNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "About") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
-                            }
-
-                            Rectangle { height: 8px; }
-
-                            // Independent Desktop Light / Dark appearance switcher
-                            Rectangle {
-                                height: 30px;
-                                border-radius: 8px;
-                                background: DesktopTheme.recessed-bg;
-                                accessible-role: radio-group;
-                                accessible-label: "Appearance";
-
-                                HorizontalLayout {
-                                    padding: 2px;
-                                    spacing: 2px;
-
-                                    AppearanceChoice {
-                                        label: "Light";
-                                        active: !DesktopTheme.dark;
-                                        clicked => { DesktopTheme.dark = false; }
-                                        SunIcon { y: (parent.height - self.height) / 2; icon-color: !DesktopTheme.dark ? DesktopTheme.ink : DesktopTheme.ink-2; }
-                                    }
-
-                                    AppearanceChoice {
-                                        label: "Dark";
-                                        active: DesktopTheme.dark;
-                                        clicked => { DesktopTheme.dark = true; }
-                                        MoonIcon { y: (parent.height - self.height) / 2; icon-color: DesktopTheme.dark ? DesktopTheme.ink : DesktopTheme.ink-2; }
-                                    }
-                                }
-                            }
-                        }
-                    }
+            Sidebar {
+                page: root.page;
+                offline: root.agent-offline;
+                open(page) => {
+                    if page == "send" { root.open-send-tab(false); }
+                    else if page == "settings" { root.select-settings-tab(SettingsState.category); }
+                    else { root.open-library(); }
                 }
+                open-settings(category) => { root.select-settings-tab(category); }
             }
 
             // Crisp sidebar divider
@@ -505,7 +156,11 @@ export component MainWindow inherits Window {
                     background: DesktopTheme.pane-bg;
 
                     if !root.agent-offline && root.page == "send": SendPage { }
-                    if !root.agent-offline && root.page != "send": SettingsPage {
+                    if !root.agent-offline && root.page == "library": LibraryPage {
+                        window-width: root.width;
+                        window-height: root.height;
+                    }
+                    if !root.agent-offline && root.page == "settings": SettingsPage {
                         open-send(open-qr) => {
                             FocusSpot.wanted = open-qr ? "pair-done" : "nav";
                             root.open-send-tab(open-qr);
@@ -546,6 +201,56 @@ export component MainWindow inherits Window {
             }
         }
     }
+
+    property <bool> on-library: !root.agent-offline && root.page == "library";
+    if root.on-library && LibraryState.preview-open: PreviewView { width: 100%; height: 100%; }
+    if root.on-library && LibraryState.preview-open: CustomTitleBar { x: 0px; y: 0px; width: 100%; }
+
+    // The name of what the pointer is on in the narrow sidebar.
+    if SidebarState.compact && SidebarState.tip != "" && LibDrag.id == "": Rectangle {
+        x: 66px;
+        y: SidebarState.tip-y - self.height / 2;
+        width: tip.preferred-width + 20px;
+        height: 28px;
+        border-radius: 8px;
+        background: DesktopTheme.accent;
+        tip := Text {
+            accessible-role: none;
+            text: SidebarState.tip;
+            color: DesktopTheme.on-accent;
+            font-family: Theme.font-sans;
+            font-size: 12.5px;
+        }
+    }
+
+    // What is being dragged to a collection.
+    if LibDrag.id != "": Rectangle {
+        x: LibDrag.x + 12px;
+        y: LibDrag.y + 10px;
+        width: min(dragged.preferred-width + 22px, 220px);
+        height: 30px;
+        border-radius: 9px;
+        background: DesktopTheme.accent;
+        dragged := Text {
+            x: 11px;
+            width: parent.width - 22px;
+            accessible-role: none;
+            text: LibDrag.label;
+            overflow: elide;
+            color: DesktopTheme.on-accent;
+            font-family: Theme.font-sans;
+            font-size: 12.5px;
+        }
+    }
+
+    if root.on-library && LibraryState.editor-open: LibraryEditor { width: 100%; height: 100%; }
+    if !root.agent-offline && LibraryState.menu-open: LibraryMenu { width: 100%; height: 100%; }
+    if root.on-library && LibraryState.preview-open: NotificationToast { pane-width: root.width; pane-height: root.height; }
+
+    // The icons and colours of the Shelf follow this window's own look.
+    init => { Theme.variant = DesktopTheme.dark ? ShelfTheme.dark : ShelfTheme.light; }
+    property <bool> dark: DesktopTheme.dark;
+    changed dark => { Theme.variant = root.dark ? ShelfTheme.dark : ShelfTheme.light; }
 
     // No shadow of our own: a thin line keeps the window apart from what is behind it.
     if TitleBarState.corner > 0px: Rectangle {

@@ -178,6 +178,30 @@ impl AgentShelfApi {
         })
     }
 
+    /// Where the copy of an item in Google Drive stands: `backed_up`, `waiting`, `over_limit` or
+    /// `error`. `None` when it does not go there.
+    pub(crate) fn drive_state(&self, id: &ItemId) -> Option<&'static str> {
+        use crate::cloud::BackupState;
+        let files = self.runtime.item_files.read().ok()?.clone()?;
+        let store = self.bridge.store();
+        let item = store.try_get_item(id).ok()??;
+        let goes_there = |id: &CategoryId| {
+            store.category_shared(id) == Some(true) && store.category_cloud(id) == Some(true)
+        };
+        if !(item.all_categories().iter().any(goes_there)
+            || (!item.hidden_from_history && goes_there(&CategoryId("all".into()))))
+        {
+            return None;
+        }
+        let uid = store.cloud_item_uid(id).ok()??;
+        files.backup_state(&uid).map(|state| match state {
+            BackupState::BackedUp => "backed_up",
+            BackupState::Waiting => "waiting",
+            BackupState::OverLimit => "over_limit",
+            BackupState::Error => "error",
+        })
+    }
+
     pub(crate) fn shared_thumbnail(&self, id: &ItemId) -> Option<PathBuf> {
         self.begin_shared_thumbnail(id)?()
     }

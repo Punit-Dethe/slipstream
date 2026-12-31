@@ -145,6 +145,9 @@ pub struct LibraryFilter {
     pub domain: Option<String>,
     /// Case-insensitive origin device filter (e.g. `"Pixel 8"` or `"pc"`). Never matches concealed secrets.
     pub device: Option<String>,
+    /// `Some(true)`: only files whose content is not on this device yet; `Some(false)`: only
+    /// what is here.
+    pub pending: Option<bool>,
     /// Optional clock override (Unix seconds) used for deterministic date filtering & ranking.
     pub now: Option<u64>,
     /// Multi-word AND / typo-tolerant search query (same semantics as [`crate::Query::Search`]).
@@ -159,6 +162,7 @@ impl LibraryFilter {
             || self.date.is_some()
             || self.domain.is_some()
             || self.device.is_some()
+            || self.pending.is_some()
     }
 
     /// Reference clock for date bounds and recency ranking.
@@ -219,7 +223,7 @@ impl LibraryFilter {
                 return false;
             }
         }
-        true
+        self.pending.is_none_or(|pending| item.payload.is_pending() == pending)
     }
 
     /// Reference semantics (the SQLite store must agree).

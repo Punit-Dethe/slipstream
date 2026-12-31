@@ -19,7 +19,8 @@ use slint::{
     Color, ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc, VecModel,
 };
 
-use self::a11y::{chord, key, problems, tree, Node};
+pub(crate) use self::a11y::{chord, key};
+use self::a11y::{problems, tree, Node};
 use crate::{
     ActivityView, ComputersState, DesktopTheme, DeviceView, DevicesState, MainWindow,
     OutgoingItemView, SendState, SettingsState, ShortcutRowView,
@@ -28,7 +29,7 @@ use crate::{
 /// The helpers are shared with the Shelf's tests, which reach Slint through their own crate.
 use ::slint;
 
-struct Headless;
+pub(crate) struct Headless;
 
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
@@ -185,12 +186,12 @@ fn focused(ui: &MainWindow) -> Option<Node> {
     None
 }
 
-fn focus_name(ui: &MainWindow) -> String {
+pub(crate) fn focus_name(ui: &MainWindow) -> String {
     focused(ui).map_or("nothing".into(), |n| name(&n))
 }
 
 /// Tab until the focus is on `target`.
-fn tab_to(ui: &MainWindow, target: &str) {
+pub(crate) fn tab_to(ui: &MainWindow, target: &str) {
     for _ in 0..80 {
         if focus_name(ui) == target {
             return;
@@ -212,7 +213,7 @@ fn find(ui: &MainWindow, target: &str) -> Node {
         })
 }
 
-fn settle(ui: &MainWindow) {
+pub(crate) fn settle(ui: &MainWindow) {
     // More than once, for what the first round created.
     for _ in 0..3 {
         WindowInner::from_pub(ui.window()).ensure_tree_instantiated();
@@ -231,7 +232,7 @@ const PAGES: [&str; 7] = [
 ];
 
 /// Everything on screen has a name, and Tab stops at each control exactly once.
-fn audit(ui: &MainWindow, page: &str) {
+pub(crate) fn audit(ui: &MainWindow, page: &str) {
     settle(ui);
     assert_eq!(problems(ui.window()), Vec::<String>::new(), "{page}");
 
@@ -255,9 +256,13 @@ fn audit(ui: &MainWindow, page: &str) {
         .map(name)
         .collect();
     let mut reached = BTreeSet::new();
-    for _ in 0..controls.len() * 2 {
+    for _ in 0..controls.len() * 2 + 4 {
         key(ui, Key::Tab);
-        reached.insert(focus_name(ui));
+        let at = focus_name(ui);
+        // The cards and the preview take the arrow keys as one.
+        if !at.starts_with("List ") && !at.starts_with("Groupbox ") {
+            reached.insert(at);
+        }
     }
     assert_eq!(
         controls.symmetric_difference(&reached).collect::<Vec<_>>(),
@@ -430,7 +435,7 @@ fn escape_closes_one_layer_and_the_focus_goes_back() {
     key(&ui, Key::Return);
     settle(&ui);
     assert!(removed.get());
-    assert_eq!(focus_name(&ui), "Tab Send");
+    assert_eq!(focus_name(&ui), "Button Devices");
 
     // Google Drive backup.
     open(&ui, "General");
@@ -528,12 +533,15 @@ fn sliders_menus_and_choices_work_with_keys() {
 
     // Light and dark.
     let theme = ui.global::<DesktopTheme>();
-    tab_to(&ui, "RadioButton Dark");
+    tab_to(&ui, "Button Dark look");
     key(&ui, " ");
+    settle(&ui);
     assert!(theme.get_dark());
-    assert!(find(&ui, "RadioButton Dark").is(Prop::Checked));
+    assert_eq!(focus_name(&ui), "Button Light look");
+    key(&ui, " ");
+    assert!(!theme.get_dark());
     chord(&ui, Key::Shift, Key::Backtab);
-    assert_eq!(focus_name(&ui), "RadioButton Light");
+    assert_ne!(focus_name(&ui), "Button Dark look");
 }
 
 #[test]
@@ -700,6 +708,18 @@ fn text_and_marks_stand_out_from_what_is_behind_them() {
                 t.get_ink_2(),
                 &[ground, t.get_nav_pressed_bg()],
             );
+        }
+        for (place, ground) in [("card", t.get_tile_bg()), ("hovered card", t.get_tile_hover())] {
+            check(&format!("text on a {place}"), text, t.get_ink(), &[canvas, ground]);
+            check(&format!("source on a {place}"), text, t.get_ink_3(), &[canvas, ground]);
+        }
+        check("search hint", text, t.get_ink_3(), &[canvas, t.get_search_bg()]);
+        check("count in the sidebar", text, t.get_ink_3(), &[side]);
+        check("count of the open collection", text, t.get_ink_2(), &[side, t.get_nav_active_bg()]);
+        check("back from the preview", text, t.get_ink_2(), &[t.get_stage_bg()]);
+        // Over the brightest picture there can be.
+        for (state, glass) in [("", t.get_glass()), (" hovered", t.get_glass_hover())] {
+            check(&format!("button on a picture{state}"), text, white, &[white, glass]);
         }
         check("idle dot in a group", mark, t.get_toggle_off(), &[card]);
         check(

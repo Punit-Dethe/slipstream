@@ -1,0 +1,64 @@
+// Line icons of the desktop app, all drawn in the same 24x24 box with the same line.
+import { DesktopTheme } from "desktop_theme.slint";
+
+global IconPaths {
+    public pure function of(name: string) -> string {
+        if name == "all" { return "M 4 5 H 11 V 11 H 4 Z M 14 5 H 20 V 11 H 14 Z M 4 14 H 10 V 19 H 4 Z M 13 14 H 20 V 19 H 13 Z"; }
+        if name == "star" { return "M 12 3.5 L 14.6 8.9 L 20.5 9.7 L 16.2 13.8 L 17.2 19.7 L 12 16.9 L 6.8 19.7 L 7.8 13.8 L 3.5 9.7 L 9.4 8.9 Z"; }
+        if name == "send" { return "M 20.5 3.5 L 10.6 13.4 M 20.5 3.5 L 14.2 20.5 L 10.6 13.4 L 3.5 9.8 Z"; }
+        if name == "plus" { return "M 12 5 V 19 M 5 12 H 19"; }
+        if name == "close" { return "M 6 6 L 18 18 M 18 6 L 6 18"; }
+        if name == "find" { return "M 10.5 4 A 6.5 6.5 0 1 0 10.5 17 A 6.5 6.5 0 1 0 10.5 4 Z M 15.5 15.5 L 20.5 20.5"; }
+        if name == "cloud" { return "M 7 18 H 18 A 4 4 0 0 0 18.4 10 A 6 6 0 0 0 7.2 9 A 4.5 4.5 0 0 0 7 18 Z"; }
+        if name == "cloud-off" { return "M 17 18 H 7 A 4.5 4.5 0 0 1 7 9 M 9.6 6.2 A 6 6 0 0 1 18.4 10 A 4 4 0 0 1 20.6 16 M 4 4 L 20 20"; }
+        if name == "lock" { return "M 8 11 V 8 A 4 4 0 0 1 16 8 V 11 M 6.5 11 H 17.5 A 1 1 0 0 1 18.5 12 V 19 A 1 1 0 0 1 17.5 20 H 6.5 A 1 1 0 0 1 5.5 19 V 12 A 1 1 0 0 1 6.5 11 Z"; }
+        if name == "unlock" { return "M 8 11 V 7 A 4 4 0 0 1 15.8 5.8 M 6.5 11 H 17.5 A 1 1 0 0 1 18.5 12 V 19 A 1 1 0 0 1 17.5 20 H 6.5 A 1 1 0 0 1 5.5 19 V 12 A 1 1 0 0 1 6.5 11 Z"; }
+        if name == "settings" { return "M 4 7 H 10 M 14 7 H 20 M 10 5 V 9 M 4 17 H 14 M 18 17 H 20 M 14 15 V 19"; }
+        if name == "computer" { return "M 4 5 H 20 V 16 H 4 Z M 9 20 H 15 M 12 16 V 20"; }
+        if name == "devices" { return "M 12 16 H 3.5 V 5 H 19 V 7 M 8 20 H 12 M 15.500 10 H 20 A 1 1 0 0 1 21 11 V 19 A 1 1 0 0 1 20 20 H 16 A 1 1 0 0 1 15 19 V 11 A 1 1 0 0 1 16 10 Z"; }
+        if name == "eye" { return "M 2.5 12 C 4.8 7.5 8 5.3 12 5.3 S 19.200 7.5 21.5 12 C 19.200 16.500 16 18.700 12 18.700 S 4.800 16.500 2.500 12 Z M 12 9 A 3 3 0 1 1 12 15 A 3 3 0 1 1 12 9 Z"; }
+        if name == "copy" { return "M 9 9 H 19.5 V 19.5 H 9 Z M 5.5 15 H 4.5 V 4.5 H 15 V 5.5"; }
+        if name == "trash" { return "M 4 7 H 20 M 9 4 H 15 M 7 7 L 8 20 H 16 L 17 7"; }
+        if name == "folder" { return "M 3 7 V 18.5 H 21 V 9 H 11.5 L 9.5 6 H 3 Z"; }
+        if name == "add-to" { return "M 12 18.5 H 3 V 6 H 9.5 L 11.5 9 H 21 V 12 M 18 14.5 V 21.5 M 14.5 18 H 21.500"; }
+        if name == "play" { return "M 8 5.5 L 20 12 L 8 18.5 Z"; }
+        if name == "left" { return "M 15 5 L 8 12 L 15 19"; }
+        if name == "right" { return "M 9 5 L 16 12 L 9 19"; }
+        if name == "down" { return "M 7 10 L 12 15 L 17 10"; }
+        if name == "check" { return "M 5 12.5 L 10 17.5 L 19 7"; }
+        if name == "open" { return "M 13 4 H 20 V 11 M 20 4 L 11 13 M 17 14 V 20 H 4 V 7 H 10"; }
+        if name == "save" { return "M 12 4 V 15 M 7 10.5 L 12 15.5 L 17 10.5 M 4.5 19.5 H 19.5"; }
+        if name == "edit" { return "M 4.5 19.5 L 5.500 15 L 16 4.500 L 19.500 8 L 9 18.500 Z M 13.500 7 L 17 10.500"; }
+        if name == "more" { return "M 4.300 12 a 0.700 0.700 0 1 0 1.400 0 a 0.700 0.700 0 1 0 -1.400 0 Z M 11.300 12 a 0.700 0.700 0 1 0 1.400 0 a 0.700 0.700 0 1 0 -1.400 0 Z M 18.300 12 a 0.700 0.700 0 1 0 1.400 0 a 0.700 0.700 0 1 0 -1.400 0 Z"; }
+        if name == "palette" { return "M 12 3.5 A 8.500 8.500 0 1 0 12 20.500 C 13.600 20.500 14 19.300 13.400 18.200 C 12.600 16.700 13.500 15 15.200 15 H 17.500 A 3 3 0 0 0 20.500 12 A 8.500 8.500 0 0 0 12 3.500 Z M 7.500 10.500 a 0.500 0.500 0 1 0 1 0 a 0.500 0.500 0 1 0 -1 0 Z M 11.500 7.800 a 0.500 0.500 0 1 0 1 0 a 0.500 0.500 0 1 0 -1 0 Z M 15.500 10.500 a 0.500 0.500 0 1 0 1 0 a 0.500 0.500 0 1 0 -1 0 Z"; }
+        if name == "sync" { return "M 19.500 9.500 A 8 8 0 0 0 5 8.500 M 5 4 V 8.500 H 9.500 M 4.500 14.500 A 8 8 0 0 0 19 15.500 M 19 20 V 15.500 H 14.500"; }
+        if name == "link" { return "M 10 14 A 4 4 0 0 0 15.700 14 L 19 10.700 A 4 4 0 0 0 13.300 5 L 11.800 6.500 M 14 10 A 4 4 0 0 0 8.300 10 L 5 13.300 A 4 4 0 0 0 10.700 19 L 12.200 17.500"; }
+        if name == "sidebar" { return "M 4 5 H 20 V 19 H 4 Z M 9.500 5 V 19"; }
+        if name == "home" { return "M 4 10.500 L 12 4 L 20 10.500 V 19 A 1.500 1.500 0 0 1 18.500 20.500 H 14.500 V 15 H 9.500 V 20.500 H 5.500 A 1.500 1.500 0 0 1 4 19 Z"; }
+        if name == "shelf" { return "M 4 6 A 2 2 0 0 1 6 4 H 18 A 2 2 0 0 1 20 6 V 18 A 2 2 0 0 1 18 20 H 6 A 2 2 0 0 1 4 18 Z M 4 9.500 H 20"; }
+        if name == "clipboard" { return "M 9 5 H 7 A 2 2 0 0 0 5 7 V 19 A 2 2 0 0 0 7 21 H 17 A 2 2 0 0 0 19 19 V 7 A 2 2 0 0 0 17 5 H 15 M 9 3 H 15 A 1 1 0 0 1 16 4 V 6 A 1 1 0 0 1 15 7 H 9 A 1 1 0 0 1 8 6 V 4 A 1 1 0 0 1 9 3 Z"; }
+        if name == "shortcuts" { return "M 18 3 A 3 3 0 0 0 15 6 V 18 A 3 3 0 1 0 18 15 H 6 A 3 3 0 1 0 9 18 V 6 A 3 3 0 1 0 6 9 H 18 A 3 3 0 0 0 18 3 Z"; }
+        if name == "general" { return "M 4 7 H 10 M 14 7 H 20 M 10 5 V 9 M 4 17 H 14 M 18 17 H 20 M 14 15 V 19 M 4 12 H 7 M 11 12 H 20 M 7 10 V 14"; }
+        if name == "about" { return "M 12 21 A 9 9 0 1 0 12 3 A 9 9 0 1 0 12 21 Z M 12 16 V 11.500 M 12 8.200 V 8"; }
+        if name == "sun" { return "M 12 16 A 4 4 0 1 0 12 8 A 4 4 0 1 0 12 16 Z M 12 3 V 5 M 12 19 V 21 M 3 12 H 5 M 19 12 H 21 M 5.600 5.600 L 7 7 M 17 17 L 18.400 18.400 M 18.400 5.600 L 17 7 M 7 17 L 5.600 18.400"; }
+        if name == "moon" { return "M 20 14.500 A 8.500 8.500 0 1 1 9.500 4 A 6.800 6.800 0 0 0 20 14.500 Z"; }
+        return "";
+    }
+}
+
+export component Icon inherits Path {
+    in property <string> name;
+    in property <color> ink: DesktopTheme.nav-icon;
+    in property <length> line: 1.5px;
+    in property <bool> filled;
+    width: 16px;
+    height: 16px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: root.filled ? root.ink : transparent;
+    stroke: root.ink;
+    stroke-width: root.line;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: IconPaths.of(root.name);
+}

@@ -1,557 +1,390 @@
-// Library grid card. Follows the shelf card's look (card.slint in cloudwind-shelf-ui) at the
-// larger, variable size of the Library grid, with room for more text.
-
+// A card of the Library. Every card has the same size; what it holds fills it.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
-import { CopyIcon, StarIcon, PlayIcon, LinkIcon, MoreIcon, ExportIcon, CloudIcon, LockIcon, FileCardGlyph } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { SendRing } from "../../../cloudwind-shelf-ui/ui/send_status.slint";
+import { DesktopTheme } from "../desktop_theme.slint";
+import { Icon } from "../icon.slint";
 import { LibCard } from "types.slint";
 
-component HoverButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> active;
+// Dark glass, readable on any picture.
+component Disc inherits Rectangle {
+    in property <string> icon;
+    in property <bool> filled;
     callback clicked();
-    width: 26px;
-    height: 26px;
-    border-radius: 13px;
-    background: ta.pressed ? Theme.overlay-button-active : (ta.has-hover || active) ? Theme.overlay-button-hover : transparent;
-    accessible-role: button;
-    accessible-label: label;
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+    width: 29px;
+    height: 29px;
+    border-radius: 14.5px;
+    background: ta.has-hover ? DesktopTheme.glass-hover : DesktopTheme.glass;
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 15px;
+        height: 15px;
+        name: root.icon;
+        filled: root.filled;
+        ink: #ffffff;
     }
-    @children
+}
+
+component Badge inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> busy;
+    in property <length> room;
+    height: 24px;
+    width: min(row.preferred-width, root.room);
+    border-radius: 12px;
+    background: DesktopTheme.glass;
+    row := HorizontalLayout {
+        padding-left: root.icon != "" ? 7px : 10px;
+        padding-right: 9px;
+        spacing: 5px;
+        if root.icon != "" && !root.busy: Icon {
+            y: 5px;
+            width: 14px;
+            height: 14px;
+            name: root.icon;
+            ink: #ffffff;
+        }
+        if root.busy: SendRing { y: 5px; width: 14px; height: 14px; waiting: true; }
+        Text {
+            text: root.text;
+            overflow: elide;
+            color: #ffffff;
+            font-family: Theme.font-sans;
+            font-size: 11.5px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component Footer inherits HorizontalLayout {
+    in property <LibCard> data;
+    in property <string> first;
+    in property <color> ink: DesktopTheme.ink-3;
+    height: 16px;
+    spacing: 6px;
+    if data.has-icon: Image { y: 0px; width: 16px; height: 16px; source: data.icon; }
+    Text {
+        horizontal-stretch: 1;
+        text: root.first + (root.first != "" ? "  ·  " : "") + (data.ttl != "" ? data.ttl : data.time);
+        overflow: elide;
+        color: root.ink;
+        font-family: Theme.font-sans;
+        font-size: 11.5px;
+        vertical-alignment: center;
+    }
+}
+
+// A sheet with the kind of file on it.
+export component FileSheet inherits Rectangle {
+    in property <string> ext;
+    in property <length> size: 52px;
+    width: root.size * 0.8;
+    height: root.size;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 40;
+        viewbox-height: 50;
+        fill: DesktopTheme.dark ? #232326 : #ffffff;
+        stroke: DesktopTheme.dark ? #55555c : #bdbdc4;
+        stroke-width: 1.2px;
+        stroke-line-join: round;
+        commands: "M 6 1 H 27 L 39 13 V 45 A 4 4 0 0 1 35 49 H 6 A 4 4 0 0 1 1 45 V 5 A 4 4 0 0 1 6 1 Z M 27 1 V 9 A 4 4 0 0 0 31 13 H 39";
+    }
+    Text {
+        y: root.height * 0.56;
+        width: 100%;
+        text: root.ext;
+        color: DesktopTheme.ink-2;
+        horizontal-alignment: center;
+        font-family: Theme.font-sans;
+        font-size: root.size * 0.2;
+        font-weight: 700;
+    }
 }
 
 export component LibraryCard inherits Rectangle {
     in property <LibCard> data;
     in property <bool> menu-open;
-    in property <bool> selected: data.selected;
-    in property <bool> show-library-actions: true;
-    callback clicked(id: string, index: int);
-    callback select(id: string);
-    callback double-clicked(id: string);
-    callback copy(id: string);
-    callback save(id: string);
-    callback favorite(id: string, on: bool);
-    callback menu(id: string, x: length, y: length);
-    callback drag(id: string, x: length, y: length);
-    callback drop(id: string, x: length, y: length);
+    in property <bool> cursor;
+    callback clicked(/* add */ bool, /* range */ bool);
+    callback opened();
+    callback copy();
+    callback star();
+    callback save();
+    callback menu(x: length, y: length);
+    callback drag(x: length, y: length);
+    callback drop();
     callback cancel-drag();
 
-    private property <bool> media: data.kind == "image" || data.kind == "video" || (data.kind == "link" && data.has-thumb);
-    private property <bool> color-card: data.kind == "color";
-    private property <bool> show-actions: (ta.has-hover || root.menu-open) && data.kind != "";
-    private property <length> pad: 14px;
-    private property <color> footer-ink: media ? #ffffffcc : color-card ? (data.swatch-dark-text ? #111113b8 : #ffffffd4) : Theme.ink-3;
+    property <bool> media: data.has-thumb && (data.kind == "image" || data.kind == "video");
+    property <bool> actions: (ta.has-hover || root.menu-open) && data.kind != "";
+    property <length> pad: 15px;
+    property <color> on-swatch: data.swatch-dark-text ? #111113 : #ffffff;
 
-    private property <bool> pointer-down;
-    private property <bool> drag-fired;
-    private property <length> down-x;
-    private property <length> down-y;
+    property <bool> down;
+    property <bool> dragging;
+    property <bool> add;
+    property <bool> range;
+    property <length> down-x;
+    property <length> down-y;
 
-    border-radius: 13px;
-    clip: true;
-    background: color-card ? data.swatch
-        : data.kind == "code"
-            ? (show-actions ? @linear-gradient(180deg, #181a20 0%, #13151a 100%) : @linear-gradient(180deg, #14161a 0%, #101216 100%))
-            : (show-actions ? @linear-gradient(180deg, #1d1f25 0%, #17191e 100%) : @linear-gradient(180deg, #17181c 0%, #131418 100%));
+    border-radius: 14px;
+    background: data.kind == "color" ? data.swatch : root.actions ? DesktopTheme.tile-hover : DesktopTheme.tile-bg;
 
-    // Full-bleed artwork
-    if media && data.has-thumb : Image {
+    // Ring with a gap, so that it shows on a picture as well as on a plain card.
+    if data.selected || root.cursor: Rectangle {
+        x: -4.5px;
+        y: -4.5px;
+        width: root.width + 9px;
+        height: root.height + 9px;
+        border-radius: 18.5px;
+        border-width: 2.5px;
+        border-color: data.selected ? DesktopTheme.accent : DesktopTheme.focus;
+    }
+
+    if data.has-thumb: Image {
+        x: 0px;
+        y: 0px;
         width: 100%;
-        height: 100%;
+        height: data.kind == "link" ? root.height - 62px : root.height;
+        // Cut to this size, with its round corners, in library/pictures.rs.
         source: data.thumb;
-        image-fit: cover;
-    }
-    if media : Rectangle {
-        width: 100%;
-        height: 100%;
-        background: @linear-gradient(180deg, #00000000 0%, #00000000 50%, #000000c8 100%);
-    }
-    if data.kind == "video" : Rectangle {
-        x: (parent.width - 36px) / 2;
-        y: (parent.height - 36px) / 2 - 8px;
-        width: 36px;
-        height: 36px;
-        border-radius: 18px;
-        background: #0000008c;
-        border-width: 1px;
-        border-color: #ffffff40;
-        PlayIcon { x: 11px; y: 10px; width: 16px; height: 16px; icon-color: #ffffff; }
+        image-fit: fill;
     }
 
-    if data.pending-file : Rectangle {
-        x: 8px;
-        y: 8px;
+    if data.kind == "video": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 44px;
+        height: 44px;
+        border-radius: 22px;
+        background: DesktopTheme.glass;
+        Icon { x: 14.5px; y: 14px; name: "play"; filled: true; ink: #ffffff; }
+    }
+
+    if data.kind == "text": VerticalLayout {
+        padding: root.pad;
+        padding-bottom: 12px;
+        spacing: 8px;
+        if data.custom-title != "": Text {
+            text: data.custom-title;
+            overflow: elide;
+            color: DesktopTheme.ink;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        Text {
+            vertical-stretch: 1;
+            min-height: 0px;
+            preferred-height: 0px;
+            text: data.title;
+            wrap: word-wrap;
+            overflow: elide;
+            color: data.custom-title != "" ? DesktopTheme.ink-2 : DesktopTheme.ink;
+            font-family: data.text-size == 2 ? DesktopTheme.font-display : Theme.font-sans;
+            font-size: data.text-size == 2 ? 20px : data.text-size == 1 ? 15.5px : 13px;
+            font-weight: data.text-size == 2 ? 560 : 420;
+            letter-spacing: data.text-size == 2 ? -0.3px : 0px;
+        }
+        Footer { data: data; first: data.source; }
+    }
+
+    if data.kind == "code": VerticalLayout {
+        padding: root.pad;
+        padding-bottom: 12px;
+        spacing: 8px;
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            VerticalLayout {
+                alignment: start;
+                for line in data.lines: HorizontalLayout {
+                    height: 17.5px;
+                    alignment: start;
+                    for span in line.spans: Text {
+                        text: span.text;
+                        color: Theme.code-color(span.role);
+                        font-family: Theme.font-mono;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        Footer { data: data; first: data.source; }
+    }
+
+    if data.kind == "color": Text {
+        x: root.pad;
+        y: root.height - self.height - 13px;
+        text: data.title;
+        color: root.on-swatch;
+        font-family: DesktopTheme.font-display;
+        font-size: 16px;
+        font-weight: 600;
+    }
+
+    if data.kind == "link": VerticalLayout {
+        padding: root.pad;
+        padding-bottom: 12px;
+        spacing: 3px;
+        if !data.has-thumb: HorizontalLayout {
+            alignment: start;
+            Icon { name: "link"; width: 20px; height: 20px; }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Text {
+            text: data.title;
+            overflow: elide;
+            wrap: data.has-thumb ? no-wrap : word-wrap;
+            max-height: data.has-thumb ? 18px : 52px;
+            color: DesktopTheme.ink;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        Footer { data: data; first: data.subtitle; }
+    }
+
+    if data.kind == "file" || ((data.kind == "image" || data.kind == "video") && !data.has-thumb): VerticalLayout {
+        padding: root.pad;
+        padding-bottom: 12px;
+        spacing: 3px;
+        if data.kind == "file": HorizontalLayout {
+            alignment: start;
+            FileSheet { ext: data.file-ext; }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Text {
+            text: data.custom-title != "" ? data.custom-title : data.title;
+            overflow: elide;
+            wrap: word-wrap;
+            max-height: 36px;
+            color: DesktopTheme.ink;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        Footer { data: data; first: data.size; }
+    }
+
+    if data.kind == "secret": VerticalLayout {
+        padding: root.pad;
+        padding-bottom: 12px;
+        spacing: 3px;
+        HorizontalLayout {
+            alignment: start;
+            Icon { name: "lock"; width: 20px; height: 20px; }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Text {
+            text: data.custom-title != "" ? data.custom-title : data.title;
+            overflow: elide;
+            color: DesktopTheme.ink;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        Footer { data: data; first: data.source; }
+    }
+
+    // Still on another device.
+    if data.pending-file: Badge {
+        x: 10px;
+        y: 10px;
+        room: root.width - 20px;
+        icon: "cloud";
+        busy: data.downloading;
+        text: data.size;
+    }
+
+    if root.media && root.actions: Badge {
+        x: 10px;
+        y: root.height - 34px;
+        room: root.width - 20px;
+        text: data.custom-title != "" ? data.custom-title : data.title;
+    }
+
+    if data.favorite && !root.actions: Rectangle {
+        x: root.width - 34px;
+        y: 10px;
         width: 24px;
         height: 24px;
         border-radius: 12px;
-        background: Theme.toast-bg;
-        accessible-role: image;
-        accessible-label: data.downloading ? "Downloading" : "On your other devices";
-        if !data.downloading : CloudIcon {
-            x: 4px; y: 4px; width: 16px; height: 16px;
-            icon-color: Theme.ink-2;
-        }
-        if data.downloading : SendRing {
-            x: 5px; y: 5px; width: 14px; height: 14px;
-            waiting: true;
-        }
-    }
-
-    // Concealed secret: never render plaintext or masked bullets; top-right type label above lock badge
-    if data.secret-concealed : Rectangle {
-        width: 100%;
-        height: 100%;
-
-        VerticalLayout {
-            x: parent.width - pad - self.width;
-            y: pad - 2px;
-            width: min(self.preferred-width, parent.width - pad * 2);
-            spacing: 4px;
-            alignment: start;
-            opacity: show-actions ? 0 : 1;
-            animate opacity { duration: Theme.anim-fast; }
-
-            Text {
-                text: data.secret-label != "" ? data.secret-label : "Secret";
-                color: Theme.ink-3;
-                font-family: Theme.font-sans;
-                font-size: 10.5px;
-                font-weight: 600;
-                horizontal-alignment: right;
-                overflow: elide;
-            }
-            HorizontalLayout {
-                alignment: end;
-                Rectangle {
-                    width: 26px;
-                    height: 26px;
-                    border-radius: 13px;
-                    background: Theme.chip-bg;
-                    border-width: 1px;
-                    border-color: Theme.card-border;
-                    LockIcon { x: 6px; y: 6px; width: 14px; height: 14px; icon-color: #c4c9d4; }
-                }
-            }
-        }
-
-        VerticalLayout {
-            x: pad;
-            y: pad;
-            width: parent.width - pad * 2;
-            height: parent.height - pad * 2 - 26px;
-            alignment: end;
-            spacing: 4px;
-
-            Text {
-                text: data.custom-title != "" ? data.custom-title : (data.secret-label != "" ? data.secret-label : "Secret");
-                color: Theme.ink;
-                font-family: Theme.font-sans;
-                font-size: 13.5px;
-                font-weight: 650;
-                wrap: word-wrap;
-                overflow: elide;
-            }
-        }
-    }
-
-    // Text
-    if data.kind == "text" && !data.secret-concealed : VerticalLayout {
-        x: pad;
-        y: pad;
-        width: parent.width - pad * 2;
-        height: parent.height - pad * 2 - 22px;
-        spacing: 4px;
-        alignment: start;
-        if data.custom-title != "" : Text {
-            text: data.custom-title;
-            color: Theme.ink;
-            font-family: Theme.font-sans;
-            font-size: 13px;
-            font-weight: 650;
-            wrap: no-wrap;
-            overflow: elide;
-        }
-        Text {
-            vertical-stretch: 1;
-            text: data.title;
-            color: data.custom-title != "" ? Theme.ink-2 : Theme.ink;
-            font-family: Theme.font-sans;
-            font-size: 13px;
-            wrap: word-wrap;
-            overflow: elide;
-            vertical-alignment: top;
-        }
-    }
-
-    // Code: monospace, no wrapping of indentation
-    if data.kind == "code" : VerticalLayout {
-        x: pad;
-        y: pad;
-        width: parent.width - pad * 2;
-        height: parent.height - pad * 2 - 22px;
-        spacing: 4px;
-        alignment: start;
-        if data.custom-title != "" : Text {
-            text: data.custom-title;
-            color: Theme.ink;
-            font-family: Theme.font-sans;
-            font-size: 12.5px;
-            font-weight: 650;
-            wrap: no-wrap;
-            overflow: elide;
-        }
-        Text {
-            vertical-stretch: 1;
-            text: data.title;
-            color: #d6d6dc;
-            font-family: Theme.font-mono;
-            font-size: 11.5px;
-            wrap: char-wrap;
-            overflow: elide;
-            vertical-alignment: top;
-        }
-    }
-
-    // Link over artwork: title + domain above the footer
-    if data.kind == "link" && data.has-thumb : VerticalLayout {
-        x: pad;
-        y: pad;
-        width: parent.width - pad * 2;
-        height: parent.height - pad * 2 - 24px;
-        alignment: end;
-        spacing: 2px;
-        Text {
-            text: data.title;
-            color: #ffffff;
-            font-family: Theme.font-sans;
-            font-size: 13px;
-            font-weight: 600;
-            wrap: word-wrap;
-            overflow: elide;
-            height: min(self.preferred-height, 36px);
-        }
-        Text {
-            text: data.subtitle;
-            color: #ffffffa8;
-            font-size: 11px;
-            overflow: elide;
-        }
-    }
-
-    // Link without artwork: quiet monochrome badge + clean typography
-    if data.kind == "link" && !data.has-thumb : VerticalLayout {
-        x: pad;
-        y: pad;
-        width: parent.width - pad * 2;
-        height: parent.height - pad * 2 - 24px;
-        spacing: 8px;
-        alignment: start;
-        HorizontalLayout {
-            spacing: 7px;
-            height: 22px;
-            Rectangle {
-                width: 22px;
-                border-radius: 11px;
-                background: #1d2027;
-                border-width: 1px;
-                border-color: #ffffff14;
-                LinkIcon { x: 4px; y: 4px; width: 14px; height: 14px; icon-color: #c8cdd8; }
-            }
-            Text {
-                text: data.title;
-                color: #9aa0ae;
-                font-family: Theme.font-sans;
-                font-size: 11.5px;
-                font-weight: 550;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
-        Text {
-            text: data.subtitle;
-            color: #eef0f4;
-            font-family: Theme.font-sans;
-            font-size: 12.5px;
-            wrap: char-wrap;
-            overflow: elide;
-            vertical-stretch: 1;
-            vertical-alignment: top;
-        }
-    }
-
-    // File without a thumbnail: brushed-metallic FileCardGlyph matching desktop Shelf
-    if data.kind == "file" && !data.has-thumb : Rectangle {
-        width: 100%;
-        height: 100%;
-
-        FileCardGlyph {
-            x: (parent.width - self.width) / 2;
-            y: max(18px, (parent.height - 82px) / 2);
-            width: 38px;
-            height: 38px;
-            family: (data.file-ext == "PDF" || data.file-ext == "DOC" || data.file-ext == "DOCX" || data.file-ext == "TXT" || data.file-ext == "MD" || data.file-ext == "RTF") ? "doc"
-                : (data.file-ext == "ZIP" || data.file-ext == "RAR" || data.file-ext == "7Z" || data.file-ext == "TAR" || data.file-ext == "GZ") ? "archive"
-                : (data.file-ext == "MP3" || data.file-ext == "WAV" || data.file-ext == "FLAC" || data.file-ext == "M4A" || data.file-ext == "OGG") ? "audio"
-                : (data.file-ext == "XLS" || data.file-ext == "XLSX" || data.file-ext == "CSV") ? "sheet"
-                : (data.file-ext == "PPT" || data.file-ext == "PPTX" || data.file-ext == "KEY") ? "slides"
-                : (data.file-ext == "EXE" || data.file-ext == "MSI" || data.file-ext == "APK" || data.file-ext == "DMG") ? "app"
-                : (data.file-ext == "RS" || data.file-ext == "TS" || data.file-ext == "JS" || data.file-ext == "PY" || data.file-ext == "KT" || data.file-ext == "SWIFT" || data.file-ext == "JSON" || data.file-ext == "HTML" || data.file-ext == "CSS" || data.file-ext == "SQL") ? "code"
-                : "generic";
-        }
-
-        VerticalLayout {
-            x: pad;
-            y: parent.height - pad - 24px - self.preferred-height;
-            width: parent.width - pad * 2;
-            spacing: 2px;
-            alignment: end;
-
-            Text {
-                text: data.title;
-                color: #f0f2f6;
-                font-family: Theme.font-sans;
-                font-size: 12.5px;
-                font-weight: 500;
-                wrap: no-wrap;
-                overflow: elide;
-            }
-            if data.file-ext != "" : Text {
-                text: data.file-ext;
-                color: #7c8290;
-                font-family: Theme.font-mono;
-                font-size: 10px;
-                font-weight: 600;
-                letter-spacing: 0.4px;
-            }
-        }
-    }
-
-    // File with a shell thumbnail (PDF page, document icon): fit it, do not crop
-    if data.kind == "file" && data.has-thumb : Image {
-        x: pad;
-        y: pad;
-        width: parent.width - pad * 2;
-        height: parent.height - pad * 2 - 46px;
-        source: data.thumb;
-        image-fit: contain;
-    }
-
-    // File / image name over artwork
-    if (data.kind == "file" || data.kind == "image") && data.has-thumb && data.title != "" : Text {
-        x: pad;
-        y: parent.height - pad - 22px - self.height;
-        width: parent.width - pad * 2;
-        text: data.title;
-        color: #ffffff;
-        font-size: 12px;
-        font-weight: 600;
-        overflow: elide;
-    }
-
-    // Colour
-    if color-card : Text {
-        x: pad;
-        y: parent.height - pad - 24px - self.height;
-        width: parent.width - pad * 2;
-        text: data.title;
-        color: data.swatch-dark-text ? #111113 : #ffffff;
-        font-family: Theme.font-mono;
-        font-size: 16px;
-        font-weight: 700;
-        overflow: elide;
-    }
-
-    // Custom title badge for non-text cards (link, file, image, video, color).
-    if data.custom-title != "" && data.kind != "text" && data.kind != "code" && data.kind != "" && !data.secret-concealed : Rectangle {
-        x: pad;
-        y: pad;
-        width: min(parent.width - pad * 2, ct-label.preferred-width + 14px);
-        height: 22px;
-        border-radius: 6px;
-        background: #000000a8;
-        border-width: 1px;
-        border-color: #ffffff24;
-        ct-label := Text {
-            x: 7px;
-            width: parent.width - 14px;
-            height: 100%;
-            text: data.custom-title;
-            color: #ffffff;
-            font-family: Theme.font-sans;
-            font-size: 11.5px;
-            font-weight: 600;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-    }
-
-    // Not loaded yet: quiet skeleton lines
-    if data.kind == "" : VerticalLayout {
-        x: pad;
-        y: pad;
-        width: parent.width - pad * 2;
-        spacing: 8px;
-        alignment: start;
-        Rectangle { height: 10px; width: parent.width * 0.8; border-radius: 5px; background: #ffffff0d; }
-        Rectangle { height: 10px; width: parent.width * 0.55; border-radius: 5px; background: #ffffff0a; }
-    }
-
-    // Footer: source badge, relative time (or Quick Send TTL), size, star
-    if data.kind != "" : HorizontalLayout {
-        x: pad - 2px;
-        y: parent.height - pad - 16px;
-        width: parent.width - (pad - 2px) * 2;
-        height: 18px;
-        spacing: 6px;
-        Rectangle {
-            width: 18px;
-            height: 18px;
-            border-radius: 5px;
-            clip: true;
-            background: data.has-icon ? transparent : data.source-color;
-            if data.has-icon : Image { width: 100%; height: 100%; source: data.icon; image-fit: contain; }
-            if !data.has-icon : Text {
-                width: 100%;
-                height: 100%;
-                text: data.source-mono;
-                color: #ffffff;
-                font-size: 8px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
-        if data.ttl != "" : Rectangle {
-            y: 2px;
+        background: root.media || (data.kind == "link" && data.has-thumb) ? DesktopTheme.glass : transparent;
+        Icon {
+            x: 5px;
+            y: 5px;
+            width: 14px;
             height: 14px;
-            width: ttl-text.preferred-width + 12px;
-            border-radius: 7px;
-            background: media || color-card ? #000000a0 : Theme.chip-bg;
-            ttl-text := Text {
-                text: data.ttl;
-                color: media || color-card ? #ffffff : Theme.ink-2;
-                font-size: 9px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            name: "star";
+            filled: true;
+            ink: data.kind == "color" ? root.on-swatch
+                : root.media || (data.kind == "link" && data.has-thumb) ? #ffffff
+                : DesktopTheme.ink;
+        }
+    }
+
+    // Everything of the card itself; the buttons lie over it.
+    ta := TouchArea {
+        enabled: data.kind != "";
+        clicked => { if !root.dragging { root.clicked(root.add, root.range); } }
+        double-clicked => { if !root.add && !root.range { root.opened(); } }
+        moved => {
+            if self.pressed && root.down
+                && (root.dragging || abs(self.mouse-x - root.down-x) > 6px || abs(self.mouse-y - root.down-y) > 6px) {
+                root.dragging = true;
+                root.drag(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
             }
         }
-        Text {
-            horizontal-stretch: 1;
-            text: data.ttl != "" ? "" : data.time;
-            color: footer-ink;
-            font-size: 11px;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        if data.size != "" : Text {
-            text: data.size;
-            color: footer-ink;
-            font-size: 11px;
-            vertical-alignment: center;
-        }
-        if data.favorite : StarIcon {
-            y: 3px;
-            width: 12px;
-            height: 12px;
-            filled: true;
-            icon-color: Theme.star-gold;
-        }
-    }
-
-    // Edge + selection ring (renders cleanly over full-bleed media too)
-    Rectangle {
-        width: 100%;
-        height: 100%;
-        border-radius: root.border-radius;
-        border-width: root.selected ? 1.5px : 1px;
-        border-color: root.selected ? #f3f4f6
-            : (color-card && data.swatch-dark-text) ? #0000001a
-            : show-actions ? #ffffff22
-            : #ffffff0e;
-        animate border-color { duration: Theme.anim-fast; }
-    }
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        double-clicked => { if !root.drag-fired { root.double-clicked(data.id); } }
         pointer-event(ev) => {
-            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left && data.id != "" {
-                root.pointer-down = true;
-                root.drag-fired = false;
+            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                root.down = true;
+                root.dragging = false;
+                root.add = ev.modifiers.control;
+                root.range = ev.modifiers.shift;
                 root.down-x = self.mouse-x;
                 root.down-y = self.mouse-y;
-            } else if ev.kind == PointerEventKind.move && root.pointer-down && !data.secret-concealed {
-                if root.drag-fired || abs(self.mouse-x - root.down-x) > 6px || abs(self.mouse-y - root.down-y) > 6px {
-                    root.drag-fired = true;
-                    root.drag(data.id, root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
-                }
             } else if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left {
-                if root.drag-fired {
-                    root.drop(data.id, root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
-                } else if root.pointer-down {
-                    root.clicked(data.id, data.index);
-                }
-                root.pointer-down = false;
-                root.drag-fired = false;
-            } else if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right {
-                root.select(data.id);
-                root.menu(data.id, root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
+                if root.dragging { root.drop(); }
+                root.down = false;
             } else if ev.kind == PointerEventKind.cancel {
-                if root.drag-fired { root.cancel-drag(); }
-                root.pointer-down = false;
-                root.drag-fired = false;
+                if root.dragging { root.cancel-drag(); }
+                root.down = false;
+                root.dragging = false;
+            } else if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right {
+                root.menu(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
             }
         }
-
-        // Hover actions: Copy, Star, More
-        if root.show-library-actions: Rectangle {
-            x: 0;
-            y: 0;
-            width: root.width;
-            height: 46px;
-            opacity: show-actions ? 1 : 0;
-            visible: self.opacity > 0;
-            background: media || color-card
-                ? @linear-gradient(180deg, Theme.overlay-top 0%, Theme.overlay-mid 55%, Theme.overlay-clear 100%)
-                : @linear-gradient(180deg, Theme.overlay-card-top 0%, Theme.overlay-card-mid 62%, Theme.overlay-card-clear 100%);
-            animate opacity { duration: Theme.anim-fast; easing: ease-out; }
-            HorizontalLayout {
-                x: parent.width - self.width - 8px;
-                y: 8px;
-                width: self.preferred-width;
-                height: 26px;
-                spacing: 2px;
-                HoverButton {
-                    label: data.secret-concealed ? "Reveal / Copy secret" : "Copy";
-                    clicked => { root.copy(data.id); }
-                    CopyIcon { x: 6px; y: 6px; width: 14px; height: 14px; icon-color: #ffffff; }
-                }
-                if !data.is-quick-send && !data.secret-concealed: HoverButton {
-                    label: data.favorite ? "Unstar" : "Star";
-                    clicked => { root.favorite(data.id, !data.favorite); }
-                    StarIcon { x: 6px; y: 6px; width: 14px; height: 14px; filled: data.favorite; icon-color: data.favorite ? Theme.star-gold : #ffffff; }
-                }
-                HoverButton {
-                    label: "More actions";
-                    active: root.menu-open;
-                    clicked => { root.select(data.id); root.menu(data.id, self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
-                    MoreIcon { x: 6px; y: 6px; width: 14px; height: 14px; icon-color: #ffffff; }
-                }
-            }
+        // Inside, so that the card stays hovered while the pointer is on a button.
+        if root.actions: Disc {
+            x: root.width - 38px;
+            y: 9px;
+            icon: "eye";
+            clicked => { root.opened(); }
+        }
+        if root.actions: Disc {
+            x: root.width - 73px;
+            y: 9px;
+            icon: "copy";
+            clicked => { root.copy(); }
+        }
+        if root.actions && !data.is-quick-send: Disc {
+            x: root.width - 108px;
+            y: 9px;
+            icon: "star";
+            filled: data.favorite;
+            clicked => { root.star(); }
+        }
+        if root.actions && data.can-save: Disc {
+            x: root.width - 108px;
+            y: 9px;
+            icon: data.save-state == "saved" ? "check" : "save";
+            clicked => { root.save(); }
         }
     }
-    // The save control stays in place while working and after a successful export.
-    if data.can-save && (root.show-actions || data.save-state != "") : HoverButton {
-        x: root.width - self.width - (root.show-library-actions ? 64px : 8px);
-        y: 8px;
-        background: #161618b8;
-        label: data.save-state == "saving" ? "Saving" : data.save-state == "saved" ? "Saved to device" : "Save to device";
-        clicked => { if data.save-state == "" { root.save(data.id); } }
-        ExportIcon { x: 6px; y: 6px; width: 14px; height: 14px; state: data.save-state; }
-    }
-
 }

@@ -1,0 +1,499 @@
+// One item, large, over the whole window.
+import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
+import { SendRing } from "../../../cloudwind-shelf-ui/ui/send_status.slint";
+import { DesktopTheme } from "../desktop_theme.slint";
+import { Icon } from "../icon.slint";
+import { ButtonFocus, Hairline, PillButton } from "../settings/controls.slint";
+import { TitleBarState } from "../titlebar.slint";
+import { LibraryState, LibPreview } from "types.slint";
+import { FileSheet } from "card.slint";
+
+component IconButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> filled;
+    in property <bool> solid;
+    callback clicked();
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: ta.pressed ? DesktopTheme.btn-pressed : ta.has-hover ? DesktopTheme.btn-hover : root.solid ? DesktopTheme.btn-bg : transparent;
+    border-width: focus.ring ? 2px : 0px;
+    border-color: DesktopTheme.focus;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    focus := ButtonFocus { activate => { root.clicked(); } }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        name: root.icon;
+        filled: root.filled;
+        ink: ta.has-hover || root.solid ? DesktopTheme.ink : DesktopTheme.ink-2;
+    }
+}
+
+component Fact inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> value;
+    spacing: 8px;
+    Text {
+        width: 76px;
+        text: root.name;
+        color: DesktopTheme.ink-2;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+    }
+    Text {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        text: root.value;
+        wrap: word-wrap;
+        color: DesktopTheme.ink;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+    }
+}
+
+component Heading inherits Text {
+    color: DesktopTheme.ink;
+    font-family: Theme.font-sans;
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+component Place inherits HorizontalLayout {
+    in property <string> icon;
+    in property <string> name;
+    in property <string> state;
+    height: 28px;
+    spacing: 10px;
+    VerticalLayout { alignment: center; Icon { name: root.icon; } }
+    Text {
+        text: root.name;
+        color: DesktopTheme.ink;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.state;
+        overflow: elide;
+        color: DesktopTheme.ink-3;
+        font-family: Theme.font-sans;
+        font-size: 12px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+export component PreviewView inherits Rectangle {
+    property <LibPreview> d: LibraryState.preview;
+    property <length> rail: root.width < 900px ? 250px : 292px;
+    property <bool> paper: d.kind == "text" || d.kind == "code" || (d.kind == "secret" && d.secret-revealed);
+    property <string> id: d.id;
+    changed id => { text-scroll.content-y = 0px; }
+
+    background: DesktopTheme.canvas-bg;
+    border-radius: TitleBarState.corner;
+
+    property <int> focus-serial: LibraryState.focus-serial;
+    changed focus-serial => { keys.focus(); }
+
+    TouchArea { scroll-event(ev) => { accept } }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        accessible-role: groupbox;
+        accessible-label: "Preview of " + d.title;
+        key-pressed(e) => {
+            if e.text == Key.Escape || e.text == Key.Space { LibraryState.close-preview(); return accept; }
+            if e.text == Key.LeftArrow || e.text == Key.UpArrow { LibraryState.step-preview(-1); return accept; }
+            if e.text == Key.RightArrow || e.text == Key.DownArrow { LibraryState.step-preview(1); return accept; }
+            if e.text == Key.Return || (e.modifiers.control && e.text == "c") { LibraryState.action("copy", d.id); return accept; }
+            if e.modifiers.control && (e.text == "e" || e.text == "r") { LibraryState.key("edit", false); return accept; }
+            if e.text == Key.Delete { LibraryState.action("delete", d.id); return accept; }
+            reject
+        }
+
+        stage := Rectangle {
+            x: 0px;
+            y: 0px;
+            width: root.width - root.rail;
+            height: 100%;
+            background: DesktopTheme.stage-bg;
+            border-top-left-radius: TitleBarState.corner;
+            border-bottom-left-radius: TitleBarState.corner;
+
+            // What is left for the item itself.
+            room := Rectangle {
+                x: 64px;
+                y: 84px;
+                width: stage.width - 128px;
+                height: stage.height - 84px - 48px;
+                function report() { LibraryState.preview-room(self.width, self.height); }
+                init => { self.report(); }
+                changed width => { self.report(); }
+                changed height => { self.report(); }
+
+                if d.has-picture && d.kind != "link": Image {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: d.picture-w;
+                    height: d.picture-h;
+                    source: d.picture;
+                    image-fit: fill;
+                    accessible-role: image;
+                    accessible-label: d.title;
+                }
+                if d.kind == "video" && !d.pending-file: Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 64px;
+                    height: 64px;
+                    border-radius: 32px;
+                    background: play.has-hover ? DesktopTheme.glass-hover : DesktopTheme.glass;
+                    accessible-role: button;
+                    accessible-label: "Play";
+                    accessible-action-default => { LibraryState.action("open", d.id); }
+                    play-focus := ButtonFocus { activate => { LibraryState.action("open", d.id); } }
+                    play := TouchArea { mouse-cursor: pointer; clicked => { LibraryState.action("open", d.id); } }
+                    Icon { x: 21px; y: 20px; width: 24px; height: 24px; name: "play"; filled: true; ink: #ffffff; }
+                }
+                if d.kind == "color": Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: min(380px, min(parent.width, parent.height));
+                    height: self.width;
+                    border-radius: 22px;
+                    background: d.swatch;
+                }
+                if d.kind == "link": VerticalLayout {
+                    x: (parent.width - self.width) / 2;
+                    width: min(560px, parent.width);
+                    height: 100%;
+                    alignment: center;
+                    spacing: 7px;
+                    if d.has-picture: HorizontalLayout {
+                        padding-bottom: 14px;
+                        alignment: center;
+                        Image { width: d.picture-w; height: d.picture-h; source: d.picture; image-fit: fill; }
+                    }
+                    Text {
+                        text: d.title;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                        color: DesktopTheme.ink;
+                        font-family: DesktopTheme.font-display;
+                        font-size: 22px;
+                        font-weight: 620;
+                    }
+                    Text {
+                        text: d.url;
+                        wrap: char-wrap;
+                        max-height: 54px;
+                        overflow: elide;
+                        horizontal-alignment: center;
+                        color: DesktopTheme.ink-2;
+                        font-family: Theme.font-sans;
+                        font-size: 13px;
+                    }
+                }
+                if d.kind == "file" || ((d.kind == "image" || d.kind == "video") && !d.has-picture && !d.loading)
+                    || (d.kind == "secret" && !d.secret-revealed): VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    alignment: center;
+                    spacing: 18px;
+                    HorizontalLayout {
+                        alignment: center;
+                        if d.kind == "secret": Icon { width: 44px; height: 44px; name: "lock"; line: 1.6px; ink: DesktopTheme.ink-2; }
+                        if d.kind != "secret": FileSheet { size: 128px; ext: d.file-ext; }
+                    }
+                    if d.kind == "secret": Text {
+                        text: "It stays hidden until you show it.";
+                        color: DesktopTheme.ink-2;
+                        horizontal-alignment: center;
+                        font-family: Theme.font-sans;
+                        font-size: 13px;
+                    }
+                    if d.kind == "secret": HorizontalLayout {
+                        alignment: center;
+                        PillButton { label: "Show"; variant: "primary"; clicked => { LibraryState.action("unlock", d.id); } }
+                    }
+                }
+                sheet := Rectangle {
+                    visible: root.paper;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: min(d.kind == "code" ? 860px : 680px, parent.width);
+                    height: root.paper ? min(parent.height, max(120px, body.preferred-height + 72px)) : 0px;
+                    border-radius: 14px;
+                    background: DesktopTheme.dark ? DesktopTheme.tile-bg : #ffffff;
+                    text-scroll := Flickable {
+                        x: 38px;
+                        y: 0px;
+                        width: parent.width - 58px;
+                        height: parent.height;
+                        interactive: self.content-height > self.height;
+                        content-width: self.width;
+                        content-height: body.preferred-height + 72px;
+                        body := TextInput {
+                            y: 36px;
+                            width: parent.width - 18px;
+                            height: self.preferred-height;
+                            accessible-label: d.title;
+                            read-only: true;
+                            single-line: false;
+                            wrap: d.kind == "code" ? char-wrap : word-wrap;
+                            text: root.paper ? d.body : "";
+                            color: DesktopTheme.ink;
+                            font-family: d.kind == "code" ? Theme.font-mono : Theme.font-sans;
+                            font-size: d.kind == "code" ? 13px : 15.5px;
+                            key-pressed(e) => {
+                                if e.text == Key.Escape { keys.focus(); LibraryState.close-preview(); return accept; }
+                                reject
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Under the window's own bar, which the pointer drags.
+            Rectangle {
+                x: 14px;
+                y: 40px;
+                width: back-row.preferred-width;
+                height: 32px;
+                border-radius: 9px;
+                background: back.has-hover ? DesktopTheme.nav-hover-bg : transparent;
+                border-width: back-focus.ring ? 2px : 0px;
+                border-color: DesktopTheme.focus;
+                accessible-role: button;
+                accessible-label: "Back to " + LibraryState.title;
+                accessible-action-default => { LibraryState.close-preview(); }
+                back-focus := ButtonFocus { activate => { LibraryState.close-preview(); } }
+                back := TouchArea { mouse-cursor: pointer; clicked => { LibraryState.close-preview(); } }
+                back-row := HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 12px;
+                    spacing: 6px;
+                    Icon { y: 8px; name: "left"; }
+                    Text {
+                        accessible-role: none;
+                        text: LibraryState.title;
+                        color: DesktopTheme.ink-2;
+                        font-family: Theme.font-sans;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if LibraryState.has-previous: IconButton {
+                x: 13px;
+                y: (parent.height - self.height) / 2;
+                label: "Previous";
+                icon: "left";
+                clicked => { LibraryState.step-preview(-1); }
+            }
+            if LibraryState.has-next: IconButton {
+                x: parent.width - self.width - 13px;
+                y: (parent.height - self.height) / 2;
+                label: "Next";
+                icon: "right";
+                clicked => { LibraryState.step-preview(1); }
+            }
+        }
+
+        Flickable {
+            x: stage.width;
+            y: TitleBarState.bar-height + 8px;
+            width: root.rail;
+            height: root.height - self.y;
+            content-width: self.width;
+            content-height: rail.preferred-height;
+            interactive: self.content-height > self.height;
+            rail := VerticalLayout {
+                width: parent.width;
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-bottom: 20px;
+                spacing: 0px;
+
+                Text {
+                    text: d.title;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    max-height: 74px;
+                    color: DesktopTheme.ink;
+                    font-family: DesktopTheme.font-display;
+                    font-size: 18px;
+                    font-weight: 620;
+                    letter-spacing: -0.2px;
+                }
+                Rectangle { height: 5px; }
+                Text {
+                    text: d.about;
+                    wrap: word-wrap;
+                    color: DesktopTheme.ink-2;
+                    font-family: Theme.font-sans;
+                    font-size: 13px;
+                }
+                Rectangle { height: 18px; }
+
+                HorizontalLayout {
+                    height: 38px;
+                    spacing: 7px;
+                    copy := Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 10px;
+                        background: copy-ta.pressed ? DesktopTheme.accent-pressed : copy-ta.has-hover ? DesktopTheme.accent-hover : DesktopTheme.accent;
+                        accessible-role: button;
+                        accessible-label: "Copy";
+                        accessible-action-default => { LibraryState.action("copy", d.id); }
+                        if copy-focus.ring: Rectangle {
+                            x: -3px;
+                            y: -3px;
+                            width: copy.width + 6px;
+                            height: copy.height + 6px;
+                            border-radius: 13px;
+                            border-width: 2px;
+                            border-color: DesktopTheme.focus;
+                        }
+                        copy-focus := ButtonFocus { activate => { LibraryState.action("copy", d.id); } }
+                        copy-ta := TouchArea { mouse-cursor: pointer; clicked => { LibraryState.action("copy", d.id); } }
+                        Text {
+                            accessible-role: none;
+                            text: "Copy";
+                            color: DesktopTheme.on-accent;
+                            font-family: Theme.font-sans;
+                            font-size: 13px;
+                            font-weight: 600;
+                        }
+                    }
+                    if d.can-open: IconButton {
+                        solid: true;
+                        label: "Open";
+                        icon: "open";
+                        clicked => { LibraryState.action("open", d.id); }
+                    }
+                    if !d.is-quick-send: IconButton {
+                        solid: true;
+                        label: d.favorite ? "Remove the star" : "Star";
+                        icon: "star";
+                        filled: d.favorite;
+                        clicked => { LibraryState.action(d.favorite ? "unstar" : "star", d.id); }
+                    }
+                    more := IconButton {
+                        solid: true;
+                        label: "More";
+                        icon: "more";
+                        clicked => {
+                            LibraryState.open-menu("more", d.id, self.absolute-position.x + self.width - 236px, self.absolute-position.y + 44px);
+                        }
+                    }
+                }
+                Rectangle { height: 20px; }
+
+                if d.pending-file: VerticalLayout {
+                    padding-bottom: 20px;
+                    spacing: 10px;
+                    Text {
+                        text: d.note;
+                        wrap: word-wrap;
+                        color: DesktopTheme.ink-2;
+                        font-family: Theme.font-sans;
+                        font-size: 13px;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        if !d.downloading: PillButton { label: "Download"; clicked => { LibraryState.action("download", d.id); } }
+                        if d.downloading: SendRing { width: 16px; height: 16px; waiting: true; }
+                    }
+                }
+                if !d.pending-file && d.note != "": VerticalLayout {
+                    padding-bottom: 20px;
+                    Text {
+                        text: d.note;
+                        wrap: word-wrap;
+                        color: DesktopTheme.ink-2;
+                        font-family: Theme.font-sans;
+                        font-size: 13px;
+                    }
+                }
+                if d.can-save && d.save-state != "saved": HorizontalLayout {
+                    padding-bottom: 20px;
+                    alignment: start;
+                    PillButton {
+                        label: d.save-state == "saving" ? "Saving…" : "Save to this computer";
+                        enabled: d.save-state == "";
+                        clicked => { LibraryState.action("save", d.id); }
+                    }
+                }
+                if d.secret-revealed: HorizontalLayout {
+                    padding-bottom: 20px;
+                    alignment: start;
+                    PillButton { label: "Hide"; clicked => { LibraryState.action("hide", d.id); } }
+                }
+
+                VerticalLayout {
+                    spacing: 9px;
+                    padding-bottom: 20px;
+                    if d.rgb != "": Fact { name: "RGB"; value: d.rgb; }
+                    Fact { name: "From"; value: d.from; }
+                    Fact { name: "Added"; value: d.added; }
+                    if d.expires != "": Fact { name: "Leaves"; value: d.expires; }
+                }
+
+                Hairline { inset: 0px; }
+                Rectangle { height: 15px; }
+                Heading { text: "Collections"; }
+                Rectangle { height: 9px; }
+                for tag in LibraryState.preview-tags: HorizontalLayout {
+                    height: 28px;
+                    spacing: 10px;
+                    Rectangle {
+                        width: 16px;
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            border-radius: 3.5px;
+                            background: tag.has-color ? tag.color : DesktopTheme.toggle-off;
+                        }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: tag.label;
+                        overflow: elide;
+                        color: DesktopTheme.ink;
+                        font-family: Theme.font-sans;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    padding-top: 5px;
+                    padding-bottom: 20px;
+                    alignment: start;
+                    add := PillButton {
+                        label: LibraryState.preview-tags.length == 0 ? "Add to a collection" : "Change";
+                        clicked => {
+                            LibraryState.open-menu("add", d.id, self.absolute-position.x, self.absolute-position.y + 36px);
+                        }
+                    }
+                }
+
+                Hairline { inset: 0px; }
+                Rectangle { height: 15px; }
+                Heading { text: "Where it is"; }
+                Rectangle { height: 6px; }
+                Place { icon: "computer"; name: "This computer"; state: d.here; }
+                if d.drive != "": Place { icon: d.drive-off ? "cloud-off" : "cloud"; name: "Google Drive"; state: d.drive; }
+            }
+        }
+        Rectangle { x: stage.width; width: 1px; height: 100%; background: DesktopTheme.divider; }
+    }
+}

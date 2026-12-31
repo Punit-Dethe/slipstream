@@ -43,6 +43,10 @@ pub trait ItemFiles: Send + Sync {
     fn automatic_download_bytes(&self) -> u64 {
         0
     }
+    /// How far the copy of an item in Google Drive is. `None`: it does not go there.
+    fn backup_state(&self, _uid: &str) -> Option<BackupState> {
+        None
+    }
     /// Blocks on the network. Call it from a worker thread.
     fn thumbnail(&self, uid: &str) -> anyhow::Result<Option<Vec<u8>>>;
 }
@@ -95,6 +99,11 @@ impl<S: ObjectStore> ItemFiles for FileHandle<S> {
 
     fn availability(&self, uid: &str) -> anyhow::Result<Option<FileAvailability>> {
         self.file_availability(uid)
+    }
+
+    fn backup_state(&self, uid: &str) -> Option<BackupState> {
+        self.inner.cache.as_ref()?;
+        self.item_backup_state(uid).ok().flatten()
     }
 
     fn thumbnail(&self, uid: &str) -> anyhow::Result<Option<Vec<u8>>> {

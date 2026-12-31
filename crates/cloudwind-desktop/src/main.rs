@@ -1,4 +1,4 @@
-//! Cloudwind desktop app. Usage: `cloudwind-desktop [--api http://127.0.0.1:PORT] [--page library|send|devices|settings]`
+//! Cloudwind desktop app. Usage: `cloudwind-desktop [--api http://127.0.0.1:PORT] [--page library|send|settings|shortcuts]`
 //! The agent launches it (tray "Open Cloudwind") with `--api` pointing at its local API.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -9,6 +9,7 @@ mod computers;
 mod devices;
 mod library;
 mod notifications;
+mod prefs;
 mod send;
 mod settings;
 mod cloud_backup;
@@ -30,7 +31,7 @@ fn main() -> anyhow::Result<()> {
     cloudwind_platform::linux::init_x11_scale_env();
 
     let mut api_base = DEFAULT_API.to_string();
-    let mut page = String::from("settings");
+    let mut page = String::from("library");
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -153,6 +154,7 @@ fn main() -> anyhow::Result<()> {
     }
     notifications::attach(&window);
     apply_motion_preference(&window);
+    prefs::attach(&window);
     show_page(&window, &page);
 
     let library_controller = library::install(&window, library_backend, library::event_loop_poster());
@@ -175,7 +177,7 @@ fn main() -> anyhow::Result<()> {
                         width: (mon_px.width as f32 / scale).floor() as u32,
                         height: ((mon_px.height as f32 / scale).floor() as u32).saturating_sub(48),
                     };
-                    let preferred = cloudwind_platform::Size { width: 820, height: 620 };
+                    let preferred = cloudwind_platform::Size { width: 1180, height: 760 };
                     let min_size = cloudwind_platform::Size { width: 720, height: 500 };
                     // The smallest size must fit too, or the window reaches past the screen
                     // (1280x720 at 200 %).
@@ -209,6 +211,9 @@ fn main() -> anyhow::Result<()> {
             if w.get_agent_offline() { return; }
             w.global::<SettingsState>().set_recording(false);
             computers::set_visible(next == "send");
+            if next != "library" {
+                library::leaving();
+            }
             match next.as_str() {
                 "send" => {
                     send::refresh(&w);
@@ -221,7 +226,10 @@ fn main() -> anyhow::Result<()> {
                     computers::fetch_once();
                     cloud_backup::refresh(&w);
                 }
-                _ => {}
+                _ => {
+                    library::entering();
+                    cloud_backup::refresh_status(&w);
+                }
             }
         });
     }
@@ -230,6 +238,7 @@ fn main() -> anyhow::Result<()> {
     window.invoke_page_changed(window.get_page());
 
     let poll_timer = Timer::default();
+    let beats = std::cell::Cell::new(0u32);
     {
         let api = api.clone();
         let weak = window.as_weak();
@@ -269,7 +278,14 @@ fn main() -> anyhow::Result<()> {
                     cloud_backup::refresh(&w);
                     devices::refresh(&w);
                 }
-                _ => {}
+                _ => {
+                    // The cards follow by themselves; this is only the state of the devices.
+                    beats.set(beats.get().wrapping_add(1));
+                    if beats.get() % 5 == 0 {
+                        library::refresh_status();
+                        cloud_backup::refresh_status(&w);
+                    }
+                }
             }
         });
     }
@@ -424,6 +440,7 @@ fn main() -> anyhow::Result<()> {
         window.show()?;
         slint::run_event_loop_until_quit()?;
     }
+    library::finish();
     let add_mode = window.global::<ComputersState>().get_add_mode();
     if add_mode == "show" {
         let _ = api.post_empty("/api/peers/add/close");
@@ -539,14 +556,15 @@ fn start_agent() -> anyhow::Result<()> {
 }
 
 /// Switch to `page`; `shortcuts` is Settings opened on its Shortcuts category.
-/// Library is hidden in the desktop app, so legacy `"library"` routes to Settings.
 fn show_page(window: &MainWindow, page: &str) {
     if page == "shortcuts" {
         window.global::<SettingsState>().set_category("Shortcuts".into());
         window.set_page("settings".into());
     } else if page == "devices" || page == "send" {
         window.set_page("send".into());
-    } else {
+    } else if page == "settings" {
         window.set_page("settings".into());
+    } else {
+        window.set_page("library".into());
     }
 }

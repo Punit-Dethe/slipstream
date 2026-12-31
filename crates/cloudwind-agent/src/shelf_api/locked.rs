@@ -34,7 +34,7 @@ fn not_open() -> ShelfError {
 }
 
 impl AgentShelfApi {
-    pub(super) fn is_locked_item(&self, id: &ItemId) -> bool {
+    pub(crate) fn is_locked_item(&self, id: &ItemId) -> bool {
         self.locked.is_locked(id)
     }
 

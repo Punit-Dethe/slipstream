@@ -1,0 +1,447 @@
+// The sidebar: the places and collections of the library, or the pages of the settings. It can
+// be made narrow, so that only its icons are left.
+import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
+import { DesktopTheme } from "desktop_theme.slint";
+import { Icon } from "icon.slint";
+import { ButtonFocus, FocusSpot, PageScroll } from "settings/controls.slint";
+import { TitleBarState, TitleDragArea } from "titlebar.slint";
+import { LibraryState, LibDrag, LibTab } from "library/types.slint";
+import { SettingsState } from "pages/settings.slint";
+
+// How the window looks, remembered by src/prefs.rs.
+export global SidebarState {
+    in-out property <bool> compact: false;
+    // The name of what the pointer is on, next to the narrow sidebar.
+    in-out property <string> tip;
+    in-out property <length> tip-y;
+    callback changed-look();
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> active;
+    in property <string> detail;
+    // A collection: its colour, and its letter in the narrow sidebar.
+    in property <LibTab> collection;
+    in property <bool> is-collection;
+    in property <bool> takes-drops;
+    in property <bool> menu-open;
+    callback clicked();
+    callback menu(length, length);
+    callback dropped();
+
+    property <bool> under: root.takes-drops
+        && LibDrag.x >= root.absolute-position.x && LibDrag.x < root.absolute-position.x + root.width
+        && LibDrag.y >= root.absolute-position.y && LibDrag.y < root.absolute-position.y + root.height;
+    property <bool> under-drag: root.under && LibDrag.id != "";
+    property <int> let-go: LibDrag.dropped;
+    changed let-go => { if root.under { root.dropped(); } }
+
+    height: 32px;
+    border-radius: 8px;
+    background: root.active ? DesktopTheme.nav-active-bg
+        : root.under-drag || root.menu-open || ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
+    border-width: focus.ring || root.under-drag ? 2px : 0px;
+    border-color: focus.ring ? DesktopTheme.focus : DesktopTheme.ink;
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    // Takes the focus when the control that had it is gone from the page.
+    property <string> wanted: FocusSpot.wanted;
+    changed wanted => {
+        if self.wanted == "nav" && root.active {
+            FocusSpot.wanted = "";
+            focus.focus();
+        }
+    }
+
+    focus := ButtonFocus { activate => { root.clicked(); } }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { focus.click-focus(); root.clicked(); }
+        changed has-hover => {
+            if self.has-hover && SidebarState.compact {
+                SidebarState.tip = root.label;
+                SidebarState.tip-y = root.absolute-position.y + root.height / 2;
+            } else if SidebarState.tip == root.label {
+                SidebarState.tip = "";
+            }
+        }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right {
+                root.menu(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    if root.is-collection && SidebarState.compact: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 5px;
+        width: 22px;
+        height: 22px;
+        border-radius: 7px;
+        background: collection.has-color ? collection.color : DesktopTheme.btn-bg;
+        if collection.lock == "none": Text {
+            accessible-role: none;
+            text: collection.letter;
+            color: collection.has-color ? #ffffff : DesktopTheme.ink-2;
+            font-family: Theme.font-sans;
+            font-size: 11.5px;
+            font-weight: 650;
+        }
+        if collection.lock != "none": Icon {
+            x: 5px;
+            y: 5px;
+            width: 12px;
+            height: 12px;
+            name: collection.lock == "open" ? "unlock" : "lock";
+            ink: collection.has-color ? #ffffff : DesktopTheme.ink-2;
+        }
+    }
+    if !root.is-collection && SidebarState.compact: Icon {
+        x: (parent.width - self.width) / 2;
+        y: 8px;
+        name: root.icon;
+        ink: root.active ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon;
+    }
+
+    if !SidebarState.compact: HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            if !root.is-collection: Icon {
+                name: root.icon;
+                ink: root.active ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon;
+            }
+            if root.is-collection: Rectangle {
+                width: 16px;
+                height: 16px;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 3.5px;
+                    background: collection.has-color ? collection.color : DesktopTheme.toggle-off;
+                }
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            accessible-role: none;
+            text: root.label;
+            overflow: elide;
+            color: root.active ? DesktopTheme.nav-active-fg : DesktopTheme.nav-ink;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            font-weight: root.active ? 600 : 440;
+            vertical-alignment: center;
+        }
+        if root.is-collection && collection.cloud-off: VerticalLayout {
+            alignment: center;
+            Icon { width: 13px; height: 13px; name: "cloud-off"; ink: DesktopTheme.ink-3; }
+        }
+        if root.is-collection && collection.lock != "none": VerticalLayout {
+            alignment: center;
+            Icon { width: 13px; height: 13px; name: collection.lock == "open" ? "unlock" : "lock"; ink: DesktopTheme.ink-3; }
+        }
+        if root.detail != "": Text {
+            accessible-role: none;
+            text: root.detail;
+            color: root.active ? DesktopTheme.ink-2 : DesktopTheme.ink-3;
+            font-family: Theme.font-sans;
+            font-size: 11.5px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component SmallButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    callback clicked();
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
+    border-width: focus.ring ? 2px : 0px;
+    border-color: DesktopTheme.focus;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    focus := ButtonFocus { activate => { root.clicked(); } }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        name: root.icon;
+        ink: ta.has-hover ? DesktopTheme.ink : DesktopTheme.nav-icon;
+    }
+}
+
+component NameInput inherits Rectangle {
+    in property <string> initial;
+    callback done(string);
+    callback cancel();
+    height: 32px;
+    border-radius: 8px;
+    background: DesktopTheme.field-bg;
+    border-width: 1.5px;
+    border-color: DesktopTheme.focus;
+    Text {
+        accessible-role: none;
+        visible: input.text == "";
+        x: 10px;
+        height: 100%;
+        text: "Name";
+        color: DesktopTheme.ink-3;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    input := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: 100%;
+        accessible-label: "Name of the collection";
+        text: root.initial;
+        color: DesktopTheme.ink;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+        vertical-alignment: center;
+        single-line: true;
+        init => { self.focus(); self.select-all(); }
+        accepted => { root.done(self.text); }
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.cancel(); return accept; }
+            reject
+        }
+        changed has-focus => { if !self.has-focus { root.cancel(); } }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    // "library" | "send" | "settings"
+    in property <string> page;
+    in property <bool> offline;
+    callback open(/* page */ string);
+    callback open-settings(/* category */ string);
+
+    property <bool> compact: SidebarState.compact;
+    width: root.compact ? 60px : 212px;
+    background: DesktopTheme.sidebar-bg;
+    border-top-left-radius: TitleBarState.corner;
+    border-bottom-left-radius: TitleBarState.corner;
+
+    function toggle() {
+        SidebarState.compact = !SidebarState.compact;
+        SidebarState.tip = "";
+        SidebarState.changed-look();
+    }
+
+    VerticalLayout {
+        Rectangle {
+            height: TitleBarState.bar-height;
+            visible: TitleBarState.bar-height > 0px;
+            TitleDragArea { }
+        }
+
+        if !root.compact: HorizontalLayout {
+            height: 36px;
+            padding-left: 18px;
+            padding-right: 12px;
+            spacing: 9px;
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    width: 20px;
+                    height: 20px;
+                    accessible-role: none;
+                    source: DesktopTheme.logo(self.width / 1phx);
+                    image-fit: contain;
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: "Slipstream";
+                color: DesktopTheme.ink;
+                font-family: Theme.font-sans;
+                font-size: 14.5px;
+                font-weight: 650;
+                letter-spacing: -0.2px;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                SmallButton { label: "Show only the icons"; icon: "sidebar"; clicked => { root.toggle(); } }
+            }
+        }
+        if root.compact: HorizontalLayout {
+            height: 36px;
+            alignment: center;
+            VerticalLayout {
+                alignment: center;
+                SmallButton { label: "Show the whole sidebar"; icon: "sidebar"; clicked => { root.toggle(); } }
+            }
+        }
+
+        if !root.offline: PageScroll {
+            vertical-stretch: 1;
+            page-keys: false;
+            interactive: self.content-height > self.height;
+            content-width: self.width;
+            content-height: max(self.height, nav.min-height);
+            nav := VerticalLayout {
+                width: 100%;
+                alignment: start;
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 12px;
+                padding-bottom: 12px;
+
+                if root.page != "settings": VerticalLayout {
+                    accessible-role: tab-list;
+                    accessible-label: "Library";
+                    spacing: 1px;
+                    for place in LibraryState.places: NavItem {
+                        label: place.label;
+                        icon: place.id == "history" ? "all" : place.id == "favorites" ? "star" : "send";
+                        detail: place.count > 0 ? place.count : "";
+                        active: root.page == "library" && place.active;
+                        takes-drops: place.id == "history" ? LibDrag.quick : place.id == "favorites" && !LibDrag.quick;
+                        dropped => { LibraryState.drop-on-tab(LibDrag.dropped-id, place.id); }
+                        clicked => { root.open("library"); LibraryState.select-tab(place.id); }
+                    }
+                    if root.compact: Rectangle { height: 17px; Rectangle { y: 8px; height: 1px; width: 24px; background: DesktopTheme.hairline; } }
+                    if !root.compact: HorizontalLayout {
+                        height: 44px;
+                        padding-left: 9px;
+                        padding-right: 3px;
+                        padding-top: 15px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Collections";
+                            color: DesktopTheme.ink-3;
+                            font-family: Theme.font-sans;
+                            font-size: 11.5px;
+                            vertical-alignment: center;
+                        }
+                        SmallButton { label: "New collection"; icon: "plus"; clicked => { LibraryState.naming = "new"; } }
+                    }
+                    for tab in LibraryState.collections: VerticalLayout {
+                        if LibraryState.naming != tab.id: item := NavItem {
+                            label: tab.label;
+                            detail: tab.lock == "none" || tab.lock == "open" ? (tab.count > 0 ? tab.count : "") : "";
+                            collection: tab;
+                            is-collection: true;
+                            active: root.page == "library" && tab.active;
+                            menu-open: LibraryState.menu-open && LibraryState.menu-for == tab.id;
+                            takes-drops: true;
+                            dropped => { LibraryState.drop-on-tab(LibDrag.dropped-id, tab.id); }
+                            clicked => { root.open("library"); LibraryState.select-tab(tab.id); }
+                            menu(x, y) => { LibraryState.open-menu("tab", tab.id, x, y); }
+                        }
+                        if LibraryState.naming == tab.id && !root.compact: NameInput {
+                            initial: tab.label;
+                            done(text) => { LibraryState.naming = ""; LibraryState.name-collection(tab.id, text); }
+                            cancel => { LibraryState.naming = ""; }
+                        }
+                    }
+                    if root.compact: NavItem {
+                        accessible-role: button;
+                        label: "New collection";
+                        icon: "plus";
+                        clicked => { root.toggle(); LibraryState.naming = "new"; }
+                    }
+                    if LibraryState.naming == "new" && !root.compact: NameInput {
+                        done(text) => { LibraryState.naming = ""; LibraryState.name-collection("new", text); }
+                        cancel => { LibraryState.naming = ""; }
+                    }
+                }
+
+                if root.page == "settings": VerticalLayout {
+                    accessible-role: tab-list;
+                    accessible-label: "Settings";
+                    spacing: 1px;
+                    NavItem { accessible-role: button; label: "Library"; icon: "left"; clicked => { root.open("library"); } }
+                    Rectangle { height: 17px; Rectangle { y: 8px; height: 1px; x: 8px; width: parent.width - 16px; background: DesktopTheme.hairline; } }
+                    for entry in [
+                        { id: "Home", label: "Overview", icon: "home", shelf: false },
+                        { id: "Shelf", label: "Shelf", icon: "shelf", shelf: true },
+                        { id: "Clipboard", label: "Clipboard", icon: "clipboard", shelf: true },
+                        { id: "Shortcuts", label: "Shortcuts", icon: "shortcuts", shelf: true },
+                        { id: "General", label: "General", icon: "general", shelf: false },
+                        { id: "About", label: "About", icon: "about", shelf: false },
+                    ]: VerticalLayout {
+                        if !entry.shelf || SettingsState.shelf-available: NavItem {
+                            label: entry.label;
+                            icon: entry.icon;
+                            active: SettingsState.category == entry.id;
+                            clicked => { root.open-settings(entry.id); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Always in reach, however many collections there are.
+        if !root.offline: VerticalLayout {
+            vertical-stretch: 0;
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 8px;
+            padding-bottom: 12px;
+            spacing: 1px;
+            NavItem {
+                accessible-role: button;
+                label: DesktopTheme.dark ? "Light look" : "Dark look";
+                icon: DesktopTheme.dark ? "sun" : "moon";
+                clicked => {
+                    DesktopTheme.dark = !DesktopTheme.dark;
+                    SidebarState.tip = "";
+                    SidebarState.changed-look();
+                }
+            }
+            if root.page != "settings": NavItem {
+                accessible-role: button;
+                label: "Devices";
+                icon: "devices";
+                detail: LibraryState.devices-online > 0 ? LibraryState.devices-online + " online" : "";
+                active: root.page == "send";
+                clicked => { root.open("send"); }
+            }
+            if root.page != "settings": NavItem {
+                accessible-role: button;
+                label: "Settings";
+                icon: "settings";
+                clicked => { root.open("settings"); }
+            }
+            if SettingsState.cloud-account == "signed_in" && SettingsState.cloud-enabled && !root.compact: VerticalLayout {
+                padding-top: 8px;
+                Rectangle { height: 1px; background: DesktopTheme.hairline; }
+                HorizontalLayout {
+                    height: 28px;
+                    padding-left: 9px;
+                    padding-top: 8px;
+                    spacing: 10px;
+                    VerticalLayout { alignment: center; Icon { name: "cloud"; ink: DesktopTheme.ink-3; } }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: SettingsState.cloud-activity;
+                        overflow: elide;
+                        color: SettingsState.cloud-activity-tone == "red" ? DesktopTheme.danger-fg : DesktopTheme.ink-3;
+                        font-family: Theme.font-sans;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

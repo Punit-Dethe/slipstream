@@ -1,14 +1,17 @@
-// Library data shared between the Slint UI and src/library.rs (WP-D1).
+// Library data shared between the Slint UI and src/library.rs.
+
+// A piece of a line of code, coloured by `role` (Theme.code-color).
+export struct LibSpan { text: string, role: int }
+export struct LibLine { spans: [LibSpan] }
 
 // One card slot of the virtualized grid. Rust places it (x, y, w, h in content coordinates)
 // and only creates slots for the rows near the viewport.
 export struct LibCard {
-    multiple-places: bool,
     pending-file: bool,
     downloading: bool,
     index: int,
     id: string,
-    // "" (not loaded yet), text, code, link, image, video, file, color
+    // "" (not loaded yet), text, code, link, image, video, file, color, secret
     kind: string,
     x: length,
     y: length,
@@ -17,6 +20,9 @@ export struct LibCard {
     title: string,
     custom-title: string,
     subtitle: string,
+    // Short text is set larger: 0 (normal), 1, 2.
+    text-size: int,
+    lines: [LibLine],
     has-thumb: bool,
     thumb: image,
     swatch: color,
@@ -36,131 +42,180 @@ export struct LibCard {
     selected: bool,
     can-save: bool,
     save-state: string,
-    secret-concealed: bool,
-    secret-label: string,
 }
 
 export struct LibTab {
     id: string,
     label: string,
+    letter: string,
     count: int,
     active: bool,
-    is-category: bool,
-    // Private category: only on this computer, not synced to phones or other computers.
-    private: bool,
+    // Neutral when the collection has no colour.
+    color: color,
+    has-color: bool,
+    // Not backed up to Google Drive while the backup is on.
+    cloud-off: bool,
+    // "none" | "closed" | "open" | "no_key"
+    lock: string,
 }
 
-export struct LibOption {
+// One row of a menu. `kind`: "" (a choice) | "line" | "text" | "back"
+export struct LibMenuRow {
+    kind: string,
     id: string,
     label: string,
     detail: string,
-    enabled: bool,
+    icon: string,
+    color: color,
+    has-color: bool,
+    danger: bool,
+    submenu: bool,
     checked: bool,
+    enabled: bool,
 }
 
-export struct LibDetail {
-    pending-file: bool,
+export struct LibTag { id: string, label: string, color: color, has-color: bool }
+
+export struct LibPreview {
     id: string,
     kind: string,
-    loading: bool,
     title: string,
-    custom-title: string,
+    // "Image · 380 KB · 1800 × 1042"
+    about: string,
     body: string,
     note: string,
+    loading: bool,
+    has-picture: bool,
+    picture: image,
+    // Logical size of the picture on the stage.
+    picture-w: length,
+    picture-h: length,
     url: string,
-    domain: string,
-    hex: string,
     rgb: string,
     swatch: color,
-    swatch-dark-text: bool,
-    has-preview: bool,
-    preview: image,
     file-ext: string,
-    ext-color: color,
-    created: string,
-    source: string,
-    source-mono: string,
-    source-color: color,
+    from: string,
     has-icon: bool,
     icon: image,
-    device: string,
-    size: string,
-    path: string,
-    file-exists: bool,
-    file-status: string,
-    category-name: string,
+    added: string,
+    expires: string,
     favorite: bool,
     is-quick-send: bool,
-    ttl: string,
     can-open: bool,
-    can-reveal: bool,
     can-save: bool,
     save-state: string,
+    pending-file: bool,
+    downloading: bool,
+    here: string,
+    // What Google Drive has of it; "" without a backup.
+    drive: string,
+    drive-off: bool,
     secret-concealed: bool,
-    secret-label: string,
     secret-revealed: bool,
+}
+
+// A card on its way to a collection in the sidebar.
+export global LibDrag {
+    in-out property <string> id;
+    in-out property <string> label;
+    in-out property <bool> quick;
+    in-out property <length> x;
+    in-out property <length> y;
+    // Set and counted up when the card is let go.
+    in-out property <int> dropped;
+    in-out property <string> dropped-id;
 }
 
 // State of the Library page. A global so Rust can drive it while the page is shown.
 export global LibraryState {
-    in property <bool> is-macos: false;
-    in property <[LibTab]> tabs;
+    in property <string> title: "All";
+    in property <string> tab: "history";
+    in property <[LibTab]> places;
+    in property <[LibTab]> collections;
     in property <string> type-filter: "";
+    // "" | "here" | "away"
+    in property <string> place-filter: "";
     in-out property <string> search;
     in property <[LibCard]> cards;
     in property <length> content-height: 0px;
     in property <int> total: 0;
-    in property <bool> loading: false;
-    in property <bool> offline: false;
-    in property <bool> delete-pending: false;
-    callback undo-delete();
+    in property <bool> loading: true;
     in property <string> health-banner: "";
     in property <bool> health-error: false;
     in property <string> empty-title;
     in property <string> empty-body;
+    in property <string> empty-action;
+    in property <int> devices-online: 0;
 
-    in property <bool> detail-open: false;
-    in property <LibDetail> detail;
-    in property <[LibOption]> categories;
-    in property <[LibOption]> devices;
+    in property <int> selected-count: 0;
+    in property <bool> selection-can-send: true;
+    in property <string> cursor-name;
+    in property <int> cursor-at: -1;
+    in property <int> deleted-count: 0;
 
-    // Inline clip editor modal ("new" | "edit" | "rename")
+    in property <bool> preview-open: false;
+    in property <LibPreview> preview;
+    in property <[LibTag]> preview-tags;
+    in property <bool> has-previous;
+    in property <bool> has-next;
+
+    in property <bool> menu-open: false;
+    in property <string> menu-kind;
+    in property <[LibMenuRow]> menu;
+    in property <length> menu-x;
+    in property <length> menu-y;
+    // The item or collection the menu belongs to.
+    in property <string> menu-for;
+
+    // A name is being typed in the sidebar: "" | "new" | tab id
+    in-out property <string> naming;
+
+    // Clip editor ("new" | "edit" | "rename")
     in-out property <bool> editor-open: false;
     in-out property <string> editor-mode: "new";
     in-out property <string> editor-item-id: "";
     in-out property <string> editor-title: "";
     in-out property <string> editor-body: "";
 
-
     // Rust asks the grid to scroll: set `scroll-to` and bump `scroll-serial`.
     in property <length> scroll-to: 0px;
     in property <int> scroll-serial: 0;
-    // Ctrl+F from anywhere: bump to focus the search field.
-    in property <int> focus-search-serial: 0;
+    // Give the keyboard back to the grid.
+    in property <int> focus-serial: 0;
 
     // Grid viewport: scroll offset and size of the grid area.
     callback viewport-changed(/* scroll-y */ length, /* width */ length, /* height */ length);
     callback select-tab(string);
     callback select-type(string);
     callback search-edited(string);
-    callback card-clicked(string, int);
-    // Right-click / More: select without opening the panel.
-    callback card-selected(string);
+    callback card-clicked(string, /* add */ bool, /* range */ bool);
+    callback card-menu(string, length, length);
     callback card-drag(string);
     callback drop-on-tab(string, string);
-    // name: copy, open, reveal, delete, favorite, unfavorite, save, move (arg: category id or ""),
-    // send (arg: device id).
-    callback action(/* name */ string, /* item id */ string, /* arg */ string);
-    // up, down, left, right, home, end, pageup, pagedown, enter, delete, escape, first
-    callback key(string);
-    callback add-category(string);
-    callback rename-category(string, string);
-    callback delete-category(string);
-    callback set-category-private(/* tab id */ string, bool);
-    callback close-detail();
-    callback load-devices();
+    callback clear-selection();
+    // name: copy, open, reveal, delete, star, unstar, save, download, unlock, hide.
+    // An empty id means the selection.
+    callback action(/* name */ string, /* item id */ string);
+    // up, down, left, right, home, end, pageup, pagedown, enter, delete, escape, first, space,
+    // all, edit, copy, star
+    callback key(string, /* extend */ bool);
+    callback undo-delete();
+    callback empty-clicked();
+
+    callback open-preview(string);
+    callback close-preview();
+    callback step-preview(int);
+    callback preview-room(length, length);
+
+    // kind: more (preview), add, send, where, tab
+    callback open-menu(/* kind */ string, /* for */ string, length, length);
+    callback pick-menu(string);
+    // The next row that can be chosen, from `-1` or another row.
+    pure callback menu-next(/* from */ int, /* by */ int) -> int;
+    callback close-menu();
+
+    callback name-collection(/* "new" or tab id */ string, string);
     callback open-new-clip();
-    callback open-edit-clip(string);
     callback save-editor(/* mode */ string, /* id */ string, /* title */ string, /* body */ string);
     callback cancel-editor();
 }

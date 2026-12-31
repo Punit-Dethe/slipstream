@@ -2,12 +2,14 @@
 //! renderer into `docs/screenshots/desktop/`. The real controller (`src/library.rs`) drives the
 //! UI; only the agent is replaced by canned JSON.
 //!
-//! Usage: `cargo run -p cloudwind-desktop --example library_screenshots`
+//! Usage: `cargo run -p cloudwind-desktop --example library_screenshots`. `CLOUDWIND_SHOTS_DIR`: where
+//! they go; `CLOUDWIND_SHOT_PHOTOS_DIR`: real pictures (1.jpg, 2.jpg …) in place of drawn ones.
 
 #[allow(dead_code, unused_imports)]
 #[allow(dead_code)]
 #[path = "../src/api.rs"]
 mod api;
+#[allow(dead_code, unused_imports)]
 #[path = "../src/library.rs"]
 mod library;
 #[path = "../src/notifications.rs"]
@@ -39,6 +41,7 @@ use slint::{
 };
 
 const SCALE: f32 = 1.5;
+const DAY: u64 = 86_400;
 
 thread_local! {
     static WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
@@ -121,28 +124,51 @@ impl Fake {
             items.push(v);
             id
         };
-        add("text", "Hi Sam,\n\nJust following up on my last message about the quarterly review. Could we move it to Thursday afternoon?", 60 * 4, Some("Outlook"), json!({}));
-        let p1 = add("image", "sunset-ridge.png", 60 * 11, Some("Microsoft Edge"), json!({"has_thumb": true, "size": 482_133, "mime": "image/png"}));
-        add("color", "#F5A353", 60 * 25, Some("Figma"), json!({}));
-        add("link", "https://www.rust-lang.org/learn", 60 * 40, Some("Microsoft Edge"), json!({"link_title": "Learn Rust"}));
-        add("code", "fn main() {\n    let items = load_shelf();\n    for item in items.iter().filter(|i| i.favorite) {\n        println!(\"{}\", item.title);\n    }\n}", 3_600, Some("Visual Studio Code"), json!({"favorite": true}));
-        let p2 = add("image", "Screenshot 2026-12-04.png", 3_600 * 2, Some("Snipping Tool"), json!({"has_thumb": true, "size": 1_204_551, "mime": "image/png"}));
-        add("file", "Quarterly report.pdf", 3_600 * 3, None, json!({"size": 3_670_016, "mime": "application/pdf", "lane": "quick_send", "source_device": "Pixel 8", "expires_at": now + 3_600 * 20}));
-        add("color", "#C83B79", 3_600 * 4, Some("Figma"), json!({}));
-        add("text", "Meet at the east entrance, next to the bike racks.", 3_600 * 5, Some("Maps"), json!({}));
-        add("link", "https://github.com/slint-ui/slint/releases", 3_600 * 6, Some("Microsoft Edge"), json!({}));
-        add("code", "cargo test -p cloudwind-agent --features shelf", 3_600 * 7, Some("Windows Terminal"), json!({}));
-        let p3 = add("image", "IMG_2031.jpg", 3_600 * 9, None, json!({"has_thumb": true, "size": 2_811_002, "mime": "image/jpeg", "lane": "quick_send", "source_device": "Pixel 8", "expires_at": now + 3_600 * 5}));
-        add("color", "#3478F6", 3_600 * 12, Some("Figma"), json!({}));
-        add("text", "Remember to buy: milk, eggs, coffee beans, and a new phone charger.", 86_400 + 100, Some("Notepad"), json!({}));
-        add("file", "design-notes.docx", 86_400 * 2, Some("File Explorer"), json!({"size": 48_211, "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}));
-        add("color", "#30D158", 86_400 * 3, Some("Figma"), json!({}));
+        let photos = std::env::var_os("CLOUDWIND_SHOT_PHOTOS_DIR").map(PathBuf::from);
+        let mut drawn = 0u32;
+        let mut photo = |w: u32, h: u32| {
+            drawn += 1;
+            let hues = [([255, 140, 70], [200, 60, 120]), ([30, 80, 200], [120, 60, 220]), ([16, 160, 130], [14, 120, 220])];
+            let (a, b) = hues[drawn as usize % hues.len()];
+            photos
+                .as_ref()
+                .and_then(|dir| std::fs::read(dir.join(format!("{drawn}.jpg"))).ok())
+                .unwrap_or_else(|| art(w, h, a, b, drawn))
+        };
+        let mut picture = |name: &str, ago: u64, app: Option<&str>, extra: Value, add: &mut dyn FnMut(&str, &str, u64, Option<&str>, Value) -> String| {
+            let mut v = json!({"has_thumb": true, "size": 1_482_133, "mime": "image/jpeg"});
+            for (key, val) in extra.as_object().unwrap() {
+                v[key] = val.clone();
+            }
+            let kind = if name.ends_with(".mp4") { "video" } else { "image" };
+            let id = add(kind, name, ago, app, v);
+            images.insert(id, photo(1200, 800));
+        };
+        picture("sunset-ridge.jpg", 60 * 4, Some("Microsoft Edge"), json!({"categories": ["c2"], "favorite": true}), &mut add);
+        add("text", "Make it feel inevitable.", 60 * 11, Some("Notion"), json!({}));
+        add("code", "fn main() {\n    let items = load_shelf();\n    for item in items.iter().filter(|i| i.favorite) {\n        println!(\"{}\", item.title);\n    }\n}", 60 * 20, Some("Visual Studio Code"), json!({"categories": ["c1"]}));
+        add("color", "#D9613A", 60 * 25, Some("Figma"), json!({"categories": ["c3"]}));
+        picture("https://www.nasa.gov/webb", 60 * 40, Some("Microsoft Edge"), json!({"kind": "link", "link_title": "Webb's view of the Carina Nebula", "mime": null}), &mut add);
+        add("text", "Hi Sam,\n\nJust following up on my last message about the quarterly review. Could we move it to Thursday afternoon? I have the numbers ready and would like to go through them with everybody in the room.", 3_600, Some("Outlook"), json!({"favorite": true}));
+        picture("kyoto-morning.jpg", 3_600 * 2, None, json!({"source_device": "Pixel 8"}), &mut add);
+        add("file", "Quarterly report.pdf", 3_600 * 3, None, json!({"size": 3_670_016, "mime": "application/pdf", "source_device": "Pixel 8", "categories": ["c1"]}));
+        add("text", "East entrance, next to the bike racks. Bring the blue bag.", 3_600 * 4, Some("Maps"), json!({}));
+        picture("court-at-night.mp4", 3_600 * 5, None, json!({"pending_file": true, "size": 68_204_551, "source_device": "Work laptop"}), &mut add);
+        add("code", "cargo test -p cloudwind-agent --features shelf", 3_600 * 6, Some("Windows Terminal"), json!({}));
+        add("secret", "", 3_600 * 7, Some("Bitwarden"), json!({"kind": "text", "secret_concealed": true, "secret_label": "API key"}));
+        add("link", "https://github.com/slint-ui/slint/releases", 3_600 * 8, Some("Microsoft Edge"), json!({}));
+        picture("window-seat.jpg", 3_600 * 9, Some("Snipping Tool"), json!({"categories": ["c2"]}), &mut add);
+        add("color", "#2F5D50", 3_600 * 12, Some("Figma"), json!({"categories": ["c3"]}));
+        add("file", "Design notes with a rather long name for a document.docx", DAY, Some("File Explorer"), json!({"size": 48_211}));
+        picture("harbour.jpg", DAY + 100, None, json!({"source_device": "Pixel 8"}), &mut add);
+        add("text", "Milk, eggs, coffee beans, and a new phone charger", DAY + 900, Some("Notepad"), json!({"custom_title": "Shopping"}));
+        picture("feather.jpg", DAY * 2, Some("Microsoft Edge"), json!({"categories": ["c2"]}), &mut add);
+        add("color", "#F2D8B4", DAY * 3, Some("Figma"), json!({"categories": ["c3"]}));
         for i in 0..40 {
-            add("text", &format!("Clipboard note {i}: the quick brown fox jumps over the lazy dog."), 86_400 * 4 + i * 600, Some("Notepad"), json!({}));
+            add("text", &format!("Clipboard note {i}: the quick brown fox jumps over the lazy dog."), DAY * 4 + i * 600, Some("Notepad"), json!({}));
         }
-        images.insert(p1, art(900, 600, [255, 140, 70], [200, 60, 120], 1));
-        images.insert(p2, art(1200, 760, [30, 80, 200], [120, 60, 220], 3));
-        images.insert(p3, art(700, 900, [16, 160, 130], [14, 120, 220], 0));
+        drop(picture);
+        drop(photo);
         Self { items, images, icons }
     }
 
@@ -162,20 +188,39 @@ impl library::Backend for Fake {
             ]),
             "/api/shelf/overview" => json!({
                 "rev": 1,
-                "counts": { "history": self.items.len(), "favorites": 1, "all": self.items.len(), "quick_send": 2 },
+                "counts": { "history": self.items.len(), "favorites": 2, "all": self.items.len(), "quick_send": 2 },
                 "categories": [
-                    { "id": "c1", "name": "Project files", "count": 4, "shared": true },
-                    { "id": "c2", "name": "Palette", "count": 6, "shared": true },
-                    { "id": "c3", "name": "Draft replies", "count": 3, "shared": false },
+                    { "id": "c1", "name": "Project files", "count": 4, "shared": true, "cloud": true, "color": "#1A2B45" },
+                    { "id": "c2", "name": "Reference photos", "count": 26, "shared": true, "cloud": true, "color": "#3E1D24" },
+                    { "id": "c3", "name": "Palette", "count": 6, "shared": true, "cloud": false, "color": "#1B3328" },
+                    { "id": "c4", "name": "Draft replies", "count": 3, "shared": false, "cloud": false },
+                    { "id": "c5", "name": "Private", "count": 0, "shared": true, "cloud": true, "color": "#282442", "lock": "closed" },
+                ],
+                "colors": [
+                    { "name": "Navy", "hex": "#1A2B45" }, { "name": "Wine", "hex": "#3E1D24" },
+                    { "name": "Pine", "hex": "#1B3328" }, { "name": "Teal", "hex": "#18353B" },
+                    { "name": "Slate", "hex": "#262F3D" }, { "name": "Indigo", "hex": "#282442" },
+                    { "name": "Rose", "hex": "#3D2433" }, { "name": "Terracotta", "hex": "#40271E" },
+                    { "name": "Ochre", "hex": "#3A2E1B" }, { "name": "Olive", "hex": "#2B3321" },
                 ],
             }),
             "/api/shelf/items" => {
                 let kind = Self::query(q, "type").unwrap_or("");
+                let tab = Self::query(q, "tab").unwrap_or("").replace("%3A", ":");
                 let search = Self::query(q, "q").unwrap_or("").to_lowercase();
                 let matches: Vec<&Value> = self
                     .items
                     .iter()
                     .filter(|i| kind.is_empty() || i["kind"] == kind || (kind == "text" && i["kind"] == "code"))
+                    .filter(|i| match tab.strip_prefix("cat:") {
+                        Some(id) => i["categories"].as_array().is_some_and(|all| all.iter().any(|c| c == id)),
+                        None => tab != "favorites" || i["favorite"] == true,
+                    })
+                    .filter(|i| match Self::query(q, "where") {
+                        Some("away") => i["pending_file"] == true,
+                        Some("here") => i["pending_file"] != true,
+                        _ => true,
+                    })
                     .filter(|i| search.is_empty() || i["text"].as_str().unwrap().to_lowercase().contains(&search))
                     .collect();
                 let offset: usize = Self::query(q, "offset").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -195,6 +240,10 @@ impl library::Backend for Fake {
                         let file = matches!(item["kind"].as_str(), Some("image" | "file" | "video"));
                         d["path"] = if file { json!(format!("C:\\Users\\you\\Downloads\\Cloudwind\\{}", item["text"].as_str().unwrap())) } else { Value::Null };
                         d["file_exists"] = json!(file);
+                        if item["kind"] == "image" {
+                            d["pixels"] = json!([1800, 1200]);
+                            d["drive"] = json!("backed_up");
+                        }
                         d
                     }
                     "icon" => return self.icons.get(id).cloned().ok_or_else(|| anyhow!("404")),
@@ -228,7 +277,7 @@ type Queue = Arc<Mutex<mpsc::Sender<Box<dyn FnOnce() + Send>>>>;
 fn pump(rx: &mpsc::Receiver<Box<dyn FnOnce() + Send>>) {
     loop {
         slint::platform::update_timers_and_animations();
-        match rx.recv_timeout(Duration::from_millis(400)) {
+        match rx.recv_timeout(Duration::from_millis(160)) {
             Ok(job) => job(),
             Err(_) => break,
         }
@@ -243,7 +292,7 @@ fn pump(rx: &mpsc::Receiver<Box<dyn FnOnce() + Send>>) {
     }
 }
 
-fn save(path: &PathBuf) -> Result<()> {
+fn draw() -> (u32, u32, Vec<PremultipliedRgbaColor>) {
     slint::platform::update_timers_and_animations();
     let win = WINDOW.with(|w| w.borrow().clone()).expect("window");
     let size = win.size();
@@ -252,12 +301,13 @@ fn save(path: &PathBuf) -> Result<()> {
     win.draw_if_needed(|r| {
         r.render(&mut buf, size.width as usize);
     });
-    let mut rgba = Vec::with_capacity(buf.len() * 4);
-    for p in buf {
-        rgba.extend_from_slice(&[p.red, p.green, p.blue, 255]);
-    }
-    let img = image::RgbaImage::from_raw(size.width, size.height, rgba).ok_or_else(|| anyhow!("buffer"))?;
-    img.save(path)?;
+    (size.width, size.height, buf)
+}
+
+fn save(path: &PathBuf) -> Result<()> {
+    let (w, h, buf) = draw();
+    let rgba = buf.iter().flat_map(|p| [p.red, p.green, p.blue, 255]).collect();
+    image::RgbaImage::from_raw(w, h, rgba).ok_or_else(|| anyhow!("buffer"))?.save(path)?;
     println!("Saved {}", path.display());
     Ok(())
 }
@@ -280,78 +330,107 @@ fn main() -> Result<()> {
     brand::attach(&window);
     notifications::attach(&window);
     window.window().set_size(LogicalSize::new(1180.0, 760.0));
+    let settings = window.global::<SettingsState>();
+    settings.set_cloud_account("signed_in".into());
+    settings.set_cloud_enabled(true);
+    settings.set_cloud_activity("Backed up 2 min ago".into());
+    settings.set_shelf_available(true);
     let (tx, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
     let queue: Queue = Arc::new(Mutex::new(tx));
     let poster: library::Poster = Arc::new(move |f| queue.lock().unwrap().send(f).is_ok());
     let _lib = library::install(&window, Arc::new(Fake::new()), poster);
     window.show()?;
     pump(&rx);
-    // The grid reports its size during the first layout pass; render once so it does.
-    save(&out.join("library-grid.png"))?;
-    pump(&rx);
+    let theme = window.global::<DesktopTheme>();
     let state = window.global::<LibraryState>();
+    let shot = |name: &str| -> Result<()> {
+        // The page reports its size during the first layout pass; render once so it does.
+        draw();
+        pump(&rx);
+        save(&out.join(format!("library-{name}.png")))
+    };
+    let picture = "it-001";
+
+    shot("grid")?;
     anyhow::ensure!(
         slint::Model::iter(&state.get_cards()).any(|card| !card.id.is_empty()),
         "Library grid did not populate after layout"
     );
-    save(&out.join("library-grid.png"))?;
+    theme.set_dark(true);
+    shot("grid-dark")?;
 
-    // Text item selected: detail panel with the full text.
-    state.invoke_card_clicked("it-001".into(), 0);
-    pump(&rx);
-    save(&out.join("library-detail-text.png"))?;
+    // The pointer on a picture, and several chosen cards.
+    let card = LogicalPosition::new(212.0 + 28.0 + 100.0, 36.0 + 92.0 + 90.0);
+    WINDOW.with(|w| w.borrow().clone()).expect("window").dispatch_event(WindowEvent::PointerMoved { position: card });
+    state.invoke_card_clicked("it-002".into(), true, false);
+    state.invoke_card_clicked("it-003".into(), true, false);
+    state.invoke_card_clicked("it-007".into(), true, false);
+    shot("selection-dark")?;
+    theme.set_dark(false);
+    shot("selection")?;
+    state.invoke_clear_selection();
 
-    // Image with preview.
-    state.invoke_card_clicked("it-002".into(), 1);
-    pump(&rx);
-    save(&out.join("library-detail-image.png"))?;
+    // The menu of a card, and the collections in it.
+    click(card.x, card.y, PointerEventButton::Right);
+    shot("menu")?;
+    state.invoke_pick_menu("page:add".into());
+    shot("menu-collections")?;
+    state.invoke_close_menu();
+    click(100.0, 262.0, PointerEventButton::Right);
+    shot("menu-collection")?;
+    state.invoke_pick_menu("page:color".into());
+    shot("menu-color")?;
+    state.invoke_close_menu();
 
-    // Link and colour.
-    state.invoke_card_clicked("it-004".into(), 3);
-    pump(&rx);
-    save(&out.join("library-detail-link.png"))?;
-    state.invoke_card_clicked("it-003".into(), 2);
-    pump(&rx);
-    save(&out.join("library-detail-color.png"))?;
+    // One item, large.
+    for (name, id) in [
+        ("picture", picture),
+        ("text", "it-006"),
+        ("code", "it-003"),
+        ("link", "it-005"),
+        ("file", "it-008"),
+        ("color", "it-004"),
+        ("away", "it-010"),
+        ("secret", "it-012"),
+    ] {
+        state.invoke_open_preview(id.into());
+        shot(&format!("preview-{name}"))?;
+        if matches!(name, "picture" | "text" | "code") {
+            theme.set_dark(true);
+            shot(&format!("preview-{name}-dark"))?;
+            theme.set_dark(false);
+        }
+    }
+    state.invoke_close_preview();
 
-    // Right-click menu on the first card (grid starts at sidebar 200 + padding 16, below the
-    // search and tab rows).
-    state.invoke_close_detail();
-    pump(&rx);
-    click(320.0, 210.0, PointerEventButton::Right);
-    pump(&rx);
-    save(&out.join("library-menu.png"))?;
-    click(1100.0, 700.0, PointerEventButton::Left); // close the menu
-    pump(&rx);
-
-    // Category tab menu: rename, private (do not sync to the phone), delete.
-    click(800.0, 77.0, PointerEventButton::Right);
-    pump(&rx);
-    save(&out.join("library-category-menu.png"))?;
-    click(870.0, 161.0, PointerEventButton::Left);
-    pump(&rx);
-    save(&out.join("library-category-delete.png"))?;
-    click(1100.0, 700.0, PointerEventButton::Left);
-    pump(&rx);
-
-    // Type filter + search.
+    // Filters, search and what an empty page says.
     state.invoke_select_type("color".into());
-    pump(&rx);
-    save(&out.join("library-filter-colors.png"))?;
+    shot("colors")?;
     state.invoke_select_type("".into());
     state.set_search("zzz".into());
     state.invoke_search_edited("zzz".into());
     std::thread::sleep(Duration::from_millis(200));
-    pump(&rx);
-    save(&out.join("library-no-matches.png"))?;
-    state.set_search("".into());
-    state.invoke_search_edited("".into());
-    std::thread::sleep(Duration::from_millis(200));
-    pump(&rx);
+    shot("no-matches")?;
+    state.invoke_select_tab("cat:c2".into());
+    shot("collection")?;
+    state.invoke_select_tab("cat:c5".into());
+    shot("locked")?;
+    state.invoke_select_tab("history".into());
+    state.invoke_open_new_clip();
+    shot("new-note")?;
+    state.invoke_cancel_editor();
 
-    // Narrow window: the grid reflows to fewer columns.
-    window.window().set_size(LogicalSize::new(760.0, 640.0));
-    pump(&rx);
-    save(&out.join("library-narrow.png"))?;
+    // Only the icons, and the smallest window.
+    window.global::<SidebarState>().set_compact(true);
+    shot("compact")?;
+    theme.set_dark(true);
+    shot("compact-dark")?;
+    theme.set_dark(false);
+    window.window().set_size(LogicalSize::new(720.0, 500.0));
+    shot("compact-narrow")?;
+    window.global::<SidebarState>().set_compact(false);
+    shot("narrow")?;
+    state.invoke_open_preview(picture.into());
+    shot("narrow-preview")?;
     Ok(())
 }

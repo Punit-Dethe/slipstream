@@ -1,0 +1,99 @@
+// Write a note, change a text or give an item a name.
+import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
+import { DesktopTheme } from "../desktop_theme.slint";
+import { DarkInput, PillButton } from "../settings/controls.slint";
+import { LibraryState } from "types.slint";
+
+export component LibraryEditor inherits Rectangle {
+    property <bool> has-body: LibraryState.editor-mode != "rename";
+    property <bool> can-save: !root.has-body || LibraryState.editor-body != "";
+    background: DesktopTheme.dark ? #000000a0 : #00000052;
+
+    function save() {
+        if root.can-save {
+            LibraryState.save-editor(LibraryState.editor-mode, LibraryState.editor-item-id, LibraryState.editor-title, LibraryState.editor-body);
+        }
+    }
+
+    TouchArea { scroll-event(ev) => { accept } }
+
+    FocusScope {
+        focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if e.text == Key.Escape { LibraryState.cancel-editor(); return accept; }
+            if e.modifiers.control && e.text == Key.Return { root.save(); return accept; }
+            reject
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(560px, root.width - 48px);
+            height: root.has-body ? min(420px, root.height - 72px) : content.preferred-height;
+            border-radius: 16px;
+            background: DesktopTheme.raised-bg;
+            border-width: 1px;
+            border-color: DesktopTheme.card-border;
+            accessible-role: groupbox;
+            accessible-label: heading.text;
+            TouchArea { }
+
+            content := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                heading := Text {
+                    text: LibraryState.editor-mode == "new" ? "New note" : LibraryState.editor-mode == "edit" ? "Edit" : "Rename";
+                    color: DesktopTheme.ink;
+                    font-family: DesktopTheme.font-display;
+                    font-size: 18px;
+                    font-weight: 620;
+                }
+                DarkInput {
+                    height: 34px;
+                    label: "Title";
+                    placeholder: root.has-body ? "Title (optional)" : "Title. Leave it empty to remove it";
+                    text <=> LibraryState.editor-title;
+                    auto-focus: !root.has-body;
+                    accepted => { if !root.has-body { root.save(); } }
+                }
+                if root.has-body: Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 9px;
+                    background: DesktopTheme.field-bg;
+                    border-width: body.has-focus ? 1.5px : 1px;
+                    border-color: body.has-focus ? DesktopTheme.focus : DesktopTheme.recessed-border;
+                    scroll := Flickable {
+                        x: 12px;
+                        y: 9px;
+                        width: parent.width - 24px;
+                        height: parent.height - 18px;
+                        content-width: self.width;
+                        content-height: max(self.height, body.preferred-height);
+                        body := TextInput {
+                            width: parent.width;
+                            height: max(scroll.height, self.preferred-height);
+                            accessible-label: "Text";
+                            text <=> LibraryState.editor-body;
+                            color: DesktopTheme.ink;
+                            font-family: Theme.font-sans;
+                            font-size: 13.5px;
+                            single-line: false;
+                            wrap: word-wrap;
+                            init => { self.focus(); }
+                            // Keep the line being written in view.
+                            cursor-position-changed(p) => {
+                                if p.y + scroll.content-y < 0px { scroll.content-y = -p.y; }
+                                else if p.y + 22px + scroll.content-y > scroll.height { scroll.content-y = scroll.height - p.y - 22px; }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { horizontal-stretch: 1; }
+                    PillButton { label: "Cancel"; variant: "ghost"; clicked => { LibraryState.cancel-editor(); } }
+                    PillButton { label: "Save"; variant: "primary"; enabled: root.can-save; clicked => { root.save(); } }
+                }
+            }
+        }
+    }
+}

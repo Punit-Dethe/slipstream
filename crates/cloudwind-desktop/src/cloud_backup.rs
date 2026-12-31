@@ -197,6 +197,11 @@ pub fn refresh(window: &MainWindow) {
     }
 }
 
+/// For the line at the foot of the sidebar, whatever page is open.
+pub fn refresh_status(window: &MainWindow) {
+    window.global::<SettingsState>().invoke_cloud_refresh();
+}
+
 fn post(weak: &Weak<MainWindow>, api: &Api, revision: &AtomicU64, body: Value) {
     let Some(window) = weak.upgrade() else { return };
     let settings = window.global::<SettingsState>();

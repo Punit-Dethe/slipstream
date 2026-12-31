@@ -240,9 +240,6 @@ pub fn configure_platform(window: &MainWindow) {
     window
         .global::<crate::SendState>()
         .set_is_macos(cfg!(target_os = "macos"));
-    window
-        .global::<crate::LibraryState>()
-        .set_is_macos(cfg!(target_os = "macos"));
 }
 
 pub fn attach(window: &MainWindow, api: Api) {

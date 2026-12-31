@@ -190,7 +190,6 @@ pub struct Page {
 pub struct Counts {
     pub history: u32,
     pub favorites: u32,
-    pub all: u32,
     pub quick_send: u32,
 }
 
@@ -202,6 +201,32 @@ pub struct CategoryDto {
     /// `false`: private, stays on this PC.
     #[serde(default = "yes")]
     pub shared: bool,
+    #[serde(default)]
+    pub color: Option<String>,
+    /// "Back up to Google Drive".
+    #[serde(default = "yes")]
+    pub cloud: bool,
+    /// `none`, `closed`, `open` or `no_key`.
+    #[serde(default)]
+    pub lock: String,
+}
+
+impl CategoryDto {
+    pub fn locked(&self) -> bool {
+        !self.lock.is_empty() && self.lock != "none"
+    }
+
+    /// Locked, and its items can't be seen now.
+    pub fn closed(&self) -> bool {
+        self.locked() && self.lock != "open"
+    }
+}
+
+/// A colour a collection can have.
+#[derive(Deserialize, Debug, Clone)]
+pub struct ColorDto {
+    pub name: String,
+    pub hex: String,
 }
 
 fn yes() -> bool {
@@ -251,6 +276,8 @@ pub struct Overview {
     pub categories: Vec<CategoryDto>,
     #[serde(default)]
     pub storage_health: Option<StorageHealthDto>,
+    #[serde(default)]
+    pub colors: Vec<ColorDto>,
 }
 
 impl Default for Overview {
@@ -260,6 +287,7 @@ impl Default for Overview {
             counts: Counts::default(),
             categories: Vec::new(),
             storage_health: None,
+            colors: Vec::new(),
         }
     }
 }
@@ -272,9 +300,12 @@ pub struct Detail {
     pub truncated: bool,
     pub path: Option<String>,
     pub file_exists: bool,
-    pub file_provenance: Option<String>,
+    /// Its copy in Google Drive: `backed_up`, `waiting`, `over_limit` or `error`.
     #[serde(default)]
-    pub can_reveal: bool,
+    pub drive: Option<String>,
+    /// Width and height of a picture.
+    #[serde(default)]
+    pub pixels: Option<(u32, u32)>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
