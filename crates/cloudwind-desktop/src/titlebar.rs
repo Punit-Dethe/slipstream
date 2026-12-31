@@ -139,6 +139,7 @@ pub fn attach(window: &MainWindow) {
         state.set_show_caption_buttons(true);
         state.set_bar_height(TITLEBAR_HEIGHT_LOGICAL);
         state.set_show_resize_handles(true);
+        window.global::<crate::DesktopTheme>().set_own_frame(true);
     }
 
     {
@@ -178,6 +179,8 @@ pub fn attach(window: &MainWindow) {
             }
             if let Some(w) = weak.upgrade() {
                 let _ = w.hide();
+                #[cfg(target_os = "linux")]
+                let _ = slint::quit_event_loop();
             }
         });
     }

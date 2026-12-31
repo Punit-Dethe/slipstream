@@ -103,26 +103,21 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     {
         use slint::winit_030::winit::{
-            platform::{
-                startup_notify::WindowAttributesExtStartupNotify, wayland::WindowAttributesExtWayland,
-            },
-            window::{ActivationToken, Theme},
+            platform::wayland::WindowAttributesExtWayland, window::Theme,
         };
         slint::BackendSelector::new()
             .backend_name("winit".into())
             .with_winit_window_attributes_hook(|attrs| {
-                let attrs = attrs
+                attrs
                     .with_decorations(false)
                     .with_resizable(true)
                     .with_title("Slipstream")
                     .with_name("app.slipstream.agent", "slipstream")
-                    .with_theme(Some(Theme::Dark));
-                match RAISE_TOKEN.take() {
-                    Some(token) => attrs.with_activation_token(ActivationToken::from_raw(token)),
-                    None => attrs,
-                }
+                    .with_theme(Some(Theme::Dark))
             })
             .select()?;
+        // The hook above is for the first window only (see `raise_wayland_window`).
+        slint::set_xdg_app_id("app.slipstream.agent")?;
     }
 
     let library_backend = std::sync::Arc::new(library::HttpBackend::new(&api_base));
@@ -395,7 +390,18 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
+    #[cfg(not(target_os = "linux"))]
     window.run()?;
+    // `raise_wayland_window` closes the window for a moment: that must not end the program.
+    #[cfg(target_os = "linux")]
+    {
+        window.window().on_close_requested(|| {
+            let _ = slint::quit_event_loop();
+            slint::CloseRequestResponse::HideWindow
+        });
+        window.show()?;
+        slint::run_event_loop_until_quit()?;
+    }
     let add_mode = window.global::<ComputersState>().get_add_mode();
     if add_mode == "show" {
         let _ = api.post_empty("/api/peers/add/close");
@@ -403,11 +409,6 @@ fn main() -> anyhow::Result<()> {
         let _ = api.post_empty("/api/peers/add/cancel");
     }
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-thread_local! {
-    static RAISE_TOKEN: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
 }
 
 /// winit cannot bring a Wayland window to the front. A window that is opened comes to the front,
@@ -421,8 +422,11 @@ fn raise_wayland_window(window: &MainWindow, token: Option<String>) {
             && matches!(w.window_handle().map(|handle| handle.as_raw()), Ok(RawWindowHandle::Wayland(_)))
     });
     if behind == Some(true) {
-        RAISE_TOKEN.set(token);
         let _ = window.hide();
+        if let Some(token) = token {
+            // Slint reads it when it makes the window, and removes it.
+            std::env::set_var("XDG_ACTIVATION_TOKEN", token);
+        }
         let _ = window.show();
     }
 }

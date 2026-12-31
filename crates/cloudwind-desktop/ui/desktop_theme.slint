@@ -15,6 +15,11 @@ export global DesktopTheme {
     // Core surfaces: a plain canvas, with groups as a soft fill instead of outlined cards.
     out property <color> sidebar-bg: dark ? #131314 : #f6f6f7;
     out property <color> canvas-bg: dark ? #0c0c0d : #ffffff;
+    // The pages: see-through where the window draws its own round corners (Linux).
+    in property <bool> own-frame: false;
+    out property <color> pane-bg: own-frame ? transparent : canvas-bg;
+    // Around a window that draws its own frame (Linux).
+    out property <color> frame-line: dark ? #ffffff24 : #00000026;
     out property <color> card-bg: dark ? #18181a : #f6f6f7;
     out property <color> raised-bg: dark ? #252528 : #ffffff;
     out property <color> raised-shadow: dark ? #00000040 : #00000016;

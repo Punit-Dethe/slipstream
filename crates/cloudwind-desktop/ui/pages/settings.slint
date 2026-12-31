@@ -1083,7 +1083,7 @@ component CollectionName inherits HorizontalLayout {
 export component SettingsPage inherits Rectangle {
     callback open-send(bool);
     clip: true;
-    background: DesktopTheme.canvas-bg;
+    background: DesktopTheme.pane-bg;
 
     function format-hover-delay(ms: float) -> string {
         if ms <= 0 { return "0.0s"; }
