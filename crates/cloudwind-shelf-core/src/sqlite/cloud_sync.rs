@@ -1060,8 +1060,8 @@ impl SqliteStore {
         let mut stmt = conn
             .prepare_cached(
                 "SELECT p.sync_uid FROM items p
-                 JOIN library_fields f ON f.kind = 1 AND f.uid = p.sync_uid AND f.field = 'content'
-                 JOIN cloud_inventory i ON i.key = ?1 || json_extract(f.value, '$.sha256')
+                 CROSS JOIN library_fields f ON f.kind = 1 AND f.uid = p.sync_uid AND f.field = 'content'
+                 CROSS JOIN cloud_inventory i ON i.key = ?1 || json_extract(f.value, '$.sha256')
                  WHERE p.ptype = 'pending_file' AND i.bytes <= ?2 AND i.health >= 0
                    AND i.bytes = json_extract(f.value, '$.size')
                    AND NOT EXISTS (SELECT 1 FROM cloud_file_errors e
