@@ -163,7 +163,7 @@ fn begin(handle: &ShelfWindowHandle, payload: DragPayload) -> Result<DragOutcome
         icon,
         helper: net.as_ref().and(xdnd::last_helper()),
         net,
-        kwin: desktop.filter(Desktop::is_kwin).map(|desktop| desktop.window),
+        kwin: desktop.filter(Desktop::is_plasma_6).map(|desktop| desktop.window),
         rest: Rest::default(),
         time,
         at: (pointer.root_x.into(), pointer.root_y.into()),
@@ -1021,8 +1021,10 @@ impl Desktop {
         self.name.contains("GNOME Shell") || self.name.contains("Mutter")
     }
 
-    fn is_kwin(&self) -> bool {
+    /// Plasma 5 does not know Escape during a drag, and loses its window for no reason at times.
+    fn is_plasma_6(&self) -> bool {
         self.name.contains("KWin")
+            && std::env::var("KDE_SESSION_VERSION").map_or(true, |version| version != "5")
     }
 }
 
