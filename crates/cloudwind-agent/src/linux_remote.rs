@@ -172,6 +172,15 @@ pub(crate) fn serve(runtime: &Arc<Runtime>, has_ui: bool) {
         });
 }
 
+/// The very first start. No installer asks anything on Linux, so start with the desktop from now
+/// on (a switch in General turns it off), and show the shelf, or it looks as if nothing happened.
+pub(crate) fn first_start() {
+    if let Err(error) = crate::autostart::set_enabled(true, None) {
+        eprintln!("warning: Slipstream will not start at login: {error:#}");
+    }
+    let _ = FIRST.set(Request::Shelf);
+}
+
 /// Call last in `main`: goes on as the new version, if there is one.
 pub fn start_new_version() {
     use std::os::unix::process::CommandExt;

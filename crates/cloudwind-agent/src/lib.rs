@@ -1329,8 +1329,10 @@ fn run_app_action(
     };
     let custom_config = is_custom_config(config.as_deref());
     let path = config.map_or_else(default_config_path, Ok)?;
-    if !custom_config {
-        ensure_default_config(&path)?;
+    let _first_start = !custom_config && ensure_default_config(&path)?;
+    #[cfg(all(target_os = "linux", feature = "shelf"))]
+    if _first_start {
+        linux_remote::first_start();
     }
     let (cfg, key) = load(&path)?;
     daemon(

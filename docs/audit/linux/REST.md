@@ -49,6 +49,7 @@ If someone used 0.2.0 for longer, both libraries have items. Then the newer one 
 | Desktop app, every page, light and dark | Yes | Yes | Yes | | Yes |
 | Capture the selected text | | | Yes | | |
 | Install, remove (library stays), first start without questions | Yes | Yes | | | |
+| Very first start: shows the shelf once and starts at login from then on. An existing setup keeps its choice | | Yes | Yes | | |
 
 - The one miss on GNOME and Sway: 8 copies from X11 apps within a fraction of a second. XWayland passes on only some.
 - KDE and Sway pass on copies from X11 apps only while an X11 window is in front. That is their rule.
@@ -93,7 +94,4 @@ The half MiB more is the clipboard, the hover strip and the shortcuts, which 0.2
 1. **Automatic paste on Wayland.** (a) Leave it: Enter copies, Ctrl+V pastes. (b) Offer a switch in Settings. The desktop
    then asks whether Slipstream may control the keyboard, and automatic paste could work in every app. Not tried.
    Recommended: (b), off at first.
-2. **Start at login.** The package leaves it off. A switch is in General.
-   Recommended: on at the first start, since the shelf is of no use when it does not run.
-3. **First start.** Only the tray icon appears. A person may think nothing happened. Recommended: open the shelf once.
-4. **Ubuntu 22.04.** Building the package there would make it work on both. Recommended if people ask for it.
+2. **Ubuntu 22.04.** Building the package there would make it work on both. Recommended if people ask for it.
