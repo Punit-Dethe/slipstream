@@ -413,7 +413,7 @@ impl SqliteStore {
 
     pub fn peer_feed_window(&self, after: Option<&FeedCursor>, now: u64) -> Result<FeedWindow> {
         let conn = self.lock();
-        let epoch = super::schema::get_meta(&conn, EPOCH)
+        let mut epoch = super::schema::get_meta(&conn, EPOCH)
             .db()?
             .unwrap_or_default();
         let seq: u64 = conn
@@ -425,6 +425,13 @@ impl SqliteStore {
             .optional()
             .db()?
             .unwrap_or(0);
+        if after.is_some_and(|c| c.epoch == epoch && c.seq > seq) {
+            // The other device has seen more than this database knows: an older copy of it was put
+            // back, or a power cut took the last copies. New ones would repeat numbers that count
+            // as received, so numbering starts afresh.
+            epoch = super::sync::random_hex(&conn, 16).db()?;
+            super::schema::set_meta(&conn, EPOCH, &epoch).db()?;
+        }
         let cutoff = now.saturating_sub(RETENTION_MS);
         let oldest: Option<u64> = conn
             .query_row(

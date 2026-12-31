@@ -92,7 +92,8 @@ uses that record as the caller's identity. Outgoing connections pin the destinat
 ## Clip feed
 
 Each computer keeps one append-only feed of its own captures in `shelf.db`. The cursor is `<epoch>.<seq>`: `epoch` is random
-per database, `seq` only grows. A receiver stores one cursor per source.
+per database, `seq` only grows. A receiver stores one cursor per source. A source that is asked for a `seq` above its own
+(an older copy of its database was put back) takes a new `epoch`.
 
 - **Append** when a local capture lands in History and nothing in *Never synced* applies. Copying an existing item again
   appends again. Keep the newest 200 entries and at most 7 days. An entry whose item is gone, now secret or now
