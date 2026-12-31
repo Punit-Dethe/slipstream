@@ -530,6 +530,35 @@ fn push_and_pull_apply_each_sequence_once_and_do_not_echo() {
 }
 
 #[test]
+fn copies_arrive_after_an_older_state_was_put_back() {
+    for push in [false, true] {
+        let (a, b) = pair();
+        let pull = Connection::new(&b, &a);
+        a.text("before");
+        pull_clip(&b, &pull, false);
+        // B has seen copies that A no longer knows of.
+        let mut cursor = b.store.peer_receive_cursor(&a.id.id).unwrap().unwrap();
+        cursor.seq += 5;
+        b.store
+            .commit_peer_feed(&a.id.id, &cursor, Vec::new(), &[])
+            .unwrap();
+        a.text("after");
+        if push {
+            let conn = Connection::new(&a, &b);
+            assert!(!a.feed.push_step(&conn, &mut None, false).unwrap());
+            assert!(a.feed.push_step(&conn, &mut None, false).unwrap());
+        } else {
+            pull_clip(&b, &pull, false);
+        }
+        assert_eq!(b.history().len(), 2, "push: {push}");
+        lock(&b.clip.writes).clear();
+        a.text("live again");
+        pull_clip(&b, &pull, true);
+        assert_eq!(lock(&b.clip.writes).len(), 1, "push: {push}");
+    }
+}
+
+#[test]
 fn the_same_thing_copied_again_after_something_else_goes_out() {
     let (a, b) = pair();
     let pull = Connection::new(&b, &a);

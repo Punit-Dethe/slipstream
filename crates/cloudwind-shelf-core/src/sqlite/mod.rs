@@ -1938,6 +1938,13 @@ impl SqliteStore {
             ).db()? != 0 {
                 events.push(ShelfEvent::Changed(id.clone()));
             } else {
+                // Its file is not waited for any longer.
+                tx.execute(
+                    "DELETE FROM library_pending
+                     WHERE uid = (SELECT sync_uid FROM items WHERE id = ?1)",
+                    [&id.0],
+                )
+                .db()?;
                 tx.execute("DELETE FROM items WHERE id = ?1", [&id.0]).db()?;
                 events.push(ShelfEvent::Removed(id.clone()));
                 removed.push(eviction);

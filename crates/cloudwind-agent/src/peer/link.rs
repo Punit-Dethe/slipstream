@@ -759,6 +759,7 @@ impl PeerManager {
                         if let Ok(client) = dial(
                             &self.endpoints(&record),
                             &record.id,
+                            &[],
                             &Arc::new(Stop::default()),
                         ) {
                             let _ = self.exchange_members(&client);
@@ -1121,13 +1122,21 @@ impl PeerManager {
         address_order(fresh, &record.addresses, record.port)
     }
 
+    /// Every device of the group apart from `id`, this computer included.
+    fn others(&self, id: &str) -> Vec<String> {
+        let mut others: Vec<_> = self.store.list().into_iter().map(|r| r.id).collect();
+        others.push(self.members.key.id.clone());
+        others.retain(|other| other != id);
+        others
+    }
+
     fn send_final(&self, record: &Record, route: &str, preferred: Option<SocketAddr>) {
         let mut endpoints = self.endpoints(record);
         if let Some(address) = preferred {
             endpoints.retain(|endpoint| *endpoint != address);
             endpoints.insert(0, address);
         }
-        if let Ok(client) = dial(&endpoints, &record.id, &Arc::new(Stop::default())) {
+        if let Ok(client) = dial(&endpoints, &record.id, &[], &Arc::new(Stop::default())) {
             let _ = client.mesh_request(
                 &self.members,
                 "POST",
@@ -1190,7 +1199,7 @@ impl PeerManager {
             };
             self.publish_state(id, control, AttemptState::Connecting);
             let mut opened = None;
-            let result = match dial(&self.endpoints(&record), id, &stop) {
+            let result = match dial(&self.endpoints(&record), id, &self.others(id), &stop) {
                 Ok(client) => {
                     opened = Some(Instant::now());
                     last_dialed = Some(client.address);
@@ -1625,11 +1634,16 @@ fn address_order(fresh: &[SocketAddr], stored: &[Ipv4Addr], port: u16) -> Vec<So
     order
 }
 
-fn dial(addresses: &[SocketAddr], id: &str, stop: &Arc<Stop>) -> Result<Client, PeerError> {
+fn dial(
+    addresses: &[SocketAddr],
+    id: &str,
+    others: &[String],
+    stop: &Arc<Stop>,
+) -> Result<Client, PeerError> {
     let Some((first, rest)) = addresses.split_first() else {
         return Err(PeerError::Offline(io::ErrorKind::AddrNotAvailable.into()));
     };
-    let mut error = match Client::connect(*first, Some(id), stop.clone()) {
+    let mut error = match Client::connect_among(*first, Some(id), others.to_vec(), stop.clone()) {
         Ok(client) => return Ok(client),
         Err(error) => error,
     };
@@ -1644,11 +1658,13 @@ fn dial(addresses: &[SocketAddr], id: &str, stop: &Arc<Stop>) -> Result<Client, 
         candidates.push(candidate.clone());
         let index = candidates.len() - 1;
         let id = id.to_owned();
+        let others = others.to_vec();
         if thread::Builder::new()
             .name("peer-dial".into())
             .stack_size(256 * 1024)
             .spawn(move || {
-                let _ = sender.send((index, Client::connect(address, Some(&id), candidate)));
+                let client = Client::connect_among(address, Some(&id), others, candidate);
+                let _ = sender.send((index, client));
             })
             .is_err()
         {

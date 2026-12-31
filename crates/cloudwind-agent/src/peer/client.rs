@@ -29,6 +29,8 @@ pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
 #[derive(Debug)]
 struct Pin {
     id: Option<String>,
+    /// Devices that are known to be somebody else, see [`Client::connect_among`].
+    others: Vec<String>,
     algorithms: WebPkiSupportedAlgorithms,
 }
 
@@ -41,14 +43,18 @@ impl ServerCertVerifier for Pin {
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, TlsError> {
-        if self
-            .id
-            .as_ref()
-            .is_some_and(|id| *id != hash(cert.as_ref()))
-        {
-            return Err(TlsError::InvalidCertificate(
-                rustls::CertificateError::ApplicationVerificationFailure,
-            ));
+        if let Some(id) = &self.id {
+            let presented = hash(cert.as_ref());
+            if self.others.contains(&presented) {
+                return Err(TlsError::InvalidCertificate(
+                    rustls::CertificateError::NotValidForName,
+                ));
+            }
+            if *id != presented {
+                return Err(TlsError::InvalidCertificate(
+                    rustls::CertificateError::ApplicationVerificationFailure,
+                ));
+            }
         }
         Ok(ServerCertVerified::assertion())
     }
@@ -415,9 +421,21 @@ impl Client {
         pin: Option<&str>,
         stop: Arc<Stop>,
     ) -> Result<Self, PeerError> {
+        Self::connect_among(address, pin, Vec::new(), stop)
+    }
+
+    /// The router can give the address of a device that is off to one of `others`. When one of
+    /// them answers, the device looked for is merely not there and needs no new pairing.
+    pub fn connect_among(
+        address: SocketAddr,
+        pin: Option<&str>,
+        others: Vec<String>,
+        stop: Arc<Stop>,
+    ) -> Result<Self, PeerError> {
         let provider = rustls::crypto::ring::default_provider();
         let verifier = Pin {
             id: pin.map(str::to_owned),
+            others,
             algorithms: provider.signature_verification_algorithms,
         };
         let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
@@ -446,6 +464,7 @@ impl Client {
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(Pin {
                     id: Some(id.clone()),
+                    others: Vec::new(),
                     algorithms: provider.signature_verification_algorithms,
                 }))
                 .with_no_client_auth();

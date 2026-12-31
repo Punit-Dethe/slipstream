@@ -655,9 +655,15 @@ impl SyncFeed {
             return Ok(false);
         }
         let want: Want = read_json(response)?;
-        *cursor =
-            FeedCursor::parse(&want.cursor).filter(|c| c.epoch == next.epoch && c.seq <= next.seq);
+        let seen = FeedCursor::parse(&want.cursor);
+        *cursor = seen
+            .clone()
+            .filter(|c| c.epoch == next.epoch && c.seq <= next.seq);
         if cursor.is_none() {
+            // This starts a new feed if the other device has seen more than this one remembers.
+            self.store
+                .peer_feed_window(seen.as_ref(), now_ms())
+                .map_err(local_error)?;
             return Ok(false);
         }
         for wanted in want.want.into_iter().take(200) {

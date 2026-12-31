@@ -92,13 +92,15 @@ uses that record as the caller's identity. Outgoing connections pin the destinat
 ## Clip feed
 
 Each computer keeps one append-only feed of its own captures in `shelf.db`. The cursor is `<epoch>.<seq>`: `epoch` is random
-per database, `seq` only grows. A receiver stores one cursor per source.
+per database, `seq` only grows. A receiver stores one cursor per source. A source that is asked for a `seq` above its own
+(an older copy of its database was put back) takes a new `epoch`.
 
 - **Append** when a local capture lands in History and nothing in *Never synced* applies. Copying an existing item again
   appends again. Keep the newest 200 entries and at most 7 days. An entry whose item is gone, now secret or now
   protected is skipped when serving.
 - **Echo guard**: what we write to the clipboard for a peer is never captured again. Also do not append content equal to
   something received in the last 30 s (Universal Clipboard, Windows cloud clipboard or another tool may echo it).
+  Only the last thing received counts for that long; a text that another copy followed counts for 5 s.
   A macOS capture marked as remote (`com.apple.is-remote-clipboard`) is not sent to macOS peers.
 
 ### Entry

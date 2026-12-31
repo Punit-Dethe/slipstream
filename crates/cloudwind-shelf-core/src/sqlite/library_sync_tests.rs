@@ -699,6 +699,36 @@ fn deleting_a_pending_file_is_synced_and_late_bytes_do_not_restore_it() {
     assert!(b.get(&item.id).is_none());
 }
 
+#[test]
+fn a_file_that_history_let_go_is_not_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let path = dir.path().join("large.bin");
+    std::fs::write(&path, b"data").unwrap();
+    let origin = Origin::pc(None);
+    let now = crate::now_secs();
+    a.insert(NewItem::from_file(
+        Lane::Clipboard,
+        path,
+        4,
+        "application/octet-stream",
+        None,
+        origin,
+        now,
+    ))
+    .unwrap();
+    transfer(&a, &b, "a", 500);
+    assert_eq!(b.library_pending("a", "", 20).unwrap().len(), 1);
+    // Files stay in History for a number of days.
+    assert_eq!(b.sweep(now + 400 * 86_400, &Default::default()), 1);
+    assert_eq!(b.len(), 0);
+    let waiting: i64 = b
+        .lock()
+        .query_row("SELECT count(*) FROM library_pending", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(waiting, 0);
+}
+
 fn owned_clip(source: &SqliteStore, category: &CategoryId, as_file: bool) -> Item {
     if !as_file {
         return text(source, category, "old body");

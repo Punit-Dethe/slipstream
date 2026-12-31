@@ -298,6 +298,32 @@ fn a_computer_whose_program_was_killed_is_not_shown_connected() {
 }
 
 #[test]
+fn a_computer_whose_address_went_to_another_one_is_only_offline() {
+    let a = Agent::new("First", true);
+    let b = Agent::new("Second", true);
+    let c = Agent::new("Third", false);
+    let (away, other) = (a.pair(&b), a.pair(&c));
+    let state = || a.manager.entries.lock().unwrap()[&away.id].current_state();
+    wait_until(|| state() == PeerState::Connected);
+    drop(b);
+    wait_until(|| state() == PeerState::Offline);
+    let dial = |id: &str, address: SocketAddr| {
+        let others = a.manager.others(id);
+        dial(&[address], id, &others, &Arc::new(Stop::default())).err()
+    };
+    for address in [c.address(), a.address()] {
+        assert!(matches!(dial(&away.id, address), Some(PeerError::Offline(_))));
+    }
+    // Somebody unknown there can be the same computer, installed anew.
+    let stranger = Agent::new("Stranger", false);
+    assert!(matches!(
+        dial(&away.id, stranger.address()),
+        Some(PeerError::NeedsPairing)
+    ));
+    assert!(dial(&other.id, c.address()).is_none());
+}
+
+#[test]
 fn local_routing_persists_settings_and_rejects_foreign_origin() {
     let agent = Agent::new("First", false);
     let config = agent._dir.as_ref().unwrap().path().join("agent.json");
