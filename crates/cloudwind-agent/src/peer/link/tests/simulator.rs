@@ -1052,8 +1052,16 @@ fn short_black_hole_heals_on_the_parked_link() {
     wait("black-hole category ready", SYNC_LIMIT, || {
         b.pc().category("Black hole").is_some()
     });
+    // The last of the usual connections may open a moment after the first sync.
+    let accepted = || [a.proxy.accepted(), b.proxy.accepted()];
+    let (mut accepts, mut settled) = (accepted(), Instant::now());
+    wait("connections settled", SYNC_LIMIT, || {
+        if accepted() != accepts {
+            (accepts, settled) = (accepted(), Instant::now());
+        }
+        settled.elapsed() > Duration::from_millis(500)
+    });
     fault_all(&nodes, Fault::BlackHole);
-    let accepts = [a.proxy.accepted(), b.proxy.accepted()];
     a.pc().note("Black hole", "short interruption");
     thread::sleep(Duration::from_millis(120));
     assert!(find(&b.pc().store, "short interruption").is_none());
@@ -1062,7 +1070,7 @@ fn short_black_hole_heals_on_the_parked_link() {
     timed("short black-hole catch-up", SYNC_LIMIT, || {
         find(&b.pc().store, "short interruption").is_some()
     });
-    assert_eq!([a.proxy.accepted(), b.proxy.accepted()], accepts);
+    assert_eq!(accepted(), accepts);
 }
 
 #[test]
