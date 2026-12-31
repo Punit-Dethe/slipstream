@@ -1186,9 +1186,8 @@ fn file_deleted_during_interruption_releases_partial() {
                     .is_empty()
         },
     );
-    let abandoned = partial_size(b.dir.path());
-    assert_eq!(
-        abandoned, 0,
-        "a deleted file left a partial after the tombstone"
-    );
+    // The part goes a moment after the entry.
+    timed("no part is left of the deleted file", SYNC_LIMIT, || {
+        partials(b.dir.path()).is_empty()
+    });
 }
