@@ -3,8 +3,11 @@
 
 /** Domain separation for tickets; bump the version to invalidate every ticket at once. */
 export const TICKET_CONTEXT = "slipstream-wake/v1\n";
-/** FCM drops a wake that could not be delivered within this window (long enough to survive brief NAT drops). */
-export const WAKE_TTL = "300s";
+/**
+ * As long as the computer keeps what waits for the phone (7 days). A phone that is off or restarting
+ * otherwise hears of it only when the app is opened. A late wake finds nothing and ends at once.
+ */
+export const WAKE_TTL = "604800s";
 /** Largest JSON body either endpoint accepts. */
 export const MAX_BODY_BYTES = 8 * 1024;
 

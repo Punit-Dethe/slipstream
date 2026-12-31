@@ -112,7 +112,7 @@ test("wake payload carries only the wake flag and pairing id", () => {
     message: {
       token: TOKEN,
       data: { t: "wake", p: "dev-1" },
-      android: { priority: "HIGH", ttl: "300s" },
+      android: { priority: "HIGH", ttl: "604800s" },
     },
   });
   assert.equal(m.message.notification, undefined);

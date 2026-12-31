@@ -16,7 +16,7 @@ Without both secrets every `POST` returns `503 not_configured`. Bodies over 8 Ki
 
 `ticket = base64url(HMAC-SHA256(TICKET_SECRET, "slipstream-wake/v1\n" + token))`. The phone gets it at registration and hands `{token, ticket}` to its PC over the LAN. `/v1/wake` checks the HMAC before doing anything else, so the relay never sends to a token it did not register.
 
-The wake is sent with Android priority `HIGH` (needed so the app may start a foreground service on Android 12+), `ttl: "60s"` and `collapse_key: "slipstream-wake"`.
+The wake is sent with Android priority `HIGH` (needed so the app may start a foreground service on Android 12+), `ttl: "604800s"` (7 days, as long as the computer keeps the item) and no `collapse_key`.
 
 ## Secrets and config
 

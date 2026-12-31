@@ -35,6 +35,13 @@ class SlipstreamMessagingService : FirebaseMessagingService() {
         SlipstreamWakeService.start(this, highPriority = high)
     }
 
+    /** More than 100 wakes waited for a phone that was off for days. Google drops them all and says only this. */
+    override fun onDeletedMessages() {
+        if (!SecureStore(this).hasPairing()) return
+        Log.i(TAG, "waiting wakes were dropped, checking")
+        SlipstreamWakeService.start(this, highPriority = false)
+    }
+
     private companion object {
         const val TAG = "SlipstreamPush"
     }

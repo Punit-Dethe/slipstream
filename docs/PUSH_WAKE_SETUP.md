@@ -116,7 +116,7 @@ sequenceDiagram
     C->>C: 250 ms grace (1 s for a listening phone, none for a silent one): did the open app fetch them?
     C->>R: POST /v1/wake {token, ticket, pc:<device id>}
     R->>R: verify HMAC, per-token rate limit
-    R->>G: high-priority data {t:"wake", p:<device id>}, TTL 60 s
+    R->>G: high-priority data {t:"wake", p:<device id>}, TTL 7 days
     G->>P: wake
     P->>P: short-lived dataSync FGS with transfer progress
     P->>C: LAN (pinned TLS): GET /outbox, download, ack
@@ -159,7 +159,7 @@ Wakes are coalesced: one wake covers every batch queued while it runs. Unanswere
 - **Tickets are only minted for real tokens of this Firebase project.** `/v1/register` runs an FCM `validate_only` dry run first. So the relay cannot be used as a generic FCM sender.
 - **What an attacker can do with a stolen token and ticket** (taken from a paired PC or phone): send wakes to that one phone. A wake has no content, so the worst case is a brief "Receiving…" pass that finds nothing. Even that is capped:
   - **per token:** 6 wakes per minute (Cloudflare rate-limit binding `WAKE_LIMITER`, free plan);
-  - **FCM itself:** 240 messages per minute and 5,000 per hour per device, with a collapse key, so queued wakes merge into one;
+  - **FCM itself:** 240 messages per minute and 5,000 per hour per device. Wakes are kept for 7 days, as long as the PC keeps the items. Above 100 waiting wakes FCM drops them all and tells the app, which then checks by itself;
   - **the phone:** it ignores wakes whose pairing id isn't its own.
 - **Registration flooding** is capped at 10 per minute per IP (`REGISTER_LIMITER`). If the bindings are missing (local dev), a bounded in-memory limiter applies instead.
 - **Privacy.** Google and Cloudflare see that a wake was sent to an app instance, and when. They never see items, names, sizes or LAN addresses. The relay logs nothing, and its rate-limit keys are truncated SHA-256 hashes of the token.

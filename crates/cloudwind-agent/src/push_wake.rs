@@ -453,9 +453,9 @@ impl PushWake {
                     return;
                 }
                 WakeOutcome::RateLimited => {
+                    // The items must not be forgotten: asked again after the pause, like any error.
                     self.log(device_id, "relay returned 429 (rate limited)");
                     self.note_failure(device_id);
-                    return;
                 }
                 WakeOutcome::Failed(status) => {
                     if status == 0 {
@@ -851,6 +851,21 @@ mod tests {
         assert!(log.contains("wake sent"), "{log}");
         assert!(log.contains("phone connected"), "{log}");
         assert!(!log.contains("fcm-token"), "never log the token");
+    }
+
+    #[test]
+    fn a_wake_that_came_too_soon_is_sent_again() {
+        let mut t = fast();
+        t.connect_timeout = Duration::from_secs(5);
+        let r = rig_seq(vec![WakeOutcome::RateLimited, WakeOutcome::Sent], t, true);
+        r.wake.on_ready(&r.dev);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while sent(&r) < 2 {
+            assert!(Instant::now() < deadline, "the refused wake was not sent again");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        r.wake.note_contact(&r.dev);
+        wait_idle(&r);
     }
 
     #[test]
