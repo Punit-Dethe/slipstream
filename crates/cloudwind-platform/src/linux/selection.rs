@@ -2,8 +2,9 @@
 //! CLIPBOARD / PRIMARY selections and an XFixes change watch. Terminals (GNOME Terminal, Konsole,
 //! Alacritty, Kitty, WezTerm, xterm, etc.) are flagged via `WM_CLASS` (`is_terminal_app`) so both
 //! synthetic Ctrl+C (SIGINT) and synthetic Ctrl+V (literal control characters in shells/TUI apps)
-//! fall back conservatively to copy-only. Wayland: no synthetic input or foreground window exists
-//! for regular clients; only one-shot data-control reads of the clipboard and primary selection.
+//! fall back conservatively to copy-only. On a Wayland desktop this works for X11 apps (through
+//! XWayland); native Wayland apps are not seen and get no keys, only the clipboard and the primary
+//! selection are read.
 
 use x11rb::{
     connection::Connection,
@@ -74,6 +75,29 @@ pub(crate) fn foreground() -> Option<ForegroundWindow> {
         terminal: is_terminal_app(&name) || is_terminal_app(&instance),
         name,
         input_blocked: false,
+    })
+}
+
+/// Whether keys can be sent to the app in front. On a Wayland desktop only to X11 apps, through
+/// XWayland: other apps are never named as the active window there. Newer desktops (GNOME 47, KDE
+/// Plasma 6) pass such keys on themselves and first ask the person to allow "remote control": that
+/// question would come out of nowhere, so there it stays with copying.
+pub(crate) fn can_inject() -> bool {
+    if !super::wayland_session() {
+        return true;
+    }
+    static ASKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !wayland_windows() && !*ASKS.get_or_init(xwayland_asks) && foreground_id().is_some()
+}
+
+fn xwayland_asks() -> bool {
+    let command = |entry: std::io::Result<std::fs::DirEntry>| {
+        std::fs::read(entry.ok()?.path().join("cmdline")).ok()
+    };
+    std::fs::read_dir("/proc").into_iter().flatten().filter_map(command).any(|command| {
+        let mut words = command.split(|byte| *byte == 0);
+        words.next().is_some_and(|name| name.ends_with(b"Xwayland"))
+            && words.any(|word| word == b"-enable-ei-portal")
     })
 }
 

@@ -190,10 +190,10 @@ pub fn send_paste() -> Result<()> {
     Err(PlatformError::Unsupported("synthetic paste"))
 }
 
-/// Whether this session can inject a synthetic copy at all (not on Wayland).
+/// Whether a synthetic copy or paste can reach the app in front (on Wayland only X11 apps).
 pub fn can_inject_input() -> bool {
     #[cfg(target_os = "linux")]
-    return !crate::linux::wayland_session();
+    return imp_sel::can_inject();
     #[cfg(not(target_os = "linux"))]
     cfg!(any(windows, target_os = "macos"))
 }
