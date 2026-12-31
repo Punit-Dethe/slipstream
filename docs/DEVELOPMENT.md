@@ -108,7 +108,7 @@ cd android
 | `crates/cloudwind-shelf-core` | Shelf item model, SQLite store, shared-category sync, retention, clipboard capture rules, thumbnails, and link previews (OS-independent). |
 | `crates/cloudwind-platform` | Native Windows Shelf bindings: no-focus notch window, OLE drag-and-drop, hot zone, hover trigger, hotkeys, clipboard listener, and shell thumbnails. |
 | `crates/cloudwind-shelf-ui` | Screen-edge Shelf window (Slint). |
-| `crates/cloudwind-desktop` | On-demand native desktop app (Slint): Library, Send, and Settings. |
+| `crates/cloudwind-desktop` | On-demand native desktop app (Slint): Library, Devices, and Settings. |
 | `android/core` | Plain Kotlin: crypto, file format, keep-alive `LanHttp`, shelf sync, and outbox. |
 | `android/app` | Clipboard-first Android app (Jetpack Compose and WorkManager). |
 | `packaging/` | Windows zip & Inno Setup installer scripts and `cargo-about` third-party license config. |

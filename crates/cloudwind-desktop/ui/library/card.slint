@@ -5,15 +5,15 @@ import { DesktopTheme } from "../desktop_theme.slint";
 import { Icon } from "../icon.slint";
 import { LibCard } from "types.slint";
 
-// Dark glass, readable on any picture.
-component Disc inherits Rectangle {
+component BarIcon inherits Rectangle {
     in property <string> icon;
     in property <bool> filled;
+    in property <bool> on-picture;
     callback clicked();
     width: 29px;
-    height: 29px;
-    border-radius: 14.5px;
-    background: ta.has-hover ? DesktopTheme.glass-hover : DesktopTheme.glass;
+    height: 27px;
+    border-radius: 8px;
+    background: !ta.has-hover ? transparent : root.on-picture ? #ffffff30 : DesktopTheme.nav-pressed-bg;
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     Icon {
         x: (parent.width - self.width) / 2;
@@ -22,7 +22,7 @@ component Disc inherits Rectangle {
         height: 15px;
         name: root.icon;
         filled: root.filled;
-        ink: #ffffff;
+        ink: root.on-picture ? #ffffff : DesktopTheme.ink;
     }
 }
 
@@ -121,6 +121,7 @@ export component LibraryCard inherits Rectangle {
 
     property <bool> media: data.has-thumb && (data.kind == "image" || data.kind == "video");
     property <bool> actions: (ta.has-hover || root.menu-open) && data.kind != "";
+    property <bool> dark-bar: root.media || data.kind == "color" || (data.kind == "link" && data.has-thumb);
     property <length> pad: 15px;
     property <color> on-swatch: data.swatch-dark-text ? #111113 : #ffffff;
 
@@ -153,6 +154,12 @@ export component LibraryCard inherits Rectangle {
         // Cut to this size, with its round corners, in library/pictures.rs.
         source: data.thumb;
         image-fit: fill;
+    }
+    // A white picture still has an edge on a white page.
+    if root.media: Rectangle {
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: DesktopTheme.dark ? #ffffff14 : #00000014;
     }
 
     if data.kind == "video": Rectangle {
@@ -361,30 +368,34 @@ export component LibraryCard inherits Rectangle {
             }
         }
         // Inside, so that the card stays hovered while the pointer is on a button.
-        if root.actions: Disc {
-            x: root.width - 38px;
-            y: 9px;
-            icon: "eye";
-            clicked => { root.opened(); }
-        }
-        if root.actions: Disc {
-            x: root.width - 73px;
-            y: 9px;
-            icon: "copy";
-            clicked => { root.copy(); }
-        }
-        if root.actions && !data.is-quick-send: Disc {
-            x: root.width - 108px;
-            y: 9px;
-            icon: "star";
-            filled: data.favorite;
-            clicked => { root.star(); }
-        }
-        if root.actions && data.can-save: Disc {
-            x: root.width - 108px;
-            y: 9px;
-            icon: data.save-state == "saved" ? "check" : "save";
-            clicked => { root.save(); }
+        if root.actions: Rectangle {
+            x: root.width - self.width - 8px;
+            y: 8px;
+            width: buttons.preferred-width;
+            height: 31px;
+            border-radius: 10px;
+            background: root.dark-bar ? DesktopTheme.glass-hover : DesktopTheme.raised-bg;
+            drop-shadow-blur: 8px;
+            drop-shadow-offset-y: 1px;
+            drop-shadow-color: DesktopTheme.raised-shadow;
+            // A press between two buttons is not one on the card.
+            TouchArea { }
+            buttons := HorizontalLayout {
+                padding: 2px;
+                if !data.is-quick-send: BarIcon {
+                    icon: "star";
+                    filled: data.favorite;
+                    on-picture: root.dark-bar;
+                    clicked => { root.star(); }
+                }
+                if data.can-save: BarIcon {
+                    icon: data.save-state == "saved" ? "check" : "save";
+                    on-picture: root.dark-bar;
+                    clicked => { root.save(); }
+                }
+                BarIcon { icon: "copy"; on-picture: root.dark-bar; clicked => { root.copy(); } }
+                BarIcon { icon: "eye"; on-picture: root.dark-bar; clicked => { root.opened(); } }
+            }
         }
     }
 }

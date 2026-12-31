@@ -45,9 +45,33 @@ pub(crate) fn decode_fit(bytes: &[u8], max_w: u32, max_h: u32, cover: bool) -> a
     Ok(pixels(&resize(&picture, size(w), size(h))))
 }
 
-/// Fit into the box; a smaller picture grows up to `grow` times.
-pub(crate) fn decode_grown(bytes: &[u8], max_w: u32, max_h: u32, grow: f32, radius: f32) -> anyhow::Result<Pixels> {
-    let picture = decode(bytes)?;
+/// A site's 4:3 picture of a wide video, without the black bars above and below it.
+fn without_bars(picture: DynamicImage) -> DynamicImage {
+    let (w, h) = (picture.width(), picture.height());
+    let bar = h / 8;
+    if w * 3 != h * 4 || bar < 4 {
+        return picture;
+    }
+    let rgb = picture.to_rgb8();
+    let black = |y: u32| (0..w).step_by(4).all(|x| rgb.get_pixel(x, y).0.iter().all(|c| *c < 28));
+    if !(0..bar - 2).step_by(3).all(|y| black(y) && black(h - 1 - y)) {
+        return picture;
+    }
+    picture.crop_imm(0, bar, w, h - 2 * bar)
+}
+
+/// Fit into the box; a smaller picture grows up to `grow` times. `link`: it is the picture of a page.
+pub(crate) fn decode_grown(
+    bytes: &[u8],
+    (max_w, max_h): (u32, u32),
+    grow: f32,
+    radius: f32,
+    link: bool,
+) -> anyhow::Result<Pixels> {
+    let mut picture = decode(bytes)?;
+    if link {
+        picture = without_bars(picture);
+    }
     let (w, h) = (picture.width().max(1) as f32, picture.height().max(1) as f32);
     let f = (max_w as f32 / w).min(max_h as f32 / h).min(grow);
     let size = |v: f32| ((v * f).round() as u32).max(1);
@@ -201,6 +225,21 @@ mod tests {
         let link = decode_card(&png(500, 500), 240, 120, 14.0, Corners::Top).unwrap();
         let alpha = |x: usize, y: usize| link.as_slice()[y * 240 + x].a;
         assert_eq!((alpha(0, 0), alpha(0, 119)), (0, 255));
+    }
+
+    #[test]
+    fn the_picture_of_a_video_page_has_no_black_bars() {
+        let mut thumb = RgbaImage::from_pixel(480, 360, image::Rgba([12, 14, 10, 255]));
+        let size = |picture: &RgbaImage| {
+            let shown = without_bars(DynamicImage::ImageRgba8(picture.clone()));
+            (shown.width(), shown.height())
+        };
+        for y in 45..315 {
+            (0..480).for_each(|x| thumb.put_pixel(x, y, image::Rgba([90, 120, 200, 255])));
+        }
+        assert_eq!(size(&thumb), (480, 270));
+        thumb.put_pixel(240, 12, image::Rgba([255, 255, 255, 255]));
+        assert_eq!(size(&thumb), (480, 360), "something is written on the bar");
     }
 
     #[test]

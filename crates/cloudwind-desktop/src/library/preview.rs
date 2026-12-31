@@ -171,7 +171,7 @@ impl Library {
 
     /// The picture of the item, at the size of the room there is for it.
     pub(super) fn load_picture(&self) {
-        let (key, path, (w, h), grow, radius) = {
+        let (key, path, size, grow, radius, link) = {
             let mut guard = self.st.borrow_mut();
             let st = &mut *guard;
             let (room, scale) = (st.room, st.scale);
@@ -199,11 +199,12 @@ impl Library {
             }
             preview.made_for = Some(key.clone());
             let grow = if item.kind == "video" { VIDEO_GROWTH } else { 1.0 };
-            (key, format!("/api/shelf/items/{}/{source}", backend::encode(&item.id)), size, grow, PICTURE_RADIUS * scale)
+            let path = format!("/api/shelf/items/{}/{source}", backend::encode(&item.id));
+            (key, path, size, grow, PICTURE_RADIUS * scale, item.kind == "link")
         };
         self.spawn(
             true,
-            move |b| b.get(&path).and_then(|bytes| pictures::decode_grown(&bytes, w, h, grow, radius)),
+            move |b| b.get(&path).and_then(|bytes| pictures::decode_grown(&bytes, size, grow, radius, link)),
             move |l, res| {
                 {
                     let mut st = l.st.borrow_mut();

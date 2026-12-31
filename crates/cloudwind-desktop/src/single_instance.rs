@@ -9,8 +9,8 @@ pub const QUIT: &str = "quit";
 /// Legacy `"devices"` requests route into `"settings"`, where Devices now lives.
 pub fn normalize_page(page: &str) -> &'static str {
     match page.trim() {
-        "send" => "send",
-        "devices" | "settings" => "settings",
+        "send" | "devices" => "send",
+        "settings" => "settings",
         // Settings → Shortcuts (the shelf collection menu's "Shortcut…").
         "shortcuts" => "shortcuts",
         QUIT => QUIT,
@@ -418,7 +418,7 @@ mod tests {
         for page in ["library", "send", "settings", "shortcuts", QUIT] {
             assert_eq!(code_to_page(page_to_code(page)), page);
         }
-        assert_eq!(normalize_page("devices"), "settings");
+        assert_eq!(normalize_page("devices"), "send");
         assert_eq!(code_to_page(2), "settings");
         assert_eq!(normalize_page("unknown"), "library");
         assert_eq!(code_to_page(99), "library");

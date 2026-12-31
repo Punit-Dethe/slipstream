@@ -561,12 +561,16 @@ fn start_drag(weak: &slint::Weak<crate::MainWindow>, payload: cloudwind_platform
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if matches!(started, Some(cloudwind_platform::DragOutcome::Started)) {
+        #[cfg(target_os = "linux")]
+        use cloudwind_platform::linux::drag_in_progress;
+        #[cfg(target_os = "macos")]
+        use cloudwind_platform::macos::drag_in_progress;
         // It goes on by itself. The timer keeps itself until the end.
         let timer = std::rc::Rc::new(std::cell::RefCell::new(Some(Timer::default())));
         let (own, weak) = (timer.clone(), weak.clone());
         if let Some(timer) = timer.borrow().as_ref() {
             timer.start(TimerMode::Repeated, Duration::from_millis(32), move || {
-                if !cloudwind_platform::drag_in_progress() {
+                if !drag_in_progress() {
                     own.borrow_mut().take();
                     release_pointer(&weak);
                 }

@@ -17,7 +17,7 @@ Status: **ported** = new in the desktop app with this change; **in app** = the d
 | Dashboard item | Status | Where / why |
 | --- | --- | --- |
 | Agent status chip (Connecting / Online / Syncing) | in app | Every page shows a load error bar when the agent is unreachable; **Sync now** shows "Syncing…". |
-| Overview / Received / Settings tabs | in app | Library, Send, Devices, Settings pages. |
+| Overview / Received / Settings tabs | in app | Library, Devices (with sending) and Settings pages. |
 | Received badge (temporary item count) | in app | Library **Quick Send** tab count and the Send page's Received list. |
 | Sidebar summary: LAN address | in app | Devices → This PC (addresses and port). |
 | Pair Phone dialog (QR, copy code) | in app | Devices → Pair phone (QR rendered natively, copy code, new QR). |

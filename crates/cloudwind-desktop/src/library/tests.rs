@@ -207,6 +207,45 @@ fn cards_are_chosen_as_in_a_file_manager() {
 }
 
 #[test]
+fn a_double_click_opens_every_kind_of_card() {
+    let page = Page::new(8);
+    let kinds = ["text", "link", "code", "image", "file", "color", "secret", "video"];
+    for (item, kind) in page.fake.0.lock().unwrap().items.iter_mut().zip(kinds) {
+        item["kind"] = json!(kind);
+    }
+    page.lib.reload(false);
+    page.rest();
+    let click = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        let button = slint::platform::PointerEventButton::Left;
+        for event in [
+            slint::platform::WindowEvent::PointerMoved { position },
+            slint::platform::WindowEvent::PointerPressed { position, button },
+            slint::platform::WindowEvent::PointerReleased { position, button },
+        ] {
+            page.ui.window().dispatch_event(event);
+        }
+        settle(&page.ui);
+    };
+    for (index, kind) in kinds.iter().enumerate() {
+        let card = page.state().get_cards().iter().find(|card| card.index == index as i32).unwrap();
+        let (x, y) = (220.0 + 28.0 + card.x + 60.0, 135.0 + card.y + 80.0);
+        // Not a double click with the last one of the card before.
+        std::thread::sleep(Duration::from_millis(600));
+        click(x, y);
+        assert_eq!(page.chosen(), [format!("i{index}")], "{kind}");
+        assert!(!page.state().get_preview_open());
+        click(x, y);
+        page.rest();
+        assert_eq!(page.state().get_preview().id, format!("i{index}"), "{kind}");
+        assert!(page.state().get_preview_open(), "{kind}");
+        key(&page.ui, Key::Escape);
+        page.rest();
+        assert!(!page.state().get_preview_open(), "{kind}");
+    }
+}
+
+#[test]
 fn all_of_a_long_list_can_be_chosen() {
     let page = Page::new(1234);
     assert_eq!(page.state().get_total(), 1234);

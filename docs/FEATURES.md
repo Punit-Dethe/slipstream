@@ -38,6 +38,29 @@ Measured on **Windows 11 x64** on a **2,000-item library** *(40% images — 20% 
 
 ---
 
+## Desktop App: Your Library
+
+Open it from the tray icon (**Open Slipstream**). It closes completely when you close the window; the Shelf keeps working.
+
+- **Everything in one grid:** All, Starred, Quick Send and your collections are in the sidebar. The cards all have the same size.
+- **Narrow it down:** filter by text, code, links, images, videos, files or colours, by what is on this computer or only in the cloud, or search with `Ctrl+F`.
+- **Full-window preview:** double-click a card or press `Space`. The arrow keys go to the next one. Pictures, text, code and links are shown whole, next to where they came from and what can be done with them.
+- **Choose several:** `Ctrl+click`, `Shift+click` or `Ctrl+A`, then copy, add to a collection, send to a device or delete. A delete can be undone for 5 seconds.
+- **Drag:** onto a collection in the sidebar, or out of the window into another app. Drop files on the **Devices** page to send them.
+- **Room for the cards:** the button next to the name shrinks the sidebar to its icons.
+
+| Shortcut | Action |
+| --- | --- |
+| `Arrow keys`, `Home`, `End`, `Page Up` / `Page Down` | Move between cards (with `Shift`: choose several) |
+| `Space` / double-click | Preview |
+| `Enter` / `Ctrl+C` | Copy |
+| `Ctrl+F` or `/` | Search |
+| `Ctrl+N` | New note |
+| `Ctrl+E` | Edit or rename |
+| `Delete` | Delete, with Undo |
+
+---
+
 ## Keyboard Shortcuts & Fast Capture
 
 All global shortcuts can be recorded or cleared under **Desktop Settings → Shortcuts** (conflicts and reserved macOS chords are rejected before saving).
