@@ -9,7 +9,7 @@ final class ShareController: UIViewController {
         let content = ShareScreen(providers: inputs) { [weak self] in
             self?.extensionContext?.completeRequest(returningItems: nil)
         }
-        let host = UIHostingController(rootView: content.preferredColorScheme(.dark).tint(.primary))
+        let host = UIHostingController(rootView: content.preferredColorScheme(SharedConfig.appearance.scheme).tint(.primary))
         addChild(host)
         host.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(host.view)
@@ -59,7 +59,7 @@ private struct ShareScreen: View {
                 if let result {
                     Label(result, systemImage: "checkmark.circle")
                     Button { cleanup(); done() } label: {
-                        Text("Done").foregroundStyle(Color.blue)
+                        Text("Done").fontWeight(.medium)
                     }
                 } else if busy {
                     ProgressView("Preparing share…")
@@ -76,7 +76,7 @@ private struct ShareScreen: View {
                                 }
                             } label: {
                                 Label("Quick Send", systemImage: "paperplane")
-                                    .foregroundStyle(Color.blue)
+                                    .fontWeight(.semibold)
                             }
                         }
                     }
@@ -88,7 +88,7 @@ private struct ShareScreen: View {
                                         Text(category.name).lineLimit(1)
                                     } icon: {
                                         Image(systemName: category.isExcludedFromAll ? "mic.fill" : "folder.fill")
-                                            .foregroundStyle(collectionDisplayColor(category.color) ?? BrandColor.blue)
+                                            .foregroundStyle(collectionDisplayColor(category.color) ?? Theme.ink2)
                                     }
                                     if category.isLocked {
                                         Spacer()
@@ -102,7 +102,6 @@ private struct ShareScreen: View {
                         }
                         Button { newCategory = true } label: {
                             Label("New Collection", systemImage: "plus")
-                                .foregroundStyle(Color.blue)
                         }
                     }
                 }

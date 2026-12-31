@@ -329,6 +329,11 @@ enum SharedConfig {
         }
     }
 
+    static var appearance: Appearance {
+        get { defaults.string(forKey: "appearance").flatMap(Appearance.init) ?? .light }
+        set { defaults.set(newValue.rawValue, forKey: "appearance") }
+    }
+
     static var retainedLibrary: UUID? {
         get { defaults.string(forKey: "localLibrary").flatMap(UUID.init(uuidString:)) }
         set { defaults.set(newValue?.uuidString, forKey: "localLibrary") }

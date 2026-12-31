@@ -23,7 +23,9 @@ struct PhoneNetworkPath: Equatable {
 @MainActor
 final class ShelfModel: ObservableObject {
     @Published private(set) var pairing: Pairing?
-    @Published private(set) var shelf = Shelf()
+    @Published private(set) var shelf = Shelf() { didSet { home = HomeShelf(shelf) } }
+    /// What the first page shows of `shelf`.
+    private(set) var home = HomeShelf()
     @Published private(set) var pendingDeletion: PendingDeletion?
     @Published private(set) var inbox = Inbox()
     @Published private(set) var progress: TransferProgress?
@@ -114,6 +116,7 @@ final class ShelfModel: ObservableObject {
     private var lastPath: PhoneNetworkPath?
 
     let demo: String?
+    private var demoFiles: [String: URL] = [:]
 
     init(demo: String? = nil) {
         self.demo = demo
@@ -338,6 +341,8 @@ final class ShelfModel: ObservableObject {
     }
 
     private func restart(manual: Bool = false) {
+        // The sample library keeps the state it was made with.
+        guard demo == nil else { return }
         let prior = loop
         prior?.cancel()
         wakeWait?()
@@ -683,7 +688,7 @@ final class ShelfModel: ObservableObject {
         nudgeWork()
     }
 
-    func receivedFile(_ entry: Received) -> URL? { disk?.receivedFile(entry) }
+    func receivedFile(_ entry: Received) -> URL? { demo == nil ? disk?.receivedFile(entry) : demoFiles[entry.id] }
 
     func cachedClipFile(_ clip: Clip) -> URL? {
         guard let library, let hash = clip.blobHash else { return nil }
@@ -1540,97 +1545,105 @@ final class ShelfModel: ObservableObject {
         } catch { message = error.localizedDescription }
     }
 
-    private func demoThumb(_ c1: UInt32, _ c2: UInt32, _ c3: UInt32, _ accent: UInt32) -> Data {
-        func ui(_ h: UInt32, _ a: CGFloat = 1) -> CGColor {
-            UIColor(red: CGFloat((h >> 16) & 255) / 255, green: CGFloat((h >> 8) & 255) / 255,
-                    blue: CGFloat(h & 255) / 255, alpha: a).cgColor
-        }
-        let size = CGSize(width: 320, height: 200)
-        return UIGraphicsImageRenderer(size: size).pngData { ctx in
-            let cg = ctx.cgContext
-            if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                  colors: [ui(c1), ui(c2), ui(c3)] as CFArray, locations: [0, 0.52, 1]) {
-                cg.drawLinearGradient(g, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
-            }
-            cg.setFillColor(ui(accent, 0.8)); cg.fillEllipse(in: CGRect(x: 180, y: 28, width: 92, height: 92))
-            cg.setFillColor(ui(0xFFFFFF, 0.28)); cg.fillEllipse(in: CGRect(x: 38, y: 84, width: 112, height: 112))
-        }
-    }
-
     private func seedDemo() {
-        pairing = Pairing(fingerprint: String(repeating: "a", count: 64), port: 47615,
-                          pcName: "Studio PC", addresses: [])
-        connectionState = .connected
+        #if DEBUG
+        let screen = demo?.dropFirst("--screenshot-".count) ?? ""
+        let now = Int64(Date().timeIntervalSince1970)
         phoneName = "iPhone"
+        if screen.hasPrefix("home-new") { return }
+        let crowded = screen.hasPrefix("home-long")
+        pairing = Pairing(fingerprint: String(repeating: "a", count: 64), port: 47615,
+                          pcName: crowded ? "Workstation in the attic studio by the window" : "Studio PC", addresses: [])
+        connectionState = crowded ? .offline : .connected
+        queued = crowded ? 2 : 0
         lastSync = Date()
-        let categories = [
+        if screen.hasPrefix("home-empty") { return }
+
+        var categories = [
             Category(id: "ideas", name: "Ideas", color: nil, order: 0, updated: 1),
-            Category(id: "references", name: "References", color: "#1B3328", order: 1, updated: 1),
-            Category(id: "projects", name: "Projects", color: "#3E1D24", order: 2, updated: 1)
+            Category(id: "travel", name: "Travel", color: "#18353B", order: 1, updated: 1),
+            Category(id: "studio", name: "Studio", color: "#40271E", order: 2, updated: 1),
+            Category(id: "reading", name: "Reading", color: "#3A2E1B", order: 3, updated: 1)
         ]
-        shelf.categories = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
-        if demo == "--screenshot-cards" || demo == "--screenshot-cards-light" {
-            let items: [Clip] = [
-                Clip(id: "k-01", kind: "image", category: "ideas", name: "carina-nebula.jpg", mime: "image/jpeg",
-                     source: "Finder", size: 430_000, created: 120, updated: 1, favorite: true, has_file: true,
-                     has_thumb: false, inAll: true, picture: demoThumb(0x1B3A7A, 0x4278C6, 0xD98B5F, 0xFFF2D6)),
-                Clip(id: "k-02", kind: "file", category: "ideas", name: "studio-walkthrough.mp4", mime: "video/mp4",
-                     source: "Finder", size: 8_200_000, created: 110, updated: 1, favorite: false, has_file: true,
-                     has_thumb: false, blobHash: "demo-remote", inAll: true, picture: demoThumb(0x1D3B32, 0x3E7866, 0x8AB5A4, 0xE8F5EE)),
-                Clip(id: "k-03", kind: "link", category: "ideas", text: "https://open.spotify.com/artist/coldplay",
-                     title: "Coldplay", url: "https://open.spotify.com/artist/coldplay", source: "Safari", size: 40,
-                     created: 100, updated: 1, favorite: false, has_file: false, has_thumb: false, inAll: true,
-                     picture: demoThumb(0x1C2648, 0x2855A8, 0x66B2FF, 0xFFE082), image_kind: "preview"),
-                Clip(id: "k-04", kind: "link", category: "ideas", text: "https://linear.app/method",
-                     title: "The Linear Method: practices for building software", url: "https://linear.app/method",
-                     source: "Safari", size: 25, created: 90, updated: 1, favorite: false, has_file: false, has_thumb: false, inAll: true),
-                Clip(id: "k-05", kind: "color", category: "ideas", text: "#E06D53", color: "#E06D53",
-                     source: "Figma", size: 7, created: 80, updated: 1, favorite: true, has_file: false, has_thumb: false, inAll: true),
-                Clip(id: "k-06", kind: "color", category: "ideas", text: "#1B3A6B", color: "#1B3A6B",
-                     source: "Figma", size: 7, created: 70, updated: 1, favorite: false, has_file: false, has_thumb: false, inAll: true),
-                Clip(id: "k-07", kind: "file", category: "ideas", name: "settings-schema.json", mime: "application/json",
-                     source: "Finder", size: 14_336, created: 60, updated: 1, favorite: false, has_file: true, has_thumb: false,
-                     blobHash: "demo-remote", inAll: true),
-                Clip(id: "k-08", kind: LibraryContent.lockedKind, category: "ideas", title: "API key", custom_title: "Google API key",
-                     source: "Chrome", size: 0, created: 50, updated: 1, favorite: false, has_file: false, has_thumb: false,
-                     inAll: true, secret: "api_key"),
-                Clip(id: "k-09", kind: "text", category: "ideas", text: "Pick up oat milk.",
-                     source: "iPhone", size: 17, created: 40, updated: 1, favorite: false, has_file: false, has_thumb: false, inAll: true),
-                Clip(id: "k-10", kind: "text", category: "ideas",
-                     text: "Rewrite this paragraph so it reads clearly for a non-technical reader and keeps all key release dates and rollout notes in order.",
-                     source: "Notes", size: 132, created: 30, updated: 1, favorite: true, has_file: false, has_thumb: false, inAll: true),
-                Clip(id: "k-11", kind: "code", category: "ideas",
-                     text: "func lanAuthToken(key: Data) -> String {\n  let mac = HMAC<SHA256>.authenticationCode(for: msg, using: key)\n  return hex(mac)\n}",
-                     source: "Xcode", size: 120, created: 20, updated: 1, favorite: false, has_file: false, has_thumb: false, inAll: true),
-                Clip(id: "k-12", kind: "text", category: "ideas", text: "Release 0.2.1 notes with changelog and polished cards.",
-                     source: "Docs", rich_html: "<b>Release 0.2.1</b> notes with <a href=\"https://slipstream.dev\">changelog</a> and <i>polished cards</i>.",
-                     size: 98, created: 10, updated: 1, favorite: false, has_file: false, has_thumb: false, has_rich: true, inAll: true)
-            ]
-            for item in items { shelf.items[item.id] = item }
-        } else {
-            for (index, sample) in [
-                ("text", "Use the quieter layout with a single header and more space around the content."),
-                ("link", "https://example.org/design"),
-                ("color", "#0A84FF"),
-                ("text", "Sketch the shelf layout before Friday.")
-            ].enumerated() {
-                let id = "sample-\(index)"
-                shelf.items[id] = Clip(id: id, kind: sample.0, category: "ideas", text: sample.1,
-                                       color: sample.0 == "color" ? sample.1 : nil, source: "Studio PC",
-                                       size: Int64(sample.1.utf8.count), created: Int64(index), updated: 1,
-                                       favorite: index == 0, has_file: false, has_thumb: false)
+        if crowded {
+            categories[0].name = "Everything we might still want to do with the old boathouse"
+            for index in 0..<14 {
+                let colors = ["#1A2B45", "#3E1D24", "#1B3328", "#2B3321", nil]
+                categories.append(Category(id: "more-\(index)", name: ["Recipes", "Gift ideas", "Garden", "Workshop drawings 2026"][index % 4],
+                                           color: colors[index % 5], order: 4 + index, updated: 1))
             }
         }
+        func item(_ id: String, _ kind: String, _ minutes: Int64, _ places: [String], text: String? = nil, title: String? = nil,
+                  name: String? = nil, mime: String? = nil, source: String, rich: String? = nil, size: Int64 = 40,
+                  star: Bool = false, remote: Bool = false, picture: Data? = nil) -> Clip {
+            Clip(id: "demo-" + id, kind: kind, category: places.first, text: text, title: title, url: kind == "link" ? text : nil,
+                 color: kind == "color" ? text : nil, name: name, mime: mime, source: source, rich_html: rich, size: size,
+                 created: (now - minutes * 60) * 1000, updated: 1, favorite: star, has_file: name != nil, has_thumb: false,
+                 has_rich: rich != nil, categories: places, blobHash: remote ? "demo-remote" : nil, inAll: true, picture: picture,
+                 image_kind: kind == "link" && picture != nil ? "preview" : nil)
+        }
+        var items: [Clip] = [
+            item("photo", "image", 3, ["travel"], name: "Dunes at noon.jpg", mime: "image/jpeg", source: "Photos", size: 2_430_000,
+                 star: true, picture: DemoArt.dunes),
+            item("text", "text", 12, ["ideas"], text: "Keep the header quiet. The pictures do the talking.", source: "Notes"),
+            item("link", "link", 26, ["reading"], text: "https://fieldnotes.example.org/north-coast",
+                 title: "Walking the North Coast in Nine Days", source: "Safari", picture: DemoArt.walk),
+            item("code", "code", 48, ["studio"], text: "func melt(_ edge: Color, at height: CGFloat) -> some View {\n  // The picture ends in its own colour.\n  let steps = [0.0, 0.42, 0.96]\n  return LinearGradient(\n    colors: steps.map(edge.opacity),\n    startPoint: .top,\n    endPoint: .bottom\n  )\n  .frame(height: height)\n}",
+                 source: "Xcode", size: 260),
+            item("color", "color", 75, ["studio"], text: "#E4572E", source: "Figma", star: true),
+            item("video", "file", 130, ["travel"], name: "Fog lifting.mp4", mime: "video/mp4", source: "Photos", size: 48_200_000,
+                 remote: true, picture: DemoArt.pines),
+            item("file", "file", 190, ["studio"], name: "Boathouse plans.pdf", mime: "application/pdf", source: "Finder", size: 2_400_000),
+            item("note", "text", 300, ["ideas"], text: "For the cabin: two lamps, the long table, wool blankets, matches, the good knife, coffee for six mornings and the map with the pencil marks. Ask Sam about the boat before Thursday.",
+                 source: "Notes", size: 180),
+            item("site", "link", 1_500, ["reading"], text: "https://example.org/type/spacing", source: "Safari"),
+            item("rich", "text", 1_700, ["reading"], text: "Release notes: calmer cards, larger pictures and a page that starts with what came last.",
+                 source: "Docs", rich: "<b>Release notes</b>: calmer cards, <i>larger pictures</i> and a page that starts with <a href=\"https://example.org\">what came last</a>."),
+            item("coast", "image", 2_900, ["travel"], name: "Harbour.jpg", mime: "image/jpeg", source: "Photos", size: 3_100_000,
+                 star: true, picture: DemoArt.coast),
+            item("short", "text", 4_400, ["ideas"], text: "Oat milk", source: "iPhone"),
+            item("tiles", "image", 5_900, ["studio"], name: "Tile pattern.png", mime: "image/png", source: "Figma", size: 640_000, picture: DemoArt.tiles),
+            item("snow", "image", 7_300, ["travel"], name: "First snow.jpg", mime: "image/jpeg", source: "Photos", size: 2_900_000, picture: DemoArt.snow)
+        ]
+        if crowded {
+            items[0].name = "A very long file name that somebody forgot to shorten before sending it (final, really final) 2.jpg"
+            items[1].text = "https://example.org is not a link here, only a word that is much too long: Donaudampfschifffahrtsgesellschaftskapitän."
+        }
+        if screen.hasPrefix("home-one") {
+            items = [items[1]]
+            categories = [categories[0]]
+        }
+        var seeded = Shelf()
+        seeded.categories = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
+        seeded.items = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        shelf = seeded
         if demoLocks { seedLocks() }
-        let sample = OutboxItem(id: String(repeating: "a", count: 32), kind: "text",
-                                text: "Bring the revised notes to the next review.", size: 43, created: 1)
-        inbox.received = [Received(item: sample)]
         rawShelf = shelf
+        if screen.hasPrefix("home-one") { return }
+
+        func sent(_ mark: String, _ kind: String, _ minutes: Int64, text: String? = nil, name: String? = nil, mime: String? = nil,
+                  size: Int64 = 40) -> OutboxItem {
+            OutboxItem(id: String(repeating: mark, count: 32), kind: kind, name: name, mime: mime, text: text, size: size,
+                       created: now - minutes * 60)
+        }
+        inbox.pending = [sent("a", "file", 2, name: "Boathouse walkthrough.mov", mime: "video/quicktime", size: 1_420_000_000)]
+        let photo = sent("b", "file", 9, name: "Ridge line.jpg", mime: "image/jpeg", size: 1_900_000)
+        inbox.received = [
+            Received(item: photo, filename: photo.name),
+            Received(item: sent("c", "text", 34, text: "Bring the revised notes to the next review.")),
+            Received(item: sent("d", "link", 180, text: "https://example.org/tickets")),
+            Received(item: sent("e", "file", 1_600, name: "Budget 2027.xlsx", mime: "application/vnd.ms-excel", size: 48_000),
+                     filename: "Budget 2027.xlsx")
+        ]
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("demo-ridge.jpg")
+        try? DemoArt.pines.write(to: file)
+        demoFiles[photo.id] = file
+        #endif
     }
 
     private func seedLocks() {
         hasLockKey = true
-        shelf.categories["private"] = Category(id: "private", name: "Private", color: "#3A2E1B", order: 3, updated: 1, locked: true)
+        shelf.categories["private"] = Category(id: "private", name: "Private", color: "#3E1D24", order: 4, updated: 1, locked: true)
         let protected: [(String, String?, Bool)] = [("api_key", "Payment test key", false), ("password", nil, false),
                                                     (SecretKind.file, "Rental agreement", true)]
         for (index, sample) in protected.enumerated() {
@@ -1638,7 +1651,7 @@ final class ShelfModel: ObservableObject {
             shelf.items[id] = Clip(id: id, kind: LibraryContent.lockedKind, category: "ideas",
                                    title: SecretKind.label(sample.0, isFile: sample.2), custom_title: sample.1,
                                    source: "Studio PC", size: 0,
-                                   created: Int64(Date().timeIntervalSince1970) - Int64(3_600 * (3 - index)), updated: 1,
+                                   created: Int64(Date().timeIntervalSince1970 * 1000) - Int64(60_000 * (3 - index)), updated: 1,
                                    favorite: false, has_file: false, has_thumb: false, secret: sample.0)
         }
         guard demo == "--screenshot-locked-open" else { return }

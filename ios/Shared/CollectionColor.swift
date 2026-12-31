@@ -1,14 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// Shared brand accent tokens matching Android's DarkCwColors.
-enum BrandColor {
-    static let blue = Color(red: 0x0A / 255.0, green: 0x84 / 255.0, blue: 0xFF / 255.0)
-    static let amber = Color(red: 0xFF / 255.0, green: 0x9F / 255.0, blue: 0x0A / 255.0)
-    static let green = Color(red: 0x30 / 255.0, green: 0xD1 / 255.0, blue: 0x58 / 255.0)
-    static let red = Color(red: 0xFF / 255.0, green: 0x45 / 255.0, blue: 0x3A / 255.0)
-}
-
 private func hueToRGB(_ p: Double, _ q: Double, _ tIn: Double) -> Double {
     var t = tIn
     if t < 0 { t += 1 }
@@ -68,15 +60,25 @@ func parseCollectionHexRGB(_ value: String?) -> (Double, Double, Double)? {
     )
 }
 
-/// Parses a stored collection hex color and lifts dark values for folder icons and swatches.
+/// The same hue on a light page: deep enough to be seen on white, still clearly its colour.
+func deepenCollectionRGB(_ r: Double, _ g: Double, _ b: Double) -> (Double, Double, Double) {
+    let (r, g, b) = liftCollectionRGB(r, g, b)
+    let l = (max(r, max(g, b)) + min(r, min(g, b))) / 2
+    guard l > 0.46 else { return (r, g, b) }
+    let k = 0.46 / l
+    return (r * k, g * k, b * k)
+}
+
+/// Parses a stored collection color. Dark values are lifted on a dark page; on a light one every color is set deeper.
 func collectionDisplayColor(_ value: String?) -> Color? {
-    guard let (r, g, b) = parseCollectionHexRGB(value) else { return nil }
-    let (nr, ng, nb) = liftCollectionRGB(r, g, b)
-    return Color(red: nr, green: ng, blue: nb)
+    collectionSwatchUIColor(value).map { Color(uiColor: $0) }
 }
 
 func collectionSwatchUIColor(_ value: String?) -> UIColor? {
     guard let (r, g, b) = parseCollectionHexRGB(value) else { return nil }
-    let (nr, ng, nb) = liftCollectionRGB(r, g, b)
-    return UIColor(red: nr, green: ng, blue: nb, alpha: 1.0)
+    let dark = liftCollectionRGB(r, g, b), light = deepenCollectionRGB(r, g, b)
+    return UIColor { traits in
+        let c = traits.userInterfaceStyle == .dark ? dark : light
+        return UIColor(red: c.0, green: c.1, blue: c.2, alpha: 1)
+    }
 }
