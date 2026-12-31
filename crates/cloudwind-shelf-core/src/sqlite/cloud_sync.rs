@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::*;
 
 pub(super) fn migrate_v22(tx: &rusqlite::Transaction<'_>) -> Result<()> {
@@ -1015,6 +1017,25 @@ impl SqliteStore {
             .prepare("SELECT DISTINCT bucket FROM cloud_rows WHERE hash = ?1")
             .db()?;
         let rows = stmt.query_map([hash], |r| r.get(0)).db()?;
+        rows.collect::<rusqlite::Result<_>>().db()
+    }
+
+    /// Shards with a file that is not here yet and can be downloaded.
+    pub fn cloud_waiting_buckets(&self, blob_prefix: &str, max: u64) -> Result<BTreeSet<u8>> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT DISTINCT r.bucket FROM items p
+                 JOIN cloud_rows r ON r.kind = 1 AND r.uid = p.sync_uid
+                 JOIN cloud_inventory i ON i.key = ?1 || r.hash
+                 WHERE p.ptype = 'pending_file' AND r.size <= ?2 AND i.health >= 0 AND i.bytes = r.size
+                   AND NOT EXISTS (SELECT 1 FROM cloud_file_errors e
+                                   WHERE e.hash = r.hash AND e.direction = 0)",
+            )
+            .db()?;
+        let rows = stmt
+            .query_map(params![blob_prefix, to_db(max)], |r| r.get(0))
+            .db()?;
         rows.collect::<rusqlite::Result<_>>().db()
     }
 

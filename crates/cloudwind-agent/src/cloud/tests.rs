@@ -2748,6 +2748,69 @@ fn removing_a_previously_kept_collection_cleans_unchanged_shards() {
 }
 
 #[test]
+fn a_finished_removal_is_not_looked_for_at_every_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = shelf(dir.path(), 1);
+    let cloud = Fake::default();
+    let (kept, removed) = (cat(&a, "Kept"), cat(&a, "Removed"));
+    for i in 0..10 {
+        note(&a, &kept, &format!("stays {i}"));
+    }
+    let item = note(&a, &removed, "leaves");
+    let in_drive = || drive_items(&cloud).contains_key(&item.id.0);
+    // The first pass after a start.
+    let start = || {
+        let reads = cloud.offsets().len();
+        flush(&mut computer(a.clone(), &cloud, 1));
+        cloud.offsets().len() - reads
+    };
+    start();
+    a.set_category_backup(&removed, false, true).unwrap();
+    assert!(start() > 0);
+    assert!(!in_drive());
+    // It may read its own new files once.
+    start();
+    assert_eq!(start(), 0);
+    // Removed once more after it was back, and after what was there had been kept.
+    a.set_category_backup(&removed, true, false).unwrap();
+    start();
+    assert!(in_drive());
+    a.set_category_backup(&removed, false, false).unwrap();
+    start();
+    assert!(in_drive());
+    a.set_category_backup(&removed, true, false).unwrap();
+    a.set_category_backup(&removed, false, true).unwrap();
+    start();
+    assert!(!in_drive());
+    start();
+    assert_eq!(start(), 0);
+}
+
+#[test]
+fn a_waiting_file_does_not_wait_for_changes_to_be_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let shared = cat(&a, "Shared");
+    let file = pdf(&a, &shared, b"made while B was off");
+    let uid = a.cloud_item_uid(&file.id).unwrap().unwrap();
+    flush(&mut computer(a, &cloud, 1));
+    note(&b, &cat(&b, "Own"), "made on B");
+    let mut engine = computer(b.clone(), &cloud, 2);
+    cloud.next_put_fault(Fault::NetworkDown);
+    assert!(engine
+        .tick(Tick {
+            flush: true,
+            ..Tick::default()
+        })
+        .is_err());
+    engine.file_handle().wait_idle();
+    let item = b.cloud_pending_item(&uid).unwrap().unwrap();
+    assert!(b.cloud_file_here(&item).unwrap());
+}
+
+#[test]
 fn removing_all_from_drive_keeps_items_that_other_collections_back_up() {
     let dir = tempfile::tempdir().unwrap();
     let cloud = Fake::default();

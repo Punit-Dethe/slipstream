@@ -36,6 +36,7 @@ const SILENT: i64 = 180 * 24 * 60 * 60;
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 const STATE_READERS: usize = 4;
+const REMOVAL_CHECKED: &str = "cloud_removal_checked";
 
 fn poll_interval(quiet: bool) -> i64 {
     if quiet {
@@ -107,6 +108,8 @@ pub struct Engine<S, C> {
     full: bool,
     work: BTreeSet<u8>,
     file_work: BTreeSet<u8>,
+    /// The collections taken out of Drive, and the shards whose last write is known to be without them.
+    removal: Option<(String, BTreeSet<u8>)>,
     text_counts: [(u64, u64); 65],
     takeover: BTreeSet<String>,
     status: Status,
@@ -151,6 +154,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             full: false,
             work: (0..=COLLECTIONS).collect(),
             file_work: BTreeSet::new(),
+            removal: None,
             text_counts: [(0, 0); 65],
             takeover: BTreeSet::new(),
             status: Status::default(),
@@ -409,6 +413,15 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         }
         if all_batch_ready {
             self.shelf.cloud_finish_all_batch(now)?;
+        }
+        if !self.work.is_empty() {
+            // Files that only have to be downloaded do not wait until everything here is sent.
+            let waiting = self
+                .shelf
+                .cloud_waiting_buckets(BLOB, self.limits.automatic_download_bytes)?;
+            if !waiting.is_empty() {
+                self.files.start_background(self.limits, waiting);
+            }
         }
         let publication = self.publish(&writer, now, options.flush);
         if publication.is_ok() {
@@ -976,9 +989,45 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         Ok(())
     }
 
+    /// Looking for removed collections in the previous writes reads each of them from Drive again,
+    /// so it happens once, and once more when other collections are removed.
+    fn check_removal(&mut self, removed: &BTreeSet<String>) -> anyhow::Result<()> {
+        let mut digest = Sha256::new();
+        for uid in removed {
+            digest.update(uid);
+            digest.update([0]);
+        }
+        let digest = format!("{:x}", digest.finalize());
+        if self.removal.as_ref().is_some_and(|(prior, _)| *prior == digest) {
+            return Ok(());
+        }
+        let done = self.shelf.try_meta(REMOVAL_CHECKED)?;
+        let clean = if done.as_deref() == Some(digest.as_str()) {
+            (0..=COLLECTIONS).collect()
+        } else {
+            // Not true any more, even if the same collections are removed again later.
+            if done.is_some_and(|done| !done.is_empty()) {
+                self.shelf.set_meta(REMOVAL_CHECKED, "")?;
+            }
+            BTreeSet::new()
+        };
+        self.removal = Some((digest, clean));
+        Ok(())
+    }
+
+    fn removal_clean(&mut self, bucket: u8) -> anyhow::Result<()> {
+        if let Some((digest, clean)) = &mut self.removal {
+            if clean.insert(bucket) && clean.len() == usize::from(COLLECTIONS) + 1 {
+                self.shelf.set_meta(REMOVAL_CHECKED, digest)?;
+            }
+        }
+        Ok(())
+    }
+
     fn publish(&mut self, writer: &str, now: i64, flush: bool) -> anyhow::Result<bool> {
         let writes = self.shelf.cloud_writes()?;
         let removed = self.shelf.cloud_removed_collections()?;
+        self.check_removal(&removed)?;
         let mut changed = false;
         let mut failure = None;
         let buckets = self.work.iter().rev().copied().collect::<Vec<_>>();
@@ -1132,11 +1181,16 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             if let Some(pending) = pending {
                 self.abandon_write(pending)?;
             }
+            self.removal_clean(bucket)?;
             return Ok(None);
         }
         let mut kept = None;
         if let Some(active) = active.filter(|write| write.digest == digest && !retired) {
-            if !removed.is_empty() {
+            let clean = self
+                .removal
+                .as_ref()
+                .is_some_and(|(_, clean)| clean.contains(&bucket));
+            if !removed.is_empty() && !clean {
                 kept = Some(self.kept_rows(bucket, writes, removed)?);
             }
             // A selection digest omits previously withheld rows. Their memberships
@@ -1148,6 +1202,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 if let Some(pending) = pending.take() {
                     self.abandon_write(pending)?;
                 }
+                self.removal_clean(bucket)?;
                 if self.shelf.cloud_object_health(&active.key)? == Some(1) {
                     return Ok(None);
                 }
@@ -1302,6 +1357,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             self.shelf.cloud_reference(&write.key, hash)?;
         }
         self.shelf.cloud_commit_write(&write.key)?;
+        self.removal_clean(bucket)?;
         if self.shelf.cloud_commit_coverage(bucket)? {
             self.shelf.cloud_mark_rebuild(bucket)?;
         }
