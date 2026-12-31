@@ -151,7 +151,7 @@ no-fcm:    phone stays idle in background; transfers arrive when the app is open
 
 ### PC side
 
-Wakes are coalesced: one wake covers every batch queued while it runs. Unanswered wakes back off at 30 s, 60 s, … up to 30 minutes, with at most 2 wakes per episode. Any phone contact resets the backoff. No thread runs and no HTTP client exists until a send is queued for a phone with a registration. Each wake episode runs on one short-lived thread that exits when it's done. The shelf and UI threads never wait on the network. The registration is stored with the paired phone in `paired_devices.json` and removed on unpair. Details: [LAN_PROTOCOL.md → Push wake](LAN_PROTOCOL.md#push-wake-slipstream-protocol-version-1).
+Wakes are coalesced: one wake covers every batch queued while it runs. A wake that is not answered within 10 s is sent once more, because Google can lose one or deliver it late. Unanswered wakes then back off at 10 s, 20 s, … up to 60 s, with at most 3 wakes per episode. Any phone contact resets the backoff. No thread runs and no HTTP client exists until a send is queued for a phone with a registration. Each wake episode runs on one short-lived thread that exits when it's done. The shelf and UI threads never wait on the network. The registration is stored with the paired phone in `paired_devices.json` and removed on unpair. Details: [LAN_PROTOCOL.md → Push wake](LAN_PROTOCOL.md#push-wake-slipstream-protocol-version-1).
 
 ## Abuse model and limits
 

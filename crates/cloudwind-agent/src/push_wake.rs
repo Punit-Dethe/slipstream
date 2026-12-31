@@ -131,7 +131,10 @@ pub(crate) struct Timing {
     /// not running the app, so the wake goes out at once instead of after `grace`. `None` always
     /// waits out `grace`.
     pub idle_skip_grace_after: Option<Duration>,
-    /// How long to wait for the woken phone to reach the outbox.
+    /// How long to wait after the first wake. A phone reacts within 3 s, also from deep sleep.
+    /// One that does not has mostly not got the message, so it is sent once more.
+    pub first_timeout: Duration,
+    /// How long to wait for the woken phone to reach the outbox after that.
     pub connect_timeout: Duration,
     /// Minimum spacing between wakes for one phone; also the first backoff step.
     pub min_interval: Duration,
@@ -151,12 +154,13 @@ impl Default for Timing {
             grace: Duration::from_millis(250),
             listener_grace: Duration::from_secs(1),
             idle_skip_grace_after: Some(Duration::from_secs(5)),
+            first_timeout: Duration::from_secs(10),
             connect_timeout: Duration::from_secs(20),
             min_interval: Duration::from_secs(10),
             // Cap backoff at `max_hold` (60 s) so a new user send is never silently dropped
             // for 30 minutes after an earlier missed wake (there is no idle periodic poller).
             max_backoff: Duration::from_secs(60),
-            max_attempts: 2,
+            max_attempts: 3,
             max_hold: Duration::from_secs(60),
         }
     }
@@ -421,7 +425,19 @@ impl PushWake {
                 WakeOutcome::Sent => {
                     self.note_sent(device_id, sent_at);
                     self.log(device_id, "wake sent (relay accepted it)");
-                    if self.wait_for_contact(device_id, sent_at, self.timing.connect_timeout) {
+                    // A phone that did not answer before is likely off or away.
+                    let again = attempts == 1
+                        && self
+                            .lock()
+                            .devices
+                            .get(device_id)
+                            .is_some_and(|d| d.failures == 0);
+                    let patience = if again {
+                        self.timing.first_timeout
+                    } else {
+                        self.timing.connect_timeout
+                    };
+                    if self.wait_for_contact(device_id, sent_at, patience) {
                         let ms = sent_at.elapsed().as_millis();
                         self.log(
                             device_id,
@@ -433,10 +449,12 @@ impl PushWake {
                         device_id,
                         &format!(
                             "phone did not connect within {} s of the wake",
-                            self.timing.connect_timeout.as_secs()
+                            patience.as_secs()
                         ),
                     );
-                    self.note_failure(device_id);
+                    if !again {
+                        self.note_failure(device_id);
+                    }
                 }
                 WakeOutcome::Gone => {
                     self.log(device_id, "relay returned 410 (FCM token dead), registration forgotten until the phone sends a new one");
@@ -553,10 +571,11 @@ mod tests {
             grace: Duration::from_millis(60),
             listener_grace: Duration::from_millis(60),
             idle_skip_grace_after: None,
+            first_timeout: Duration::from_millis(150),
             connect_timeout: Duration::from_millis(150),
             min_interval: Duration::from_millis(40),
             max_backoff: Duration::from_millis(400),
-            max_attempts: 2,
+            max_attempts: 3,
             max_hold: Duration::from_millis(200),
         }
     }
@@ -757,8 +776,8 @@ mod tests {
         let r = rig(WakeOutcome::Sent, fast(), true);
         r.wake.on_ready(&r.dev);
         wait_idle(&r);
-        // Two attempts per episode, spaced by the backoff, then give up.
-        assert_eq!(sent(&r), 2);
+        // One wake, one soon after in case it got lost, one more after the backoff, then give up.
+        assert_eq!(sent(&r), 3);
         let failures = r
             .wake
             .lock()
@@ -771,7 +790,7 @@ mod tests {
         // A new batch right away is held by the backoff (80 ms) and gets one more try at most.
         r.wake.on_ready(&r.dev);
         wait_idle(&r);
-        assert!(sent(&r) <= 4);
+        assert!(sent(&r) <= 6);
 
         // With a long backoff the next episode gives up immediately (fallback: periodic check).
         let mut t = fast();
@@ -827,6 +846,36 @@ mod tests {
             !log.contains(&r.dev),
             "the log names phones by a short hash only"
         );
+    }
+
+    /// Google can deliver a wake late or not at all.
+    #[test]
+    fn a_lost_wake_is_soon_sent_again_but_not_to_a_phone_that_is_away() {
+        let mut t = fast();
+        t.first_timeout = Duration::from_millis(100);
+        t.connect_timeout = Duration::from_secs(1);
+        let r = rig(WakeOutcome::Sent, t, true);
+        let start = Instant::now();
+        r.wake.on_ready(&r.dev);
+        while sent(&r) < 2 {
+            assert!(start.elapsed() < Duration::from_secs(5), "not sent again");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(start.elapsed() < Duration::from_millis(900), "{:?}", start.elapsed());
+        wait_idle(&r);
+        assert_eq!(sent(&r), 3);
+
+        // Nobody answered. The next one has the usual pace from the start.
+        std::thread::sleep(t.max_backoff);
+        r.wake.on_ready(&r.dev);
+        while sent(&r) < 4 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(sent(&r), 4);
+        r.wake.note_contact(&r.dev);
+        r.queue.pending.store(false, Ordering::SeqCst);
+        wait_idle(&r);
     }
 
     /// A transient relay failure (PC just woke, Wi-Fi still coming up) is retried within the
