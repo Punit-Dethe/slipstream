@@ -76,10 +76,18 @@ pub(super) struct ReceiveState {
     progress: Mutex<HashMap<(String, String), Progress>>,
 }
 
+/// The state of this computer as a live copy arrives.
+struct Arrival {
+    /// What is on the clipboard.
+    token: u64,
+    /// When the copy was made. The news can be late, for example behind a large file.
+    made: Option<Instant>,
+}
+
 struct LiveGroup {
     source: String,
     group: String,
-    token: u64,
+    arrival: Arrival,
     outstanding: BTreeSet<u64>,
     items: BTreeMap<u64, (ClipKind, Item)>,
 }
@@ -242,33 +250,31 @@ impl SyncFeed {
     }
 
     pub(super) fn apply_page(&self, source: &str, page: Page) -> Result<(), PeerError> {
-        let token = self.arrival_token(&page);
+        let arrival = self.arrival(&page);
         let guard = self.receive.source(source);
         let _serial = lock(&guard);
-        self.apply_serial(source, page, token)
+        self.apply_serial(source, page, arrival)
     }
 
-    /// What is on the clipboard as a live copy arrives. Taken before waiting for anything, so that
-    /// whatever is copied here from now on counts as newer.
-    fn arrival_token(&self, page: &Page) -> Option<u64> {
-        (page.live_group.is_some() && !page.reset && self.policy().settings.write_clipboard)
-            .then(|| self.clipboard.token())
-            .flatten()
-    }
-
-    /// The news of a copy can be late, for example behind a large file of the collections. What was
-    /// copied here in the meantime is the newer one.
-    fn copied_here_since(&self, age_ms: u64) -> bool {
-        self.store
-            .since_own_copy()
-            .is_some_and(|own| own < Duration::from_millis(age_ms))
+    /// Taken before waiting for anything, so that whatever is copied here from now on counts as
+    /// newer.
+    fn arrival(&self, page: &Page) -> Option<Arrival> {
+        let newest = page.entries.last()?;
+        if page.live_group.is_none() || page.reset || !self.policy().settings.write_clipboard {
+            return None;
+        }
+        let age = Duration::from_millis(newest.age_ms).saturating_add(page.on_the_way);
+        Some(Arrival {
+            token: self.clipboard.token()?,
+            made: Instant::now().checked_sub(age),
+        })
     }
 
     fn apply_serial(
         &self,
         source: &str,
         page: Page,
-        token: Option<u64>,
+        arrival: Option<Arrival>,
     ) -> Result<(), PeerError> {
         let cursor = FeedCursor::parse(&page.cursor).ok_or_else(protocol_error)?;
         if page.v != PROTOCOL || !groups_valid(&page.entries, cursor.seq) {
@@ -299,11 +305,10 @@ impl SyncFeed {
         let mut present = BTreeSet::new();
         let candidate = page.live_group.as_deref().filter(|group| {
             !page.reset
-                && page.entries.last().is_some_and(|last| {
-                    last.group == *group
-                        && last.age_ms <= LIVE_MS
-                        && !self.copied_here_since(last.age_ms)
-                })
+                && page
+                    .entries
+                    .last()
+                    .is_some_and(|last| last.group == *group && last.age_ms <= LIVE_MS)
         });
         let mut eligible_live = candidate.is_some();
         for entry in page.entries.iter().filter(|entry| entry.seq > after) {
@@ -365,7 +370,7 @@ impl SyncFeed {
         if previous.is_some_and(|c| c.epoch != cursor.epoch) {
             self.clean_parts(source, None);
         }
-        if let Some((group, token)) = candidate.zip(token).filter(|_| {
+        if let Some((group, arrival)) = candidate.zip(arrival).filter(|_| {
             eligible_live
                 && !present.is_empty()
                 && items.iter().filter(|(seq, _)| present.contains(seq)).count()
@@ -375,7 +380,7 @@ impl SyncFeed {
             let mut live = LiveGroup {
                 source: source.to_owned(),
                 group: group.to_owned(),
-                token,
+                arrival,
                 outstanding: present,
                 items: BTreeMap::new(),
             };
@@ -410,6 +415,11 @@ impl SyncFeed {
         if self.receiver(&live.source).is_none() || !self.policy().settings.write_clipboard {
             return;
         }
+        // What was copied here after that copy was made is newer, even if the news came later still.
+        let newer = |own| live.arrival.made.is_none_or(|made| own > made);
+        if self.store.last_own_copy().is_some_and(newer) {
+            return;
+        }
         let settings = self.policy().settings;
         let mut clipboard = ClipboardGroup::default();
         for (kind, item) in live.items.into_values() {
@@ -429,7 +439,7 @@ impl SyncFeed {
                 }
             }
         }
-        let _ = self.clipboard.write(live.token, &clipboard);
+        let _ = self.clipboard.write(live.arrival.token, &clipboard);
     }
 
     fn part_dir(&self, source: &str) -> PathBuf {
@@ -484,10 +494,10 @@ impl SyncFeed {
         if !valid_hex(source, 64) || self.receiver(source).is_none() {
             return Ok(None);
         }
-        let token = self.arrival_token(&page);
+        let arrival = self.arrival(&page);
         let guard = self.receive.source(source);
         let _serial = lock(&guard);
-        self.apply_serial(source, page, token)?;
+        self.apply_serial(source, page, arrival)?;
         let cursor = self
             .store
             .peer_receive_cursor(source)

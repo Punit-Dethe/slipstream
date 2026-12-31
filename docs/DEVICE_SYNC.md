@@ -112,7 +112,9 @@ per database, `seq` only grows. A receiver stores one cursor per source. A sourc
 ```
 
 - Items from one copy share a `group`, so several files are pasted together.
-- `age_ms` is measured by the source when it answers, so clocks don't matter.
+- `age_ms` is measured by the source when it answers, so clocks don't matter. The answer to a poll also carries `held_ms`,
+  how long the source held the request; the rest of the time was spent on the way and is added when the copy is compared
+  with one made on the receiving computer.
 - Text up to 64 KiB is inline; longer text has `size`, `sha256` and no `text`, and is fetched as a blob. Formats above
   1 MiB in total are dropped. HTML uses native HTML bytes without the Win32 format header.
   Bitmap captures are PNG blobs. Copied filesystem paths are `file`, including images and videos.

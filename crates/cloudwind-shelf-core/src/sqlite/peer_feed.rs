@@ -337,9 +337,8 @@ impl SqliteStore {
         *self.own_copy.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     }
 
-    pub fn since_own_copy(&self) -> Option<std::time::Duration> {
-        let copied = *self.own_copy.lock().unwrap_or_else(|e| e.into_inner());
-        copied.map(|at| at.elapsed())
+    pub fn last_own_copy(&self) -> Option<std::time::Instant> {
+        *self.own_copy.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn wait_peer_feed(&self, generation: u64, timeout: std::time::Duration) {
