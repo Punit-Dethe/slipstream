@@ -214,6 +214,12 @@ export component ShelfCard inherits Rectangle {
         root.details ? round((root.pad + max(0px, root.content-bottom - root.line - root.pad - CardMetrics.svg-artwork) / 2) / 1px) * 1px
             : root.middle-y(CardMetrics.svg-artwork, root.content-bottom - root.line);
 
+    // Above a single line of text there is more room, so the icon is larger there: at the usual
+    // size it looked lost. `text-top` is where the text begins.
+    pure function icon-extra(text-top: length) -> length {
+        return !root.details && text-top > root.content-bottom - root.line * 1.5 ? 8px : 0px;
+    }
+
     // The middle of the space between the top of the card and its text.
     pure function middle-y(size: length, text-top: length) -> length {
         return round((text-top - size) / 2px) * 1px;
@@ -646,8 +652,8 @@ export component ShelfCard inherits Rectangle {
             accessible-role: none;
             x: (parent.width - self.width) / 2;
             y: root.details ? round((parent.art-bottom - self.height) / 2px) * 1px + 3px : root.middle-y(self.height, caption.y);
-            width: CardMetrics.center-icon;
-            height: CardMetrics.center-icon;
+            width: CardMetrics.center-icon + root.icon-extra(caption.y);
+            height: self.width;
             source: data.thumbnail;
             image-fit: contain;
         }
@@ -655,8 +661,8 @@ export component ShelfCard inherits Rectangle {
         if data.link-artwork == LinkArtwork.globe : WebsiteGlobeIcon {
             x: (parent.width - self.width) / 2;
             y: root.details ? round((parent.art-bottom - self.height) / 2px) * 1px + 3px : root.middle-y(self.height, caption.y);
-            width: CardMetrics.center-icon;
-            height: CardMetrics.center-icon;
+            width: CardMetrics.center-icon + root.icon-extra(caption.y);
+            height: self.width;
             stroke-w: 1.5px;
             opacity: Theme.card-icon-opacity;
         }
@@ -688,7 +694,8 @@ export component ShelfCard inherits Rectangle {
         FileCardGlyph {
             // The brackets fill only half of their square, so they are drawn larger and not softened.
             private property <bool> brackets: data.file-family == "code";
-            private property <length> d: CardMetrics.center-icon + (self.brackets ? 4px : 0px);
+            private property <length> d: CardMetrics.center-icon + (self.brackets ? 4px : 0px)
+                + root.icon-extra(root.content-bottom - file-name.height);
             opacity: self.brackets ? 1 : Theme.card-icon-opacity;
             x: (parent.width - self.width) / 2;
             y: root.details ? root.center-icon-y - (self.brackets ? 2px : 0px) : root.middle-y(self.d, root.content-bottom - file-name.height);
@@ -873,7 +880,8 @@ export component ShelfCard inherits Rectangle {
         width: 100%;
         height: 100%;
         private property <length> art-bottom: secret-caption.y - 6px;
-        private property <length> icon-d: CardMetrics.center-icon;
+        private property <length> icon-d: CardMetrics.center-icon
+            + (self.show-timer ? 0px : root.icon-extra(secret-caption.y));
         private property <bool> show-timer: data.secret-unlocked && data.secret-countdown != "";
         private property <length> timer-gap: 2px;
         private property <length> timer-h: CardMetrics.size == 0 ? 11px : 12px;
