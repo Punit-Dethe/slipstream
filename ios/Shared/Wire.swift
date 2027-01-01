@@ -25,8 +25,8 @@ func safeName(_ raw: String?) -> String {
     guard !cleaned.isEmpty else { return "Received file" }
     // A name holds 255 bytes, and one character can take several: limit both.
     guard cleaned.count > 120 || cleaned.utf8.count > 180 else { return cleaned }
-    let last = (cleaned as NSString).pathExtension
-    let ext = (1...10).contains(last.count) && last.utf8.count <= 40 ? "." + last : ""
+    let ending = (cleaned as NSString).pathExtension
+    let ext = (1...10).contains(ending.count) && ending.utf8.count <= 40 ? "." + ending : ""
     var stem = cleaned.dropLast(ext.count)
     while !stem.isEmpty && (stem.count + ext.count > 120 || stem.utf8.count + ext.utf8.count > 180) {
         stem.removeLast()
