@@ -474,13 +474,18 @@ component GoogleDrive inherits VerticalLayout {
                 enabled: !root.busy;
                 clicked => { SettingsState.cloud-action("delete_backup"); }
             }
-            Rectangle { horizontal-stretch: 1; }
-            if !SettingsState.cloud-delete-pending: PillButton {
+        }
+
+        if !SettingsState.cloud-confirming && !SettingsState.cloud-editing && !SettingsState.cloud-restore-confirming
+            && !SettingsState.cloud-delete-pending: HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            PillButton {
                 label: "Switch account";
                 enabled: !root.busy;
                 clicked => { SettingsState.cloud-action("choose_account"); }
             }
-            if !SettingsState.cloud-delete-pending: PillButton {
+            PillButton {
                 label: "Sign out";
                 variant: "ghost";
                 enabled: !root.busy;
