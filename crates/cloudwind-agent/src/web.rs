@@ -22,6 +22,9 @@ use crate::{
 pub const DEFAULT_UI_PORT: u16 = 47616;
 const MAX_HEADER_LINES: usize = 64;
 const MAX_POST_BODY: usize = 16 * 1024;
+const MAX_HEAD: usize = 16 * 1024;
+/// For a whole request. It comes from this computer, so it is there at once.
+const REQUEST_TIME: Duration = Duration::from_secs(5);
 #[cfg(feature = "shelf")]
 const MAX_SEND_BODY: usize = 2 * 1024 * 1024;
 #[cfg(feature = "shelf")]
@@ -343,16 +346,18 @@ fn handle_conn(
     drops: &Arc<DropStore>,
     token: &str,
 ) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
-    let mut reader = BufReader::with_capacity(
-        4096,
-        match stream.try_clone() {
-            Ok(s) => s,
-            Err(_) => return,
-        },
-    );
+    // Another account can connect without the token: what it sends is limited in time and size.
+    let Ok(socket) = stream.try_clone() else {
+        return;
+    };
+    #[cfg(feature = "shelf")]
+    let largest_body = MAX_SEND_BODY;
+    #[cfg(not(feature = "shelf"))]
+    let largest_body = MAX_POST_BODY;
+    let socket = crate::lan_http::Timed::until(socket, std::time::Instant::now() + REQUEST_TIME);
+    let mut reader = BufReader::with_capacity(4096, socket.take((MAX_HEAD + largest_body) as u64));
 
     let mut req_line = String::new();
     if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
@@ -416,6 +421,7 @@ fn handle_conn(
         },
     );
     drop(reader);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
 
     let local_app = stream
         .local_addr()
@@ -1264,6 +1270,44 @@ mod tests {
         runtime.request_shutdown();
         server.unblock();
         worker.join().unwrap();
+    }
+
+    /// The port is open to every account on the computer and answers one connection at a time, so a
+    /// request that never ends must not be waited for, nor kept in memory.
+    #[test]
+    fn a_request_that_never_ends_is_given_up() {
+        let d = tempfile::tempdir().unwrap();
+        let drops = Arc::new(DropStore::load(&d.path().join("state")).unwrap());
+        let rt = Arc::new(Runtime::new(
+            None,
+            d.path().join("recv"),
+            86_400,
+            47615,
+            47616,
+            "deadbeef".repeat(8),
+            None,
+            "http://127.0.0.1:0".into(),
+        ));
+        let server = start(0, &d.path().join("api-token")).unwrap();
+        let addr = server.addr();
+        // A byte now and then, and as fast as possible: neither ever sends a newline.
+        for (chunk, pause) in [(1, 500), (64 * 1024, 0)] {
+            let sender = std::thread::spawn(move || {
+                let mut stream = TcpStream::connect(addr).unwrap();
+                let (bytes, began, mut sent) = (vec![b'a'; chunk], std::time::Instant::now(), 0);
+                while began.elapsed() < Duration::from_secs(12) && stream.write_all(&bytes).is_ok() {
+                    sent += bytes.len();
+                    std::thread::sleep(Duration::from_millis(pause));
+                }
+                sent
+            });
+            let (stream, _) = server.listener.accept().unwrap();
+            let began = std::time::Instant::now();
+            handle_conn(stream, &rt, &drops, &server.token);
+            assert!(began.elapsed() < Duration::from_secs(8), "held for {:?}", began.elapsed());
+            let sent = sender.join().unwrap();
+            assert!(sent < 64 * 1024 * 1024, "took in {sent} bytes");
+        }
     }
 
     #[test]

@@ -51,9 +51,16 @@ type Conn = BufReader<Tls>;
 
 /// A socket that can give several reads one deadline together. A read timeout alone starts again
 /// with every byte, so a peer that trickles would never run into it.
-struct Timed {
+pub(crate) struct Timed {
     sock: TcpStream,
     deadline: Option<Instant>,
+}
+
+impl Timed {
+    /// Every read of `sock` together has to be done by `deadline`.
+    pub(crate) fn until(sock: TcpStream, deadline: Instant) -> Self {
+        Self { sock, deadline: Some(deadline) }
+    }
 }
 
 impl std::ops::Deref for Timed {
