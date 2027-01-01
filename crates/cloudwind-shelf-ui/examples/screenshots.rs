@@ -1092,11 +1092,11 @@ fn main() -> anyhow::Result<()> {
 
         // Right-click opens the card menu at the pointer.
         win.dispatch_event(WindowEvent::PointerPressed {
-            position: at(560.0, card_y),
+            position: at(620.0, card_y),
             button: PointerEventButton::Right,
         });
         win.dispatch_event(WindowEvent::PointerReleased {
-            position: at(560.0, card_y),
+            position: at(620.0, card_y),
             button: PointerEventButton::Right,
         });
         assert!(
@@ -4039,6 +4039,40 @@ fn card_redesign_shots(out_dir: &Path) -> anyhow::Result<()> {
     render_edge_to_png(
         &out_dir.join("98e_all_types_large.png"),
         false,
+        ShelfEdge::Top,
+    )?;
+
+    // The same cards without the bottom line (app, type, time), every kind and size.
+    ctrl2.set_card_details(false);
+    for (size, name) in [
+        (CardSize::Large, "large"),
+        (CardSize::Default, "default"),
+        (CardSize::Small, "small"),
+    ] {
+        ctrl2.set_card_size(size);
+        mount(&ctrl2, ShelfEdge::Top, 1920.0, 1032.0);
+        for (theme, suffix, light_bg) in [
+            (ThemeMode::Dark, "dark", false),
+            (ThemeMode::Light, "light", true),
+        ] {
+            ctrl2.set_theme(theme);
+            ctrl2.window().set_slint_pick_modifier_held(false);
+            for (part, card) in [("start", 0), ("end", 30)] {
+                ctrl2.window().invoke_reset_scroll();
+                ctrl2.window().invoke_ensure_card_visible(card);
+                render_edge_to_png(
+                    &out_dir.join(format!("99_no_details_{name}_{suffix}_{part}.png")),
+                    light_bg,
+                    ShelfEdge::Top,
+                )?;
+            }
+        }
+    }
+    ctrl2.window().invoke_reset_scroll();
+    ctrl2.window().set_slint_pick_modifier_held(true);
+    render_edge_to_png(
+        &out_dir.join("99b_no_details_ctrl.png"),
+        true,
         ShelfEdge::Top,
     )?;
 

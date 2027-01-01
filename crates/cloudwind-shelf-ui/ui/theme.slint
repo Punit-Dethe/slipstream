@@ -25,7 +25,7 @@ export global CardMetrics {
 
     out property <length> width: size == 0 ? 156px : size == 2 ? 188px : 172px;
     out property <length> height: size == 0 ? 124px : size == 2 ? 144px : 134px;
-    out property <length> gap: size == 0 ? 10px : 12px;
+    out property <length> gap: 12px;
     out property <length> radius: size == 0 ? 14px : size == 2 ? 16px : 15px;
     out property <length> pad: size == 0 ? 11px : size == 2 ? 13px : 12px;
 
@@ -79,6 +79,10 @@ export global Theme {
     in-out property <bool> reduced-motion: false;
     // Dark-mode card surface tone: 4 stops (0 = #16171a Dark, 1 = #191a1d, 2 = #1b1c20, 3 = #1e1f22 Graphite).
     in-out property <int> card-tone: 3;
+    // The big icons on dark cards (site, file, lock) are a little softer than the titles.
+    out property <float> card-icon-opacity: is-light ? 1 : 0.8;
+    // The line at the bottom of each card: app icon, type and age.
+    in-out property <bool> card-details: true;
     // Dark-mode shelf background tone: 4 stops (0 = #000000 Black, 1 = #07080a Obsidian, 2 = #0a0b0e Onyx, 3 = #0d0e12 Charcoal).
     in-out property <int> shelf-bg-tone: 0;
 
@@ -96,47 +100,18 @@ export global Theme {
     out property <string> font-sans-small: "Segoe UI Variable Small";
     out property <string> font-mono: "Consolas";
 
-    // Collection glass material intensity (1.00 = Original Glass, 0.68 = Soft Glass, 0.45 = Quiet Glass, 0.0 = Flat).
-    // All Soft Glass highlight, border, opacity, and shadow tokens derive from this single value.
+    // How see-through the pills and their borders are. The pills themselves are flat: no sheen, no shadow.
     in-out property <float> glass-intensity: 0.68;
 
-    // Derived Soft Glass (0.68) material properties matching Figma construction formulas:
-    //   highlightOpacity = baseHighlight * intensity
-    //   borderOpacity    = baseBorder * intensity
-    //   backgroundOpacity = 1 - (1 - baseOpacity) * intensity
-    //   shadowOpacity    = baseShadowOpacity * intensity
-    //   shadowBlur       = 3px * (0.6 + 0.4 * intensity)
     out property <float> glass-bg-alpha: is-light
         ? (1.0 - (1.0 - 0.90) * glass-intensity)
         : (1.0 - (1.0 - 0.88) * glass-intensity);
-    out property <color> glass-neutral-top-lip: is-light
-        ? #ffffff.with-alpha(0.26 * glass-intensity)
-        : #ffffff.with-alpha(0.10 * glass-intensity);
-    out property <color> glass-colored-top-lip: is-light
-        ? #ffffff.with-alpha(0.26 * glass-intensity)
-        : #ffffff.with-alpha(0.12 * glass-intensity);
-    out property <color> glass-neutral-top-hi: is-light
-        ? #ffffff.with-alpha(0.20 * glass-intensity)
-        : #ffffff.with-alpha(0.07 * glass-intensity);
-    out property <color> glass-colored-top-hi: is-light
-        ? #ffffff.with-alpha(0.20 * glass-intensity)
-        : #ffffff.with-alpha(0.085 * glass-intensity);
-    out property <color> glass-mid-hi: is-light
-        ? #ffffff.with-alpha(0.055 * glass-intensity)
-        : #ffffff.with-alpha(0.015 * glass-intensity);
-    out property <color> glass-bottom-dark: is-light
-        ? #000000.with-alpha(0.035 * glass-intensity)
-        : #000000.with-alpha(0.10 * glass-intensity);
     out property <color> glass-neutral-border-hi: is-light
         ? #ffffff.with-alpha(0.47 * glass-intensity)
         : #ffffff.with-alpha(0.15 * glass-intensity);
     out property <color> glass-colored-border-hi: is-light
         ? #ffffff.with-alpha(0.47 * glass-intensity)
         : #ffffff.with-alpha(0.19 * glass-intensity);
-    out property <color> glass-selected-shadow: is-light
-        ? #000000.with-alpha(0.10 * glass-intensity)
-        : #000000.with-alpha(0.22 * glass-intensity);
-    out property <length> glass-selected-shadow-blur: 3px * (0.6 + 0.4 * glass-intensity);
 
     // Radii. Slint only has circular corners; the drop target stays 2px tighter than Shelf cards.
     out property <length> radius-panel: 16px;
@@ -177,7 +152,7 @@ export global Theme {
     out property <color> chip-drop-bg: is-light ? #0066dc1f : #0a84ff24;
     out property <color> chip-drop-border: is-light ? #0066dcc0 : #0a84ffb3;
 
-    // Tab pill row (exact Figma Balanced Navigation + Soft Glass 0.68 tokens, responsive
+    // Tab pill row (exact Figma Balanced Navigation + flat colours, responsive
     // across Small / Default / Large via CardMetrics). Selected pill uses white porcelain in
     // both themes with dark charcoal ink.
     out property <length> tab-height: CardMetrics.pill-height;
@@ -188,16 +163,16 @@ export global Theme {
     out property <length> tab-count-size: CardMetrics.pill-count-size;
     out property <color> tab-bg: is-light
         ? #e3e6eb.with-alpha(self.glass-bg-alpha)
-        : #1b1c20.with-alpha(self.glass-bg-alpha);
+        : #212329.with-alpha(self.glass-bg-alpha);
     out property <color> tab-hover: is-light
         ? #d8dce3.with-alpha(self.glass-bg-alpha)
-        : #25272d.with-alpha(self.glass-bg-alpha);
+        : #2b2d34.with-alpha(self.glass-bg-alpha);
     out property <color> tab-border: is-light ? #00000012 : self.glass-neutral-border-hi;
     out property <color> tab-hover-border: is-light ? #0000001e : #ffffff.with-alpha(0.22 * glass-intensity);
     out property <color> tab-tinted-border: is-light ? #00000012 : self.glass-colored-border-hi;
     out property <color> tab-ink: is-light ? #1e242e : #d4d8e0;
     out property <color> tab-icon-ink: is-light ? #2f3642 : #c2c8d2;
-    out property <color> tab-count: is-light ? #545c6a : #888e9a;
+    out property <color> tab-count: is-light ? #545c6a : #8e94a0;
     out property <color> tab-active-bg: #f5f7fa;
     out property <color> tab-active-fg: #1b212c;
     out property <color> tab-active-count: #1b212ca6;
@@ -220,14 +195,9 @@ export global Theme {
     // Cards: 4 selectable dark-mode surface tones (0 #16171a .. 3 #1e1f22),
     // or cool-white elevated cards in light mode.
     out property <color> card-bg: is-light ? #f9fafc : (card-tone == 0 ? #16171a : card-tone == 1 ? #191a1d : card-tone == 2 ? #1b1c20 : #1e1f22);
-    out property <color> card-bg-top: is-light ? #ffffff : (card-tone == 0 ? #191a1d : card-tone == 1 ? #1c1d21 : card-tone == 2 ? #1f2024 : #232427);
-    out property <color> card-bg-bottom: is-light ? #f7f8fa : (card-tone == 0 ? #141518 : card-tone == 1 ? #16171a : card-tone == 2 ? #191a1e : #1d1e21);
     out property <color> card-hover-bg: is-light ? #ffffff : (card-tone == 0 ? #1b1d21 : card-tone == 1 ? #1d1f23 : card-tone == 2 ? #1f2125 : #212226);
-    out property <color> card-hover-top: is-light ? #ffffff : (card-tone == 0 ? #1f2125 : card-tone == 1 ? #212327 : card-tone == 2 ? #232529 : #26272b);
-    out property <color> card-hover-bottom: is-light ? #f8f9fb : (card-tone == 0 ? #181a1e : card-tone == 1 ? #1a1c20 : card-tone == 2 ? #1d1e22 : #1f2024);
     out property <color> card-code-bg: is-light ? #f8f9fb : (card-tone == 0 ? #14161a : card-tone == 1 ? #16181d : card-tone == 2 ? #191b20 : #1c1e23);
     out property <color> card-code-hover-bg: is-light ? #ffffff : (card-tone == 0 ? #191c22 : card-tone == 1 ? #1b1e24 : card-tone == 2 ? #1e2026 : #202228);
-    out property <color> card-code-border: is-light ? #00000012 : (card-tone == 0 ? #ffffff0e : card-tone == 1 ? #ffffff0f : card-tone == 2 ? #ffffff10 : #ffffff11);
     out property <color> card-border: is-light ? #00000014 : (card-tone == 0 ? #ffffff12 : card-tone == 1 ? #ffffff16 : card-tone == 2 ? #ffffff1a : #ffffff1f);
     out property <color> card-hover-border: is-light ? #00000020 : (card-tone == 0 ? #ffffff1e : card-tone == 1 ? #ffffff22 : card-tone == 2 ? #ffffff25 : #ffffff28);
     out property <color> card-color-border: #00000018;
@@ -252,6 +222,8 @@ export global Theme {
     out property <color> card-meta-urgent: is-light ? #a64b00 : #f0c27a;
     out property <color> card-meta-urgent-on-media: #f0c27a;
     out property <color> card-hint-bg: is-light ? #0000000f : #ffffff14;
+    // The same over a title, when the cards have no bottom line.
+    out property <color> card-hint-solid: is-light ? #e9eaee : #303137;
     out property <color> card-hint-ink: is-light ? #464650 : #ebebf5a6;
 
     // SVG card canvas tokens (auto-selected light vs dark canvas based on SVG ink luminance)

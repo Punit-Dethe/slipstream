@@ -1157,6 +1157,7 @@ mod tests {
         assert_eq!(get(&settings_url)["shelf"]["hover_open_enabled"], true);
         assert_eq!(get(&settings_url)["shelf"]["card_size"], "default");
         assert_eq!(get(&settings_url)["shelf"]["show_previews"], true);
+        assert_eq!(get(&settings_url)["shelf"]["show_card_details"], true);
         assert_eq!(
             get(&settings_url)["shelf"]["hover_open_delay_ms"],
             cloudwind_shelf_core::DEFAULT_HOVER_OPEN_DELAY_MS
@@ -1174,7 +1175,7 @@ mod tests {
                     "hotkey": "Alt+Space", "hot_zone_edge": "left",
                     "hover_open_enabled": false, "hover_open_delay_ms": 50,
                     "retention": {"clipboard_max_items": 42}, "card_size": "large",
-                    "show_previews": false,
+                    "show_previews": false, "show_card_details": false,
                     "style": "floating", "appearance": "system", "shelf_size": "extra_large",
                 }
             }))
@@ -1184,6 +1185,7 @@ mod tests {
         assert_eq!(updated["shelf"]["hot_zone_edge"], "left");
         assert_eq!(updated["shelf"]["card_size"], "large");
         assert_eq!(updated["shelf"]["show_previews"], false);
+        assert_eq!(updated["shelf"]["show_card_details"], false);
         assert_eq!(updated["shelf"]["style"], "floating");
         assert_eq!(updated["shelf"]["appearance"], "system");
         assert_eq!(updated["shelf"]["shelf_size"], "extra_large");
@@ -1199,6 +1201,7 @@ mod tests {
         assert!(!reloaded.hover_open_enabled);
         assert_eq!(reloaded.card_size, cloudwind_shelf_core::CardSize::Large);
         assert!(!reloaded.show_previews);
+        assert!(!reloaded.show_card_details);
         assert_eq!(reloaded.style, cloudwind_shelf_core::ShelfStyle::Floating);
         assert_eq!(
             reloaded.appearance,

@@ -100,6 +100,7 @@ export global SettingsState {
     in-out property <int> shelf-bg-tone: 0;
     in-out property <bool> keep-shelf-open: false;
     in-out property <bool> show-previews: true;
+    in-out property <bool> show-card-details: true;
     in-out property <bool> clipboard-capture: false;
     in-out property <bool> keep-grain-out-of-all: true;
     in-out property <string> clipboard-max-items: "1000";
@@ -204,6 +205,7 @@ export global SettingsState {
     callback set-shelf-bg-tone(int);
     callback set-keep-shelf-open(bool);
     callback set-show-previews(bool);
+    callback set-show-card-details(bool);
     callback set-clipboard-capture(bool);
     callback set-keep-grain-out-of-all(bool);
     callback set-collection-keep-out-of-all(string, bool);
@@ -976,6 +978,16 @@ export component SettingsPage inherits Rectangle {
                             label: "Card previews";
                             checked <=> SettingsState.show-previews;
                             toggled(v) => { SettingsState.set-show-previews(v); }
+                        }
+                    }
+                    Hairline { }
+                    SettingRow {
+                        title: "Card details";
+                        subtitle: "Show the app, type and time at the bottom of cards";
+                        ToggleSwitch {
+                            label: "Card details";
+                            checked <=> SettingsState.show-card-details;
+                            toggled(v) => { SettingsState.set-show-card-details(v); }
                         }
                     }
                     Hairline { }

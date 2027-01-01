@@ -7657,6 +7657,11 @@ impl ShelfController {
         true
     }
 
+    /// Show or hide the line at the bottom of every card: app icon, type and age.
+    pub fn set_card_details(&self, show: bool) {
+        self.window.global::<Theme>().set_card_details(show);
+    }
+
     /// Apply dark-mode shelf background tone (`0..=3`: Black `#000000` → Charcoal `#0d0e12`).
     /// Returns `true` if the value changed.
     pub fn set_shelf_bg_tone(&self, tone: u8) -> bool {

@@ -312,9 +312,8 @@ fn text_and_icons_stand_out_from_what_is_behind_them() {
 
             // Cards.
             for (state, bg) in [
-                ("", t.get_card_bg_top()),
-                (" (lower edge)", t.get_card_bg_bottom()),
-                (", hovered", t.get_card_hover_top()),
+                ("", t.get_card_bg()),
+                (", hovered", t.get_card_hover_bg()),
             ] {
                 check(&format!("card text{state}"), t.get_card_ink(), &[bg], TEXT);
                 check(

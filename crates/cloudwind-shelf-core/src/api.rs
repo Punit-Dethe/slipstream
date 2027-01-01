@@ -440,6 +440,9 @@ pub struct ShelfSettings {
     /// default; configs written before the setting existed load as on. An open preview holds
     /// one raster at panel size and grows the shelf window (docs/SHELF_PREVIEW.md).
     pub show_previews: bool,
+    /// The line at the bottom of each card: app icon, type and age. On by default; configs written
+    /// before the setting existed load as on.
+    pub show_card_details: bool,
     /// Docked to the screen edge (default) or floating detached with all four corners rounded.
     pub style: ShelfStyle,
     /// Shelf-only appearance: Dark (default), Light, or Match system.
@@ -574,6 +577,7 @@ impl Default for ShelfSettings {
             link_preview_opt_in: false,
             card_size: CardSize::Default,
             show_previews: true,
+            show_card_details: true,
             style: ShelfStyle::default(),
             appearance: ShelfAppearance::default(),
             shelf_size: ShelfSize::default(),
@@ -1015,6 +1019,9 @@ mod tests {
         assert!(s.show_previews);
         let off: ShelfSettings = serde_json::from_str(r#"{"show_previews":false}"#).unwrap();
         assert!(!off.show_previews);
+        assert!(s.show_card_details, "old configs load with the bottom line on");
+        let off: ShelfSettings = serde_json::from_str(r#"{"show_card_details":false}"#).unwrap();
+        assert!(!off.show_card_details);
         let legacy_medium: ShelfSettings =
             serde_json::from_str(r#"{"card_size":"medium"}"#).unwrap();
         assert_eq!(

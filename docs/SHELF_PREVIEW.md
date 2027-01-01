@@ -160,3 +160,7 @@ paused, `55d` unsupported.
 without the key load with previews on. With previews off, the eye icon and Space
 does nothing, and an open preview closes at once. Settings API: `POST /api/settings` with
 `{"shelf":{"show_previews":false}}`.
+
+**Settings → Shelf → Cards → Card details** (`shelf.show_card_details`, default on) is the line at the
+bottom of each card: app icon, type and age. Without it titles move down, icons sit in the middle of
+the space above and pictures have no dark fade. Shortcut hints, stack numbers and the download button stay.

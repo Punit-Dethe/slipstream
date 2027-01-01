@@ -206,6 +206,7 @@ pub struct ShelfSettingsPatch {
     link_preview_opt_in: Option<bool>,
     card_size: Option<CardSize>,
     show_previews: Option<bool>,
+    show_card_details: Option<bool>,
     style: Option<ShelfStyle>,
     appearance: Option<ShelfAppearance>,
     shelf_size: Option<ShelfSize>,
@@ -324,6 +325,7 @@ impl ShelfSettingsPatch {
         s.link_preview_opt_in = self.link_preview_opt_in.unwrap_or(s.link_preview_opt_in);
         s.card_size = self.card_size.unwrap_or(s.card_size);
         s.show_previews = self.show_previews.unwrap_or(s.show_previews);
+        s.show_card_details = self.show_card_details.unwrap_or(s.show_card_details);
         s.style = self.style.unwrap_or(s.style);
         s.appearance = self.appearance.unwrap_or(s.appearance);
         if let Some(breadth) = self.shelf_breadth {

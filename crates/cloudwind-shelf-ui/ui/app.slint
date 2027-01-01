@@ -302,11 +302,8 @@ component IconChip inherits Rectangle {
     border-color: active && Theme.is-light ? #00000014 : transparent;
     background:
         active
-            ? @linear-gradient(180deg, #ffffff 0%, #f5f7fa 52%, #e9edf2 100%)
+            ? Theme.tab-active-bg
             : (root.enabled && ta.has-hover ? Theme.tab-hover : Theme.tab-bg);
-    drop-shadow-blur: active ? Theme.glass-selected-shadow-blur : 0px;
-    drop-shadow-offset-y: active ? 1px : 0px;
-    drop-shadow-color: active ? Theme.glass-selected-shadow : transparent;
 
     animate background { duration: Theme.anim-fast; }
 
@@ -318,21 +315,6 @@ component IconChip inherits Rectangle {
     accessible-item-selected: root.active;
     accessible-item-index: root.key-index;
     accessible-action-default => { if root.enabled { root.clicked(); } }
-
-    // Soft Glass vertical sheen (diffused top cushion -> mid highlight -> bottom darkening;
-    // no hard 1px top stroke so pill rims stay silky-smooth at standard Windows DPI).
-    if !active : Rectangle {
-        width: 100%;
-        height: 100%;
-        border-radius: parent.border-radius;
-        background: @linear-gradient(
-            180deg,
-            Theme.glass-neutral-top-lip 0%,
-            Theme.glass-neutral-top-hi 15%,
-            Theme.glass-mid-hi 50%,
-            Theme.glass-bottom-dark 100%
-        );
-    }
 
     if root.drop-hover || root.pulse-op > 0 : PillDropRing {
         drop-hover: root.drop-hover;
@@ -395,13 +377,10 @@ component TextTabChip inherits Rectangle {
     border-color: tab.active && Theme.is-light ? #00000014 : transparent;
     background:
         tab.active
-            ? @linear-gradient(180deg, #ffffff 0%, #f5f7fa 52%, #e9edf2 100%)
+            ? Theme.tab-active-bg
             : tab.has-color
                 ? (root.lit ? tab.pill-hover-bg : tab.pill-bg).with-alpha(Theme.glass-bg-alpha)
                 : (root.lit ? Theme.tab-hover : Theme.tab-bg);
-    drop-shadow-blur: tab.active ? Theme.glass-selected-shadow-blur : 0px;
-    drop-shadow-offset-y: tab.active ? 1px : 0px;
-    drop-shadow-color: tab.active ? Theme.glass-selected-shadow : transparent;
 
     animate background { duration: Theme.anim-fast; }
 
@@ -418,21 +397,6 @@ component TextTabChip inherits Rectangle {
     accessible-item-selected: tab.active;
     accessible-item-index: root.key-index;
     accessible-action-default => { if root.enabled { root.clicked(tab.id); } }
-
-    // Soft Glass vertical sheen (diffused top cushion -> mid highlight -> bottom darkening;
-    // no hard 1px top stroke so pill rims stay silky-smooth at standard Windows DPI).
-    if !tab.active : Rectangle {
-        width: 100%;
-        height: 100%;
-        border-radius: parent.border-radius;
-        background: @linear-gradient(
-            180deg,
-            (tab.has-color ? Theme.glass-colored-top-lip : Theme.glass-neutral-top-lip) 0%,
-            (tab.has-color ? Theme.glass-colored-top-hi : Theme.glass-neutral-top-hi) 15%,
-            Theme.glass-mid-hi 50%,
-            Theme.glass-bottom-dark 100%
-        );
-    }
 
     if root.drop-hover || root.pulse-op > 0 : PillDropRing {
         drop-hover: root.drop-hover;
@@ -587,11 +551,8 @@ component FilterTabChip inherits Rectangle {
     border-color: chip.active && Theme.is-light ? #00000014 : transparent;
     background:
         chip.active
-            ? @linear-gradient(180deg, #ffffff 0%, #f5f7fa 52%, #e9edf2 100%)
+            ? Theme.tab-active-bg
             : (root.enabled && ta.has-hover ? Theme.tab-hover : Theme.tab-bg);
-    drop-shadow-blur: chip.active ? Theme.glass-selected-shadow-blur : 0px;
-    drop-shadow-offset-y: chip.active ? 1px : 0px;
-    drop-shadow-color: chip.active ? Theme.glass-selected-shadow : transparent;
 
     animate background { duration: Theme.anim-fast; }
 
@@ -602,19 +563,6 @@ component FilterTabChip inherits Rectangle {
     accessible-item-selected: chip.active;
     accessible-item-index: root.key-index;
     accessible-action-default => { if root.enabled { root.clicked(chip.id); } }
-
-    if !chip.active : Rectangle {
-        width: 100%;
-        height: 100%;
-        border-radius: parent.border-radius;
-        background: @linear-gradient(
-            180deg,
-            Theme.glass-neutral-top-lip 0%,
-            Theme.glass-neutral-top-hi 15%,
-            Theme.glass-mid-hi 50%,
-            Theme.glass-bottom-dark 100%
-        );
-    }
 
     ta := TouchArea {
         enabled: root.enabled;

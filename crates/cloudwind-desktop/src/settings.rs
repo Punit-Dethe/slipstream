@@ -122,6 +122,8 @@ struct ShelfPayload {
     // Configs and agents from before the setting existed mean "on".
     #[serde(default = "default_true")]
     show_previews: bool,
+    #[serde(default = "default_true")]
+    show_card_details: bool,
     #[serde(default)]
     retention: RetentionPayload,
     #[serde(default)]
@@ -556,6 +558,17 @@ pub fn attach(window: &MainWindow, api: Api) {
                 api.clone(),
                 serde_json::json!({ "shelf": { "show_previews": v } }),
                 "Card previews updated",
+            );
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_show_card_details(move |v| {
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "show_card_details": v } }),
+                "Card details updated",
             );
         });
     }
@@ -1236,6 +1249,7 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
             s.set_shelf_bg_tone(shelf.shelf_bg_tone.min(3) as i32);
             update_typography_readouts(&s, card_size_norm, text_delta, text_weight);
             s.set_show_previews(shelf.show_previews);
+            s.set_show_card_details(shelf.show_card_details);
             s.set_clipboard_capture(shelf.clipboard_capture);
             s.set_keep_grain_out_of_all(shelf.keep_grain_out_of_all);
             s.set_clipboard_max_items(shelf.retention.clipboard_max_items.to_string().into());
@@ -1713,6 +1727,7 @@ mod card_size_tests {
         assert!(old.show_previews);
         let off: super::ShelfPayload = serde_json::from_str(r#"{"show_previews":false}"#).unwrap();
         assert!(!off.show_previews);
+        assert!(old.show_card_details);
     }
 
     #[test]

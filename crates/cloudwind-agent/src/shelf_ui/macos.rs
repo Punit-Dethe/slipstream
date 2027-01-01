@@ -296,6 +296,7 @@ impl Host {
                 controller.set_shelf_bg_tone(settings.effective_shelf_bg_tone());
                 controller.set_card_size(settings.card_size);
                 controller.set_previews_enabled(settings.show_previews);
+                controller.set_card_details(settings.show_card_details);
                 controller.set_link_previews_enabled(settings.link_preview_opt_in);
                 if self.visibility.is_open() {
                     self.report(self.fit_canvas());
@@ -834,6 +835,7 @@ impl Host {
         ));
         controller.set_card_size(settings.card_size);
         controller.set_previews_enabled(settings.show_previews);
+        controller.set_card_details(settings.show_card_details);
         controller.set_link_previews_enabled(settings.link_preview_opt_in);
         controller.set_stack_status(status.can_advance, &status.note);
         controller.set_mode(ShelfMode::Stack);
@@ -987,6 +989,7 @@ impl Host {
         ));
         controller.set_card_size(settings.card_size);
         controller.set_previews_enabled(settings.show_previews);
+        controller.set_card_details(settings.show_card_details);
         controller.set_link_previews_enabled(settings.link_preview_opt_in);
         self.previous_app.replace(
             cloudwind_platform::selection::foreground().filter(|app| app.pid != std::process::id()),
