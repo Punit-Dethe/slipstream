@@ -45,15 +45,17 @@ enum CopyArchive {
     private struct Header: Decodable {
         var format: String
         var v: Int
+        var app: String?
     }
 
     enum Failure: LocalizedError, Equatable {
-        case unreadable, unsupported
+        case unreadable, unsupported, differentDevice
 
         var errorDescription: String? {
             switch self {
             case .unreadable: return "This copy can't be read."
             case .unsupported: return "This copy was made by a newer version of Slipstream."
+            case .differentDevice: return "This copy was made on another kind of device and can’t be restored on this iPhone."
             }
         }
     }
@@ -100,6 +102,7 @@ enum CopyArchive {
             guard let data = try archive.data(manifestName, limit: manifestLimit) else { throw Failure.unreadable }
             let header = try JSONDecoder().decode(Header.self, from: data)
             guard header.format == format else { throw Failure.unreadable }
+            guard header.app == nil else { throw Failure.differentDevice }
             guard header.v == 1 else { throw Failure.unsupported }
             return try JSONDecoder().decode(Manifest.self, from: data)
         } catch let failure as Failure {

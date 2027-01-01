@@ -1601,6 +1601,7 @@ final class CloudTests: XCTestCase {
         XCTAssertTrue(tight.blobs.contains(tinyHash))
         XCTAssertFalse(tight.blobs.contains(bigHash))
         XCTAssertEqual(tight.overLimit, 1)
+        XCTAssertTrue(tight.driveFull)
 
         // Free space, lose network mid-resumable upload of big, reopen engine, and finish cleanly.
         fake.quota = 15_000_000_000
@@ -1786,7 +1787,7 @@ final class CloudTests: XCTestCase {
         try await engine.deleteAllFromDrive()
         fake.lagListing = false
         let left = try await fake.store().list()
-        XCTAssertTrue(left.isEmpty, "Expected all Drive objects including lagged state files to be deleted")
+        XCTAssertFalse(left.contains(where: \.backup), "Expected lagged state files to be deleted")
     }
 
     func testDeleteAllFromDriveRemovesRemoteBackupAndKeepsLocalLibrary() async throws {
@@ -1808,7 +1809,7 @@ final class CloudTests: XCTestCase {
 
         try await engine.deleteAllFromDrive()
         let left = try await fake.store().list()
-        XCTAssertTrue(left.isEmpty)
+        XCTAssertFalse(left.contains(where: \.backup))
         XCTAssertEqual(try store.shelf().items.count, 2)
         XCTAssertEqual(try store.shelf().categories.count, 1)
 
@@ -1822,6 +1823,49 @@ final class CloudTests: XCTestCase {
         let otherEngine = try CloudEngine(store: restored, drive: fake.store(), account: "account")
         _ = try await otherEngine.sync()
         XCTAssertEqual(try restored.shelf().items.count, 2)
+    }
+
+    func testPartialDeleteCanRetryAfterRestartWithoutTouchingTheFolderOrLocalLibrary() async throws {
+        let root = try directory()
+        let fake = try makeDrive(in: root)
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")),
+                                 writer: String(repeating: "a", count: 64))
+        try store.migrate()
+        let col = try XCTUnwrap(try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Work"}"#.utf8))).ordered.first?.id)
+        _ = try store.add([.text("stay here")], category: col)
+        let first = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        _ = try await first.sync()
+        let refused = try await fake.store().list().first { $0.key?.hasPrefix(CloudStateKey.prefix) == true }
+        fake.refusedDelete = try XCTUnwrap(refused?.id)
+        do {
+            try await first.deleteAllFromDrive()
+            XCTFail("Expected deletion to fail")
+        } catch {
+            XCTAssertEqual(CloudDeletion.failure(error), "Backup deletion is unfinished. Retry deletion.")
+        }
+        fake.refusedDelete = nil
+        let restarted = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        try await restarted.deleteAllFromDrive()
+        let left = try await fake.store().list()
+        XCTAssertEqual(left.compactMap(\.key), ["@folder"])
+        XCTAssertEqual(try store.shelf().items.values.compactMap(\.text), ["stay here"])
+        XCTAssertEqual(CloudDeletion.failure(URLError(.notConnectedToInternet)), "Offline. Reconnect and retry backup deletion.")
+        XCTAssertEqual(CloudDeletion.failure(CloudError.signInAgain), "Sign in again to finish deleting the backup.")
+    }
+
+    func testDeletionRecoveryPersistsTheAccountAndOriginalFinalAction() throws {
+        let key = "test-deletion-" + UUID().uuidString
+        defer { try? CloudDeletion.clear(key: key) }
+        let original = CloudDeletion(account: AccountMemory.digest("original-account"), signOut: true)
+        try original.save(key: key)
+        var reopened = try XCTUnwrap(CloudDeletion.load(key: key))
+        XCTAssertTrue(reopened.matches("original-account"))
+        XCTAssertFalse(reopened.matches("different-account"))
+        XCTAssertTrue(reopened.signOut)
+        XCTAssertFalse(reopened.completed)
+        reopened.completed = true
+        try reopened.save(key: key)
+        XCTAssertEqual(try CloudDeletion.load(key: key), reopened)
     }
 
     func testMixedTopologyTwoOnLanOneRemoteAllSignedInAndOneUnsigned() async throws {
@@ -2049,6 +2093,7 @@ final class FakeDrive {
     var mediaStatuses: [Int] = []
     var mediaFailures = 0
     var filesError: (status: Int, reason: String?)?
+    var refusedDelete: String?
     var aboutError: (status: Int, reason: String?, remaining: Int)?
     var aboutRequests = 0
     var wrongUploadChecksum = false
@@ -2116,7 +2161,7 @@ final class FakeDrive {
         let id = id()
         let file = root.appendingPathComponent(id)
         try data.write(to: file)
-        let metadata: [String: Any] = ["id": id, "appProperties": ["s": "slipstream-v1", "k": key], "mimeType": mime,
+        let metadata: [String: Any] = ["id": id, "appProperties": ["s": "slipstream-v1", "k": key], "mimeType": mime, "ownedByMe": true,
                                       "size": String(data.count), "sha256Checksum": hex(SHA256.hash(data: data)),
                                       "modifiedTime": "2026-12-21T00:00:00Z"]
         entries[id] = Entry(metadata: metadata, path: file)
@@ -2179,6 +2224,7 @@ final class FakeDrive {
     private func complete(_ entry: Entry) throws -> [String: Any] {
         let digest = try fileDigest(entry.path)
         var entry = entry
+        entry.metadata["ownedByMe"] = true
         entry.metadata["size"] = String(digest.size)
         entry.metadata["modifiedTime"] = "2026-12-21T00:00:00Z"
         let id = entry.metadata["id"] as! String
@@ -2256,6 +2302,7 @@ final class FakeDrive {
             let id = try XCTUnwrap(metadata["id"] as? String)
             if entries[id] != nil { return try json([:], status: 409) }
             metadata["modifiedTime"] = "2026-12-21T00:00:00Z"
+            metadata["ownedByMe"] = true
             entries[id] = Entry(metadata: metadata, path: root.appendingPathComponent(id))
             events.append(["fileId": id, "file": metadata])
             return try json(metadata)
@@ -2307,6 +2354,7 @@ final class FakeDrive {
         }
         guard let entry = entries[id] else { return try json([:], status: 404) }
         if method == "DELETE" {
+            if id == refusedDelete { return try json([:], status: 400) }
             entries[id] = nil
             events.append(["fileId": id, "removed": true])
             return (204, [:], Data())

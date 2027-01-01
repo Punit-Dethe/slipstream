@@ -4,10 +4,15 @@ struct DriveObject: Codable, Equatable {
     var id: String
     var appProperties: [String: String]?
     var trashed: Bool?
+    var ownedByMe: Bool?
     var mimeType, size, modifiedTime, sha256Checksum: String?
     var key: String? { appProperties?["s"] == "slipstream-v1" ? appProperties?["k"] : nil }
     var bytes: Int64? { size.flatMap(Int64.init) }
     var live: Bool { trashed != true }
+    var backup: Bool {
+        mimeType != "application/vnd.google-apps.folder" &&
+            (key == "@readme" || key?.hasPrefix("slipstream/v1/") == true)
+    }
 }
 
 private final class DriveRedirects: NSObject, URLSessionTaskDelegate {
@@ -319,8 +324,8 @@ actor DriveStore {
         return try JSONDecoder().decode(DriveObject.self, from: data)
     }
 
-    func list(key: String? = nil) async throws -> [DriveObject] {
-        var filter = "trashed = false and appProperties has { key='s' and value='slipstream-v1' }"
+    func list(key: String? = nil, deleting: Bool = false) async throws -> [DriveObject] {
+        var filter = (deleting ? "" : "trashed = false and ") + "appProperties has { key='s' and value='slipstream-v1' }"
         if let key {
             let escaped = key.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
             filter += " and appProperties has { key='k' and value='\(escaped)' }"
@@ -328,13 +333,14 @@ actor DriveStore {
         var results: [DriveObject] = []
         var token: String?
         repeat {
+            let fields = deleting ? Self.fields + ",ownedByMe" : Self.fields
             var query = ["q": filter, "spaces": "drive", "pageSize": "200", "supportsAllDrives": "true",
-                         "includeItemsFromAllDrives": "true", "fields": "nextPageToken,incompleteSearch,files(\(Self.fields))"]
+                         "includeItemsFromAllDrives": "true", "fields": "nextPageToken,incompleteSearch,files(\(fields))"]
             query["pageToken"] = token
             let page: Page = try await get("files", query)
             guard page.incompleteSearch != true, page.nextPageToken == nil || page.nextPageToken != token
             else { throw CloudError.invalid }
-            results += (page.files ?? []).filter { $0.live && $0.key != nil }
+            results += (page.files ?? []).filter { $0.key != nil && (deleting ? $0.ownedByMe == true : $0.live) }
             token = page.nextPageToken
         } while token != nil
         return results
@@ -403,6 +409,20 @@ actor DriveStore {
         var request = URLRequest(url: try fileURL(id))
         request.httpMethod = "DELETE"
         _ = try await response(request, extra: [404])
+    }
+
+    func deleteBackupObject(_ id: String, listed: Bool) async throws {
+        if listed {
+            try await delete(id)
+        } else {
+            let url = try fileURL(id, ["fields": Self.fields + ",ownedByMe"])
+            let (data, reply) = try await response(URLRequest(url: url), extra: [404])
+            if reply.statusCode != 404 {
+                let object = try JSONDecoder().decode(DriveObject.self, from: data)
+                if object.ownedByMe == true && object.backup { try await delete(id) }
+            }
+        }
+        try uploadSessions.remove(id)
     }
 
     private func properties(_ key: String) -> [String: String] { ["s": "slipstream-v1", "k": key] }

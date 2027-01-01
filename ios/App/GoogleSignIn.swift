@@ -19,7 +19,7 @@ enum CloudError: LocalizedError, Equatable {
         case .unavailable: return "Google Drive is temporarily unavailable."
         case .invalid: return "Slipstream couldn’t verify the data in Google Drive."
         case .missing: return "This file is unavailable in Google Drive."
-        case .quota: return "Google Drive is low on space."
+        case .quota: return "Google Drive is full. Free some space to resume backup."
         case .http: return "Google Drive couldn’t complete the request."
         }
     }
