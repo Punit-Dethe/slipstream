@@ -74,6 +74,7 @@ pub struct Status {
     pub over_limit: u64,
     pub error: bool,
     pub unreadable_state: bool,
+    pub file_problem: Option<io::ErrorKind>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -282,6 +283,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             over_limit: background.over_limit,
             error: self.status.error || background.error,
             unreadable_state: self.status.unreadable_state,
+            file_problem: background.file_problem,
         }
     }
 

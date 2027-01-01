@@ -527,6 +527,10 @@ fn delete_failure_stays_pending_across_restart_and_retries_only_this_namespace()
     wait_for(|| service.snapshot().activity == Activity::DeleteFailed);
     assert!(service.snapshot().deletion_pending);
     assert_eq!(service.snapshot().account, Account::SignedIn);
+    assert_eq!(
+        service.snapshot().message,
+        Some("Offline. Reconnect and retry backup deletion.")
+    );
     assert_eq!(auth.store.keys(), ["slipstream/v1/blob/two", "unrelated"]);
 
     let resumed = Service::new(
@@ -544,6 +548,84 @@ fn delete_failure_stays_pending_across_restart_and_retries_only_this_namespace()
         resumed.snapshot().account == Account::SignedOut && !resumed.snapshot().deletion_pending
     });
     assert_eq!(auth.store.keys(), ["unrelated"]);
+}
+
+#[test]
+fn signing_out_gives_up_a_deletion_that_cannot_finish() {
+    let auth = FakeLogin::new(Account::SignedIn);
+    let (_dir, _rt, service) = setup(Some(auth.clone()));
+    let key = "slipstream/v1/blob/one";
+    auth.store
+        .put(
+            key,
+            Upload {
+                bytes: 1,
+                reader: &mut Cursor::new(b"x"),
+            },
+        )
+        .unwrap();
+    auth.store.fault(1, Fault::NetworkDown);
+    service.action(Action::DeleteBackup).unwrap();
+    wait_for(|| service.snapshot().activity == Activity::DeleteFailed);
+    wait_for(|| service.action(Action::SignOut).is_ok());
+    assert!(!service.snapshot().deletion_pending);
+    assert_eq!(service.snapshot().account, Account::SignedOut);
+    assert_eq!(auth.store.keys(), [key]);
+}
+
+#[test]
+fn delete_only_preserves_the_sign_in_and_pauses_until_backup_is_enabled() {
+    let auth = FakeLogin::new(Account::SignedIn);
+    let (_dir, _rt, service) = setup(Some(auth.clone()));
+    let key = "slipstream/v1/blob/one";
+    auth.store
+        .put(
+            key,
+            Upload {
+                bytes: 1,
+                reader: &mut Cursor::new(b"x"),
+            },
+        )
+        .unwrap();
+    service.action(Action::DeleteBackupOnly).unwrap();
+    wait_for(|| !service.snapshot().deletion_pending);
+    assert_eq!(service.snapshot().account, Account::SignedIn);
+    assert!(!service.snapshot().enabled);
+    assert!(auth.store.keys().is_empty());
+    assert!(service.action(Action::SyncNow).is_err());
+    service
+        .action(Action::SetEnabled { enabled: true })
+        .unwrap();
+    assert!(service.snapshot().enabled);
+}
+
+#[test]
+fn completed_deletion_after_a_restart_does_not_require_a_new_google_sign_in() {
+    let auth = FakeLogin::new(Account::SignedOut);
+    let (_dir, _rt, service) = setup(Some(auth));
+    {
+        let mut state = service.state.lock().unwrap();
+        let mut prefs = state.prefs.clone();
+        prefs.deleting = Some("fake-account".into());
+        prefs.deletion_complete = true;
+        prefs.enabled = false;
+        service.save(&mut state, prefs).unwrap();
+    }
+    service.reconcile();
+    assert!(!service.snapshot().deletion_pending);
+    assert_eq!(service.snapshot().account, Account::SignedOut);
+}
+
+#[test]
+fn local_database_errors_keep_their_cause_out_of_the_user_message() {
+    let failure = anyhow::Error::from(cloudwind_shelf_core::ShelfError::Other(anyhow::anyhow!(
+        "query returned no rows"
+    )));
+    assert!(backup_error_detail(&failure).contains("query returned no rows"));
+    assert_eq!(
+        backup_problem(&failure, false),
+        "Couldn't read or save backup data on this computer. Try Sync now."
+    );
 }
 
 #[test]

@@ -464,9 +464,9 @@ class CloudDevicesTest {
         phone.sync()
         assertEquals(setOf(laptop.id, phone.signer.id), phone.list!!.devices.map { it.id }.toSet())
 
-        // Both sign out and delete backup from Drive (Drive becomes completely empty).
+        // Both sign out and delete backup from Drive. The containing folder stays.
         phone.at.engine.deleteAllFromDrive()
-        assertTrue(cloud.objects.isEmpty())
+        assertTrue(cloud.keys.all { it == "@folder" })
 
         // Continue over Wi-Fi only: laptop admits desk and exchanges with phone.
         time += 5000

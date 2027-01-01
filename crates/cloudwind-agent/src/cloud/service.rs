@@ -2,8 +2,8 @@ use std::{
     io,
     path::Path,
     sync::{
+        Arc, Condvar, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU8, Ordering},
-        Arc, Mutex, OnceLock, Weak,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -13,9 +13,10 @@ use cloudwind_shelf_core::sqlite::{LibraryPending, SqliteStore};
 use serde::{Deserialize, Serialize};
 
 use super::{
+    Engine, ItemFiles, LanFiles, Limits, ObjectStore, Status, Tick,
     devices::{self, Devices, Publication},
     drive::{self, Drive, Shutdown, SignIn, SignInState},
-    files, hub, Engine, ItemFiles, LanFiles, Limits, ObjectStore, Status, Tick,
+    files, hub,
 };
 use crate::{peer::library::LibrarySync, runtime::Runtime, wake::Wake};
 
@@ -136,11 +137,13 @@ pub(crate) struct Snapshot {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Action {
     SignIn,
+    ChooseAccount,
     Cancel,
     SyncNow,
     Opened,
     SignOut,
     DeleteBackup,
+    DeleteBackupOnly,
     SetEnabled {
         enabled: bool,
     },
@@ -170,6 +173,8 @@ struct Prefs {
     #[serde(skip_serializing_if = "Option::is_none")]
     account: Option<String>,
     deleting: Option<String>,
+    delete_only: bool,
+    deletion_complete: bool,
     introduction: Option<(String, u64)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pending_introduction: Option<(String, u64)>,
@@ -182,6 +187,8 @@ impl Default for Prefs {
             limits: Limits::default(),
             account: None,
             deleting: None,
+            delete_only: false,
+            deletion_complete: false,
             introduction: None,
             pending_introduction: None,
         }
@@ -194,6 +201,15 @@ pub(crate) trait Login: Send + Sync + 'static {
     type Store: ObjectStore;
     fn state(&self) -> SignInState;
     fn start(&self, done: SignInDone) -> io::Result<()>;
+    fn start_switch(&self, done: SignInDone) -> io::Result<()> {
+        self.start(done)
+    }
+    fn accept_switch(&self) -> io::Result<()> {
+        Ok(())
+    }
+    fn cancel_switch(&self) -> io::Result<()> {
+        self.sign_out()
+    }
     fn cancel(&self);
     fn sign_out(&self) -> io::Result<()>;
     fn sign_in_again(&self);
@@ -212,6 +228,18 @@ impl Login for Arc<SignIn> {
     }
     fn start(&self, done: SignInDone) -> io::Result<()> {
         self.start_notifying(done).map(drop)
+    }
+
+    fn start_switch(&self, done: SignInDone) -> io::Result<()> {
+        SignIn::start_switch(self, done)
+    }
+
+    fn accept_switch(&self) -> io::Result<()> {
+        SignIn::accept_switch(self)
+    }
+
+    fn cancel_switch(&self) -> io::Result<()> {
+        SignIn::cancel_switch(self)
     }
     fn cancel(&self) {
         self.cancel_sign_in();
@@ -355,6 +383,7 @@ pub(crate) struct Service<A: Login = Arc<SignIn>> {
     hub_url: OnceLock<url::Url>,
     hub: OnceLock<hub::Hub>,
     state: Mutex<State>,
+    job_done: Condvar,
 }
 
 impl Service {
@@ -437,6 +466,7 @@ impl<A: Login> Service<A> {
                 prefs,
                 ..State::default()
             }),
+            job_done: Condvar::new(),
         }))
     }
 
@@ -626,21 +656,40 @@ impl<A: Login> Service<A> {
                         "There is no account switch to cancel"
                     );
                     // Only the new sign-in is forgotten; this device's data stays as it was.
-                    auth.sign_out()?;
+                    auth.cancel_switch()?;
                     state.snapshot = Snapshot::default();
                 }
-                Action::SignIn => {
+                Action::SignIn | Action::ChooseAccount => {
+                    anyhow::ensure!(
+                        state.signing_in.is_none(),
+                        "Finish signing in in your browser"
+                    );
+                    let choosing = matches!(action, Action::ChooseAccount);
+                    anyhow::ensure!(
+                        !choosing || prefs.deleting.is_none(),
+                        "Finish deleting the backup first"
+                    );
+                    anyhow::ensure!(
+                        !self.switching_to(&state, auth.scope().ok().as_deref()),
+                        "Finish or cancel the account switch first"
+                    );
                     let service = Arc::downgrade(self);
-                    if prefs.deleting.is_none() && !prefs.enabled {
+                    if !choosing && prefs.deleting.is_none() && !prefs.enabled {
                         prefs.enabled = true;
                         self.save(&mut state, prefs)?;
                     }
                     let request = rand::random();
-                    auth.start(Box::new(move |result| {
+                    let done: SignInDone = Box::new(move |result| {
                         if let Some(service) = service.upgrade() {
                             service.sign_in_finished(request, result);
                         }
-                    }))?;
+                    });
+                    if choosing {
+                        self.stop_job(&mut state);
+                        auth.start_switch(done)?;
+                    } else {
+                        auth.start(done)?;
+                    }
                     state.signing_in = Some(request);
                     state.snapshot.message = None;
                 }
@@ -668,33 +717,31 @@ impl<A: Login> Service<A> {
                     }
                     state.snapshot.activity = Activity::Syncing;
                 }
+                // The way out when the deletion can never finish, such as for a closed Google account.
+                Action::SignOut if prefs.deleting.is_some() => {
+                    anyhow::ensure!(state.job.is_none(), "The backup is still being deleted");
+                    auth.sign_out()?;
+                    prefs.deleting = None;
+                    prefs.delete_only = false;
+                    prefs.deletion_complete = false;
+                    self.save(&mut state, prefs)?;
+                    state.snapshot = Snapshot::default();
+                }
                 Action::SignOut => {
-                    anyhow::ensure!(
-                        state.snapshot.activity != Activity::Deleting,
-                        "Backup deletion is still running"
-                    );
-                    let matching = auth
-                        .scope()
-                        .ok()
-                        .is_some_and(|scope| prefs.deleting.as_deref() == Some(&scope));
-                    if prefs.deleting.is_none()
-                        && self
-                            .runtime
-                            .upgrade()
-                            .is_some_and(|rt| rt.peers.get().is_some())
+                    if self
+                        .runtime
+                        .upgrade()
+                        .is_some_and(|rt| rt.peers.get().is_some())
                         && auth.scope().is_ok()
                     {
                         state.signing_out = true;
                     } else {
                         auth.sign_out()?;
                         self.stop_job(&mut state);
-                        if matching && prefs.deleting.take().is_some() {
-                            self.save(&mut state, prefs)?;
-                        }
                         state.snapshot = Snapshot::default();
                     }
                 }
-                Action::DeleteBackup => {
+                Action::DeleteBackup | Action::DeleteBackupOnly => {
                     let scope = auth.scope()?;
                     anyhow::ensure!(
                         prefs
@@ -703,6 +750,13 @@ impl<A: Login> Service<A> {
                             .is_none_or(|account| account == &scope),
                         "Sign in to the Google account whose backup you were deleting."
                     );
+                    anyhow::ensure!(
+                        !self.switching_to(&state, Some(&scope)),
+                        "Finish or cancel the account switch first"
+                    );
+                    if prefs.deleting.is_none() {
+                        prefs.delete_only = matches!(action, Action::DeleteBackupOnly);
+                    }
                     prefs.enabled = false;
                     prefs.deleting = Some(scope);
                     self.save(&mut state, prefs)?;
@@ -752,13 +806,35 @@ impl<A: Login> Service<A> {
                 if let Some(scope) = self.auth.as_ref().and_then(|auth| auth.scope().ok()) {
                     // A different account waits for the answer to the switch warning.
                     if !self.switching_to(&state, Some(&scope)) {
-                        self.introduce(&mut state, scope);
+                        if self
+                            .auth
+                            .as_ref()
+                            .is_some_and(|auth| auth.accept_switch().is_err())
+                        {
+                            state.snapshot.message =
+                                Some("Couldn't save the Google sign-in. Try again.");
+                            if let Some(auth) = &self.auth {
+                                let _ = auth.cancel_switch();
+                            }
+                        } else {
+                            self.introduce(&mut state, scope);
+                        }
                     }
                 }
                 state.fast_on_start = true;
             }
             Err(err) if err.kind() != io::ErrorKind::Interrupted => {
                 state.snapshot.message = Some("Couldn't sign in to Google. Try again.");
+            }
+            Ok(()) => {
+                if let Some(auth) = &self.auth {
+                    if auth.scope().ok() != state.prefs.deleting {
+                        let _ = auth.sign_out();
+                        state.snapshot.message = Some(
+                            "Sign in with the same Google account to finish deleting the backup.",
+                        );
+                    }
+                }
             }
             _ => {}
         }
@@ -772,6 +848,7 @@ impl<A: Login> Service<A> {
         let peers = rt.as_ref().and_then(|rt| rt.peers.get());
         let saved: anyhow::Result<()> = (|| {
             let mut prefs = state.prefs.clone();
+            prefs.account = Some(scope.clone());
             if self.hub_url.get().is_some() && peers.is_some_and(|peers| peers.members.own().live())
             {
                 prefs.pending_introduction = Some((scope, devices::wall_ms()));
@@ -792,6 +869,12 @@ impl<A: Login> Service<A> {
 
     /// The answer "remove and switch" to the warning, on its own thread.
     fn switch_account(self: &Arc<Self>, scope: String, copy: Option<String>) {
+        let state = self.state.lock().unwrap();
+        drop(
+            self.job_done
+                .wait_while(state, |state| state.job.is_some())
+                .unwrap(),
+        );
         let device = self
             .runtime
             .upgrade()
@@ -807,11 +890,13 @@ impl<A: Login> Service<A> {
             let saved = serde_json::to_string(&prefs)
                 .map_err(|_| "Could not save the new Google account.")?;
             if let Some(path) = &copy {
-                self.shelf
-                    .write_copy(Path::new(path), &device)
-                    .map_err(|_| {
-                        "Could not save the copy, so nothing was removed. Try another folder."
-                    })?;
+                self.shelf.write_copy(Path::new(path), &device).map_err(
+                    |_| "Could not save the copy, so nothing was removed. Try another folder.",
+                )?;
+            }
+            if let Some(auth) = &self.auth {
+                auth.accept_switch()
+                    .map_err(|_| "Could not save the new Google sign-in. Try again.")?;
             }
             if let Some(peers) = self
                 .runtime
@@ -827,9 +912,9 @@ impl<A: Login> Service<A> {
                 if own.live() && others {
                     // The signed removal goes to the devices on the local network now and
                     // reaches the rest through them; the old group's records are dropped.
-                    peers.remove_member(&own.id).map_err(|_| {
-                        "Could not leave your other devices, so nothing was removed."
-                    })?;
+                    peers.remove_member(&own.id).map_err(
+                        |_| "Could not leave your other devices, so nothing was removed.",
+                    )?;
                 }
                 // The removal is not for the new account's Drive.
                 peers.take_cloud_departure();
@@ -870,7 +955,10 @@ impl<A: Login> Service<A> {
             "Finish or cancel switching Google accounts first"
         );
         anyhow::ensure!(
-            state.job.is_none() && !state.signing_out,
+            state.job.is_none()
+                && !state.signing_out
+                && state.signing_in.is_none()
+                && state.prefs.deleting.is_none(),
             "Sign out of Google or turn cloud backup off to restore a copy"
         );
         state.replacing = true;
@@ -1079,6 +1167,16 @@ impl<A: Login> Service<A> {
         if state.closed || state.signing_in.is_some() || rt.is_shutdown() {
             return;
         }
+        if state.prefs.deletion_complete && state.job.is_none() && !state.blocked {
+            if let Err(error) = self.finish_deletion(&mut state) {
+                record_backup_error(&rt, "finishing backup deletion", &error);
+                state.snapshot.activity = Activity::DeleteFailed;
+                state.snapshot.message =
+                    Some("Couldn't finish deleting the backup. Retry deletion.");
+                state.blocked = true;
+                return;
+            }
+        }
         if state.replacing {
             self.update_hub(&rt, false, collections);
             return;
@@ -1190,7 +1288,9 @@ impl<A: Login> Service<A> {
             } else {
                 Activity::Error
             };
-            rt.record_error(format!("Could not start cloud backup ({})", error.kind()));
+            let error = error.into();
+            state.snapshot.message = Some(backup_problem(&error, deleting));
+            record_backup_error(&rt, "starting cloud backup", &error);
         }
     }
 
@@ -1250,21 +1350,37 @@ impl<A: Login> Service<A> {
                 if let Err(err) = result {
                     if !run.cancelled.load(Ordering::Relaxed) {
                         state.blocked = true;
+                        if let Some(rt) = service.runtime.upgrade() {
+                            record_backup_error(
+                                &rt,
+                                if deleting {
+                                    "deleting the backup"
+                                } else {
+                                    "running cloud backup"
+                                },
+                                &err,
+                            );
+                        }
+                        state.snapshot.message = Some(backup_problem(&err, deleting));
                         if io_kind(&err) == Some(io::ErrorKind::NotConnected) {
                             if let Some(auth) = &service.auth {
                                 auth.sign_in_again();
                             }
                             if !deleting {
                                 if let Some(rt) = service.runtime.upgrade() {
-                                    rt.record_error("Sign in to Google again to resume cloud backup.".into());
+                                    rt.record_error(
+                                        "Sign in to Google again to resume cloud backup.".into(),
+                                    );
                                     if let Some(ui) = rt.shelf_ui.get() {
-                                        ui.capture_feedback(crate::shelf_runtime::CaptureFeedback {
-                                            target: None,
-                                            target_name: String::new(),
-                                            result: crate::shelf_runtime::CaptureResult::Failed(
-                                                "Sign in to Google again".into(),
-                                            ),
-                                        });
+                                        ui.capture_feedback(
+                                            crate::shelf_runtime::CaptureFeedback {
+                                                target: None,
+                                                target_name: String::new(),
+                                                result: crate::shelf_runtime::CaptureResult::Failed(
+                                                    "Sign in to Google again".into(),
+                                                ),
+                                            },
+                                        );
                                     }
                                 }
                             }
@@ -1278,6 +1394,7 @@ impl<A: Login> Service<A> {
                 }
                 service.install_files(service.lan_only.clone());
                 state.job = None;
+                service.job_done.notify_all();
                 drop(state);
                 service.reconcile();
             })?;
@@ -1355,19 +1472,40 @@ impl<A: Login> Service<A> {
         if !job.cancelled.load(Ordering::Relaxed) {
             self.shelf.cloud_bind_account("")?;
             Publication::default().save(&self.shelf, scope)?;
-            let mut prefs = state.prefs.clone();
-            prefs.deleting = None;
-            if let Some(auth) = &self.auth {
-                if auth.scope().as_deref().ok() == Some(scope) {
-                    auth.sign_out()?;
-                }
+            hub::KeySync::forget(&self.shelf, scope)?;
+            if let Some(peers) = self
+                .runtime
+                .upgrade()
+                .and_then(|rt| rt.peers.get().cloned())
+            {
+                forget_device_caches(peers.members.state_dir());
             }
+            let mut prefs = state.prefs.clone();
+            // Persist remote completion before changing credentials. Recovery after a crash does
+            // not require a sign-in just to repeat work that already finished.
+            prefs.deletion_complete = true;
             self.save(&mut state, prefs)?;
-            state.snapshot = Snapshot::default();
+            self.finish_deletion(&mut state)?;
         }
         Ok(())
     }
 
+    fn finish_deletion(&self, state: &mut State) -> anyhow::Result<()> {
+        let mut prefs = state.prefs.clone();
+        if !prefs.delete_only {
+            if let Some(auth) = &self.auth {
+                auth.sign_out()?;
+            }
+            prefs.introduction = None;
+            prefs.pending_introduction = None;
+        }
+        prefs.deleting = None;
+        prefs.deletion_complete = false;
+        prefs.delete_only = false;
+        self.save(state, prefs)?;
+        state.snapshot = Snapshot::default();
+        Ok(())
+    }
     fn refresh_hub_key(
         &self,
         keys: &mut hub::KeySync,
@@ -1703,7 +1841,7 @@ impl<A: Login> Service<A> {
                     if tip != self.shelf.library_tip()? {
                         self.shelf.wake_peer_feed();
                     }
-                    let (activity, status) = match result {
+                    let (activity, status, message) = match result {
                         Ok(status) => {
                             schedule.reset();
                             pending_flush = 0;
@@ -1717,7 +1855,16 @@ impl<A: Login> Service<A> {
                             } else {
                                 Activity::UpToDate
                             };
-                            (activity, status)
+                            let message = if status.unreadable_state {
+                                Some(
+                                    "Some Google Drive backup data couldn't be read. Perch will try again.",
+                                )
+                            } else {
+                                status.file_problem.map(|kind| {
+                                    backup_problem(&io::Error::from(kind).into(), false)
+                                })
+                            };
+                            (activity, status, message)
                         }
                         Err(err) => {
                             let activity = match io_kind(&err) {
@@ -1727,7 +1874,8 @@ impl<A: Login> Service<A> {
                             };
                             schedule.fail(now, activity == Activity::Offline);
                             due = now;
-                            (activity, engine.status())
+                            record_backup_error(&rt, "syncing with Google Drive", &err);
+                            (activity, engine.status(), Some(backup_problem(&err, false)))
                         }
                     };
                     let usage = if job.collections && schedule.failures == 0 && now >= quota_due {
@@ -1735,7 +1883,7 @@ impl<A: Login> Service<A> {
                         match engine.store().usage() {
                             Ok(usage) => Some(usage.available),
                             Err(err) if err.kind() == io::ErrorKind::NotConnected => {
-                                return Err(err.into())
+                                return Err(err.into());
                             }
                             Err(_) => None,
                         }
@@ -1745,6 +1893,7 @@ impl<A: Login> Service<A> {
                     let mut state = self.state.lock().unwrap();
                     if !job.cancelled.load(Ordering::Relaxed) {
                         let snapshot = &mut state.snapshot;
+                        snapshot.message = message;
                         snapshot.activity = if !job.collections && activity == Activity::UpToDate {
                             Activity::Paused
                         } else {
@@ -1809,6 +1958,64 @@ fn retry_activity(kind: io::ErrorKind) -> Option<Activity> {
         io::ErrorKind::StorageFull => Some(Activity::OverLimit),
         _ => None,
     }
+}
+
+fn backup_problem(error: &anyhow::Error, deleting: bool) -> &'static str {
+    match (io_kind(error), deleting) {
+        (Some(io::ErrorKind::NotConnected), true) => "Sign in again to finish deleting the backup.",
+        (Some(io::ErrorKind::NotConnected), false) => "Sign in again to resume cloud backup.",
+        (Some(io::ErrorKind::StorageFull), false) => {
+            "Free space in Google Drive to resume backup."
+        }
+        (Some(io::ErrorKind::PermissionDenied), false) => {
+            "Google Drive denied access. Check your Google account permissions."
+        }
+        (Some(io::ErrorKind::PermissionDenied), true) => {
+            "Google Drive denied deletion. Check permissions and retry."
+        }
+        (Some(kind), true) if retry_activity(kind) == Some(Activity::Offline) => {
+            "Offline. Reconnect and retry backup deletion."
+        }
+        (Some(io::ErrorKind::ResourceBusy), true) => {
+            "Google Drive is busy. Retry backup deletion shortly."
+        }
+        (_, true) => "Backup deletion is unfinished. Retry deletion.",
+        (Some(kind), false) if retry_activity(kind) == Some(Activity::Offline) => {
+            "Offline. Perch will try again."
+        }
+        (Some(io::ErrorKind::ResourceBusy), false) => {
+            "Google Drive is busy. Perch will try again shortly."
+        }
+        (_, false) if database_error(error).is_some() => {
+            "Couldn't read or save backup data on this computer. Try Sync now."
+        }
+        (_, false) => "Cloud backup couldn't finish. Try Sync now.",
+    }
+}
+
+fn database_error(error: &anyhow::Error) -> Option<&cloudwind_shelf_core::ShelfError> {
+    error.chain().find_map(|cause| {
+        cause
+            .downcast_ref::<cloudwind_shelf_core::ShelfError>()
+            .or_else(|| cause.downcast_ref::<io::Error>()?.get_ref()?.downcast_ref())
+    })
+}
+
+/// Never send Google response bodies, request URLs, or paths through the diagnostic log.
+pub(super) fn backup_error_detail(error: &anyhow::Error) -> String {
+    if let Some(error) = database_error(error) {
+        return format!("local backup storage: {error:#}");
+    }
+    io_kind(error).map_or_else(
+        || "internal backup operation failed".into(),
+        |kind| kind.to_string(),
+    )
+}
+
+fn record_backup_error(runtime: &Runtime, operation: &str, error: &anyhow::Error) {
+    let detail = format!("Error {operation}: {}", backup_error_detail(error));
+    eprintln!("{detail}");
+    runtime.record_error(detail);
 }
 
 fn io_kind(error: &anyhow::Error) -> Option<io::ErrorKind> {

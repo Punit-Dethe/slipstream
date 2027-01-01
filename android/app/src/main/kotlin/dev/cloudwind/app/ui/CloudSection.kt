@@ -23,6 +23,9 @@ data class CloudActions(
     val switchAccount: () -> Unit = {},
     val syncNow: () -> Unit = {},
     val signOut: () -> Unit = {},
+    val retryDeletion: () -> Unit = {},
+    val giveUpDeletion: () -> Unit = {},
+    val resumeBackup: () -> Unit = {},
     val scan: () -> Unit = {},
     val restoreFromCopy: () -> Unit = {},
 )
@@ -41,13 +44,17 @@ internal fun CloudBackupSection(cloud: CloudState, actions: CloudActions, otherD
             if (cloud.missing != null) return SectionFootnote(cloud.missing)
             InsetCard {
                 CloudRow(
-                    title = if (cloud.busy) "Signing in…" else "Sign in with Google",
+                    title = if (cloud.busy) "Signing in…" else if (cloud.deletionPending) "Sign In Again" else "Sign in with Google",
                     status = cloud.status,
                     titleColor = if (cloud.busy) col.ink2 else col.accent,
                     statusColor = col.amber,
                     enabled = !cloud.busy,
                     onClick = actions.signIn,
                 )
+                if (cloud.deletionPending) {
+                    Hairline(indent = 58.dp)
+                    ActionRow("Sign Out Anyway", col.red, !cloud.busy, actions.giveUpDeletion)
+                }
             }
             SectionFootnote(
                 if (otherDevices != null) "Sign in with the same Google account as $otherDevices to keep your collections in sync away from home. $NOT_ENCRYPTED"
@@ -62,12 +69,21 @@ internal fun CloudBackupSection(cloud: CloudState, actions: CloudActions, otherD
             CloudRow(cloud.email, shownStatus, col.ink1, if (warn) col.amber else col.ink2)
             Hairline(indent = 58.dp)
             val syncing = cloud.status == "Syncing…"
-            if (cloud.signInAgain) ActionRow(if (cloud.busy) "Signing in…" else "Sign In Again", col.accent, !cloud.busy, actions.signIn)
-            else ActionRow("Sync Now", col.accent, !syncing && !cloud.busy, actions.syncNow)
-            Hairline(indent = 58.dp)
-            ActionRow("Switch Account", col.accent, !cloud.busy, actions.switchAccount)
-            Hairline(indent = 58.dp)
-            ActionRow("Sign Out", col.red, !cloud.busy, actions.signOut)
+            when {
+                cloud.signInAgain -> ActionRow(if (cloud.busy) "Signing in…" else "Sign In Again", col.accent, !cloud.busy, actions.signIn)
+                cloud.deletionPending -> ActionRow("Retry Deletion", col.red, !cloud.busy, actions.retryDeletion)
+                cloud.paused -> ActionRow("Resume Backup", col.accent, !cloud.busy, actions.resumeBackup)
+                else -> ActionRow("Sync Now", col.accent, !syncing && !cloud.busy, actions.syncNow)
+            }
+            if (cloud.deletionPending) {
+                Hairline(indent = 58.dp)
+                ActionRow("Sign Out Anyway", col.red, !cloud.busy, actions.giveUpDeletion)
+            } else {
+                Hairline(indent = 58.dp)
+                ActionRow("Switch Account", col.accent, !cloud.busy, actions.switchAccount)
+                Hairline(indent = 58.dp)
+                ActionRow("Sign Out or Delete Backup", col.red, !cloud.busy, actions.signOut)
+            }
         }
         SectionFootnote("$NOT_ENCRYPTED Signing out lets you keep or delete the backup in Google Drive.")
     }

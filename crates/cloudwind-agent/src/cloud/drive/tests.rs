@@ -67,6 +67,7 @@ struct Data {
     blob_gate: Option<(mpsc::Sender<()>, Arc<(Mutex<bool>, Condvar)>)>,
     delay_about: Option<Duration>,
     get_barrier: Option<Arc<Barrier>>,
+    permission_id: Option<&'static str>,
 }
 
 struct Entry {
@@ -124,6 +125,7 @@ impl Mock {
         let server = Arc::new(Server::http("127.0.0.1:0").unwrap());
         let origin = Url::parse(&format!("http://{}/", server.server_addr())).unwrap();
         let data = Arc::new(Mutex::new(Data {
+            permission_id: None,
             access: auth::random_string().unwrap(),
             refresh: auth::random_string().unwrap(),
             code: auth::random_string().unwrap(),
@@ -345,7 +347,7 @@ fn serve(mut request: LocalRequest, origin: &Url, data_lock: &Mutex<Data>) {
                 answer(
                     request,
                     200,
-                    json!({"user": {"emailAddress": "dev@example.invalid", "permissionId": "local-account"}}),
+                    json!({"user": {"emailAddress": "dev@example.invalid", "permissionId": data.permission_id.unwrap_or("local-account")}}),
                 );
             } else if let Some(delay) = data.delay_about {
                 drop(data);
@@ -726,6 +728,34 @@ fn open_callback(sign_in: &Arc<SignIn>) -> (thread::JoinHandle<io::Result<()>>, 
     (worker, url)
 }
 
+#[test]
+fn cancelling_account_selection_restores_the_previous_desktop_sign_in() {
+    let server = Mock::new();
+    let auth = server.auth(None);
+    server.login(&auth);
+    let old = auth.account_scope().unwrap();
+    let (sent, received) = mpsc::channel();
+    let worker = auth
+        .start_switch_with(move |url| {
+            sent.send(Url::parse(url).unwrap()).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let url = received.recv_timeout(Duration::from_secs(2)).unwrap();
+    let fields = url.query_pairs().collect::<BTreeMap<_, _>>();
+    {
+        let mut data = server.data.lock().unwrap();
+        data.challenge = Some(fields["code_challenge"].to_string());
+        data.permission_id = Some("second-account");
+    }
+    let code = server.data.lock().unwrap().code.clone();
+    let _ = callback(&fields["redirect_uri"], &fields["state"], &code);
+    worker.join().unwrap().unwrap();
+    assert_ne!(auth.account_scope().unwrap(), old);
+    auth.cancel_switch().unwrap();
+    assert_eq!(auth.account_scope().unwrap(), old);
+}
+
 fn callback(redirect: &str, state: &str, code: &str) -> String {
     let mut url = Url::parse(redirect).unwrap();
     assert_eq!(url.host_str(), Some("127.0.0.1"));
@@ -863,6 +893,7 @@ fn delete_backup_removes_uploads_missing_from_the_list() {
     }
     server.data.lock().unwrap().list_lags = true;
     drive.delete_backup().unwrap();
+    assert!(drive.index.uploads().unwrap().is_empty());
     let mock = server.data.lock().unwrap();
     let left = mock
         .files

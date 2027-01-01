@@ -1,6 +1,7 @@
 package dev.cloudwind.app
 
 import android.app.Activity
+import android.accounts.AccountManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -178,9 +179,15 @@ class MainActivity : ComponentActivity() {
         OpenedFiles.returned(this)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("googlePrompt", vm.savedGooglePrompt)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
+        vm.restoreGooglePrompt(savedInstanceState?.getString("googlePrompt"))
         // The icon stays for the short first read, so the pairing screen never flashes before the home screen.
         val launchStart = SystemClock.elapsedRealtime()
         splash.setKeepOnScreenCondition {
@@ -267,18 +274,35 @@ fun Root(vm: MainViewModel, onRequestNotificationsIfNeeded: () -> Unit = {}) {
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.followCloud() }
     }
-    val google = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { vm.signInAnswered(it.data) }
-    val launchSignIn: (Boolean) -> Unit = { switchAccount ->
-        vm.signIn(switchAccount) { screen ->
-            try {
-                google.launch(IntentSenderRequest.Builder(screen).build())
-            } catch (_: ActivityNotFoundException) {
-                vm.signInAnswered(null)
+    val google = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val failed = result.data?.action == ActivityResultContracts.StartIntentSenderForResult.ACTION_INTENT_SENDER_REQUEST
+        vm.signInAnswered(result.data.takeUnless { failed }, launchFailed = failed)
+    }
+    val chooser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val email = if (result.resultCode == Activity.RESULT_OK) result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME) else null
+        vm.googleAccountChosen(email)
+    }
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            vm.googlePrompt.collect { prompt ->
+                if (prompt == null || !vm.takeGooglePrompt(prompt)) return@collect
+                when (prompt) {
+                    GooglePrompt.Account -> try {
+                        chooser.launch(googleAccountPicker())
+                    } catch (_: ActivityNotFoundException) {
+                        vm.googleAccountChosen(null, launchFailed = true)
+                    }
+                    is GooglePrompt.Consent -> try {
+                        google.launch(IntentSenderRequest.Builder(prompt.intent).build())
+                    } catch (_: ActivityNotFoundException) {
+                        vm.signInAnswered(null, launchFailed = true)
+                    }
+                }
             }
         }
     }
-    val signIn = { launchSignIn(false) }
-    val switchAccount = { launchSignIn(true) }
+    val signIn = { vm.signIn(false) }
+    val switchAccount = { vm.signIn(true) }
     val hasLocalData = ui.shelfCategories.isNotEmpty() || ui.shelfItems.isNotEmpty()
     when {
         !ui.loaded -> Box(Modifier.fillMaxSize().background(CwTheme.colors.bgApp))
@@ -917,6 +941,9 @@ fun ClipboardFirstHost(
                     switchAccount = onSwitchAccount,
                     syncNow = vm::syncCloudNow,
                     signOut = { showSignOutChoice = true },
+                    retryDeletion = { vm.deleteCloudBackup { showToast(it) } },
+                    giveUpDeletion = { vm.signOut { showToast(it) } },
+                    resumeBackup = { vm.resumeCloudBackup { showToast(it) } },
                     scan = { scan(ctx, vm) },
                     restoreFromCopy = {
                         try {
@@ -1302,6 +1329,10 @@ fun ClipboardFirstHost(
                 onDeleteBackup = {
                     showSignOutChoice = false
                     vm.signOut(deleteBackup = true) { err -> showToast(err) }
+                },
+                onDeleteBackupOnly = {
+                    showSignOutChoice = false
+                    vm.deleteCloudBackup { showToast(it) }
                 },
                 onDismiss = { showSignOutChoice = false },
             )

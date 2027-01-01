@@ -45,6 +45,9 @@ import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -99,13 +102,18 @@ data class CloudState(
     val files: Long = 0,
     /** Non-null when the user signed in to a different Google account and must confirm or cancel. */
     val pendingSwitch: PendingAccountSwitch? = null,
+    val deletionPending: Boolean = false,
+    val paused: Boolean = false,
 )
+
+internal sealed interface GooglePrompt {
+    data object Account : GooglePrompt
+    class Consent(val intent: PendingIntent) : GooglePrompt
+}
 
 /**
  * The collections in the user's own Google Drive (docs/CLOUD.md): signing in, and when to look and
- * to upload. The work itself is done by [CloudEngine] and [CloudDevices]. Nothing of this exists
- * until the user signs in, and nothing runs while the app is closed except one job that finishes
- * what was begun.
+ * to upload. The work itself is done by [CloudEngine] and [CloudDevices].
  */
 internal class CloudBackup(
     private val ctx: Context,
@@ -130,7 +138,19 @@ internal class CloudBackup(
     val hubOnline: StateFlow<Set<String>?> = _hubOnline
     /** The list of devices that the last pass has published. */
     @Volatile private var told: String? = null
-    private val _state = MutableStateFlow(CloudState(email = if (secure.hasCloud()) secure.loadCloud()?.second else null))
+    private fun savedState(missing: String? = null) = CloudState(
+        missing = missing,
+        email = secure.loadCloud()?.second,
+        status = when {
+            secure.pendingCloudDeletion() != null && !secure.hasCloud() -> "Sign in again to finish deleting the backup."
+            secure.pendingCloudDeletion() != null -> RETRY_DELETE
+            secure.cloudPaused() -> BACKUP_OFF
+            else -> ""
+        },
+        deletionPending = secure.pendingCloudDeletion() != null,
+        paused = secure.cloudPaused(),
+    )
+    private val _state = MutableStateFlow(savedState())
     val state: StateFlow<CloudState> = _state
     private val _joined = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val joined = _joined
@@ -154,7 +174,7 @@ internal class CloudBackup(
         groupHub?.disconnect()
         val db = ShelfDb(ctx)
         CloudHub.group(hubUrl, group.own, db, db.library, hubConnector,
-            engine = { session?.takeUnless { it.ended || _state.value.signInAgain || setAside() }?.engine },
+            engine = { session?.takeUnless { it.ended || !backupAllowed() || _state.value.signInAgain || setAside() }?.engine },
             devices = { YourDevices.current(ctx) },
             merge = { sender, exchange ->
                 try { YourDevices.merge(ctx, sender, exchange) }
@@ -178,9 +198,15 @@ internal class CloudBackup(
         private val db = ShelfDb(ctx)
         val drive = drive(access)
         @Volatile var ended = false
+        val transfers = ReentrantReadWriteLock(true)
         val engine = CloudEngine(db, db.library, drive, this, dir, YourDevices.current(ctx)?.own.orEmpty()).also { it.open(account.id) }
         val devices = CloudDevices(db, drive, secrets, YourDevices.keeper(ctx), dir, HubClock::now)
         init { drive.onPublication { key -> groupHub?.published(key) } }
+
+        fun stopTransfers() {
+            ended = true
+            transfers.write { /* Wait for transfers using this session to return. */ }
+        }
 
         override fun here(): Map<String, File> =
             ShelfCache.contents(ctx) + db.library.originals().associate { it.sha256 to File(it.path) }.filterValues(File::isFile)
@@ -206,10 +232,12 @@ internal class CloudBackup(
 
     private fun drive(access: DriveAccess) = DriveStore(ShelfDb(ctx), connect(), access, secrets)
 
-    private fun session(): Session? {
-        if (setAside()) return null
+    private fun backupAllowed(): Boolean = !_state.value.deletionPending && !_state.value.paused
+
+    private fun session(forAccountChange: Boolean = false): Session? {
+        if (!forAccountChange && (!backupAllowed() || setAside())) return null
         return session ?: synchronized(opening) {
-            session ?: secure.loadCloud()?.takeIf { YourDevices.current(ctx) != null }?.let { (id, email) ->
+            session ?: secure.loadCloud()?.takeIf { forAccountChange || YourDevices.current(ctx) != null }?.let { (id, email) ->
                 YourDevices.account(ctx, dev.cloudwind.core.groupAccountId(id))
                 Session(DriveAccount(id, email), Access(email)).also { session = it }
             }
@@ -226,35 +254,113 @@ internal class CloudBackup(
     /** Explains it when this phone cannot sign in. */
     suspend fun check() = withContext(Dispatchers.IO) { google.missing.let { missing -> _state.update { it.copy(missing = missing) } } }
 
-    /** Returns the screen of Google that the user has to see, if any; its outcome goes to [answer]. */
-    suspend fun signIn(switchAccount: Boolean = false): PendingIntent? =
-        signIn { google.authorize(if (switchAccount) null else _state.value.email) }
+    private enum class GoogleStep { ACCOUNT, CONSENT }
+    @Volatile private var googleStep: GoogleStep? = null
+    internal val savedGooglePrompt: String? get() = googleStep?.name
 
-    suspend fun answer(data: Intent?) { signIn { google.answer(data) } }
+    /** Activity results can arrive after the process has been recreated. No account data is saved in the activity. */
+    internal fun restoreGooglePrompt(saved: String?) {
+        if (googleStep != null || saved == null) return
+        googleStep = GoogleStep.entries.firstOrNull { it.name == saved }
+        if (googleStep != null) startGoogle()
+    }
 
-    private suspend fun signIn(ask: () -> Grant): PendingIntent? = changing.withLock {
+    /** Explicit sign-in and switching choose an account. Renewing access stays on the same account. */
+    suspend fun requestSignIn(switchAccount: Boolean): GooglePrompt? = changing.withLock {
         withContext(Dispatchers.IO) {
-            // An earlier failure to connect says nothing any more; what the user has to do about Google stays.
-            _state.update { it.copy(busy = true, status = if (it.status != TRY_AGAIN) it.status else if (it.signInAgain) SIGN_IN_AGAIN else "") }
-            var screen: PendingIntent? = null
-            try {
-                val grant = ask()
-                screen = grant.ask
-                if (grant.token != null) begin(grant.token)
-            } catch (e: IOException) {
-                val status = message(e, internetValidated())
-                _state.update { it.copy(status = if (status == OFFLINE) TRY_AGAIN else status) }
-            } finally {
-                _state.update { it.copy(busy = screen != null) }
-            }
-            screen
+            if (googleStep != null || pendingAuth != null) return@withContext null
+            val missing = google.missing
+            _state.update { it.copy(missing = missing, status = if (it.email != null && missing != null) missing else it.status) }
+            if (missing != null) return@withContext null
+            val current = secure.loadCloud()?.second
+            if (_state.value.deletionPending && switchAccount) return@withContext null
+            if (switchAccount || current == null) {
+                startGoogle()
+                googleStep = GoogleStep.ACCOUNT
+                GooglePrompt.Account
+            } else if (_state.value.signInAgain) {
+                startGoogle()
+                acceptGoogle { google.authorize(current) }
+            } else null
         }
     }
 
+    suspend fun accountChosen(email: String?, launchFailed: Boolean = false): GooglePrompt? = changing.withLock {
+        withContext(Dispatchers.IO) {
+            if (googleStep != GoogleStep.ACCOUNT) return@withContext null
+            googleStep = null
+            when {
+                launchFailed -> finishGoogle("Couldn't open the Google account chooser. Try again.")
+                email.isNullOrBlank() -> finishGoogle()
+                email.equals(secure.loadCloud()?.second, ignoreCase = true) && !_state.value.signInAgain -> finishGoogle()
+                else -> {
+                    return@withContext acceptGoogle { google.authorize(email) }
+                }
+            }
+            null
+        }
+    }
+
+    suspend fun answer(data: Intent?, launchFailed: Boolean = false) {
+        changing.withLock {
+            withContext(Dispatchers.IO) {
+                if (googleStep != GoogleStep.CONSENT) return@withContext
+                googleStep = null
+                when {
+                    launchFailed -> finishGoogle("Couldn't open Google sign-in. Try again.")
+                    data == null -> finishGoogle()
+                    else -> acceptGoogle { google.answer(data) }
+                }
+            }
+        }
+    }
+
+    private fun startGoogle() {
+        _state.update { it.copy(busy = true, status = if (it.status != TRY_AGAIN) it.status else if (it.signInAgain) SIGN_IN_AGAIN else "") }
+    }
+
+    private fun finishGoogle(status: String? = null) {
+        _state.update { it.copy(busy = false, status = status ?: it.status) }
+    }
+
+    private fun acceptGoogle(ask: () -> Grant): GooglePrompt? {
+        try {
+            val grant = ask()
+            grant.ask?.let {
+                googleStep = GoogleStep.CONSENT
+                return GooglePrompt.Consent(it)
+            }
+            grant.token?.let(::begin)
+            finishGoogle()
+        } catch (e: IOException) {
+            val status = message(e, internetValidated())
+            finishGoogle(if (status == OFFLINE) TRY_AGAIN else status)
+        }
+        return null
+    }
+
     private fun begin(token: String) {
-        val access = Access(null, token)
+        // Identify the account on the result itself before allowing any token renewal.
+        val access = DriveAccess { rejected ->
+            if (rejected != null) {
+                // Otherwise Play services would hand out the same token at the next try.
+                google.forget(rejected)
+                throw CloudException(Reason.SIGN_IN)
+            }
+            token
+        }
         val probe = drive(access)
         val account = try { probe.account() } finally { probe.close() }
+        if (_state.value.deletionPending) {
+            if (dev.cloudwind.core.groupAccountId(account.id) != secure.pendingCloudDeletionAccount()) {
+                throw IOException("Couldn't finish deleting. Sign in with the same Google account.")
+            }
+            if (!secure.saveCloud(account.id to account.email)) throw IOException("Couldn't save the account")
+            end()
+            session = Session(account, Access(account.email, token))
+            _state.update { it.copy(email = account.email, signInAgain = false, status = RETRY_DELETE) }
+            return
+        }
         val last = secure.lastCloud()
         val groupConflict = YourDevices.current(ctx)?.groupAccount?.let { it != dev.cloudwind.core.groupAccountId(account.id) } == true
         if (groupConflict || last != null && last.first != account.id) {
@@ -320,135 +426,199 @@ internal class CloudBackup(
         withContext(Dispatchers.IO) {
             val pending = pendingAuth ?: return@withContext null
             _state.update { it.copy(busy = true, status = "Switching account…") }
-            val oldSession = session()
-            // 1. Stop transfers before saving the copy and wiping.
-            oldSession?.ended = true
-            cancelWork(ctx)
-            OutboxScheduler.cancel(ctx)
-            SendScheduler.cancel(ctx)
-            InstantReceiveService.stop(ctx)
-            SlipstreamWakeService.stop(ctx)
+            try {
+                val oldSession = session(forAccountChange = true)
+                // 1. Stop transfers before saving the copy and wiping.
+                oldSession?.stopTransfers()
+                cancelWork(ctx)
+                OutboxScheduler.cancel(ctx)
+                SendScheduler.cancel(ctx)
+                InstantReceiveService.stop(ctx)
+                SlipstreamWakeService.stop(ctx)
 
-            // 2. Save a copy first (if checked). Abort without wiping if saving fails.
-            var savedName: String? = null
-            if (saveCopy) {
-                try {
-                    if (exportStream != null) {
-                        exportStream().use { out ->
-                            LibraryArchive.export(ShelfDb(ctx), ShelfCache.localFilesForArchive(ctx), out)
-                        }
-                        savedName = "slipstream-backup.zip"
-                    } else {
-                        savedName = ShelfCache.exportBackupCopyToDownloads(ctx).first
-                    }
-                } catch (e: Exception) {
-                    oldSession?.ended = false
-                    ask()
-                    _state.update { it.copy(busy = false, status = explain(e, COPY_FAILED)) }
-                    throw Explained(explain(e, COPY_FAILED), e)
-                }
-            }
-
-            // 3. Leave the old group (publish signed removal to old Drive & LAN while access remains).
-            val oldGroup = YourDevices.current(ctx)
-            val farewell = oldGroup?.let { YourDevices.remove(ctx, it.own, ::sendMembership) }
-            groupHub?.disconnect()
-            val removalMillis = farewell?.ownRecord?.removed?.let { Stamps.clock(it.t)?.millis } ?: 0L
-            if (farewell != null) {
-                // Use a fresh Drive handle on old credentials because oldSession was stopped above.
-                if (oldSession != null) {
-                    val leaveDrive = drive(oldSession.access)
+                // 2. Save a copy first (if checked). Abort without wiping if saving fails.
+                var savedName: String? = null
+                if (saveCopy) {
                     try {
-                        CloudDevices(ShelfDb(ctx), leaveDrive, secrets, YourDevices.keeper(ctx), dir, HubClock::now).leave(farewell)
-                    } catch (e: IOException) {
-                        Log.d(TAG, "leave old drive: ${e.javaClass.simpleName}")
-                    } finally {
-                        leaveDrive.close()
-                    }
-                }
-                try {
-                    DeviceLinks.eachReachable(ctx) { lan ->
-                        try {
-                            lan.exchangeMembers(farewell.records)
-                        } catch (_: LanRevoked) {
-                            // Computer already knows.
-                        } catch (_: IOException) {
-                            // Others will relay.
+                        if (exportStream != null) {
+                            exportStream().use { out ->
+                                LibraryArchive.export(ShelfDb(ctx), ShelfCache.localFilesForArchive(ctx), out)
+                            }
+                            savedName = "slipstream-backup.zip"
+                        } else {
+                            savedName = ShelfCache.exportBackupCopyToDownloads(ctx).first
                         }
-                        true
+                    } catch (e: Exception) {
+                        oldSession?.ended = false
+                        ask()
+                        _state.update { it.copy(busy = false, status = explain(e, COPY_FAILED)) }
+                        throw Explained(explain(e, COPY_FAILED), e)
                     }
-                } catch (_: LanRevoked) {
-                    // Already removed.
                 }
+
+                // 3. Leave the old group (publish signed removal to old Drive & LAN while access remains).
+                val oldGroup = YourDevices.current(ctx)
+                val farewell = oldGroup?.let { YourDevices.remove(ctx, it.own, ::sendMembership) }
+                groupHub?.disconnect()
+                val removalMillis = farewell?.ownRecord?.removed?.let { Stamps.clock(it.t)?.millis } ?: 0L
+                if (farewell != null) {
+                    // Use a fresh Drive handle on old credentials because oldSession was stopped above.
+                    if (oldSession != null) {
+                        val leaveDrive = drive(oldSession.access)
+                        try {
+                            CloudDevices(ShelfDb(ctx), leaveDrive, secrets, YourDevices.keeper(ctx), dir, HubClock::now).leave(farewell)
+                        } catch (e: IOException) {
+                            Log.d(TAG, "leave old drive: ${e.javaClass.simpleName}")
+                        } finally {
+                            leaveDrive.close()
+                        }
+                    }
+                    try {
+                        DeviceLinks.eachReachable(ctx) { lan ->
+                            try {
+                                lan.exchangeMembers(farewell.records)
+                            } catch (_: LanRevoked) {
+                                // Computer already knows.
+                            } catch (_: IOException) {
+                                // Others will relay.
+                            }
+                            true
+                        }
+                    } catch (_: LanRevoked) {
+                        // Already removed.
+                    }
+                }
+                oldSession?.drive?.close()
+                groupHub?.forget()
+                oldSession?.access?.forget()
+                session = null
+
+                // 4. Wipe library, files, thumbnails, Drive bookkeeping, hub state, device-group records.
+                // Keep last_cloud_account until all local data is wiped, so a crash mid-wipe still triggers
+                // the switch flow rather than combining Account A's leftover data into Account B.
+                DeviceLinks.reset()
+                LanSession.reset()
+                YourDevices.clear(ctx, removalMillis)
+                SlipstreamPush.onUnpaired(ctx)
+                SendQueue.clearAll(ctx)
+                OutboxStore(ctx).clearAll(ctx)
+                ShelfDb(ctx).clearAll()
+                ShelfCache.clearAll(ctx)
+                if (!dir.deleteRecursively()) throw IOException("Couldn't remove old backup data. Try again.")
+                HubClock.keep(ctx, 0)
+                Settings(ctx).clearConnectionState()
+                secure.saveLastCloud(null)
+
+                // 5. Join the new account fresh.
+                pendingAuth = null
+                told = null
+                schedule.reset()
+                startAccount(pending.account, pending.token)
+                savedName
+            } catch (e: android.database.sqlite.SQLiteException) {
+                Log.e(TAG, "Local account switch failed", e)
+                throw Explained("Couldn't replace the data on this phone. Try again.", e)
+            } finally {
+                _state.update { it.copy(busy = false, email = secure.loadCloud()?.second) }
             }
-            oldSession?.drive?.close()
-            groupHub?.forget()
-            oldSession?.access?.forget()
-            session = null
-
-            // 4. Wipe library, files, thumbnails, Drive bookkeeping, hub state, device-group records.
-            // Keep last_cloud_account until all local data is wiped, so a crash mid-wipe still triggers
-            // the switch flow rather than combining Account A's leftover data into Account B.
-            DeviceLinks.reset()
-            LanSession.reset()
-            YourDevices.clear(ctx, removalMillis)
-            SlipstreamPush.onUnpaired(ctx)
-            SendQueue.clearAll(ctx)
-            OutboxStore(ctx).clearAll(ctx)
-            ShelfDb(ctx).clearAll()
-            ShelfCache.clearAll(ctx)
-            dir.listFiles()?.forEach { it.delete() }
-            HubClock.keep(ctx, 0)
-            Settings(ctx).clearConnectionState()
-            secure.saveLastCloud(null)
-
-            // 5. Join the new account fresh.
-            pendingAuth = null
-            startAccount(pending.account, pending.token)
-            savedName
         }
     }
 
-    /** Signs out. With [deleteBackup], removes all Slipstream files from Google Drive first (docs/ACCOUNT_AND_ALL.md §4). */
-    suspend fun signOut(deleteBackup: Boolean = false) = changing.withLock {
-        withContext(Dispatchers.IO) {
-            val last = session() ?: if (deleteBackup) {
-                session ?: secure.loadCloud()?.let { (id, email) -> Session(DriveAccount(id, email), Access(email)) }
-            } else {
-                session
-            }
-            _state.update { it.copy(busy = true) }
-            if (deleteBackup) {
-                val target = last ?: run {
-                    val error = IOException("Couldn't delete backup from Google Drive")
-                    _state.update { it.copy(busy = false, status = message(error)) }
-                    throw error
-                }
-                target.ended = true
+    /**
+     * Deletes Drive data before dropping the credential. A failed deletion stays paused until retried, or until
+     * signing out without [deleteBackup] gives it up, such as for an account that no longer exists.
+     */
+    suspend fun signOut(deleteBackup: Boolean = false) {
+        if (deleteBackup) deleteBackup(signOut = true) else changing.withLock {
+            withContext(Dispatchers.IO) {
+                if (googleStep != null || pendingAuth != null) return@withContext
+                val givenUp = _state.value.deletionPending
+                _state.update { it.copy(busy = true) }
+                val last = session(forAccountChange = true)
+                last?.stopTransfers()
                 cancelWork(ctx)
                 try {
-                    target.engine.deleteAllFromDrive()
+                    // Without a connection the last introduction stays there.
+                    if (!givenUp) try { last?.devices?.withdraw() } catch (e: IOException) { Log.d(TAG, "not withdrawn: ${e.javaClass.simpleName}") }
+                    val saved = if (givenUp) secure.finishCloudDeletion(signOut = true) else secure.saveCloud(null)
+                    if (!saved) throw IOException("Couldn't sign out. Try again.")
+                    finishSignOut(last)
                 } catch (e: IOException) {
-                    target.ended = false
-                    if (target === session) ask() else target.drive.close()
-                    _state.update { it.copy(busy = false, status = message(e)) }
+                    last?.ended = false
+                    _state.update { it.copy(busy = false, status = message(e, internetValidated())) }
+                    ask()
                     throw e
                 }
             }
-            secure.saveCloud(null)
-            session = null
-            last?.ended = true
-            cancelWork(ctx)
-            // Without a connection the last introduction stays there.
-            if (!deleteBackup) {
-                try { last?.devices?.withdraw() } catch (e: IOException) { Log.d(TAG, "not withdrawn: ${e.javaClass.simpleName}") }
-            }
-            last?.drive?.close()
-            YourDevices.account(ctx, null)
-            last?.access?.forget()
-            HubClock.keep(ctx, 0)
-            _state.update { CloudState(it.missing) }
         }
+    }
+
+    suspend fun deleteBackup(signOut: Boolean) = changing.withLock {
+        withContext(Dispatchers.IO) {
+            if (googleStep != null || pendingAuth != null) return@withContext
+            val target = session(forAccountChange = true) ?: return@withContext
+            val mode = secure.pendingCloudDeletion() ?: signOut
+            if (!secure.beginCloudDeletion(mode)) throw IOException("Couldn't start deleting the backup. Try again.")
+            _state.update { it.copy(busy = true, deletionPending = true, status = DELETING) }
+            target.stopTransfers()
+            cancelWork(ctx)
+            groupHub?.disconnect()
+            nudges.trySend(Unit)
+            try {
+                target.engine.deleteAllFromDrive()
+                val signingOut = secure.pendingCloudDeletion() ?: mode
+                if (!secure.finishCloudDeletion(signingOut)) throw IOException("Couldn't save the deletion result. Try again.")
+                if (signingOut) finishSignOut(target)
+                else {
+                    end()
+                    _state.update { CloudState(it.missing, it.email, status = BACKUP_OFF, paused = true) }
+                }
+            } catch (e: Exception) {
+                val needsSignIn = (e as? CloudException)?.reason in ONLY_THE_USER
+                val status = when {
+                    needsSignIn -> "Sign in again to finish deleting the backup."
+                    e is CloudException && (e.status == 429 || e.detail in RATE_LIMITS) -> "Google Drive is busy. Retry backup deletion shortly."
+                    e is CloudException && e.status == 403 -> "Google Drive denied deletion. Check permissions and retry."
+                    !internetValidated() -> "Offline. Reconnect and retry backup deletion."
+                    else -> RETRY_DELETE
+                }
+                _state.update { it.copy(busy = false, status = status, signInAgain = needsSignIn) }
+                if (e is IOException) throw Explained(status, e)
+                Log.e(TAG, "Local backup deletion failed", e)
+                throw Explained(status, e)
+            }
+        }
+    }
+
+    suspend fun resumeBackup() = changing.withLock {
+        withContext(Dispatchers.IO) {
+            if (!_state.value.paused || _state.value.deletionPending) return@withContext
+            if (!secure.resumeCloud()) throw IOException("Couldn't turn on cloud backup.")
+            schedule.reset()
+            _state.update { it.copy(paused = false, status = "") }
+            ask()
+        }
+    }
+
+    suspend fun restoreFromCopy(input: () -> java.io.InputStream): LibraryArchive.Summary = changing.withLock {
+        withContext(Dispatchers.IO) {
+            if (signedIn || googleStep != null || pendingAuth != null) throw Explained("Sign out first to restore from a copy.")
+            _state.update { it.copy(busy = true) }
+            try { input().use { ShelfCache.restoreBackupCopy(ctx, it) } }
+            finally { _state.update { it.copy(busy = false) } }
+        }
+    }
+
+    private fun finishSignOut(last: Session?) {
+        session = null
+        last?.drive?.close()
+        YourDevices.account(ctx, null)
+        last?.access?.forget()
+        told = null
+        schedule.reset()
+        HubClock.keep(ctx, 0)
+        _state.update { savedState(it.missing) }
+        nudges.trySend(Unit)
     }
 
     /** This phone leaves the user's devices; [farewell] has its signed removal, which others may only find in the cloud. */
@@ -464,13 +634,14 @@ internal class CloudBackup(
         last?.access?.forget()
         HubClock.keep(ctx, 0)
         cancelWork(ctx)
-        _state.update { CloudState(it.missing) }
+        _state.update { savedState(it.missing) }
     }
 
     private fun end() {
         session?.let {
             it.ended = true
             it.drive.close()
+            it.stopTransfers()
         }
         session = null
     }
@@ -498,9 +669,9 @@ internal class CloudBackup(
                     launch {
                         combine(DataChangeBus.devicesVersion, sessions, _state) { _, current, status ->
                             val group = YourDevices.current(ctx)
-                            val cloud = current != null && !current.ended && !status.signInAgain && !setAside()
+                            val cloud = current != null && !current.ended && !status.signInAgain && backupAllowed() && !setAside()
                             val enabled = cloud || group?.let { list -> list.devices.any { it.id != list.own && it.live } } == true
-                            Triple(group, enabled && !setAside(), cloud)
+                            Triple(group, enabled && !status.deletionPending && !setAside(), cloud)
                         }.distinctUntilChanged().collect { (group, enabled, _) ->
                             hub.update(group?.hub.takeIf { enabled })
                             hub.membershipChanged()
@@ -564,7 +735,7 @@ internal class CloudBackup(
         launch {
             // At once, without waiting for a request that is on its way.
             try { awaitCancellation() } finally {
-                if (signedIn && !_state.value.signInAgain && (schedule.unsaved || _state.value.waiting > 0)) finishLater(ctx)
+                if (signedIn && backupAllowed() && !_state.value.signInAgain && (schedule.unsaved || _state.value.waiting > 0)) finishLater(ctx)
                 withContext(NonCancellable + Dispatchers.IO) { session?.drive?.rest() }
             }
         }
@@ -710,8 +881,10 @@ internal class CloudBackup(
     }
 
     private fun guarded(current: Session, work: () -> Unit): IOException? = try {
-        if (setAside()) throw CloudException(Reason.STOPPED)
-        work()
+        current.transfers.read {
+            if (current.ended || !backupAllowed() || setAside()) throw CloudException(Reason.STOPPED)
+            work()
+        }
         null
     } catch (e: LanRevoked) {
         RevocationHandler.handleRevoked(ctx, e)
@@ -721,7 +894,7 @@ internal class CloudBackup(
         if (!current.ended && reason != Reason.STOPPED) {
             schedule.failed()
             val refused = (e as? CloudException)?.takeIf { it.status == 403 }
-            if (refused != null) Log.w(TAG, "not synced: Drive refused with 403 ${refused.detail}")
+            if (refused != null) Log.w(TAG, "not synced: Drive refused with 403")
             else Log.d(TAG, "not synced: ${reason ?: e.javaClass.simpleName}")
             val status = message(e, internetValidated())
             _state.update {
@@ -729,6 +902,13 @@ internal class CloudBackup(
             }
         }
         e
+    } catch (e: android.database.sqlite.SQLiteException) {
+        Log.e(TAG, "Local backup database operation failed", e)
+        if (!current.ended) {
+            schedule.failed()
+            _state.update { it.copy(status = "Couldn't read or save backup data on this phone. Try again.") }
+        }
+        IOException("Local backup database operation failed", e)
     }
 
     // ==================== Files ====================
@@ -746,7 +926,9 @@ internal class CloudBackup(
     fun text(sha256: String): String? = session()?.engine?.text(sha256)
 
     fun thumbnail(sha256: String): ByteArray? = try {
-        session()?.engine?.thumbnail(sha256)
+        session()?.let { current ->
+            current.transfers.read { if (current.ended) null else current.engine.thumbnail(sha256) }
+        }
     } catch (_: IOException) {
         null
     }
@@ -755,7 +937,10 @@ internal class CloudBackup(
     fun fetch(sha256: String, size: Long, part: File, stop: () -> Boolean) {
         val current = session() ?: throw CloudException(Reason.STOPPED)
         try {
-            current.engine.fetch(sha256, size, part, { stop() || current.ended || setAside() })
+            current.transfers.read {
+                if (current.ended) throw CloudException(Reason.STOPPED)
+                current.engine.fetch(sha256, size, part, { stop() || current.ended || setAside() })
+            }
         } catch (e: CloudException) {
             if (e.reason in ONLY_THE_USER) _state.update {
                 if (current.ended || it.signInAgain) it else it.copy(status = message(e), signInAgain = true)
@@ -773,6 +958,9 @@ internal class CloudBackup(
         private const val TRY_AGAIN = "Connect to the internet and try again."
         private const val COPY_FAILED = "Couldn't save a copy, so nothing was changed. Try again."
         private const val SIGN_IN_AGAIN = "Sign in again"
+        private const val RETRY_DELETE = "Backup deletion is unfinished. Retry deletion."
+        private const val DELETING = "Deleting the backup from Google Drive…"
+        private const val BACKUP_OFF = "Cloud backup is off on this phone."
         private const val OFFLINE = "Waiting for an internet connection."
         internal const val SYNCING = "Syncing…"
         private val ONLY_THE_USER = setOf(Reason.SIGN_IN, Reason.PERMISSION, Reason.NOT_REGISTERED)
@@ -819,7 +1007,7 @@ internal class CloudBackup(
             Reason.SIGN_IN -> SIGN_IN_AGAIN
             Reason.PERMISSION -> "Allow Perch to access its files in Google Drive to turn on cloud backup."
             Reason.NOT_REGISTERED -> "This version of Perch isn't set up for Google sign-in yet."
-            Reason.NO_SPACE -> "Google Drive is low on space."
+            Reason.NO_SPACE -> "Google Drive is full. Free some space to resume backup."
             Reason.SIGN_IN_FAILED -> "Couldn't sign in with Google. Try again."
             else -> (e as CloudException).let { error ->
                 when {
@@ -836,6 +1024,7 @@ internal class CloudBackup(
 
 internal fun cloudStatusText(status: CloudStatus): String = when {
     status.unreadable -> "Some backup data couldn't be read."
+    status.driveFull -> "Free space in Google Drive to resume backup."
     status.overLimit > 0 -> "${status.overLimit} over the backup limit"
     status.waiting > 0 && status.metered -> "${status.waiting} waiting for Wi-Fi"
     status.waiting > 0 -> "${status.waiting} waiting for backup"

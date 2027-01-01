@@ -8,6 +8,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.SystemClock
+import android.os.Looper
 import androidx.work.Configuration
 import androidx.work.NetworkType
 import androidx.work.WorkInfo
@@ -119,6 +120,84 @@ class CloudBackupTest {
     private val state get() = cloud.state.value
     private fun signIn() = runBlocking { cloud.signIn() }
     private fun finish() = cloud.finish { false }
+
+    private suspend fun CloudBackup.signIn(switchAccount: Boolean = false): PendingIntent? {
+        val prompt = when (val next = requestSignIn(switchAccount)) {
+            GooglePrompt.Account -> accountChosen(drive.accountEmail)
+            else -> next
+        }
+        return (prompt as? GooglePrompt.Consent)?.intent
+    }
+
+    @Test fun chooserSerializesTapsAndCancellationDoesNotAuthorize() = runBlocking {
+        assertEquals(GooglePrompt.Account, cloud.requestSignIn(false))
+        assertTrue(state.busy)
+        assertNull(cloud.requestSignIn(true))
+        assertNull(cloud.accountChosen(null))
+        assertFalse(state.busy)
+        assertTrue(google.asked.isEmpty())
+        assertEquals(GooglePrompt.Account, cloud.requestSignIn(false))
+        cloud.accountChosen(drive.accountEmail)
+        assertEquals(listOf(drive.accountEmail), google.asked)
+        assertTrue(cloud.signedIn)
+        assertFalse(state.busy)
+    }
+
+    @Test fun switchingToTheCurrentAccountLeavesTheSessionAlone() = runBlocking {
+        cloud.signIn()
+        val device = YourDevices.current(ctx)?.own
+        val requests = drive.requests.size
+        assertEquals(GooglePrompt.Account, cloud.requestSignIn(true))
+        assertNull(cloud.accountChosen(drive.accountEmail))
+        assertNull(state.pendingSwitch)
+        assertFalse(state.busy)
+        assertEquals(device, YourDevices.current(ctx)?.own)
+        assertEquals(requests, drive.requests.size)
+    }
+
+    @Test fun unavailablePlayServicesDoesNotOpenTheChooser() = runBlocking {
+        google.missing = "Update Google Play services."
+        assertNull(cloud.requestSignIn(false))
+        assertEquals(google.missing, state.missing)
+        assertFalse(state.busy)
+    }
+
+    @Test fun aResultCanReturnAfterTheAppRecreatesEitherGoogleScreen() = runBlocking {
+        fun recreate() {
+            val prompt = cloud.savedGooglePrompt
+            cloud = CloudBackup(ctx, google, connect = drive::connect)
+            cloud.restoreGooglePrompt(prompt)
+        }
+        assertEquals(GooglePrompt.Account, cloud.requestSignIn(false))
+        recreate()
+        assertTrue(state.busy)
+        google.ask = PendingIntent.getActivity(ctx, 0, Intent(), PendingIntent.FLAG_IMMUTABLE)
+        assertTrue(cloud.accountChosen(drive.accountEmail) is GooglePrompt.Consent)
+        recreate()
+        assertTrue(state.busy)
+        cloud.answer(Intent())
+        assertTrue(cloud.signedIn)
+        assertFalse(state.busy)
+    }
+
+    @Test fun aGooglePromptWaitsForTheActivityAndCanOnlyBeLaunchedOnce() = runBlocking {
+        val vm = MainViewModel(ctx as Application)
+        vm.signIn(switchAccount = false)
+        val prompt = withTimeout(5_000) {
+            while (vm.googlePrompt.value == null) {
+                shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+            }
+            vm.googlePrompt.value!!
+        }
+        assertEquals(GooglePrompt.Account, prompt)
+        assertNull(vm.savedGooglePrompt)
+        assertTrue(vm.takeGooglePrompt(prompt))
+        assertFalse(vm.takeGooglePrompt(prompt))
+        assertNotNull(vm.savedGooglePrompt)
+        vm.googleAccountChosen(null)
+        assertNull(vm.savedGooglePrompt)
+    }
 
     private fun add(bytes: ByteArray, collection: String = library.createCollection("Files")): String {
         val file = File(ShelfCache.stageDir(ctx), "original").apply { writeBytes(bytes) }
@@ -233,6 +312,9 @@ class CloudBackupTest {
         assertNull(YourDevices.current(ctx))
         google.next = { Grant("good") }
         runBlocking { cloud.answer(Intent()) }
+        assertFalse(cloud.signedIn)
+        assertNotNull(signIn())
+        runBlocking { cloud.answer(Intent()) }
         assertEquals("someone@example.invalid", state.email)
     }
 
@@ -255,6 +337,7 @@ class CloudBackupTest {
         assertEquals(Reason.SIGN_IN_FAILED, signInFailure(13, null))
         assertEquals(Reason.UNAVAILABLE, signInFailure(null, null))
         assertNull(signInFailure(16, null))
+        google.missing = null
         says("Couldn't sign in with Google. Try again.") { throw CloudException(Reason.SIGN_IN_FAILED, 13) }
     }
 
@@ -669,8 +752,90 @@ class CloudBackupTest {
 
         cloud.signOut(deleteBackup = true)
         assertNull(state.email)
-        assertTrue(drive.keys.isEmpty())
+        assertTrue(drive.keys.all { it == "@folder" })
         assertEquals(listOf("stay local"), library.viewSince(0).items.mapNotNull { it.text })
+    }
+
+    @Test fun aDifferentAccountAfterDeleteAndSignOutStartsFreshWithoutACopy() = runBlocking {
+        cloud.signIn()
+        val work = library.createCollection("Old account")
+        val oldHash = add(ByteArray(2048) { 3 }, work)
+        assertNull(finish())
+        cloud.signOut(deleteBackup = true)
+        assertNotNull(ShelfCache.contents(ctx)[oldHash])
+
+        drive.accountId = "second-account"
+        drive.accountEmail = "second@example.invalid"
+        cloud.signIn()
+        assertNotNull(state.pendingSwitch)
+        assertNull(cloud.confirmAccountSwitch(saveCopy = false) { error("A copy was not requested") })
+        assertTrue(library.viewSince(0).items.isEmpty())
+        assertFalse(oldHash in ShelfCache.contents(ctx))
+        val newHash = add(ByteArray(2048) { 9 })
+        assertNull(finish())
+        assertNotNull(drive.blob(newHash))
+        assertNull(drive.blob(oldHash))
+    }
+
+    @Test fun partialBackupDeletionSurvivesRestartAndRetryKeepsItsOriginalSignOutChoice() = runBlocking {
+        cloud.signIn()
+        library.addText(library.createCollection("Kept"), "text", "stay local", "Phone")
+        assertNull(finish())
+        val remaining = drive.objects.values.first { it.key.contains("/device/") }.id
+        drive.fault = { method, path, _, _ ->
+            if (method == "DELETE" && path.endsWith("/$remaining")) FakeDrive.Reply(403) else null
+        }
+        assertTrue(runCatching { cloud.signOut(deleteBackup = true) }.isFailure)
+        assertTrue(state.deletionPending)
+        assertTrue(cloud.signedIn)
+        assertTrue(drive.states().isEmpty())
+        cloud = CloudBackup(ctx, google, connect = drive::connect)
+        assertTrue(state.deletionPending)
+        assertTrue(cloud.signedIn)
+        assertNull(finish())
+        assertTrue(drive.states().isEmpty())
+        drive.fault = { _, _, _, _ -> null }
+        cloud.deleteBackup(signOut = false)
+        assertFalse(cloud.signedIn)
+        assertFalse(state.deletionPending)
+        assertEquals(listOf("stay local"), library.viewSince(0).items.mapNotNull { it.text })
+    }
+
+    @Test fun signingOutGivesUpADeletionThatCannotFinish() = runBlocking {
+        cloud.signIn()
+        library.addText(library.createCollection("Kept"), "text", "stay local", "Phone")
+        assertNull(finish())
+        drive.fault = { method, _, _, _ -> if (method == "DELETE") FakeDrive.Reply(403) else null }
+        assertTrue(runCatching { cloud.signOut(deleteBackup = true) }.isFailure)
+        assertTrue(state.deletionPending)
+
+        cloud.signOut()
+        assertFalse(cloud.signedIn)
+        assertFalse(state.deletionPending)
+        cloud = CloudBackup(ctx, google, connect = drive::connect)
+        assertFalse(state.deletionPending)
+        drive.fault = { _, _, _, _ -> null }
+        cloud.signIn()
+        assertNull(finish())
+        assertTrue(drive.states().isNotEmpty())
+        assertEquals(listOf("stay local"), library.viewSince(0).items.mapNotNull { it.text })
+    }
+
+    @Test fun deleteOnlyPausesBackupAcrossRestartUntilResumed() = runBlocking {
+        cloud.signIn()
+        val hash = add(ByteArray(2048) { 4 })
+        assertNull(finish())
+        assertNotNull(drive.blob(hash))
+        cloud.deleteBackup(signOut = false)
+        assertTrue(cloud.signedIn)
+        assertTrue(state.paused)
+        cloud = CloudBackup(ctx, google, connect = drive::connect)
+        assertTrue(state.paused)
+        assertNull(finish())
+        assertNull(drive.blob(hash))
+        cloud.resumeBackup()
+        assertNull(finish())
+        assertNotNull(drive.blob(hash))
     }
 
     @Test fun failedRestoreFromNonBackupFilePreservesExistingLocalFilesAndThumbnails() = runBlocking {
@@ -872,7 +1037,7 @@ class CloudBackupTest {
 
             cloud.signOut(deleteBackup = deleteBackup)
             assertNull(state.email)
-            if (deleteBackup) assertTrue(drive.keys.isEmpty()) else assertTrue(drive.states().isNotEmpty())
+            if (deleteBackup) assertTrue(drive.keys.all { it == "@folder" }) else assertTrue(drive.states().isNotEmpty())
             assertEquals(ownIdBefore, YourDevices.current(ctx)!!.own)
 
             // Edit, delete, and add while signed out (Wi-Fi only mode).
@@ -946,7 +1111,7 @@ class CloudBackupTest {
 
         cloud.signOut(deleteBackup = true)
         assertNull(state.email)
-        assertTrue("Expected Drive backup to be deleted even while set aside, remaining: ${drive.keys}", drive.objects.isEmpty())
+        assertTrue("Expected Drive backup to be deleted even while set aside, remaining: ${drive.keys}", drive.keys.all { it == "@folder" })
     }
 
     @Test fun midTransferNetworkChangeResumesPartialFileThroughDriveAndDeduplicatesEdit() {

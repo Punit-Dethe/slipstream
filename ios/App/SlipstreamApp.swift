@@ -673,6 +673,12 @@ private struct CloudBackupSection: View {
                 }
                 if info.needsSignIn {
                     signInButton("Sign In Again", withIcon: false)
+                } else if info.deletionPending {
+                    Button("Retry Deletion", role: .destructive) { model.deleteCloudBackup() }
+                        .disabled(info.signingIn)
+                } else if info.paused {
+                    Button("Resume Backup") { model.resumeCloudBackup() }
+                        .disabled(info.signingIn)
                 } else {
                     let busy = info.signingIn || info.status == "Syncing…"
                     Button {
@@ -683,8 +689,14 @@ private struct CloudBackupSection: View {
                     }
                     .disabled(busy)
                 }
-                Button("Sign Out", role: .destructive) { signingOut = true }
-                    .disabled(info.signingIn)
+                if info.deletionPending {
+                    Button("Sign Out Anyway", role: .destructive) { model.giveUpCloudDeletion() }
+                        .disabled(info.signingIn)
+                } else {
+                    if !info.needsSignIn { signInButton("Switch Account", withIcon: false) }
+                    Button("Sign Out or Delete Backup", role: .destructive) { signingOut = true }
+                        .disabled(info.signingIn)
+                }
             } else {
                 signInButton("Sign in with Google", withIcon: true)
                 if !info.status.isEmpty {
@@ -706,12 +718,13 @@ private struct CloudBackupSection: View {
                 Text("Your files are stored in your Google Drive without additional encryption from Perch.")
             }
         }
-        .confirmationDialog("Sign out of Google Drive?", isPresented: $signingOut, titleVisibility: .visible) {
+        .confirmationDialog("Manage Google Drive backup", isPresented: $signingOut, titleVisibility: .visible) {
             Button("Sign Out and Keep Backup") { model.signOutOfCloud(deleteBackup: false) }
             Button("Delete Backup from Drive and Sign Out", role: .destructive) { model.signOutOfCloud(deleteBackup: true) }
+            Button("Delete Backup Only", role: .destructive) { model.deleteCloudBackup() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(model.cloudState.email ?? "")
+            Text("Items stored on this phone stay here. Your other devices can back up their items again.")
         }
     }
 

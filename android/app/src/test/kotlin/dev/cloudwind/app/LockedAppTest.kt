@@ -61,10 +61,15 @@ class LockedAppTest {
         ShadowStatFs.registerStats(ShelfCache.fileDir(ctx), 1_000_000, 900_000, 900_000)
         runCatching { WorkManager.initialize(ctx, Configuration.Builder().build()) }
         newPhone()
-        runBlocking { assertNull(cloud.signIn()) }
+        signIn()
     }
 
     @After fun clear() = uninstall()
+
+    private fun signIn() = runBlocking {
+        assertEquals(GooglePrompt.Account, cloud.requestSignIn(false))
+        assertNull(cloud.accountChosen(drive.accountEmail))
+    }
 
     private fun instance(owner: Class<*>, value: Any?) = owner.getDeclaredField("instance").apply { isAccessible = true }.let {
         (if (value == null) it.get(null) else null).also { _ -> it.set(null, value) }
@@ -151,7 +156,7 @@ class LockedAppTest {
 
         newPhone()
         assertFalse(library.locked.hasKey)
-        runBlocking { assertNull(cloud.signIn()) }
+        signIn()
         sync()
         assertTrue(library.locked.hasKey)
         val seen = library.viewSince(0)

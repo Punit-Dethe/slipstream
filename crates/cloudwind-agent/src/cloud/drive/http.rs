@@ -277,6 +277,7 @@ pub(super) enum Reason {
     Storage,
     InvalidGrant,
     InvalidToken,
+    InsufficientScope,
 }
 
 pub(super) enum Error {
@@ -327,7 +328,8 @@ impl From<Error> for io::Error {
         let (kind, message) = match error {
             Error::Io(error) => return error,
             Error::Network => (io::ErrorKind::NetworkUnreachable, "Could not reach Google"),
-            Error::Status(_, Reason::InvalidGrant, _) | Error::Status(401, _, _) => {
+            Error::Status(_, Reason::InvalidGrant | Reason::InsufficientScope, _)
+            | Error::Status(401, _, _) => {
                 return sign_in_again();
             }
             Error::Status(_, Reason::Storage, _) => {
@@ -409,6 +411,7 @@ fn reason(value: &Value) -> Reason {
     for error in value["error"]["errors"].as_array().into_iter().flatten() {
         match error["reason"].as_str() {
             Some("storageQuotaExceeded") => return Reason::Storage,
+            Some("insufficientPermissions") => return Reason::InsufficientScope,
             Some("rateLimitExceeded" | "userRateLimitExceeded" | "quotaExceeded") => {
                 result = Reason::RateLimit
             }

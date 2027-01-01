@@ -90,8 +90,8 @@ When a device signs in to a Google account other than the one it last used:
    copy, while signed out or before syncing starts.
    A copy restores on the same kind of device (computer, Android, iPhone); the others refuse it with a clear message.
 3. **Leave the old group.** The device publishes its signed removal to the old group (LAN and old Drive while access remains), then
-   clears its Google access, as in CLOUD.md. On computers the new sign-in replaces the old one, so there the removal goes over the
-   local network only; a device that was away keeps showing the computer until it is removed there.
+   clears its Google access, as in CLOUD.md. On computers the removal goes over the local network. A device that was away keeps
+   showing the computer until it learns of the removal.
 4. **Wipe** the library, files, thumbnails, Drive bookkeeping, hub state and device-group records of this device. Settings that are
    not data (shortcuts, appearance, retention) stay.
 5. **Join the new account** as a new device and take its data, as any fresh install does.
@@ -99,7 +99,8 @@ When a device signs in to a Google account other than the one it last used:
 - Signing in again to the earlier account later is another switch: it starts fresh and gets that account's data back from Drive and its
   devices. Only what lived on this device alone (private categories, items never synced) is gone, which is what the copy is for.
 - Two devices in one group signed in to different accounts cannot stay in one group. The second sign-in is a switch, with the warning.
-- Cancelling at the warning changes nothing.
+- Cancelling at the warning keeps the previous sign-in and library. On Android, explicit sign-in or switching opens Google's account
+  chooser. Renewing access uses the account already signed in.
 
 ## 3a. One group, one Google account
 
@@ -132,7 +133,20 @@ while `cloud` is off and `drive_removed.t >= cloud.t`, so any later change of th
 - records for Drive and the hub carry no name, colour, order or keys (records on the local network are complete);
 - a row a device keeps from its previous Drive file loses its memberships in the collection, and leaves when none is left.
 
-Signing out keeps its existing choice: keep the backup, or delete it from Drive.
+### Deleting the whole backup
+
+- Signing out keeps All, every collection and the files stored on the device. Files stored only in Drive need a device with a copy
+  or a later sign-in to an account that still has the backup. The device can still sync over the local network.
+- Choose **Sign Out and Keep Backup**, **Delete Backup from Drive and Sign Out**, or turn off cloud backup and delete it while staying
+  signed in. Deleting without signing out pauses Drive backup on this device until the user turns it back on.
+- Stop this device's Drive transfers before deleting. If the deletion is interrupted, keep it pending for the same Google account
+  and pause Drive backup on this device. The user can retry after reopening the app or signing in again to that account. Only sign out
+  after the deletion succeeds. A computer can also automatically finish an interrupted deletion after restart.
+- Delete the Slipstream backup objects owned by the account, including those in the Drive bin. The containing folder and unrelated
+  files stay. No delete is sent to the library on any device.
+- Other devices that still use the same Google account and have cloud backup enabled can back up their eligible collections and
+  local files again. They use their existing backup settings. Signing in again on this device to the same account can also back up
+  its local data again. An account switch keeps the two accounts' backups separate.
 
 ## 5. Edge cases
 

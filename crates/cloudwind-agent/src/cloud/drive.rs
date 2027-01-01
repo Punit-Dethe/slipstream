@@ -149,6 +149,10 @@ impl Drive {
         for id in &unlisted {
             self.purge_id(id)?;
         }
+        self.index.clear().map_err(db)?;
+        *self.folder.lock().unwrap() = None;
+        self.ids.lock().unwrap().clear();
+        self.sessions.lock().unwrap().clear();
         Ok(())
     }
 
@@ -1334,8 +1338,8 @@ fn acknowledged(response: &Response) -> io::Result<u64> {
         .ok_or_else(|| invalid("Invalid Drive upload range"))
 }
 
-fn db(_: cloudwind_shelf_core::ShelfError) -> io::Error {
-    io::Error::other("Could not update the Google Drive index")
+fn db(error: cloudwind_shelf_core::ShelfError) -> io::Error {
+    io::Error::other(error)
 }
 
 struct CheckedRead<'a, R> {

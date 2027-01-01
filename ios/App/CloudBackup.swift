@@ -49,6 +49,38 @@ enum AccountMemory {
     }
 }
 
+/// Kept beside the credential so reopening the app cannot resume uploads after a partial deletion.
+struct CloudDeletion: Codable, Equatable {
+    static let key = "backup-deletion"
+    let account: String
+    let signOut: Bool
+    var completed = false
+
+    static func load(key: String = CloudDeletion.key) throws -> Self? {
+        try CloudKeychain.read(key).map { try JSONDecoder().decode(Self.self, from: $0) }
+    }
+
+    func save(key: String = CloudDeletion.key) throws { try CloudKeychain.save(JSONEncoder().encode(self), as: key) }
+
+    static func clear(key: String = CloudDeletion.key) throws { try CloudKeychain.remove(key) }
+
+    func matches(_ id: String) -> Bool { account == AccountMemory.digest(id) }
+
+    static func failure(_ error: Error) -> String {
+        switch error as? CloudError {
+        case .signInAgain, .permission: return "Sign in again to finish deleting the backup."
+        case .rateLimited: return "Google Drive is busy. Retry backup deletion shortly."
+        case .http(403): return "Google Drive denied deletion. Check permissions and retry."
+        default:
+            if let error = error as? URLError,
+               [.notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .timedOut].contains(error.code) {
+                return "Offline. Reconnect and retry backup deletion."
+            }
+            return "Backup deletion is unfinished. Retry deletion."
+        }
+    }
+}
+
 @MainActor
 final class CloudBackup {
     /// What the app does when a sign-in is a switch to another account.
@@ -56,7 +88,7 @@ final class CloudBackup {
         /// Shows the warning and saves a copy if asked. Nothing has changed yet; false cancels.
         var confirm: @MainActor (_ email: String, _ groupConflict: Bool) async -> Bool
         /// Leaves the old group over the local network and removes this device's data.
-        var wipe: @MainActor () async -> Void
+        var wipe: @MainActor () async throws -> Void
     }
 
     struct ViewState: Equatable {
@@ -64,6 +96,8 @@ final class CloudBackup {
         var status = ""
         var signingIn = false
         var needsSignIn = false
+        var deletionPending = false
+        var paused = false
         var blobs: Set<String> = []
         var thumbnails: Set<String> = []
         var online = Set<String>()
@@ -91,7 +125,9 @@ final class CloudBackup {
         guard let own = groupLibrary?.writer else { return false }
         return groupList?.setAside(own, own: own) == true
     }
-    private var cloudEnabled: Bool { engine != nil && !state.needsSignIn && !signingOut && !setAside }
+    private var cloudEnabled: Bool {
+        engine != nil && !state.needsSignIn && !state.deletionPending && !state.paused && !signingOut && !committing && !setAside
+    }
     private let hubURL = HubClient.endpoint(Bundle.main.object(forInfoDictionaryKey: "SlipstreamHubURL") as? String ?? "")
     private var work: Task<Void, Never>?
     private var files: Task<Void, Never>?
@@ -103,7 +139,8 @@ final class CloudBackup {
     private var retryDelay: Double = 0
     private var background: UIBackgroundTaskIdentifier = .invalid
     private var generation = 0
-    private var downloads = 0
+    private var downloads: [UUID: Task<URL, Error>] = [:]
+    private var deletion: CloudDeletion?
     private var signingOut = false
     private var signOutTask: Task<Void, Never>?
     private var committing = false
@@ -119,6 +156,18 @@ final class CloudBackup {
         do {
             account = try DriveStore.savedAccount()
             state.email = account?.email
+            deletion = try CloudDeletion.load()
+            if let deletion {
+                if deletion.completed && deletion.signOut && account == nil {
+                    try CloudDeletion.clear()
+                    self.deletion = nil
+                } else {
+                    state.paused = deletion.completed && !deletion.signOut
+                    state.deletionPending = !state.paused
+                    state.status = state.paused ? "Cloud backup is off on this phone." :
+                        "Backup deletion is unfinished. Retry deletion."
+                }
+            }
             if let account, SharedConfig.lastCloudAccount == nil {
                 SharedConfig.lastCloudAccount = AccountMemory.digest(account.id)
             }
@@ -221,7 +270,7 @@ final class CloudBackup {
         let paired = list?.records[own]?.live == true && list?.wire.contains { $0.live && $0.id != own } == true
         let key = list?.hub.flatMap { HubKey($0) }
         let wasActive = hub.client.connected
-        hub.client.update(active: active && !setAside && (paired || cloudEnabled), key: key, wake: wake)
+        hub.client.update(active: active && !state.deletionPending && !setAside && (paired || cloudEnabled), key: key, wake: wake)
         if wasActive { hub.membershipChanged() }
         updatePolling()
         keyWake?.cancel()
@@ -251,7 +300,7 @@ final class CloudBackup {
     func signIn(library: () throws -> LibraryStore) async {
         guard !state.signingIn, !signingOut else { return }
         state.signingIn = true
-        defer { state.signingIn = false; updatePolling() }
+        defer { state.signingIn = false; updateGroupHub(); updatePolling() }
         do {
             guard !client.isEmpty else { throw CloudError.configuration }
             let authorization = try GoogleAuthorization.create(client: client)
@@ -263,20 +312,40 @@ final class CloudBackup {
             state.signingIn = true
             let newDrive = DriveStore(client: client, account: nil)
             let signedIn = try await newDrive.completeSignIn(authorization, code: code, persist: false)
+            if state.deletionPending {
+                guard deletion?.matches(signedIn.id) == true else {
+                    await newDrive.invalidate()
+                    state.status = "Sign in with the same Google account to finish deleting the backup."
+                    return
+                }
+                try await newDrive.persistAccount()
+                if let drive { await drive.invalidate() }
+                drive = newDrive
+                engine = nil
+                account = signedIn
+                state.email = signedIn.email
+                state.needsSignIn = false
+                state.status = "Backup deletion is unfinished. Retry deletion."
+                try attach(library())
+                return
+            }
             let groupConflict = groupList?.groupAccount.map { $0 != DeviceAccount.digest(signedIn.id) } ?? false
             let switching = groupConflict || AccountMemory.isSwitch(last: SharedConfig.lastCloudAccount, to: signedIn.id)
+            let priorWork = work, priorFiles = files, priorDownloads = Array(downloads.values)
+            stop(disconnectHub: false)
+            await priorWork?.value
+            await priorFiles?.value
+            for task in priorDownloads { _ = try? await task.value }
             if switching {
                 // The warning comes first; cancelling or terminating before confirmation leaves Keychain untouched.
                 guard let accountSwitch, await accountSwitch.confirm(signedIn.email, groupConflict) else {
                     await newDrive.invalidate()
                     state.status = state.needsSignIn ? "Sign in again" : ""
+                    committing = false
+                    run()
                     return
                 }
             }
-            let priorWork = work, priorFiles = files
-            stop(disconnectHub: false)
-            await priorWork?.value
-            await priorFiles?.value
             if switching {
                 // Leave the old group in its Drive while access remains, then clear its credential before wiping.
                 if let engine, !state.needsSignIn, let key = try? await engine.leaveDevices(), let hub {
@@ -298,11 +367,15 @@ final class CloudBackup {
                 account = nil
                 try? CloudKeychain.remove(DriveStore.credential)
                 state = ViewState(signingIn: true)
-                await accountSwitch?.wipe()
+                try await accountSwitch?.wipe()
             } else if account?.id != signedIn.id {
                 try? await engine?.clearHubKey()
             }
             try await newDrive.persistAccount()
+            if deletion != nil {
+                try CloudDeletion.clear()
+                deletion = nil
+            }
             if let drive { await drive.invalidate() }
             engine = nil
             drive = newDrive
@@ -319,10 +392,13 @@ final class CloudBackup {
             }
             fastPollingUntil = Date().addingTimeInterval(180)
             updatePolling()
+            committing = false
             run()
         } catch CloudError.cancelled {
             // An earlier failure says nothing any more; what the user has to allow in Google stays.
-            if state.status != CloudError.permission.localizedDescription { state.status = state.needsSignIn ? "Sign in again" : "" }
+            if !state.deletionPending && state.status != CloudError.permission.localizedDescription {
+                state.status = state.needsSignIn ? "Sign in again" : ""
+            }
         } catch { state.status = error.localizedDescription }
     }
 
@@ -332,50 +408,107 @@ final class CloudBackup {
         return await engine.backedUpRevision()
     }
 
-    func signOut(withdraw: Bool = true, deleteBackup: Bool = false, onError: ((String) -> Void)? = nil) {
-        // The removal is older than the sign-in being completed.
-        guard !signingOut, !committing else { return }
+    func signOut(withdraw: Bool = true, deleteBackup: Bool = false, givingUpDeletion: Bool = false,
+                 onError: ((String) -> Void)? = nil) {
+        if deleteBackup {
+            self.deleteBackup(signOut: true, onError: onError)
+            return
+        }
+        // Giving up is the way out when the deletion can never finish, such as for a closed account.
+        guard !signingOut, !committing, !state.deletionPending || givingUpDeletion else { return }
+        changeBackup(withdraw: withdraw && !state.deletionPending, deleting: nil, onError: onError)
+    }
+
+    func deleteBackup(signOut: Bool, onError: ((String) -> Void)? = nil) {
+        guard !signingOut, !state.signingIn, let account else { return }
+        let request = state.deletionPending ? deletion : CloudDeletion(account: AccountMemory.digest(account.id), signOut: signOut)
+        guard let request, request.matches(account.id) else { return }
+        do {
+            try request.save()
+            deletion = request
+            state.deletionPending = true
+            changeBackup(withdraw: false, deleting: request, onError: onError)
+        } catch {
+            let message = "Couldn't start deleting the backup. Try again."
+            state.status = message
+            onError?(message)
+        }
+    }
+
+    func resumeBackup() {
+        guard state.paused, !signingOut else { return }
+        do {
+            try CloudDeletion.clear()
+            deletion = nil
+            state.paused = false
+            state.status = ""
+            if let groupLibrary { try attach(groupLibrary) }
+            run()
+        } catch {
+            state.status = "Cloud backup couldn't start. Try again."
+        }
+    }
+
+    private func changeBackup(withdraw: Bool, deleting: CloudDeletion?, onError: ((String) -> Void)?) {
         state.signingIn = true
         signingOut = true
-        let priorWork = work, priorFiles = files, previousEngine = engine, previousDrive = drive
-        stop(disconnectHub: false)
-        if !deleteBackup {
-            drive = nil
-            engine = nil
-        }
+        let priorWork = work, priorFiles = files, priorDownloads = Array(downloads.values)
+        stop(disconnectHub: deleting != nil)
+        if deleting != nil { state.status = "Deleting the backup from Google Drive…" }
         signOutTask = Task {
-            defer { state.signingIn = false; signingOut = false; updatePolling() }
+            defer {
+                state.signingIn = false
+                signingOut = false
+                updateGroupHub()
+                updatePolling()
+            }
             await priorWork?.value
             await priorFiles?.value
-            if deleteBackup {
-                do {
-                    guard let previousEngine else { throw LANError(status: 0, code: "offline") }
-                    try await previousEngine.deleteAllFromDrive()
-                } catch {
-                    let message = "Couldn't delete backup from Google Drive"
-                    state.status = message
-                    onError?(message)
-                    return
+            for task in priorDownloads { _ = try? await task.value }
+            do {
+                if var request = deleting {
+                    if !request.completed {
+                        guard let engine else { throw CloudError.unavailable }
+                        try await engine.deleteAllFromDrive()
+                        request.completed = true
+                        try request.save()
+                        deletion = request
+                    }
+                    if !request.signOut {
+                        if let drive { await drive.invalidate() }
+                        drive = nil
+                        engine = nil
+                        state = ViewState(email: account?.email, status: "Cloud backup is off on this phone.",
+                                          signingIn: true, paused: true)
+                        return
+                    }
+                } else {
+                    if withdraw { try? await engine?.withdrawIntroduction() }
+                    try? await engine?.clearHubKey()
                 }
-                drive = nil
-                engine = nil
-            } else {
-                if withdraw { try? await previousEngine?.withdrawIntroduction() }
-                try? await previousEngine?.clearHubKey()
+                try CloudKeychain.remove(DriveStore.credential)
+                if deleting != nil || deletion != nil {
+                    try? CloudDeletion.clear()
+                    deletion = nil
+                }
+            } catch {
+                let message = deleting == nil ? "Couldn't sign out. Try again." : CloudDeletion.failure(error)
+                state.status = message
+                state.needsSignIn = (error as? CloudError) == .signInAgain || (error as? CloudError) == .permission
+                onError?(message)
+                return
             }
-            if let previousDrive { await previousDrive.invalidate() }
-            do { try CloudKeychain.remove(DriveStore.credential) }
-            catch { state.status = error.localizedDescription; state.needsSignIn = true; return }
+            if let drive { await drive.invalidate() }
+            drive = nil
+            engine = nil
             account = nil
             root = nil
             if let store = groupStore, let own = groupLibrary?.writer,
                let updated = try? store.change({ $0.setAccount(nil, own: own) }) {
                 devicesChanged?(updated)
             }
-            // Nothing would correct it any more, also when the user sets the clock.
             SharedConfig.clockOffset = 0
             state = ViewState(signingIn: true)
-            updateGroupHub()
         }
     }
 
@@ -406,6 +539,7 @@ final class CloudBackup {
         generation += 1
         work?.cancel()
         files?.cancel()
+        downloads.values.forEach { $0.cancel() }
         wake?.cancel()
         relayWake?.cancel()
         poll.stop()
@@ -604,7 +738,7 @@ final class CloudBackup {
     }
 
     private func startFiles() {
-        guard let engine, files == nil, downloads == 0, firstEdit == nil, cloudEnabled,
+        guard let engine, files == nil, downloads.isEmpty, firstEdit == nil, cloudEnabled,
               active || background != .invalid else { return }
         let epoch = generation
         let wifi = self.wifi
@@ -639,6 +773,7 @@ final class CloudBackup {
         update.blobs = result.blobs
         update.thumbnails = result.thumbnails
         if result.unreadable { update.status = "Some backup data couldn’t be read." }
+        else if result.driveFull { update.status = "Free space in Google Drive to resume backup." }
         else if result.overLimit > 0 { update.status = "\(result.overLimit) over the backup limit" }
         else if result.waiting > 0 { update.status = "\(result.waiting) waiting for backup" }
         else { update.status = "Up to date" }
@@ -654,7 +789,12 @@ final class CloudBackup {
             wake?.cancel()
             wake = nil
         } else {
-            state.status = error.localizedDescription
+            if let error = error as? URLError,
+               [.notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .timedOut].contains(error.code) {
+                state.status = "Offline. Perch will try again."
+            } else {
+                state.status = error.localizedDescription
+            }
             if retry, firstEdit == nil {
                 retryDelay = min(900, max(5, retryDelay * 2))
                 schedule(at: Date().addingTimeInterval(retryDelay))
@@ -665,14 +805,20 @@ final class CloudBackup {
     func fetch(_ media: CloudEngine.Media, hash: String, size: Int64, target: URL) async throws -> URL {
         guard let engine, cloudEnabled else { throw CloudError.unavailable }
         let epoch = generation
-        downloads += 1
+        let id = UUID()
+        let transfer = Task { try await engine.fetch(media, hash: hash, size: size, target: target) }
+        downloads[id] = transfer
         files?.cancel()
         defer {
-            downloads -= 1
+            downloads[id] = nil
             if active, work == nil { startFiles() }
         }
         do {
-            let url = try await engine.fetch(media, hash: hash, size: size, target: target)
+            let url = try await withTaskCancellationHandler {
+                try await transfer.value
+            } onCancel: {
+                transfer.cancel()
+            }
             guard epoch == generation else { throw CancellationError() }
             return url
         } catch CloudError.signInAgain {

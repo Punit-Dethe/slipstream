@@ -8,6 +8,7 @@ actor CloudEngine {
     struct Result {
         let waiting, overLimit: Int
         let unreadable: Bool
+        let driveFull: Bool
         let blobs, thumbnails: Set<String>
         let wake: Date?
     }
@@ -186,17 +187,9 @@ actor CloudEngine {
     /// Deletes all Slipstream backup files from Google Drive (sign-out "delete backup" choice, ACCOUNT_AND_ALL.md section 4).
     func deleteAllFromDrive() async throws {
         var fileIDs = Set<String>()
-        var folderIDs = Set<String>()
-        func collect(_ object: DriveObject) {
-            if object.key == "@folder" || object.mimeType == "application/vnd.google-apps.folder" {
-                folderIDs.insert(object.id)
-            } else {
-                fileIDs.insert(object.id)
-            }
-        }
-        for object in try await drive.list() { collect(object) }
+        let listed = Set(try await drive.list(deleting: true).filter(\.backup).map(\.id))
         // Also include locally known Drive IDs in case Drive's files.list index lags behind recent uploads.
-        for object in journal.objects.values { collect(object) }
+        for object in journal.objects.values where object.backup { fileIDs.insert(object.id) }
         for write in journal.active.values { if let id = write.id { fileIDs.insert(id) } }
         for write in journal.pending.values { if let id = write.id { fileIDs.insert(id) } }
         for prev in journal.obsolete.values { if let id = prev.id { fileIDs.insert(id) } }
@@ -212,7 +205,7 @@ actor CloudEngine {
                 }
             }
         }
-        fileIDs.subtract(folderIDs)
+        fileIDs.formUnion(listed)
         try await withThrowingTaskGroup(of: Void.self) { group in
             var running = 0
             for id in fileIDs {
@@ -221,17 +214,16 @@ actor CloudEngine {
                     running -= 1
                 }
                 let drive = self.drive
-                group.addTask { try await drive.delete(id) }
+                group.addTask { try await drive.deleteBackupObject(id, listed: listed.contains(id)) }
                 running += 1
             }
             try await group.waitForAll()
         }
-        for id in folderIDs {
-            try await drive.delete(id)
-        }
         try? await hubKeys?.clear()
         journal = Journal()
         retry.removeAll()
+        overLimit = 0
+        driveFull = false
         filesToUpload.removeAll()
         mediaIndex = nil
         deviceResult = nil
@@ -452,6 +444,7 @@ actor CloudEngine {
     private var lastRevision: Int64?
     private var waitingRecords = 0
     private var overLimit = 0
+    private var driveFull = false
 
     /// The library revision whose changes are all in Drive, if the last pass left nothing waiting.
     func backedUpRevision() -> Int64? {
@@ -468,7 +461,7 @@ actor CloudEngine {
         let thumbnails = Set(index.keys.filter { $0.hasPrefix(CloudWire.thumb) }.map { String($0.dropFirst(CloudWire.thumb.count)) })
         let waitingFiles = filesToUpload.filter { !blobs.contains($0.hash) }.count
         let fileRetry = retry.filter { !$0.key.hasPrefix("get:") && $0.value.date > Date() }.values.map(\.date).min()
-        return Result(waiting: waitingRecords + waitingFiles, overLimit: overLimit, unreadable: !journal.unreadable.isEmpty,
+        return Result(waiting: waitingRecords + waitingFiles, overLimit: overLimit, unreadable: !journal.unreadable.isEmpty, driveFull: driveFull,
                       blobs: blobs, thumbnails: thumbnails, wake: [fileRetry, journal.relay.values.min()].compactMap { $0 }.min())
     }
 
@@ -1071,6 +1064,7 @@ actor CloudEngine {
         fileCheckpointFresh = false
         defer { backupRunning = false }
         overLimit = 0
+        driveFull = false
         var available: Int64?
         var used = mediaObjects().values.reduce(Int64(0)) { sum, objects in
             sum + objects.compactMap(\.bytes).filter { $0 >= 0 && $0 <= Self.fileLimit }.reduce(0, +)
@@ -1097,6 +1091,7 @@ actor CloudEngine {
                 if job.uploadBlob, row.size > room {
                     if !jobs.isEmpty { index -= 1; break }
                     overLimit += 1
+                    if row.size > (available ?? 0) - Self.diskReserve { driveFull = true }
                     continue
                 }
                 let blob = job.uploadBlob ? row.size : 0
@@ -1133,7 +1128,7 @@ actor CloudEngine {
                 }
                 for issue in outcome.failed {
                     switch issue.error as? CloudError {
-                    case .quota: overLimit += 1
+                    case .quota: overLimit += 1; driveFull = true
                     case .signInAgain: passFailure = issue.error
                     default:
                         if network == networkVersion { backoff(issue.key) }

@@ -187,17 +187,18 @@ class DriveStore(
         if (e.reason == Reason.MISSING) null else throw e
     }
 
-    internal fun list(key: String? = null, stop: () -> Boolean = NEVER, page: (List<DriveObject>) -> Unit) {
-        val filter = "trashed = false and appProperties has { key='s' and value='$SPACE' }" +
+    internal fun list(key: String? = null, stop: () -> Boolean = NEVER, deleting: Boolean = false, page: (List<DriveObject>) -> Unit) {
+        val filter = (if (deleting) "" else "trashed = false and ") + "appProperties has { key='s' and value='$SPACE' }" +
             (key?.let { " and appProperties has { key='k' and value='${it.replace("\\", "\\\\").replace("'", "\\'")}' }" } ?: "")
         var next: String? = null
         do {
             val reply = get<Files>(
                 "files", "q" to filter, "spaces" to "drive", "pageSize" to "200", ALL, "includeItemsFromAllDrives" to "true",
-                "fields" to "nextPageToken,incompleteSearch,files($FIELDS)", *listOfNotNull(next?.let { "pageToken" to it }).toTypedArray(), stop = stop,
+                "fields" to "nextPageToken,incompleteSearch,files($FIELDS${if (deleting) ",ownedByMe" else ""})",
+                *listOfNotNull(next?.let { "pageToken" to it }).toTypedArray(), stop = stop,
             )
             if (reply.incompleteSearch || reply.nextPageToken != null && reply.nextPageToken == next) throw cloudError(Reason.INVALID)
-            page(reply.files.mapNotNull { it.known() })
+            page(reply.files.mapNotNull { if (deleting && it.ownedByMe != true) null else it.known(includeTrash = deleting) })
             next = reply.nextPageToken
         } while (next != null)
     }
@@ -226,6 +227,16 @@ class DriveStore(
     }
 
     internal fun delete(id: String) = request("DELETE", file(id), also = setOf(404)) {}
+
+    internal fun deleteBackupObject(id: String) {
+        val entry = try {
+            request("GET", file(id, "fields" to "$FIELDS,ownedByMe"), ZIPPED) { parse<Entry>(it) }
+        } catch (e: CloudException) {
+            if (e.reason == Reason.MISSING) return
+            throw e
+        }
+        if (entry.ownedByMe == true && entry.known(includeTrash = true)?.let { isBackupObject(it.key, it.mime) } == true) delete(id)
+    }
 
     // ==================== Uploading ====================
 
@@ -502,11 +513,11 @@ class DriveStore(
 
     @Serializable private data class Entry(
         val id: String = "", val appProperties: Map<String, String> = emptyMap(), val trashed: Boolean = false, val mimeType: String? = null,
-        val size: String? = null, val modifiedTime: String? = null, val sha256Checksum: String? = null,
+        val size: String? = null, val modifiedTime: String? = null, val sha256Checksum: String? = null, val ownedByMe: Boolean? = null,
     ) {
         /** Null for what is not ours or was thrown away. */
-        fun known(): DriveObject? {
-            val key = appProperties["k"]?.takeIf { appProperties["s"] == SPACE && !trashed && id.isNotEmpty() } ?: return null
+        fun known(includeTrash: Boolean = false): DriveObject? {
+            val key = appProperties["k"]?.takeIf { appProperties["s"] == SPACE && (includeTrash || !trashed) && id.isNotEmpty() } ?: return null
             return DriveObject(id, key, size?.toLongOrNull() ?: 0, sha256Checksum, modifiedTime, mimeType)
         }
     }
@@ -532,6 +543,8 @@ class DriveStore(
         internal const val FOLDER = "@folder"
         internal const val README = "@readme"
         internal const val FOLDER_TYPE = "application/vnd.google-apps.folder"
+        internal fun isBackupObject(key: String, mime: String?): Boolean =
+            mime != FOLDER_TYPE && (key == README || key.startsWith("slipstream/v1/"))
         private const val BUFFER = 64L * 1024
         private const val MAX_JSON = 8 * 1024 * 1024
         private const val API = "/drive/v3/"

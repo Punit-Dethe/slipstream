@@ -403,7 +403,8 @@ component GoogleDrive inherits VerticalLayout {
             }
         }
         if !root.signed-in: PillButton {
-            label: root.waiting ? "Cancel" : "Sign in with Google";
+            label: root.waiting ? "Cancel" :
+                SettingsState.cloud-account == "sign_in_again" ? "Sign in again" : "Sign in with Google";
             variant: root.waiting ? "default" : "primary";
             enabled: !root.busy;
             clicked => { SettingsState.cloud-action(root.waiting ? "cancel" : "sign_in"); }
@@ -417,6 +418,15 @@ component GoogleDrive inherits VerticalLayout {
         if !SettingsState.cloud-restore-confirming && !root.waiting && !SettingsState.cloud-delete-pending: HorizontalLayout {
             alignment: start;
             RestoreButton { enabled: !root.busy; }
+        }
+        if SettingsState.cloud-delete-pending && !root.waiting: HorizontalLayout {
+            alignment: start;
+            PillButton {
+                label: "Sign out anyway";
+                variant: "ghost";
+                enabled: !root.busy;
+                clicked => { SettingsState.cloud-action("sign_out"); }
+            }
         }
         if SettingsState.cloud-restore-confirming: RestoreQuestion { busy: root.busy; }
     }
@@ -473,7 +483,23 @@ component GoogleDrive inherits VerticalLayout {
                 enabled: !root.busy;
                 clicked => { SettingsState.cloud-action("delete_backup"); }
             }
-            Rectangle { horizontal-stretch: 1; }
+            if SettingsState.cloud-delete-pending: PillButton {
+                label: "Sign out anyway";
+                variant: "ghost";
+                enabled: !root.busy;
+                clicked => { SettingsState.cloud-action("sign_out"); }
+            }
+        }
+
+        if !SettingsState.cloud-confirming && !SettingsState.cloud-editing && !SettingsState.cloud-restore-confirming
+            && !SettingsState.cloud-delete-pending: HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            PillButton {
+                label: "Switch account";
+                enabled: !root.busy;
+                clicked => { SettingsState.cloud-action("choose_account"); }
+            }
             PillButton {
                 label: "Sign out";
                 variant: "ghost";
@@ -490,7 +516,7 @@ component GoogleDrive inherits VerticalLayout {
 
         if SettingsState.cloud-confirming: VerticalLayout {
             spacing: 12px;
-            Note { text: "Keep your backup in Google Drive, or delete it? Your collections stay on this computer. Other devices that still use cloud backup will upload theirs again."; }
+            Note { text: "Keep your backup in Google Drive, or delete it? Items stored on this computer stay here. Your other devices can back up their items again."; }
             HorizontalLayout {
                 spacing: 8px;
                 alignment: start;
@@ -507,7 +533,7 @@ component GoogleDrive inherits VerticalLayout {
                     variant: "danger";
                     clicked => {
                         SettingsState.close-cloud-question();
-                        SettingsState.cloud-action("delete_backup");
+                        SettingsState.cloud-action(SettingsState.cloud-turning-off ? "delete_backup_only" : "delete_backup");
                     }
                 }
                 PillButton {

@@ -100,6 +100,7 @@ final class ShelfModel: ObservableObject {
     private var linkPolls: [String: Task<LANEvent, Error>] = [:]
     private var linkWakes: [String: Task<Void, Never>] = [:]
     private var downloadTasks: [String: Task<URL, Error>] = [:]
+    private var restoringCopy = false
     private var loop: Task<Void, Never>?
     private(set) var active = false
     private var approved = Set<String>()
@@ -149,7 +150,7 @@ final class ShelfModel: ObservableObject {
             cloud.removed = { [weak self] in self?.forgetGroup(retainDevices: true) }
             cloud.accountSwitch = CloudBackup.AccountSwitch(
                 confirm: { [weak self] email, groupConflict in await self?.confirmAccountSwitch(email, groupConflict: groupConflict) ?? false },
-                wipe: { [weak self] in await self?.wipeForAccountSwitch() })
+                wipe: { [weak self] in try await self?.wipeForAccountSwitch() })
             cloud.merged = { [weak self] in
                 guard let self else { return }
                 let previous = self.displayedRevision
@@ -192,6 +193,7 @@ final class ShelfModel: ObservableObject {
     }
 
     func signInToCloud() async {
+        guard !restoringCopy else { return }
         commitPendingDelete()
         await cloud.signIn { try openLocalLibrary() }
     }
@@ -200,6 +202,18 @@ final class ShelfModel: ObservableObject {
         commitPendingDelete()
         cloud.signOut(deleteBackup: deleteBackup) { [weak self] err in self?.message = err }
     }
+
+    func giveUpCloudDeletion() {
+        commitPendingDelete()
+        cloud.signOut(givingUpDeletion: true) { [weak self] in self?.message = $0 }
+    }
+
+    func deleteCloudBackup() {
+        commitPendingDelete()
+        cloud.deleteBackup(signOut: false) { [weak self] in self?.message = $0 }
+    }
+
+    func resumeCloudBackup() { cloud.resumeBackup() }
     func syncCloudNow() { cloud.syncNow() }
 
     private func applyCloudDevices(_ list: DeviceList) {
@@ -1113,7 +1127,7 @@ final class ShelfModel: ObservableObject {
     }
 
     private func reconcileGroupLinks() {
-        guard active, let pairing, pairing.group == true, let disk, let library else { return }
+        guard active, !restoringCopy, let pairing, pairing.group == true, let disk, let library else { return }
         let members = devices.dialableComputers
         let ids = Set(members.map(\.id))
         for id in Array(links.keys) where !ids.contains(id) {
@@ -1466,8 +1480,9 @@ final class ShelfModel: ObservableObject {
 
     /// Leaves the old group over the local network, stops every transfer and removes this device's data. Settings
     /// that are not data (name, Google account digest) stay.
-    private func wipeForAccountSwitch() async {
+    private func wipeForAccountSwitch() async throws {
         commitPendingDelete()
+        if let disk { try DriveStore.discardLocalBackup(in: disk.root) }
         if usesGroup, let disk, let own = pairing?.deviceID {
             let group = GroupStore(disk: disk)
             do {
@@ -1527,20 +1542,28 @@ final class ShelfModel: ObservableObject {
         hasLockKey = false
     }
 
-    /// "Restore from a copy" replaces this device's data, so it is offered only before syncing starts: signed out and
-    /// not joined to your devices.
-    var canRestoreCopy: Bool { demo == nil && pairing == nil && cloudState.email == nil && !cloudState.signingIn }
+    var canRestoreCopy: Bool {
+        demo == nil && (pairing == nil || usesGroup) && !cloud.signedIn && !cloudState.deletionPending &&
+            !cloudState.signingIn && !restoringCopy
+    }
 
     func restoreCopy(from url: URL) async {
         commitPendingDelete()
         guard canRestoreCopy else { return }
+        restoringCopy = true
+        defer { restoringCopy = false; reconcileGroupLinks() }
         do {
             _ = try await Task.detached(priority: .userInitiated) { try CopyArchive.manifest(url) }.value
-            guard canRestoreCopy else { return }
+            let running = Array(links.values)
+            let transfers = Array(downloadTasks.values)
+            stopGroupLinks()
+            for task in running { await task.value }
+            for task in transfers { _ = try? await task.value }
             let library = try openLocalLibrary()
             try await Task.detached(priority: .userInitiated) { try CopyArchive.restore(url, into: library) }.value
             displayedRevision = nil
             refreshLocalLibrary()
+            try DriveStore.discardLocalBackup(in: library.disk.root)
         } catch { message = error.localizedDescription }
     }
 
