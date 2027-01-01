@@ -224,9 +224,9 @@ concurrent writers).
 - [ ] Open the paired Android app on home Wi-Fi → Home shows **Recent**, **Dropped to you**, **Collections** (All, Favorites and
   the shared ones with colors and counts), **Types** (one row each, with its count), and the round connection button left of Settings.
 - [ ] Set a custom **Device Name** in **Settings** → confirm the PC shows the new phone name (`X-Cloudwind-Device-Name`).
-- [ ] Make collections until there are more than six → Home keeps eight tiles (All and Favorites count) and shows **View more** under them;
-  it opens all of them, Back from a collection returns there, and **+** next to the title makes a new one on both pages,
-  and so does the outlined **New Collection** card that fills the last place when the cards are an odd number.
+- [ ] Make collections until there are more than six → Home keeps eight rows (All and Favorites count) and shows **View more** under them;
+  it opens all of them, Back from a collection returns there, and **+** next to the title makes a new one on both pages.
+  Press and hold a row → its settings. Without any collection the list ends with a **New Collection** row.
 - [ ] Open All, a collection with a long name, a type and **Dropped to you** → the title stands right of the back button and ends before the
   buttons at the right. The button at the bottom of Home and the share sheet say **Drop** (the PC calls it Quick Send).
 - [ ] Copy text in another app on the phone, return to Cloudwind, and tap **Paste** → pick a collection (or tap Paste

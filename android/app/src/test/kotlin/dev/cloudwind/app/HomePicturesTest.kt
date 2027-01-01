@@ -74,11 +74,8 @@ class HomePicturesTest {
 
     @Test fun collections_none() = home(collections(0), whole)
     @Test fun collections_1() = home(collections(1), whole)
-    @Test fun collections_2() = home(collections(2), whole)
-    @Test fun collections_5_dark() = home(collections(5), whole, dark = true)
     @Test fun collections_6() = home(collections(6), whole)
     @Test fun collections_7() = home(collections(7), whole)
-    @Test fun collections_8() = home(collections(8), whole)
     @Test fun collections_9_dark() = home(collections(9), whole, dark = true)
 
     /** Drop must leave the last row free. */
@@ -94,16 +91,8 @@ class HomePicturesTest {
     @Test fun all_collections_light() = all(30)
     @Test fun all_collections_dark() = all(30, dark = true)
     @Test fun all_collections_none() = all(0)
-    @Test fun all_collections_1() = all(1)
-    @Test fun all_collections_2() = all(2)
-    @Test fun all_collections_7() = all(7)
-    @Test fun all_collections_8() = all(8)
     @Test fun all_collections_9() = all(9)
-    /** The last one is locked. */
-    @Test fun all_collections_5_dark() = all(5, dark = true)
-    @Test fun all_collections_5_small() = all(5, small)
     @Test fun all_collections_5_large_text() = all(5, small.copy(fontScale = 2f, screenHeight = 1900))
-    @Test fun all_collections_whole() = all(30, phone.copy(screenHeight = 6600))
     @Test fun all_collections_small() = all(30, small)
     @Test fun all_collections_large_text() = all(30, small.copy(fontScale = 1.5f))
     @Test fun all_collections_wide() = all(30, phone.copy(screenWidth = 2200, screenHeight = 1700))

@@ -1,13 +1,13 @@
 package dev.cloudwind.app.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -15,15 +15,17 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,16 +51,14 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cloudwind.app.HomeShelf
 import dev.cloudwind.app.UiState
 import dev.cloudwind.core.ShelfCategory
 
-/** How many of the places fit on the first page, All and Favorites included: four rows of two. */
+/** How many of the places fit on the first page, All and Favorites included. */
 internal const val HOME_PLACES = 8
 
 /** All, Favorites or a collection. */
@@ -79,9 +79,6 @@ internal fun places(ui: UiState, shelf: HomeShelf): List<Place> = buildList {
     )
 }
 
-/** Two next to each other on every phone, more on a wider screen. */
-internal fun placeColumns(width: Dp): Int = ((width - Margin * 2 + Gap) / (135.dp + Gap)).toInt().coerceAtLeast(1)
-
 /** Every collection, for the ones that have more than the first page shows. */
 @Composable
 fun CollectionsScreen(
@@ -98,34 +95,29 @@ fun CollectionsScreen(
     val places = remember(ui.shelfItems, ui.shelfCategories, ui.sharedCollections) {
         places(ui, HomeShelf.of(ui.shelfItems, ui.shelfCategories, ui.sharedCollections))
     }
-    BoxWithConstraints(Modifier.fillMaxSize().background(col.bgApp)) {
-        val columns = placeColumns(maxWidth)
-        Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            PageBar("Collections", onBack) { NewCollectionButton(onNewCollection) }
-            LazyColumn(
-                state = pageState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 8.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 18.dp),
-            ) { placeRows(places, columns, ui, onOpenClips, onNewCollection, onEditCollection, onEditAll) }
-        }
+    Column(Modifier.fillMaxSize().background(col.bgApp).statusBarsPadding()) {
+        PageBar("Collections", onBack) { NewCollectionButton(onNewCollection) }
+        LazyColumn(
+            state = pageState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 8.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 18.dp),
+        ) { placeRows(places, ui, onOpenClips, onNewCollection, onEditCollection, onEditAll) }
     }
 }
 
-/** The tiles in rows, the same on the first page and on the page with all of them. */
+/** One under the other, in one group, the same on the first page and on the page with all of them. */
 internal fun LazyListScope.placeRows(
     places: List<Place>,
-    columns: Int,
     ui: UiState,
     onOpenClips: (ClipsFilter) -> Unit,
     onNewCollection: () -> Unit,
     onEditCollection: (ShelfCategory) -> Unit,
     onEditAll: () -> Unit,
-) = items(places.chunked(columns), key = { row -> row.first().key }) { row ->
-    Row(
-        modifier = Modifier.padding(start = Margin, end = Margin, bottom = Gap),
-        horizontalArrangement = Arrangement.spacedBy(Gap),
-    ) {
-        for (place in row) PlaceTile(
+) {
+    // Without a collection of their own the list says how to get one.
+    val offerNew = places.none { it.category != null }
+    itemsIndexed(places, key = { _, place -> place.key }) { index, place ->
+        PlaceRow(
             place = place,
             lockedOpen = ui.lockedOpen,
             onClick = { onOpenClips(place.filter) },
@@ -134,12 +126,28 @@ internal fun LazyListScope.placeRows(
                 place.filter == ClipsFilter.All && ui.sharedCollections -> onEditAll
                 else -> null
             },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.inGroup(first = index == 0, last = index == places.lastIndex && !offerNew),
+            divider = index > 0,
         )
-        // A place that would stay empty at the end offers a new one.
-        if (row.size < columns) NewCollectionTile(onNewCollection, Modifier.weight(1f))
-        repeat(columns - row.size - 1) { Box(Modifier.weight(1f)) }
     }
+    if (offerNew) item(key = "new-collection") {
+        ListRow(
+            name = "New Collection",
+            label = "New Collection",
+            onClick = onNewCollection,
+            modifier = Modifier.inGroup(first = places.isEmpty(), last = true),
+            divider = places.isNotEmpty(),
+            leads = false,
+        ) { PlusIcon(CwTheme.colors.ink2, Modifier.size(19.dp)) }
+    }
+}
+
+/** Each row is an item of the page, so the first and the last one carry the corners of the group. */
+@Composable
+private fun Modifier.inGroup(first: Boolean, last: Boolean): Modifier {
+    val top = if (first) CardRadius else 0.dp
+    val bottom = if (last) CardRadius else 0.dp
+    return padding(horizontal = Margin).clip(RoundedCornerShape(top, top, bottom, bottom)).background(CwTheme.colors.bgCard)
 }
 
 @Composable
@@ -201,96 +209,78 @@ internal fun RoundIconButton(
     }
 }
 
-/** Its icon, and under it its name and how much is in it. */
+/** Its icon, its name and how much is in it. A locked one only says that it is locked. */
 @Composable
-private fun PlaceTile(
-    place: Place,
-    lockedOpen: Boolean,
-    onClick: () -> Unit,
-    onLongClick: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    val col = CwTheme.colors
-    val under = place.count?.let(::itemCount) ?: if (lockedOpen) "Unlocked" else "Locked"
-    Tile("${place.name}, $under", onClick, modifier, Modifier.clip(TileShape).background(col.bgCard), onLongClick) {
-        // The drawings fill their squares differently; like this they look equally large.
-        TileIcon {
-            val icon = Modifier.size((if (place.category?.locked == true) 34.dp else 38.dp) * cardTextScale())
-            if (place.category?.locked != true) PlaceIcon(place, icon)
-            else if (lockedOpen) SecretUnlockedIcon(icon) else SecretLockIcon(icon)
-        }
-        TileName(place.name)
-        TileDetail(under)
+private fun PlaceRow(place: Place, lockedOpen: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)?, modifier: Modifier, divider: Boolean) {
+    val state = if (lockedOpen) "Unlocked" else "Locked"
+    ListRow(
+        name = place.name,
+        label = "${place.name}, ${place.count?.let(::itemCount) ?: state}",
+        detail = when (place.count) {
+            null -> state
+            0 -> "Empty"
+            else -> "${place.count}"
+        },
+        onClick = onClick,
+        onLongClick = onLongClick,
+        onLongClickLabel = "Collection settings",
+        modifier = modifier,
+        divider = divider,
+    ) {
+        // Solid drawings leave a margin in their squares; like this they are as wide as the icons of the types.
+        val icon = Modifier.requiredSize(if (place.category?.locked == true) 21.dp else 24.dp)
+        if (place.category?.locked != true) PlaceIcon(place, icon)
+        else if (lockedOpen) SecretUnlockedIcon(icon) else SecretLockIcon(icon)
     }
 }
 
-/** Fills the last place of the grid: a tile that is not there yet, so only its outline. */
+/** A row of a group: an icon, a name, how much is behind it, and that it leads there. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NewCollectionTile(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val col = CwTheme.colors
-    Tile("New Collection", onClick, modifier, Modifier.border(1.dp, col.ink1.copy(alpha = if (col.isDark) 0.15f else 0.1f), TileShape).clip(TileShape)) {
-        TileIcon { PlusIcon(col.ink2, Modifier.size(30.dp * cardTextScale())) }
-        // As high as a name and a count, so that it stands on the line of the other names. Large text may use both lines.
-        Text(
-            text = "New Collection",
-            fontSize = 15.sp,
-            lineHeight = 18.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-0.1).sp,
-            textAlign = TextAlign.Center,
-            color = col.ink2,
-            minLines = 2,
-            maxLines = 2,
-        )
-    }
-}
-
-private val TileShape = RoundedCornerShape(CardRadius)
-
-@Composable
-private fun Tile(
+internal fun ListRow(
+    name: String,
+    /** What a screen reader says for the row. */
     label: String,
     onClick: () -> Unit,
-    modifier: Modifier,
-    look: Modifier,
+    modifier: Modifier = Modifier,
+    detail: String? = null,
     onLongClick: (() -> Unit)? = null,
-    content: @Composable ColumnScope.() -> Unit,
-) = CardText {
-    Column(
-        modifier = modifier
-            // As high as a dropped card. Larger text makes it higher, and a wide screen gives it more columns.
-            .height(SmallCard * cardTextScale())
-            .springClickable(pressedScale = 0.975f, onLongClick = onLongClick, onLongClickLabel = "Collection settings", onClick = onClick)
-            .semantics(mergeDescendants = true) {
-                contentDescription = label
-                role = Role.Button
-            }
-            .then(look)
-            .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 18.dp)
-            .clearAndSetSemantics { },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        content = content,
-    )
+    onLongClickLabel: String? = null,
+    divider: Boolean = false,
+    leads: Boolean = true,
+    icon: @Composable () -> Unit,
+) {
+    val col = CwTheme.colors
+    Column(modifier) {
+        if (divider) Hairline(indent = 50.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .combinedClickable(onLongClickLabel = onLongClickLabel, onLongClick = onLongClick, onClick = onClick)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = label
+                    role = Role.Button
+                }
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .clearAndSetSemantics { },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(19.dp), contentAlignment = Alignment.Center) { icon() }
+            Text(
+                text = name,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                color = col.ink1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 15.dp, end = 10.dp).weight(1f),
+            )
+            if (detail != null) Text(detail, fontSize = 15.sp, color = col.ink2, maxLines = 1, modifier = Modifier.padding(end = 8.dp))
+            if (leads) ChevronIcon(col.ink3, Modifier.size(13.dp))
+        }
+    }
 }
-
-@Composable
-private fun ColumnScope.TileIcon(icon: @Composable () -> Unit) = Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { icon() }
-
-@Composable
-private fun TileName(name: String) = Text(
-    text = name,
-    fontSize = 15.sp,
-    lineHeight = 19.sp,
-    fontWeight = FontWeight.SemiBold,
-    letterSpacing = (-0.1).sp,
-    color = CwTheme.colors.ink1,
-    maxLines = 1,
-    overflow = TextOverflow.Ellipsis,
-)
-
-@Composable
-private fun TileDetail(text: String) =
-    Text(text, fontSize = 12.5.sp, lineHeight = 17.sp, color = CwTheme.colors.ink2, maxLines = 1)
 
 internal fun itemCount(count: Int) = when (count) {
     0 -> "Empty"

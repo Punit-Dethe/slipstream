@@ -1,12 +1,10 @@
 package dev.cloudwind.app.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -38,7 +36,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
@@ -65,7 +62,7 @@ internal val Gap = 10.dp
 /** Two and a half of them fit on a phone, so that the row shows that it goes on. */
 private val StoryWidth = 150.dp
 private val StoryHeight = 186.dp
-internal val SmallCard = 124.dp
+private val SmallCard = 124.dp
 
 /** The first page: what came last, what was sent to this phone, the collections and the types. */
 @Composable
@@ -97,8 +94,7 @@ fun ShelfHomeScreen(
     var receivedId by remember { mutableStateOf<String?>(null) }
     var pendingId by remember { mutableStateOf<String?>(null) }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(col.bgApp)) {
-        val columns = placeColumns(maxWidth)
+    Box(Modifier.fillMaxSize().background(col.bgApp)) {
         val places = remember(shelf, ui.shelfCategories) { places(ui, shelf) }
 
         LazyColumn(
@@ -145,11 +141,11 @@ fun ShelfHomeScreen(
                     NewCollectionButton(onNewCollection)
                 }
             }
-            placeRows(places.take(HOME_PLACES), columns, ui, onOpenClips, onNewCollection, onEditCollection, onEditAll)
+            placeRows(places.take(HOME_PLACES), ui, onOpenClips, onNewCollection, onEditCollection, onEditAll)
             if (places.size > HOME_PLACES) item(key = "more") { ViewMore(onOpenCollections) }
 
             if (TYPES.any { (shelf.byKind[it] ?: 0) > 0 }) item(key = "types") {
-                SectionTitle("Types", top = 20.dp)
+                SectionTitle("Types", top = if (places.size > HOME_PLACES) 16.dp else 30.dp)
                 TypeRows(shelf.byKind) { onOpenClips(ClipsFilter.Type(it)) }
             }
         }
@@ -366,33 +362,13 @@ private fun TypeRows(counts: Map<String, Int>, onOpen: (String) -> Unit) {
     Column(Modifier.padding(horizontal = Margin).fillMaxWidth().clip(RoundedCornerShape(CardRadius)).background(col.bgCard)) {
         TYPES.forEachIndexed { index, kind ->
             val count = counts[kind] ?: 0
-            if (index > 0) Hairline(indent = 50.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .clickable { onOpen(kind) }
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = "${kindLabel(kind)}, ${itemCount(count)}"
-                        role = Role.Button
-                    }
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                    .clearAndSetSemantics { },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                KindIcon(kind, col.ink2, Modifier.size(19.dp))
-                Text(
-                    text = kindLabel(kind),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = col.ink1,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 15.dp, end = 10.dp).weight(1f),
-                )
-                if (count > 0) Text("$count", fontSize = 15.sp, color = col.ink2, modifier = Modifier.padding(end = 8.dp))
-                ChevronIcon(col.ink3, Modifier.size(13.dp))
-            }
+            ListRow(
+                name = kindLabel(kind),
+                label = "${kindLabel(kind)}, ${itemCount(count)}",
+                detail = if (count > 0) "$count" else null,
+                onClick = { onOpen(kind) },
+                divider = index > 0,
+            ) { KindIcon(kind, col.ink2, Modifier.size(19.dp)) }
         }
     }
 }

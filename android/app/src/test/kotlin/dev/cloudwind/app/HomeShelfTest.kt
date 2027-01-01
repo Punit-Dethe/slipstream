@@ -2,7 +2,6 @@ package dev.cloudwind.app
 
 import androidx.compose.ui.unit.dp
 import dev.cloudwind.app.ui.Appearance
-import dev.cloudwind.app.ui.placeColumns
 import dev.cloudwind.app.ui.places
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfItem
@@ -126,13 +125,6 @@ class HomeShelfTest {
             assertEquals(1, places[2].count)
             assertEquals(null, places[3].count)
         }
-    }
-
-    @Test
-    fun there_are_two_columns_on_every_phone() {
-        for (width in listOf(320, 360, 393, 412, 448)) assertEquals("$width", 2, placeColumns(width.dp))
-        assertEquals(1, placeColumns(200.dp))
-        assertEquals(5, placeColumns(800.dp))
     }
 
     @Test
