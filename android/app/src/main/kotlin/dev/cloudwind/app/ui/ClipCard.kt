@@ -84,10 +84,10 @@ private class CardSizes(val size: CardSize) {
         CardSize.SMALL -> small
     }
 
-    val inset = of(13.dp, 13.dp, 11.dp)
-    val glyph = of(38.dp, 38.dp, 28.dp)
+    val inset = of(13.dp, 13.dp, 12.dp)
+    val glyph = of(38.dp, 38.dp, 32.dp)
     val title = TextStyle(
-        fontSize = of(14.sp, 14.5.sp, 12.5.sp), lineHeight = of(18.sp, 18.5.sp, 16.sp), fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp,
+        fontSize = of(14.sp, 14.5.sp, 13.sp), lineHeight = of(18.sp, 18.5.sp, 17.sp), fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp,
     )
 }
 
@@ -200,7 +200,7 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
     @Composable
     fun Picture(picture: ImageBitmap, video: Boolean) = Titled(customTitle, lines = 1) {
         Image(picture, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        if (video) PlayBadge(sizes.of(34.dp, 38.dp, 28.dp), Modifier.align(Alignment.Center))
+        if (video) PlayBadge(sizes.of(34.dp, 38.dp, 30.dp), Modifier.align(Alignment.Center))
     }
 
     @Composable
@@ -250,7 +250,7 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
                 text = hex.uppercase(),
                 style = when {
                     customTitle != null -> sizes.title.copy(fontWeight = FontWeight.Normal)
-                    else -> sizes.title.copy(fontSize = sizes.of(15.5.sp, 16.sp, 13.5.sp))
+                    else -> sizes.title.copy(fontSize = sizes.of(15.5.sp, 16.sp, 14.sp))
                 },
                 color = if (customTitle != null) ink.copy(alpha = 0.8f) else ink,
                 maxLines = 1,
@@ -263,7 +263,7 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
     fun Code() {
         val col = CwTheme.colors
         val code = (item.text ?: item.title ?: item.name ?: "").trim()
-        val line = sizes.of(15.5.sp, 16.5.sp, 14.sp)
+        val line = sizes.of(15.5.sp, 16.5.sp, 14.5.sp)
         Writing {
             BoxWithConstraints(
                 Modifier
@@ -279,7 +279,7 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
                 val text = remember(code, col.isDark, lines) { highlightCode(code, isDark = col.isDark, maxLines = lines, maxLineChars = 96) }
                 Text(
                     text = text,
-                    fontSize = sizes.of(11.sp, 11.5.sp, 10.sp),
+                    fontSize = sizes.of(11.sp, 11.5.sp, 10.5.sp),
                     lineHeight = line,
                     fontFamily = FontFamily.Monospace,
                     maxLines = lines,
@@ -295,12 +295,12 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
         val col = CwTheme.colors
         val body = (item.text ?: item.title ?: item.name ?: "").trim().take(360)
         val rich = if (!item.isRichTextClip) null else remember(item.rich_html, col.isDark, sizes) {
-            parseRichHtmlToAnnotatedString(item.rich_html, col.isDark, col.ink1, maxBlocks = 9, baseSize = sizes.of(14f, 14f, 12.5f))
+            parseRichHtmlToAnnotatedString(item.rich_html, col.isDark, col.ink1, maxBlocks = 9, baseSize = sizes.of(14f, 14f, 13f))
         }
         Writing {
             if (rich != null) Text(
                 text = rich,
-                lineHeight = sizes.of(19.sp, 19.sp, 17.sp),
+                lineHeight = sizes.of(19.sp, 19.sp, 18.sp),
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             ) else Text(
@@ -325,7 +325,7 @@ private class Card(val item: ShelfItem, val sizes: CardSizes, val marked: Boolea
                 length <= 64 -> style(16.0, 21.5, FontWeight.Medium, -0.1)
                 else -> style(14.0, 19.5, FontWeight.Normal)
             }
-            CardSize.SMALL -> style(12.5, 17.0, if (length <= 60) FontWeight.Medium else FontWeight.Normal)
+            CardSize.SMALL -> style(13.0, 18.0, if (length <= 60) FontWeight.Medium else FontWeight.Normal)
         }
     }
 

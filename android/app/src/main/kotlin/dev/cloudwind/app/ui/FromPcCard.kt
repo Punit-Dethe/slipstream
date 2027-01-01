@@ -202,8 +202,8 @@ internal fun PendingOutboxDownload.asClip(source: String) = ShelfItem(
 internal fun PendingCard(entry: PendingOutboxDownload, onOpen: () -> Unit, onDownload: () -> Unit, modifier: Modifier = Modifier, small: Boolean = false) {
     val col = CwTheme.colors
     val family = remember(entry.name, entry.mime) { classifyFileFamily(entry.name, entry.mime) }
-    val inset = if (small) 11.dp else 13.dp
-    val glyph = Modifier.size(if (small) 26.dp else 38.dp)
+    val inset = if (small) 12.dp else 13.dp
+    val glyph = Modifier.size(if (small) 30.dp else 38.dp)
     CardText {
         Column(
             modifier = modifier
@@ -220,8 +220,8 @@ internal fun PendingCard(entry: PendingOutboxDownload, onOpen: () -> Unit, onDow
             }
             Text(
                 text = entry.name,
-                fontSize = if (small) 12.5.sp else 14.5.sp,
-                lineHeight = if (small) 16.sp else 18.5.sp,
+                fontSize = if (small) 13.sp else 14.5.sp,
+                lineHeight = if (small) 17.sp else 18.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = col.ink1,
                 maxLines = 1,
@@ -238,7 +238,7 @@ internal fun PendingCard(entry: PendingOutboxDownload, onOpen: () -> Unit, onDow
                 )
                 Box(
                     modifier = Modifier
-                        .size(if (small) 40.dp else 48.dp)
+                        .size(if (small) 44.dp else 48.dp)
                         .springClickable(pressedScale = 0.9f, onClick = onDownload)
                         .semantics(mergeDescendants = true) {
                             contentDescription = if (entry.approved) "Retry download" else "Download ${entry.name}"
@@ -247,10 +247,10 @@ internal fun PendingCard(entry: PendingOutboxDownload, onOpen: () -> Unit, onDow
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
-                        Modifier.size(if (small) 24.dp else 30.dp).clip(CircleShape).background(if (entry.approved) col.bgElevated else col.accent),
+                        Modifier.size(if (small) 26.dp else 30.dp).clip(CircleShape).background(if (entry.approved) col.bgElevated else col.accent),
                         contentAlignment = Alignment.Center,
                     ) {
-                        DownloadArrowIcon(if (entry.approved) col.ink2 else col.onAccent, Modifier.size(if (small) 12.dp else 15.dp))
+                        DownloadArrowIcon(if (entry.approved) col.ink2 else col.onAccent, Modifier.size(if (small) 13.dp else 15.dp))
                     }
                 }
             }

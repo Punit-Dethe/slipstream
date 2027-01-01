@@ -183,6 +183,7 @@ class ScreenshotTest {
                 dev.cloudwind.app.ui.ShelfHomeScreen(
                     ui = sampleShelfState(),
                     onOpenClips = {},
+                    onOpenCollections = {},
                     onNewCollection = {},
                     onEditCollection = {},
                     onOpenSettings = {},
@@ -203,6 +204,7 @@ class ScreenshotTest {
                         shelfLastSyncedAtMs = now * 1000L - 86_400_000L,
                     ),
                     onOpenClips = {},
+                    onOpenCollections = {},
                     onNewCollection = {},
                     onEditCollection = {},
                     onOpenSettings = {},
@@ -516,6 +518,7 @@ class ScreenshotTest {
                         },
                     ),
                     onOpenClips = {},
+                    onOpenCollections = {},
                     onNewCollection = {},
                     onEditCollection = {},
                     onOpenSettings = {},

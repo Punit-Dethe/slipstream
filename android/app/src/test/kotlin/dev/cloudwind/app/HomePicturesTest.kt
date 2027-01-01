@@ -9,6 +9,7 @@ import android.graphics.Shader
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -20,6 +21,7 @@ import dev.cloudwind.app.ui.Appearance
 import dev.cloudwind.app.ui.ClipDetailContent
 import dev.cloudwind.app.ui.ClipsFilter
 import dev.cloudwind.app.ui.ClipsGridScreen
+import dev.cloudwind.app.ui.CollectionsScreen
 import dev.cloudwind.app.ui.CwTheme
 import dev.cloudwind.app.ui.SettingsScreen
 import dev.cloudwind.app.ui.ShelfHomeScreen
@@ -51,8 +53,8 @@ class HomePicturesTest {
         }
     }
 
-    private fun home(ui: UiState, config: DeviceConfig = phone, dark: Boolean = false) = picture(config, dark) {
-        ShelfHomeScreen(ui = ui, onOpenClips = {}, onNewCollection = {}, onEditCollection = {}, onOpenSettings = {}, onSyncNow = {})
+    private fun home(ui: UiState, config: DeviceConfig = phone, dark: Boolean = false, end: Boolean = false) = picture(config, dark) {
+        ShelfHomeScreen(pageState = LazyListState(if (end) 99 else 0), ui = ui, onOpenClips = {}, onOpenCollections = {}, onNewCollection = {}, onEditCollection = {}, onOpenSettings = {}, onSyncNow = {})
     }
 
     private val whole = phone.copy(screenHeight = 3900)
@@ -69,6 +71,39 @@ class HomePicturesTest {
     @Test fun home_large_text() = home(sample(), whole.copy(fontScale = 1.5f))
     @Test fun home_largest_text_small() = home(sample(), small.copy(fontScale = 2f, screenHeight = 5200))
     @Test fun home_older_computer() = home(empty.copy(shelfUnsupported = true, pcName = "Studio PC"))
+
+    @Test fun collections_none() = home(collections(0), whole)
+    @Test fun collections_1() = home(collections(1), whole)
+    @Test fun collections_6() = home(collections(6), whole)
+    @Test fun collections_7() = home(collections(7), whole)
+    @Test fun collections_8() = home(collections(8), whole)
+    @Test fun collections_9_dark() = home(collections(9), whole, dark = true)
+
+    /** Quick Send must leave the last row free. */
+    @Test fun home_end() = home(collections(8), end = true)
+    @Test fun home_end_without_types() = home(collections(8).copy(shelfItems = emptyList()), end = true)
+    @Test fun home_small_end() = home(collections(6), small, end = true)
+
+    private fun all(count: Int, config: DeviceConfig = phone, dark: Boolean = false) = picture(config, dark) {
+        CollectionsScreen(ui = collections(count), onBack = {}, onOpenClips = {}, onNewCollection = {}, onEditCollection = {})
+    }
+    @Test fun all_collections_light() = all(30)
+    @Test fun all_collections_dark() = all(30, dark = true)
+    @Test fun all_collections_9() = all(9)
+    @Test fun all_collections_whole() = all(30, phone.copy(screenHeight = 6600))
+    @Test fun all_collections_small() = all(30, small)
+    @Test fun all_collections_large_text() = all(30, small.copy(fontScale = 1.5f))
+    @Test fun all_collections_wide() = all(30, phone.copy(screenWidth = 2200, screenHeight = 1700))
+
+    /** So many collections, one of them locked and one with a long name. */
+    private fun collections(count: Int): UiState {
+        val names = listOf("Ideas", "Travel", "Studio", "Reading", "Private", "Recipes for long winter evenings", "Garden", "Gift ideas", "Workshop", "Music")
+        val colors = listOf("#1A2B45", "#18353B", "#40271E", "#3A2E1B", "#3E1D24", "#1B3328", "#2B3321")
+        val known = listOf("ideas", "travel", "studio", "reading", "private")
+        return sample().copy(shelfCategories = List(count) {
+            ShelfCategory(known.getOrElse(it) { i -> "more-$i" }, names[it % names.size], colors[it % colors.size], locked = it == 4)
+        })
+    }
 
     /** Every kind as it is in Recent. */
 

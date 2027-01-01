@@ -1,6 +1,9 @@
 package dev.cloudwind.app
 
+import androidx.compose.ui.unit.dp
 import dev.cloudwind.app.ui.Appearance
+import dev.cloudwind.app.ui.placeColumns
+import dev.cloudwind.app.ui.places
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfItem
 import org.junit.Assert.assertEquals
@@ -110,6 +113,26 @@ class HomeShelfTest {
         assertEquals("Studio PC", one.droppedFrom)
         assertEquals("Your computers", one.copy(devices = listOf(computer("a"), computer("b"))).droppedFrom)
         assertEquals("Your computer", UiState().droppedFrom)
+    }
+
+    @Test
+    fun a_locked_collection_never_says_how_much_is_in_it() {
+        val categories = listOf(category("open"), category("closed", locked = true))
+        val items = listOf(item("fine", places = listOf("open")), item("early", places = listOf("closed")))
+        for (opened in listOf(false, true)) {
+            val ui = UiState(shelfCategories = categories, shelfItems = items, sharedCollections = true, lockedOpen = opened)
+            val places = places(ui, HomeShelf.of(ui.shelfItems, ui.shelfCategories, ui.sharedCollections))
+            assertEquals(listOf("All", "Favorites", "open", "closed"), places.map { it.name })
+            assertEquals(1, places[2].count)
+            assertEquals(null, places[3].count)
+        }
+    }
+
+    @Test
+    fun there_are_two_columns_on_every_phone() {
+        for (width in listOf(320, 360, 393, 412, 448)) assertEquals("$width", 2, placeColumns(width.dp))
+        assertEquals(1, placeColumns(200.dp))
+        assertEquals(5, placeColumns(800.dp))
     }
 
     @Test

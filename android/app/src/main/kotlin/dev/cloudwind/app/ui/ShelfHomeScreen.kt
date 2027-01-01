@@ -1,7 +1,6 @@
 package dev.cloudwind.app.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.horizontalScroll
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -64,18 +62,19 @@ import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
 import java.io.File
 
-private val Margin = 16.dp
-private val Gap = 10.dp
+internal val Margin = 16.dp
+internal val Gap = 10.dp
 /** Two and a half of them fit on a phone, so that the row shows that it goes on. */
 private val StoryWidth = 150.dp
 private val StoryHeight = 186.dp
-private val SmallCard = 108.dp
+internal val SmallCard = 124.dp
 
 /** The first page: what came last, what was sent to this phone, the collections and the types. */
 @Composable
 fun ShelfHomeScreen(
     ui: UiState,
     onOpenClips: (ClipsFilter) -> Unit,
+    onOpenCollections: () -> Unit,
     onNewCollection: () -> Unit,
     onEditCollection: (ShelfCategory) -> Unit,
     onOpenSettings: () -> Unit,
@@ -101,9 +100,8 @@ fun ShelfHomeScreen(
     var pendingId by remember { mutableStateOf<String?>(null) }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(col.bgApp)) {
-        val width = maxWidth
-        val columns = ((width - Margin * 2 + Gap) / (138.dp * cardTextScale() + Gap)).toInt().coerceAtLeast(1)
-        val places = remember(shelf, ui.shelfCategories, ui.lockedOpen, ui.sharedCollections) { places(ui, shelf) }
+        val columns = placeColumns(maxWidth)
+        val places = remember(shelf, ui.shelfCategories) { places(ui, shelf) }
 
         LazyColumn(
             state = pageState,
@@ -143,26 +141,14 @@ fun ShelfHomeScreen(
                 return@LazyColumn
             }
 
-            item(key = "collections") { SectionTitle("Collections", top = 30.dp) }
-            items(places.chunked(columns), key = { row -> row.first().key }) { row ->
-                Row(
-                    modifier = Modifier.padding(start = Margin, end = Margin, bottom = Gap),
-                    horizontalArrangement = Arrangement.spacedBy(Gap),
-                ) {
-                    for (place in row) PlaceTile(
-                        place = place,
-                        lockedOpen = ui.lockedOpen,
-                        onClick = { place.filter?.let(onOpenClips) ?: onNewCollection() },
-                        onLongClick = when {
-                            place.category != null -> { { onEditCollection(place.category) } }
-                            place.filter == ClipsFilter.All && ui.sharedCollections -> onEditAll
-                            else -> null
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    repeat(columns - row.size) { Box(Modifier.weight(1f)) }
+            item(key = "collections") {
+                Row(Modifier.padding(top = 28.dp, bottom = 4.dp, end = Margin), verticalAlignment = Alignment.CenterVertically) {
+                    SectionTitle("Collections", top = 0.dp, bottom = 0.dp, modifier = Modifier.weight(1f))
+                    NewCollectionButton(onNewCollection)
                 }
             }
+            placeRows(places.take(HOME_PLACES), columns, ui, onOpenClips, onEditCollection, onEditAll)
+            if (places.size > HOME_PLACES) item(key = "more") { ViewMore(onOpenCollections) }
 
             if (TYPES.any { (shelf.byKind[it] ?: 0) > 0 }) item(key = "types") {
                 SectionTitle("Types", top = 20.dp)
@@ -199,21 +185,7 @@ private fun HomeHeader(ui: UiState, onOpenSettings: () -> Unit, onSyncNow: () ->
             modifier = Modifier.weight(1f),
         )
         ConnectionStatusButton(ui, onSyncNow)
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .springClickable(onClick = onOpenSettings)
-                .semantics(mergeDescendants = true) {
-                    contentDescription = "Settings"
-                    role = Role.Button
-                },
-            contentAlignment = Alignment.CenterEnd,
-        ) {
-            Box(
-                Modifier.size(36.dp).clip(CircleShape).background(col.pillBg).border(0.5.dp, col.cardBorder, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) { GearIcon(col.ink1, Modifier.size(18.dp)) }
-        }
+        RoundIconButton("Settings", onOpenSettings) { GearIcon(col.ink1, Modifier.size(18.dp)) }
     }
 }
 
@@ -221,12 +193,12 @@ private fun HomeHeader(ui: UiState, onOpenSettings: () -> Unit, onSyncNow: () ->
 
 /** A heading of the page. It leads to the whole of its section when there is more. */
 @Composable
-private fun SectionTitle(text: String, top: Dp, onOpen: (() -> Unit)? = null) {
+private fun SectionTitle(text: String, top: Dp, bottom: Dp = 4.dp, modifier: Modifier = Modifier, onOpen: (() -> Unit)? = null) {
     val col = CwTheme.colors
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(start = Margin, end = Margin, top = top, bottom = 4.dp)
+            .padding(start = Margin, end = Margin, top = top, bottom = bottom)
             .heightIn(min = 44.dp)
             .then(if (onOpen != null) Modifier.springClickable(pressedScale = 0.99f, onClick = onOpen) else Modifier)
             .semantics(mergeDescendants = true) { heading() },
@@ -245,6 +217,27 @@ private fun SectionTitle(text: String, top: Dp, onOpen: (() -> Unit)? = null) {
             modifier = Modifier.weight(1f, fill = false),
         )
         if (onOpen != null) ChevronIcon(col.ink3, Modifier.size(14.dp))
+    }
+}
+
+/** Leads to all collections, under the ones that fit here. */
+@Composable
+private fun ViewMore(onClick: () -> Unit) {
+    val col = CwTheme.colors
+    Row(
+        modifier = Modifier
+            .padding(horizontal = Margin)
+            .heightIn(min = 48.dp)
+            .springClickable(pressedScale = 0.99f, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "View more collections"
+                role = Role.Button
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text("View more", fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
+        ChevronIcon(col.ink3, Modifier.size(13.dp))
     }
 }
 
@@ -362,100 +355,6 @@ private fun ReceivedRow(ui: UiState, actions: HomeActions, onReceived: (String) 
     }
 }
 
-// ---- Collections ----
-
-private class Place(
-    val key: String,
-    val name: String,
-    /** Null for New Collection. */
-    val filter: ClipsFilter?,
-    val count: Int = 0,
-    val category: ShelfCategory? = null,
-)
-
-private fun places(ui: UiState, shelf: HomeShelf): List<Place> = buildList {
-    add(Place("all", "All", ClipsFilter.All, shelf.all))
-    add(Place("favorites", "Favorites", ClipsFilter.Favorites, shelf.favorites))
-    for (category in ui.shelfCategories) {
-        add(Place("c-${category.id}", category.name, ClipsFilter.Collection(category.id), shelf.byCategory[category.id] ?: 0, category))
-    }
-    add(Place("new", "New Collection", null))
-}
-
-/** All, Favorites or a collection: its icon, its name and how much is in it. */
-@Composable
-private fun PlaceTile(
-    place: Place,
-    lockedOpen: Boolean,
-    onClick: () -> Unit,
-    onLongClick: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    val col = CwTheme.colors
-    val locked = place.category?.locked == true
-    val spoken = when {
-        place.filter == null -> place.name
-        locked -> "${place.name}, ${if (lockedOpen) "Unlocked" else "Locked"}"
-        else -> "${place.name}, ${items(place.count)}"
-    }
-    CardText {
-        Row(
-            modifier = modifier
-                .height(62.dp * cardTextScale())
-                .springClickable(pressedScale = 0.975f, onLongClick = onLongClick, onLongClickLabel = "Collection settings", onClick = onClick)
-                .semantics(mergeDescendants = true) {
-                    contentDescription = spoken
-                    role = Role.Button
-                }
-                .clip(RoundedCornerShape(CardRadius))
-                .background(col.bgCard)
-                .padding(start = 14.dp, end = 10.dp)
-                .clearAndSetSemantics { },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // The drawings fill their squares differently; like this they look equally large.
-            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                when {
-                    locked -> if (lockedOpen) SecretUnlockedIcon(Modifier.requiredSize(25.dp)) else SecretLockIcon(Modifier.requiredSize(25.dp))
-                    place.filter == null -> PlusIcon(col.ink2, Modifier.requiredSize(24.dp))
-                    else -> PlaceIcon(place, Modifier.requiredSize(24.dp))
-                }
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                val counted = !locked && place.filter != null
-                Text(
-                    text = place.name,
-                    fontSize = 15.sp,
-                    lineHeight = 19.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.1).sp,
-                    color = col.ink1,
-                    maxLines = if (counted) 1 else 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (counted) Text(items(place.count), fontSize = 12.5.sp, lineHeight = 16.sp, color = col.ink2, maxLines = 1)
-            }
-        }
-    }
-}
-
-private fun items(count: Int) = when (count) {
-    0 -> "Empty"
-    1 -> "1 item"
-    else -> "$count items"
-}
-
-@Composable
-private fun PlaceIcon(place: Place, modifier: Modifier) {
-    val col = CwTheme.colors
-    when (place.filter) {
-        ClipsFilter.All -> HistoryGridTabIcon(col.ink2, modifier)
-        ClipsFilter.Favorites -> StarIcon(col.amberSolid, filled = true, modifier = modifier)
-        else -> FolderFilledIcon(collectionColor(place.category?.color, col.ink2, col.isDark), modifier)
-    }
-}
-
 // ---- Types ----
 
 private val TYPES = listOf(
@@ -473,7 +372,7 @@ private fun TypeChips(counts: Map<String, Int>, onOpen: (String) -> Unit) {
                     .heightIn(min = 48.dp)
                     .springClickable { onOpen(kind) }
                     .semantics(mergeDescendants = true) {
-                        contentDescription = "${kindLabel(kind)}, ${items(count)}"
+                        contentDescription = "${kindLabel(kind)}, ${itemCount(count)}"
                         role = Role.Button
                     },
                 contentAlignment = Alignment.Center,
