@@ -784,6 +784,18 @@ impl ThumbnailCache {
         image
     }
 
+    /// The icon at once. For the few of the search suggestions, which are not redrawn when a
+    /// background decode finishes.
+    pub(crate) fn icon_now(&mut self, bytes: &Arc<[u8]>) -> Option<Image> {
+        if let Some(image) = self.icons.get(bytes) {
+            return image.clone();
+        }
+        let image = decode_source_icon_buffer(bytes, self.source_icon_px, self.is_light)
+            .map(|px| px.into_image().0);
+        self.insert_icon(Arc::clone(bytes), image.clone());
+        image
+    }
+
     fn insert_icon(&mut self, bytes: Arc<[u8]>, image: Option<Image>) {
         if self.icons.len() >= MAX_CACHED_ICONS {
             self.icons.clear();

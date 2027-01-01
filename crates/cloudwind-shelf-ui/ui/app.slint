@@ -490,6 +490,129 @@ component TextTabChip inherits Rectangle {
     if root.key-focus : KeyRing {}
 }
 
+// The icon of a search suggestion: the app's own one, or a plain glyph for the other kinds.
+component SuggestionGlyph inherits Rectangle {
+    in property <SearchSuggestionData> sug;
+    in property <bool> lit;
+    private property <color> ink: root.lit ? Theme.ink : Theme.ink-2;
+    width: 14px;
+    height: 14px;
+
+    if sug.has-icon : Image {
+        accessible-role: none;
+        width: 100%;
+        height: 100%;
+        source: sug.icon;
+        image-fit: contain;
+    }
+    if !sug.has-icon && sug.icon-kind == "type-link" : LinkIcon {
+        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
+        icon-color: root.ink;
+    }
+    if !sug.has-icon && sug.icon-kind == "type-color" : PaletteIcon {
+        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
+        icon-color: root.ink;
+    }
+    if !sug.has-icon && sug.icon-kind == "domain" : GlobeIcon {
+        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
+        icon-color: root.ink;
+    }
+    if !sug.has-icon && sug.icon-kind == "date" : HistoryIcon {
+        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
+        icon-color: root.ink;
+    }
+    if !sug.has-icon && sug.icon-kind == "device" : PhoneIcon {
+        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
+        icon-color: root.ink;
+    }
+    if !sug.has-icon && sug.icon-kind == "collection" : FolderIcon {
+        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
+        icon-color: root.ink;
+    }
+    if !sug.has-icon && sug.icon-kind != "type-link"
+         && sug.icon-kind != "type-color"
+         && sug.icon-kind != "domain"
+         && sug.icon-kind != "date"
+         && sug.icon-kind != "device"
+         && sug.icon-kind != "collection" : GridIcon {
+        x: 1px; y: 1px; width: 12px; height: 12px;
+        icon-color: root.ink;
+    }
+}
+
+// A search suggestion in the collections row.
+component SuggestionPill inherits Rectangle {
+    in property <SearchSuggestionData> sug;
+    in property <bool> selected;
+    callback clicked();
+
+    height: Theme.tab-height;
+    border-radius: self.height / 2;
+    background: root.selected || ta.has-hover ? Theme.tab-hover : Theme.tab-bg;
+    accessible-role: button;
+    accessible-label: sug.label + ", " + sug.category-label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.tab-pad-x - 2px;
+        padding-right: root.selected ? 7px : Theme.tab-pad-x;
+        spacing: CardMetrics.pill-icon-gap - 1px;
+
+        SuggestionGlyph {
+            y: (Theme.tab-height - self.height) / 2;
+            sug: sug;
+            lit: root.selected;
+        }
+
+        HorizontalLayout {
+            for part[i] in [sug.before, sug.typed, sug.after] : Text {
+                accessible-role: none;
+                text: part;
+                color: i == 1 ? Theme.ink : Theme.ink-2;
+                font-family: Theme.font-sans;
+                font-size: Theme.tab-font-size;
+                font-weight: Theme.tab-font-weight;
+                vertical-alignment: center;
+            }
+        }
+
+        if sug.count > 0 : Text {
+            accessible-role: none;
+            text: sug.count;
+            color: Theme.tab-count;
+            font-family: Theme.font-sans;
+            font-size: Theme.tab-count-size;
+            vertical-alignment: center;
+        }
+
+        if root.selected : Rectangle {
+            y: (Theme.tab-height - self.height) / 2;
+            width: tab-key.preferred-width + 8px;
+            height: 15px;
+            border-radius: 7.5px;
+            background: Theme.card-hint-bg;
+
+            tab-key := Text {
+                accessible-role: none;
+                text: "Tab";
+                color: Theme.ink-2;
+                font-family: Theme.font-sans;
+                font-size: 9px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
 component ColorSwatch inherits Rectangle {
     in property <int> row-id: -1;
     in property <color> swatch-color;
@@ -1057,7 +1180,7 @@ export component ShelfWindow inherits Window {
     private property <length> tab-row-b-y: root.vertical ? CardMetrics.nav-row-height + root.tab-row-gap : 0px;
     private property <length> pill-y-inset: (CardMetrics.nav-row-height - Theme.tab-height) / 2;
     // Tab row geometry in window coordinates; pill x/width relative to the row.
-    out property <length> tab-row-x: tab-viewport.absolute-position.x - root.tab-scroll-x;
+    out property <length> tab-row-x: tab-viewport.absolute-position.x + root.tab-shift - root.tab-scroll-x;
     out property <length> tab-row-y: tab-viewport.absolute-position.y + root.tab-row-b-y;
     out property <length> tab-clip-x: tab-viewport.absolute-position.x;
     out property <length> tab-clip-width: tab-viewport.width;
@@ -1074,7 +1197,16 @@ export component ShelfWindow inherits Window {
     // Inline / pinned "+" add-category flow (S6)
     in-out property <bool> adding-category: false;
     in-out property <string> new-category-name: "";
-    private property <length> tab-pills-end: lead.preferred-width + Theme.tab-gap + tab-group.preferred-width;
+    // Search suggestions stand at the start of the one-row tab strip, right under the typed text,
+    // and the collections follow them. Left/right shelves are too narrow for that: a list there.
+    out property <bool> suggestions-in-row: !root.vertical
+        && root.search-suggestions-open && root.search-suggestions.length > 0
+        && !root.is-stack && root.mode == UiShelfMode.normal && !root.adding-category;
+    private property <length> tab-shift: root.suggestions-in-row
+        ? suggestion-row.preferred-width + Theme.tab-gap * 2 + 1px : 0px;
+    animate tab-shift { duration: Theme.anim-fast; easing: ease-out; }
+    changed suggestions-in-row => { if root.suggestions-in-row { root.reset-tab-scroll(); } }
+    private property <length> tab-pills-end: root.tab-shift + lead.preferred-width + Theme.tab-gap + tab-group.preferred-width;
     private property <length> add-input-width: min(168px, max(120px, tab-viewport.width - 28px));
     out property <bool> tab-plus-overflows: !root.show-filter-row
         && !root.vertical
@@ -1259,7 +1391,7 @@ export component ShelfWindow inherits Window {
     private property <length> tab-scroll-target: 0px;
     private property <length> tab-scroll-x: root.tab-scroll-target;
     animate tab-scroll-x { duration: Theme.anim-scroll; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-    private property <length> tab-max-scroll: max(0px, tab-row.preferred-width - tab-viewport.width);
+    private property <length> tab-max-scroll: max(0px, root.tab-shift + tab-row.preferred-width - tab-viewport.width);
     private property <bool> pending-scroll-tabs-end: false;
 
     changed card-scroll-x => { root.emit-visible-range(); }
@@ -1502,6 +1634,10 @@ export component ShelfWindow inherits Window {
     // Keep the focused pill of the scrolling row in view.
     function reveal-pill(x: length, w: length) {
         root.pill-focus-x = x;
+        root.reveal-in-row(root.tab-shift + x, w);
+    }
+
+    function reveal-in-row(x: length, w: length) {
         root.pending-scroll-tabs-end = false;
         let room = root.tab-clip-width - root.tab-pinned-cover;
         if x - 26px < root.tab-scroll-target {
@@ -2220,7 +2356,7 @@ export component ShelfWindow inherits Window {
                 return accept;
             }
             // Power Search keyboard loop while typing in search:
-            // - Down/Up arrows navigate the inline suggestion dropdown (Down on empty input opens contextual filters).
+            // - Down/Up arrows (then also Left/Right in the collections row) walk the suggestions (Down on empty input opens contextual filters).
             // - Enter accepts an explicitly arrow-selected suggestion, or focuses the filtered cards.
             // - Backspace on an empty input pops the rightmost filter chip.
             if ev.text == Key.DownArrow && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt {
@@ -2232,6 +2368,15 @@ export component ShelfWindow inherits Window {
                     root.open-search-suggestions();
                     return accept;
                 }
+            }
+            if (ev.text == Key.LeftArrow || ev.text == Key.RightArrow) && !ev.modifiers.shift
+                && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt
+                && root.suggestions-in-row && root.search-suggestion-navigated {
+                root.search-suggestion-index = mod(
+                    root.search-suggestion-index + (ev.text == Key.LeftArrow ? root.search-suggestions.length - 1 : 1),
+                    root.search-suggestions.length,
+                );
+                return accept;
             }
             if ev.text == Key.UpArrow && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt
                 && root.search-suggestions-open && root.search-suggestions.length > 0 {
@@ -2912,6 +3057,28 @@ export component ShelfWindow inherits Window {
                                     overflow: elide;
                                 }
 
+                                // The rest of the suggestion that Tab takes, right behind the typed text.
+                                typed-text := Text {
+                                    visible: false;
+                                    accessible-role: none;
+                                    text: root.search-query;
+                                    font-family: Theme.font-sans;
+                                    font-size: 12.5px;
+                                }
+                                if root.search-suggestions-open && root.search-suggestion-index < root.search-suggestions.length
+                                    && typed-text.preferred-width + 24px < parent.width : Text {
+                                    accessible-role: none;
+                                    x: typed-text.preferred-width;
+                                    width: parent.width - self.x;
+                                    height: 100%;
+                                    text: root.search-suggestions[root.search-suggestion-index].ending;
+                                    color: Theme.search-placeholder;
+                                    font-family: Theme.font-sans;
+                                    font-size: 12.5px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
                                 search-input := TextInput {
                                     width: 100%;
                                     height: 100%;
@@ -3188,12 +3355,12 @@ export component ShelfWindow inherits Window {
                             key-scope.focus();
                         }
                         scroll-event(ev) => {
-                            if root.search-suggestions-open { root.dismiss-search-suggestions(); }
+                            if root.search-suggestions-open && root.vertical { root.dismiss-search-suggestions(); }
                             root.scroll-tabs(ev.delta-x, ev.delta-y) ? accept : reject
                         }
 
                         tab-row := HorizontalLayout {
-                            x: -root.tab-scroll-x;
+                            x: root.tab-shift - root.tab-scroll-x;
                             y: root.pill-y-inset;
                             width: max(parent.width, self.preferred-width);
                             height: Theme.tab-height;
@@ -3329,7 +3496,7 @@ export component ShelfWindow inherits Window {
                     // On top/bottom shelves they start the scrolling row; on left/right ones they stay
                     // put on the upper row. Wheel over them scrolls the row like the rest of it.
                     lead-layer := TouchArea {
-                        x: root.vertical ? 0px : -root.tab-scroll-x;
+                        x: root.vertical ? 0px : root.tab-shift - root.tab-scroll-x;
                         y: 0px;
                         width: lead.preferred-width;
                         height: CardMetrics.nav-row-height;
@@ -3431,6 +3598,39 @@ export component ShelfWindow inherits Window {
                                     ? Theme.tab-active-fg
                                     : Theme.tab-icon-ink;
                             }
+                        }
+                    }
+
+                    // Search suggestions. The strip grows with the shift of the pills behind it.
+                    suggestion-strip := Rectangle {
+                        x: -root.tab-scroll-x;
+                        width: root.tab-shift;
+                        height: root.vertical ? 0px : CardMetrics.nav-row-height;
+                        clip: true;
+
+                        suggestion-row := HorizontalLayout {
+                            x: 0px;
+                            y: root.pill-y-inset;
+                            width: self.preferred-width;
+                            height: Theme.tab-height;
+                            spacing: Theme.tab-gap;
+
+                            for sug[i] in root.vertical ? [] : root.search-suggestions : SuggestionPill {
+                                sug: sug;
+                                selected: i == root.search-suggestion-index;
+                                changed selected => {
+                                    if self.selected && root.suggestions-in-row { root.reveal-in-row(self.x, self.width); }
+                                }
+                                clicked => { root.search-suggestion-accepted(sug.id); }
+                            }
+                        }
+
+                        if root.suggestions-in-row : Rectangle {
+                            x: suggestion-row.preferred-width + Theme.tab-gap;
+                            y: (parent.height - self.height) / 2;
+                            width: 1px;
+                            height: 16px;
+                            background: Theme.popup-border;
                         }
                     }
 
@@ -4549,9 +4749,9 @@ export component ShelfWindow inherits Window {
                 }
             }
 
-            // Power Search inline suggestion dropdown (sleek monochrome glass, capped max height,
-            // real app icons, tracks active input position, and stays out of the way).
-            if root.search-suggestions-open && root.search-suggestions.length > 0
+            // Search suggestions of a left/right shelf: a list under the search field. Top/bottom
+            // shelves show them in the collections row.
+            if root.vertical && root.search-suggestions-open && root.search-suggestions.length > 0
                 && !root.is-stack && root.mode == UiShelfMode.normal
                 && !root.show-about && !root.category-menu-open && !root.pill-menu-open
                 && !root.preview.active : Rectangle {
@@ -4621,44 +4821,7 @@ export component ShelfWindow inherits Window {
                                 padding-right: 6px;
                                 spacing: 7px;
 
-                                // Clean monochrome glyph per facet kind.
-                                Rectangle {
-                                    width: 14px;
-                                    height: 14px;
-                                    y: 6px;
-
-                                    if sug.icon-kind == "type-link" : LinkIcon {
-                                        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
-                                        icon-color: sug-row.selected ? Theme.ink : Theme.ink-2;
-                                    }
-                                    if sug.icon-kind == "type-color" : PaletteIcon {
-                                        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
-                                        icon-color: sug-row.selected ? Theme.ink : Theme.ink-2;
-                                    }
-                                    if sug.icon-kind == "domain" : GlobeIcon {
-                                        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
-                                        icon-color: sug-row.selected ? Theme.ink : Theme.ink-2;
-                                    }
-                                    if sug.icon-kind == "date" : HistoryIcon {
-                                        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
-                                        icon-color: sug-row.selected ? Theme.ink : Theme.ink-2;
-                                    }
-                                    if sug.icon-kind == "device" : PhoneIcon {
-                                        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
-                                        icon-color: sug-row.selected ? Theme.ink : Theme.ink-2;
-                                    }
-                                    if sug.icon-kind == "collection" : FolderIcon {
-                                        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
-                                        icon-color: sug-row.selected ? Theme.ink : Theme.ink-2;
-                                    }
-                                    if sug.icon-kind != "type-link"
-                                        && sug.icon-kind != "type-color" && sug.icon-kind != "domain"
-                                        && sug.icon-kind != "date" && sug.icon-kind != "device"
-                                        && sug.icon-kind != "collection" : GridIcon {
-                                        x: 1px; y: 1px; width: 12px; height: 12px;
-                                        icon-color: sug-row.selected ? Theme.ink : Theme.ink-2;
-                                    }
-                                }
+                                SuggestionGlyph { y: 6px; sug: sug; lit: sug-row.selected; }
 
                                 Text {
                                     accessible-role: none;

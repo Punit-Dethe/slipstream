@@ -124,6 +124,15 @@ fn power_search_inline_chips_progressive_narrowing_keyboard_loop_and_context_rec
         suggestion_labels(w)
     );
 
+    // A top shelf shows them in the collections row, which moves along.
+    assert!(w.get_suggestions_in_row());
+    let top = w.get_search_suggestions().iter().next().unwrap();
+    assert_eq!((top.typed.as_str(), top.ending.as_str()), ("Lin", "ks"));
+    let shifted = w.get_tab_row_x();
+    w.invoke_dismiss_search_suggestions();
+    assert!(w.get_tab_row_x() < shifted - 60.0, "the collections go back to the start");
+    ctrl.set_search("lin");
+
     // 2. Pressing Tab promotes "Links" into an inline chip, clears draft text, filters to Links,
     //    and immediately offers progressive narrowed contextual suggestions (ONLY apps/domains with links!).
     press(w, Key::Tab);

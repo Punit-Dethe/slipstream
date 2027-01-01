@@ -144,16 +144,61 @@ pub fn build_search_token_chips(tokens: &[SearchToken]) -> Vec<SearchTokenData> 
         .collect()
 }
 
-/// Build Slint suggestion rows for the inline Power Search dropdown.
-pub fn build_search_suggestion_rows(suggestions: &[SearchSuggestion]) -> Vec<SearchSuggestionData> {
+/// Longest suggestion label in the collections row, in characters.
+const SUGGESTION_CHARS: usize = 26;
+
+/// Split `label` around the letters typed so far: at the start of a word when there is one.
+/// Without a match the whole label comes last.
+fn split_at_typed(label: &str, typed: &str) -> (String, String, String) {
+    let chars: Vec<char> = label.chars().collect();
+    let typed: Vec<char> = typed.trim().chars().collect();
+    let same = |a: &char, b: &char| a == b || a.to_lowercase().eq(b.to_lowercase());
+    let found = || {
+        (0..=chars.len().checked_sub(typed.len())?)
+            .filter(|&at| chars[at..].iter().zip(&typed).all(|(a, b)| same(a, b)))
+            .min_by_key(|&at| at > 0 && chars[at - 1].is_alphanumeric())
+    };
+    let at = if typed.is_empty() { None } else { found() };
+    let (start, end) = at.map_or((0, 0), |at| (at, at + typed.len()));
+    let text = |part: &[char]| part.iter().collect::<String>();
+    let after = if chars.len() > SUGGESTION_CHARS && end < SUGGESTION_CHARS {
+        text(&chars[end..SUGGESTION_CHARS - 1]) + "…"
+    } else {
+        text(&chars[end..])
+    };
+    (text(&chars[..start]), text(&chars[start..end]), after)
+}
+
+/// Build Slint suggestion rows for `typed`. `icon` has the icon of an app by its name.
+pub fn build_search_suggestion_rows(
+    suggestions: &[SearchSuggestion],
+    typed: &str,
+    mut icon: impl FnMut(&str) -> Option<slint::Image>,
+) -> Vec<SearchSuggestionData> {
     suggestions
         .iter()
-        .map(|s| SearchSuggestionData {
+        .map(|s| {
+            let (before, hit, after) = split_at_typed(&s.label, typed);
+            let image = (s.icon_kind == "app").then(|| icon(&s.label)).flatten();
+            // Only what continues the text as it stands in the field.
+            let ending = if before.is_empty() && !hit.is_empty() && typed.trim() == typed {
+                s.label.chars().skip(hit.chars().count()).collect()
+            } else {
+                String::new()
+            };
+            SearchSuggestionData {
             id: s.action_id().into(),
             label: s.label.clone().into(),
             category_label: s.category_label.into(),
             icon_kind: s.icon_kind.into(),
             count: s.count.min(i32::MAX as usize) as i32,
+            before: before.into(),
+            typed: hit.into(),
+            after: after.into(),
+            ending: ending.into(),
+            has_icon: image.is_some(),
+            icon: image.unwrap_or_default(),
+            }
         })
         .collect()
 }
@@ -1693,5 +1738,29 @@ mod send_status_tests {
         ] {
             assert!(contrast_ratio(fam, card) >= 5.0, "file accent {fam:?} on card");
         }
+    }
+}
+
+#[cfg(test)]
+mod suggestion_tests {
+    use super::split_at_typed;
+
+    #[test]
+    fn typed_letters_are_found_at_the_start_of_a_word_first() {
+        let split = |label, typed| {
+            let (a, b, c) = split_at_typed(label, typed);
+            format!("{a}|{b}|{c}")
+        };
+        assert_eq!(split("Visual Studio Code", "s"), "Visual |S|tudio Code");
+        assert_eq!(split("Slack", "SLA "), "|Sla|ck");
+        assert_eq!(split("Obsidian", "sid"), "Ob|sid|ian");
+        // A typo or an alias matches nothing in the label.
+        assert_eq!(split("Links", "url"), "||Links");
+        assert_eq!(split("Links", ""), "||Links");
+        assert_eq!(
+            split("a-very-long-subdomain.example.com", "a"),
+            "|a|-very-long-subdomain.exam…"
+        );
+        assert_eq!(split("Éditeur", "é"), "|É|diteur");
     }
 }

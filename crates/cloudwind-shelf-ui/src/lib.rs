@@ -526,6 +526,8 @@ struct ControllerState {
     search_suggestions: Vec<SearchSuggestion>,
     search_suggestions_open: bool,
     search_facets_cache: Option<SearchFacets>,
+    /// Icons of the apps among the suggestions, by name, while suggestions are shown.
+    suggestion_icons: HashMap<String, Option<Arc<[u8]>>>,
     filter_mode: bool,
     type_filter: Option<TypeFilter>,
     // Cached present `TypeFilter`s for `active_tab`. Invalidated on tab change and store mutations.
@@ -710,6 +712,7 @@ impl ControllerState {
     fn dismiss_search_suggestions(&mut self, window: &ShelfWindow) {
         self.search_suggestions_open = false;
         self.search_suggestions.clear();
+        self.suggestion_icons = HashMap::new();
         window.set_search_suggestions_open(false);
         window.set_search_suggestion_index(0);
         window.set_search_suggestion_navigated(false);
@@ -772,10 +775,33 @@ impl ControllerState {
             facets,
             &self.categories,
             active_cat.as_ref(),
-            6,
+            // In the collections row they leave room for the collections.
+            if window.get_vertical() { 6 } else { 4 },
         );
         let open = !suggestions.is_empty();
-        let rows = build_search_suggestion_rows(&suggestions);
+        let now = self.now();
+        let rows = build_search_suggestion_rows(&suggestions, &self.search_query, |app| {
+            let icon = self
+                .suggestion_icons
+                .entry(app.to_owned())
+                .or_insert_with(|| {
+                    let of_app = |item: &Item| {
+                        let source = item.origin.app.as_ref()?;
+                        source.icon_png.clone().filter(|_| source.name == app)
+                    };
+                    self.window_items.iter().find_map(of_app).or_else(|| {
+                        let filter = ActiveTab::History.to_filter_with_tokens(
+                            None,
+                            &[SearchToken::App(app.to_owned())],
+                            "",
+                            Some(now),
+                        )?;
+                        let newest = self.api.store().try_list_filtered(&filter, 1, 0).ok()?;
+                        newest.first().and_then(of_app)
+                    })
+                });
+            icon.as_ref().and_then(|png| self.thumbs.icon_now(png))
+        });
         self.search_suggestions = suggestions;
         self.search_suggestions_open = open;
         window.set_search_suggestions(ModelRc::new(VecModel::from(rows)));
@@ -4106,6 +4132,7 @@ impl ShelfController {
             search_suggestions: Vec::new(),
             search_suggestions_open: false,
             search_facets_cache: None,
+            suggestion_icons: HashMap::new(),
             filter_mode: false,
             type_filter: None,
             present_types_cache: None,
