@@ -727,6 +727,8 @@ struct RunOpts<'a> {
     ui_port: Option<u16>,
     no_ui: bool,
     no_tray: bool,
+    /// Nobody has used Slipstream here before: open the setup.
+    first_start: bool,
 }
 
 fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -> Result<()> {
@@ -1175,6 +1177,10 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
 
     drop(startup_guard);
 
+    if opts.first_start && desktop_launch::desktop_exe_near_current().is_some() {
+        desktop_launch::open_desktop(&rt, Some("welcome"));
+    }
+
     let mut maintenance_handle = Some(maintenance_handle);
     if opts.no_tray {
         if let Some(h) = maintenance_handle.take() {
@@ -1331,9 +1337,9 @@ fn run_app_action(
     };
     let custom_config = is_custom_config(config.as_deref());
     let path = config.map_or_else(default_config_path, Ok)?;
-    let _first_start = !custom_config && ensure_default_config(&path)?;
+    let first_start = !custom_config && ensure_default_config(&path)?;
     #[cfg(all(target_os = "linux", feature = "shelf"))]
-    if _first_start {
+    if first_start {
         linux_remote::first_start();
     }
     let (cfg, key) = load(&path)?;
@@ -1348,6 +1354,7 @@ fn run_app_action(
             ui_port: None,
             no_ui: false,
             no_tray: false,
+            first_start,
         },
     )
 }
@@ -1451,6 +1458,7 @@ pub fn run_cli() -> Result<()> {
                     ui_port,
                     no_ui,
                     no_tray,
+                    first_start: false,
                 },
             )?;
         }

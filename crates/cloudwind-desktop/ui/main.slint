@@ -8,6 +8,7 @@ import { CustomTitleBar, ResizeHandles, TitleBarState } from "titlebar.slint";
 import { Sidebar, SidebarState } from "sidebar.slint";
 import { LibraryPage, LibraryState, LibDrag } from "pages/library.slint";
 import { PreviewView } from "library/preview.slint";
+import { Pixel, WelcomePage, WelcomeState } from "welcome.slint";
 import { LibraryMenu } from "library/menu.slint";
 import { LibraryEditor } from "library/editor.slint";
 import { SendPage } from "pages/send.slint";
@@ -37,14 +38,19 @@ export {
     ShortcutRowView,
     LibraryState,
     SidebarState,
+    Pixel,
+    WelcomeState,
 }
 
 export component MainWindow inherits Window {
     title: "Perch";
     icon: @image-url("../../../assets/brand/slipstream-icon-64.png");
     no-frame: TitleBarState.no-frame;
-    preferred-width: 1180px;
-    preferred-height: 760px;
+    // The size it opens with (src/window_size.rs).
+    in property <length> start-width: 960px;
+    in property <length> start-height: 640px;
+    preferred-width: root.start-width;
+    preferred-height: root.start-height;
     // Lowered on a screen that has less room than this (1280x720 at 200 %).
     in property <length> least-width: 720px;
     in property <length> least-height: 500px;
@@ -53,7 +59,7 @@ export component MainWindow inherits Window {
     // Where we draw the frame ourselves, `frame` below is the background, with round corners.
     background: TitleBarState.show-resize-handles ? transparent : DesktopTheme.canvas-bg;
 
-    // "library" | "settings" | "send"
+    // "library" | "settings" | "send" | "welcome"
     in-out property <string> page: "library";
     callback page-changed(string);
     in property <bool> agent-offline: false;
@@ -121,7 +127,8 @@ export component MainWindow inherits Window {
             reject
         }
 
-        HorizontalLayout {
+        if root.page == "welcome": WelcomePage { width: 100%; height: 100%; }
+        if root.page != "welcome": HorizontalLayout {
             // A preview covers all of it: neither Tab nor a screen reader finds what is behind.
             visible: !(root.on-library && LibraryState.preview-open);
             x: 0px;

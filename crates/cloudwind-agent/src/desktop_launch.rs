@@ -23,6 +23,8 @@ pub fn normalize_page(page: Option<&str>) -> &'static str {
         Some("devices") => "devices",
         Some("settings") => "settings",
         Some("shortcuts") => "shortcuts",
+        // The first setup.
+        Some("welcome") => "welcome",
         // Closes the window that is open.
         Some("quit") => "quit",
         _ => DEFAULT_PAGE,

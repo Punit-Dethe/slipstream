@@ -116,11 +116,17 @@ export component ShelfPicture inherits Rectangle {
     property <color> ink: root.light ? #1b1b1f : #f1f1f4;
     property <duration> move: Theme.reduced-motion ? 0ms : 260ms;
 
+    // Where the Shelf ends up, whatever moves there.
+    out property <length> shelf-width: root.upright ? root.card-w + 2 * root.pad : root.width * (0.38 + root.breadth / 100 * 0.5);
+    out property <length> shelf-height: root.upright ? root.height * (0.5 + root.breadth / 100 * 0.32) : root.card-h + root.pills + 2 * root.pad;
+    out property <length> shelf-x: root.position == "left" ? root.off : root.position == "right" ? root.width - root.shelf-width - root.off : (root.width - root.shelf-width) / 2;
+    out property <length> shelf-y: root.position == "top" ? root.off : root.position == "bottom" ? root.height - root.shelf-height - root.off : (root.height - root.shelf-height) / 2;
+
     shelf := Rectangle {
-        width: root.upright ? root.card-w + 2 * root.pad : root.width * (0.38 + root.breadth / 100 * 0.5);
-        height: root.upright ? root.height * (0.5 + root.breadth / 100 * 0.32) : root.card-h + root.pills + 2 * root.pad;
-        x: root.position == "left" ? root.off : root.position == "right" ? root.width - self.width - root.off : (root.width - self.width) / 2;
-        y: root.position == "top" ? root.off : root.position == "bottom" ? root.height - self.height - root.off : (root.height - self.height) / 2;
+        width: root.shelf-width;
+        height: root.shelf-height;
+        x: root.shelf-x;
+        y: root.shelf-y;
         background: root.panel;
         border-top-left-radius: !root.floating && (root.position == "top" || root.position == "left") ? 0px : 16px;
         border-top-right-radius: !root.floating && (root.position == "top" || root.position == "right") ? 0px : 16px;

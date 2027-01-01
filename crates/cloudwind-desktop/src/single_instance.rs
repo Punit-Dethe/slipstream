@@ -13,6 +13,8 @@ pub fn normalize_page(page: &str) -> &'static str {
         "settings" => "settings",
         // Settings → Shortcuts (the shelf collection menu's "Shortcut…").
         "shortcuts" => "shortcuts",
+        // The first setup.
+        "welcome" => "welcome",
         QUIT => QUIT,
         _ => "library",
     }
@@ -25,6 +27,7 @@ pub fn page_to_code(page: &str) -> usize {
         "settings" => 3,
         "shortcuts" => 4,
         QUIT => 5,
+        "welcome" => 6,
         _ => 0,
     }
 }
@@ -36,6 +39,7 @@ pub fn code_to_page(code: usize) -> &'static str {
         2 | 3 => "settings",
         4 => "shortcuts",
         5 => QUIT,
+        6 => "welcome",
         _ => "library",
     }
 }

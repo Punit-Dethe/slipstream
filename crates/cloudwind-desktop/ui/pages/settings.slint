@@ -225,11 +225,12 @@ export global SettingsState {
     callback save-ui-port(string);
     callback open-accessibility-settings();
     callback set-recording(bool);
+    callback run-setup();
 }
 
 // ---- Uniform Apple macOS stepped slider (visible tick marks, clean blue fill, shadowed white knob) ----
 
-component AppleSteppedSlider inherits Rectangle {
+export component AppleSteppedSlider inherits Rectangle {
     // What it sets and how that reads ("200 ms" is "0.2s"), for screen readers.
     in property <string> label;
     in property <string> value-text;
@@ -1607,6 +1608,18 @@ export component SettingsPage inherits Rectangle {
                             label: "Install";
                             btn-height: 28px;
                             clicked => { SettingsState.install-app(); }
+                        }
+                    }
+                }
+
+                SurfaceCard {
+                    SettingRow {
+                        title: "First setup";
+                        subtitle: "Go through the first choices again";
+                        PillButton {
+                            label: "Run again";
+                            btn-height: 28px;
+                            clicked => { SettingsState.run-setup(); }
                         }
                     }
                 }

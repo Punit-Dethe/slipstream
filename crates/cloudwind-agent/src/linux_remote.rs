@@ -173,12 +173,15 @@ pub(crate) fn serve(runtime: &Arc<Runtime>, has_ui: bool) {
 }
 
 /// The very first start. No installer asks anything on Linux, so start with the desktop from now
-/// on (a switch in General turns it off), and show the shelf, or it looks as if nothing happened.
+/// on (a switch in General turns it off). The setup opens by itself; without the desktop app the
+/// shelf shows, or it looks as if nothing happened.
 pub(crate) fn first_start() {
     if let Err(error) = crate::autostart::set_enabled(true, None) {
         eprintln!("warning: Perch will not start at login: {error:#}");
     }
-    let _ = FIRST.set(Request::Shelf);
+    if desktop_launch::desktop_exe_near_current().is_none() {
+        let _ = FIRST.set(Request::Shelf);
+    }
 }
 
 /// Call last in `main`: goes on as the new version, if there is one.

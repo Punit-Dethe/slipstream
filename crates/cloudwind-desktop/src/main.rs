@@ -1,4 +1,4 @@
-//! Cloudwind desktop app. Usage: `cloudwind-desktop [--api http://127.0.0.1:PORT] [--page library|send|settings|shortcuts]`
+//! Cloudwind desktop app. Usage: `cloudwind-desktop [--api http://127.0.0.1:PORT] [--page library|send|settings|shortcuts|welcome]`
 //! The agent launches it (tray "Open Cloudwind") with `--api` pointing at its local API.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -7,6 +7,7 @@ mod api;
 mod brand;
 mod computers;
 mod devices;
+mod flock;
 mod library;
 mod notifications;
 mod prefs;
@@ -16,6 +17,8 @@ mod cloud_backup;
 mod copy_dialog;
 mod single_instance;
 mod titlebar;
+mod welcome;
+mod window_size;
 #[cfg(test)]
 mod accessibility_tests;
 
@@ -152,50 +155,13 @@ fn main() -> anyhow::Result<()> {
             }
         });
     }
+    window_size::first(&window, &page);
     notifications::attach(&window);
     apply_motion_preference(&window);
     prefs::attach(&window);
     show_page(&window, &page);
 
     let library_controller = library::install(&window, library_backend, library::event_loop_poster());
-
-    // Clamp initial desktop window size so small laptops (e.g. 1366x768 @ 125-150%) never open
-    // clipped below the taskbar.
-    {
-        use slint::winit_030::WinitWindowAccessor;
-        let win_bg = window.clone_strong();
-        let _ = slint::spawn_local(async move {
-            if let Ok(winit) = win_bg.window().winit_window().await {
-                if let Some(monitor) = winit
-                    .current_monitor()
-                    .or_else(|| winit.primary_monitor())
-                    .or_else(|| winit.available_monitors().next())
-                {
-                    let scale = winit.scale_factor().max(0.25) as f32;
-                    let mon_px = monitor.size();
-                    let work_logical = cloudwind_platform::Size {
-                        width: (mon_px.width as f32 / scale).floor() as u32,
-                        height: ((mon_px.height as f32 / scale).floor() as u32).saturating_sub(48),
-                    };
-                    let preferred = cloudwind_platform::Size { width: 1180, height: 760 };
-                    let min_size = cloudwind_platform::Size { width: 720, height: 500 };
-                    // The smallest size must fit too, or the window reaches past the screen
-                    // (1280x720 at 200 %).
-                    let fits = |least: u32, room: u32| least.min(room.max(400)) as f32;
-                    win_bg.set_least_width(fits(min_size.width, work_logical.width));
-                    win_bg.set_least_height(fits(min_size.height, work_logical.height.max(300)));
-                    let clamped =
-                        cloudwind_platform::clamp_window_size_logical(preferred, min_size, work_logical);
-                    if clamped != preferred {
-                        win_bg.window().set_size(slint::LogicalSize::new(
-                            clamped.width as f32,
-                            clamped.height as f32,
-                        ));
-                    }
-                }
-            }
-        });
-    }
 
     titlebar::attach(&window);
     send::attach(&window, api.clone());
@@ -208,9 +174,15 @@ fn main() -> anyhow::Result<()> {
         let weak = window.as_weak();
         window.on_page_changed(move |next| {
             let Some(w) = weak.upgrade() else { return };
+            if next == welcome::PAGE {
+                welcome::enter(&w);
+            } else {
+                welcome::leave(&w);
+            }
+            window_size::page_shown(&w, &next);
             if w.get_agent_offline() { return; }
             w.global::<SettingsState>().set_recording(false);
-            computers::set_visible(next == "send");
+            computers::set_visible(next == "send" || (next == welcome::PAGE && welcome::on_devices(&w)));
             if next != "library" {
                 library::leaving();
             }
@@ -222,11 +194,33 @@ fn main() -> anyhow::Result<()> {
                     cloud_backup::refresh(&w);
                     library::refresh_sync();
                 }
-                "settings" => settings::refresh(&w),
+                "settings" | welcome::PAGE => settings::refresh(&w),
                 _ => {
                     library::entering();
                     cloud_backup::refresh(&w);
                 }
+            }
+        });
+    }
+
+    // Opened only for the first setup: it closes when that is done.
+    let only_setup = std::cell::Cell::new(page == welcome::PAGE);
+    let go_to = |window: &MainWindow, page: &str| {
+        show_page(window, page);
+        window.invoke_page_changed(window.get_page());
+    };
+    welcome::attach(&window, move |window, library| {
+        if only_setup.replace(false) && !library {
+            let _ = slint::quit_event_loop();
+        } else {
+            go_to(window, "library");
+        }
+    });
+    {
+        let weak = window.as_weak();
+        window.global::<SettingsState>().on_run_setup(move || {
+            if let Some(window) = weak.upgrade() {
+                go_to(&window, welcome::PAGE);
             }
         });
     }
@@ -275,6 +269,12 @@ fn main() -> anyhow::Result<()> {
                     cloud_backup::refresh(&w);
                 }
                 "settings" => settings::refresh_activity(&w, api.clone()),
+                welcome::PAGE => {
+                    if welcome::on_devices(&w) {
+                        devices::refresh(&w);
+                        cloud_backup::refresh(&w);
+                    }
+                }
                 _ => {
                     // The cards follow by themselves; this is only the state of the devices.
                     beats.set(beats.get().wrapping_add(1));
@@ -559,8 +559,8 @@ fn show_page(window: &MainWindow, page: &str) {
         window.set_page("settings".into());
     } else if page == "devices" || page == "send" {
         window.set_page("send".into());
-    } else if page == "settings" {
-        window.set_page("settings".into());
+    } else if page == "settings" || page == welcome::PAGE {
+        window.set_page(page.into());
     } else {
         window.set_page("library".into());
     }
