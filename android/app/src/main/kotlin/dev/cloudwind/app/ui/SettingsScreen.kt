@@ -1,10 +1,8 @@
 package dev.cloudwind.app.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,9 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
@@ -93,242 +88,204 @@ fun SettingsScreen(
     var editingName by remember { mutableStateOf(false) }
     val nowMs = if (ui.nowSecs > 0L) ui.nowSecs * 1000L else System.currentTimeMillis()
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(col.bgApp)
-            .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
-            .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(22.dp),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .semantics(mergeDescendants = true) {
-                            contentDescription = "Back"
-                            role = Role.Button
-                        }
-                        .springClickable(onClick = onBack),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(col.pillBg)
-                            .border(0.5.dp, col.cardBorder, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        BackArrowIcon(col.ink1, Modifier.size(16.dp))
-                    }
-                }
-            }
-
-            Text(
-                text = "Settings",
-                fontSize = 32.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-1.0).sp,
-                color = col.ink1,
-            )
-        }
-
-        // ---- Device Name ----
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            SectionLabel("This Phone")
-            InsetCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 54.dp)
-                        .clickable { editingName = true }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Device Name", fontSize = 16.sp, color = col.ink1)
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-                    ) {
-                        Text(
-                            text = ui.deviceName.ifBlank { "Android Phone" },
-                            fontSize = 15.5.sp,
-                            color = col.ink2,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        ChevronIcon(col.ink3, Modifier.size(12.dp))
-                    }
-                }
-            }
-        }
-
-        // ---- Your devices, or the paired computer ----
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            SectionLabel(if (ui.devices.isEmpty()) "Your Computer" else "Your Devices")
-            val alone = ui.devices.isNotEmpty() && ui.devices.none { it.computer }
-            InsetCard {
-                if (ui.devices.isEmpty()) PairedPcRow(ui, onOpenHomePc) else DeviceRows(ui.devices, onOpenDevice)
-                Hairline(indent = 58.dp)
-                if (alone) {
-                    ActionRow("Scan a Computer's Code", col.accent, !ui.busy, cloud.scan)
-                } else {
+    Column(Modifier.fillMaxSize().background(col.bgApp).statusBarsPadding()) {
+        PageBar("Settings", onBack)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(start = Margin, top = 10.dp, end = Margin)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
+        ) {
+            // ---- Device Name ----
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                SectionLabel("This Phone")
+                InsetCard {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 54.dp)
-                            .clickable(enabled = !ui.busy, onClick = onSyncNow)
-                            .padding(start = 58.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+                            .clickable { editingName = true }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Device Name", fontSize = 16.sp, color = col.ink1)
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                        ) {
+                            Text(
+                                text = ui.deviceName.ifBlank { "Android Phone" },
+                                fontSize = 15.5.sp,
+                                color = col.ink2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            ChevronIcon(col.ink3, Modifier.size(12.dp))
+                        }
+                    }
+                }
+            }
+
+            // ---- Your devices, or the paired computer ----
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                SectionLabel(if (ui.devices.isEmpty()) "Your Computer" else "Your Devices")
+                val alone = ui.devices.isNotEmpty() && ui.devices.none { it.computer }
+                InsetCard {
+                    if (ui.devices.isEmpty()) PairedPcRow(ui, onOpenHomePc) else DeviceRows(ui.devices, onOpenDevice)
+                    Hairline(indent = 58.dp)
+                    if (alone) {
+                        ActionRow("Scan a Computer's Code", col.accent, !ui.busy, cloud.scan)
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 54.dp)
+                                .clickable(enabled = !ui.busy, onClick = onSyncNow)
+                                .padding(start = 58.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Sync Now",
+                                fontSize = 16.sp,
+                                color = if (!ui.busy) col.accent else col.accent.copy(alpha = 0.42f),
+                                modifier = Modifier.weight(1f),
+                            )
+                            val syncInfo = when {
+                                ui.shelfUnsupported -> "Update computer"
+                                ui.shelfPendingCount > 0 -> "${ui.shelfPendingCount} waiting"
+                                ui.shelfLastSyncedAtMs > 0L -> relativeTimeAgo(ui.shelfLastSyncedAtMs, nowMs)
+                                else -> ""
+                            }
+                            if (syncInfo.isNotEmpty()) {
+                                Text(syncInfo, fontSize = 15.5.sp, color = col.ink2)
+                            }
+                        }
+                        if (ui.devices.isNotEmpty()) {
+                            Hairline(indent = 58.dp)
+                            ActionRow("Scan a Computer's Code", col.accent, !ui.busy, cloud.scan)
+                        }
+                    }
+                }
+            }
+
+            // Each device signs in to Google Drive itself, also one that joined by QR code.
+            CloudBackupSection(
+                ui.cloud, cloud,
+                otherDevices = when {
+                    ui.devices.any { it.computer && !it.thisPhone } -> "your computer"
+                    ui.devices.any { !it.thisPhone } -> "your other devices"
+                    else -> null
+                },
+            )
+
+            // ---- Backup Copy (Restore from a copy, docs/ACCOUNT_AND_ALL.md §3) ----
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                SectionLabel("Backup Copy")
+                val canRestore = ui.cloud.email == null && !ui.cloud.busy
+                InsetCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .clickable(enabled = canRestore, onClick = cloud.restoreFromCopy)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Sync Now",
+                            text = "Restore from a copy",
                             fontSize = 16.sp,
-                            color = if (!ui.busy) col.accent else col.accent.copy(alpha = 0.42f),
+                            color = if (canRestore) col.accent else col.accent.copy(alpha = 0.42f),
                             modifier = Modifier.weight(1f),
-                        )
-                        val syncInfo = when {
-                            ui.shelfUnsupported -> "Update computer"
-                            ui.shelfPendingCount > 0 -> "${ui.shelfPendingCount} waiting"
-                            ui.shelfLastSyncedAtMs > 0L -> relativeTimeAgo(ui.shelfLastSyncedAtMs, nowMs)
-                            else -> ""
-                        }
-                        if (syncInfo.isNotEmpty()) {
-                            Text(syncInfo, fontSize = 15.5.sp, color = col.ink2)
-                        }
-                    }
-                    if (ui.devices.isNotEmpty()) {
-                        Hairline(indent = 58.dp)
-                        ActionRow("Scan a Computer's Code", col.accent, !ui.busy, cloud.scan)
-                    }
-                }
-            }
-        }
-
-        // Each device signs in to Google Drive itself, also one that joined by QR code.
-        CloudBackupSection(
-            ui.cloud, cloud,
-            otherDevices = when {
-                ui.devices.any { it.computer && !it.thisPhone } -> "your computer"
-                ui.devices.any { !it.thisPhone } -> "your other devices"
-                else -> null
-            },
-        )
-
-        // ---- Backup Copy (Restore from a copy, docs/ACCOUNT_AND_ALL.md §3) ----
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            SectionLabel("Backup Copy")
-            val canRestore = ui.cloud.email == null && !ui.cloud.busy
-            InsetCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 54.dp)
-                        .clickable(enabled = canRestore, onClick = cloud.restoreFromCopy)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Restore from a copy",
-                        fontSize = 16.sp,
-                        color = if (canRestore) col.accent else col.accent.copy(alpha = 0.42f),
-                        modifier = Modifier.weight(1f),
-                    )
-                    ChevronIcon(col.ink3, Modifier.size(12.dp))
-                }
-            }
-            SectionFootnote(
-                if (canRestore) "Replaces this phone's All, collections, and files with a saved copy."
-                else "Sign out first to restore from a saved copy.",
-            )
-        }
-
-        // ---- Notifications & Theme ----
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            SectionLabel("Preferences")
-            InsetCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 54.dp)
-                        .clickable(onClick = onOpenNotifications)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Notifications", fontSize = 16.sp, color = col.ink1, modifier = Modifier.weight(1f))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = if (ui.notificationsOn) "On" else "Off",
-                            fontSize = 15.5.sp,
-                            color = if (ui.notificationsOn) col.ink2 else col.amber,
                         )
                         ChevronIcon(col.ink3, Modifier.size(12.dp))
                     }
                 }
-                Hairline()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 54.dp)
-                        .semantics(mergeDescendants = true) {
-                            role = Role.Switch
-                            toggleableState = ToggleableState(ui.instantReceiveEnabled)
+                SectionFootnote(
+                    if (canRestore) "Replaces this phone's All, collections, and files with a saved copy."
+                    else "Sign out first to restore from a saved copy.",
+                )
+            }
+
+            // ---- Notifications & Theme ----
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                SectionLabel("Preferences")
+                InsetCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .clickable(onClick = onOpenNotifications)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Notifications", fontSize = 16.sp, color = col.ink1, modifier = Modifier.weight(1f))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = if (ui.notificationsOn) "On" else "Off",
+                                fontSize = 15.5.sp,
+                                color = if (ui.notificationsOn) col.ink2 else col.amber,
+                            )
+                            ChevronIcon(col.ink3, Modifier.size(12.dp))
                         }
-                        .clickable { onSetInstantReceive(!ui.instantReceiveEnabled) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Instant Receive (Wi-Fi)", fontSize = 16.sp, color = col.ink1, modifier = Modifier.weight(1f))
-                    AppleSwitch(
-                        checked = ui.instantReceiveEnabled,
-                        onCheckedChange = onSetInstantReceive,
-                    )
-                }
-                Hairline()
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(11.dp),
-                ) {
-                    Text("Appearance", fontSize = 16.sp, color = col.ink1)
-                    SlidingSegmentedControl(
-                        options = Appearance.entries.map { it to it.title },
-                        selected = appearance,
-                        onSelect = onSetAppearance,
-                    )
+                    }
+                    Hairline()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .semantics(mergeDescendants = true) {
+                                role = Role.Switch
+                                toggleableState = ToggleableState(ui.instantReceiveEnabled)
+                            }
+                            .clickable { onSetInstantReceive(!ui.instantReceiveEnabled) }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Instant Receive (Wi-Fi)", fontSize = 16.sp, color = col.ink1, modifier = Modifier.weight(1f))
+                        AppleSwitch(
+                            checked = ui.instantReceiveEnabled,
+                            onCheckedChange = onSetInstantReceive,
+                        )
+                    }
+                    Hairline()
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(11.dp),
+                    ) {
+                        Text("Appearance", fontSize = 16.sp, color = col.ink1)
+                        SlidingSegmentedControl(
+                            options = Appearance.entries.map { it to it.title },
+                            selected = appearance,
+                            onSelect = onSetAppearance,
+                        )
+                    }
                 }
             }
-        }
 
-        // ---- About ----
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                text = "Slipstream ${BuildConfig.VERSION_NAME}",
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = col.ink2,
-                textAlign = TextAlign.Center,
-            )
+            // ---- About ----
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = "Slipstream ${BuildConfig.VERSION_NAME}",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = col.ink2,
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
     }
 
