@@ -38,7 +38,7 @@ Binary frames carry a 16-byte address followed by sealed bytes: the client puts 
 | Text frame size | 256 KiB (262,144 UTF-8 bytes) | Close `1009` |
 | Binary frame size | 1 MiB + 64 KiB (1,114,112 bytes; at least 17 bytes) | Close `1009` / `4002` |
 | Malformed JSON, address or base64 | `b` must be valid standard base64 of ≥ 28 bytes | Close `4002` |
-| Text message rate | 60 text messages per 10 seconds per socket (binary frames are not capped here) | Close `4008` |
+| Message rate | 60 messages, text and binary together, per 10 seconds per socket | Close `4008` |
 | Duplicate address in a room | Replaces the older socket | Close `4001` on the old socket |
 
 ## Cloudflare free-plan numbers

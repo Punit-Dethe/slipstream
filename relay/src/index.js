@@ -35,8 +35,16 @@ function json(status, body) {
 async function readJson(request) {
   const declared = Number(request.headers.get("content-length") || "0");
   if (declared > MAX_BODY_BYTES) return { error: json(413, { error: "too_large" }) };
-  const text = await request.text();
-  if (text.length > MAX_BODY_BYTES) return { error: json(413, { error: "too_large" }) };
+  // A body need not declare its length, so count what arrives and stop at the limit.
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytes = 0;
+  for await (const chunk of request.body ?? []) {
+    bytes += chunk.byteLength;
+    if (bytes > MAX_BODY_BYTES) return { error: json(413, { error: "too_large" }) };
+    text += decoder.decode(chunk, { stream: true });
+  }
+  text += decoder.decode();
   try {
     const body = JSON.parse(text);
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("not an object");

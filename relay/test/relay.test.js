@@ -273,3 +273,18 @@ test("bodies, methods and configuration are checked", async () => {
   const root = await handle(new Request("https://relay.example/"), e);
   assert.deepEqual(await root.json(), { service: "slipstream-wake", v: 1 });
 });
+
+test("a body without a declared length is read only up to the limit", async () => {
+  let pulled = 0;
+  const endless = new ReadableStream({
+    pull(controller) {
+      pulled += 1024;
+      if (pulled > 1024 * 1024) controller.close();
+      else controller.enqueue(new Uint8Array(1024).fill(32));
+    },
+  });
+  const request = new Request("https://relay.example/v1/wake", { method: "POST", body: endless, duplex: "half" });
+  const res = await createHandler()(request, { TICKET_SECRET: SECRET, FCM_SERVICE_ACCOUNT: "{}" });
+  assert.equal(res.status, 413);
+  assert.ok(pulled < 64 * 1024, `read ${pulled} bytes`);
+});
