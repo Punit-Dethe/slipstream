@@ -14,7 +14,7 @@ use std::{
         Arc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{anyhow, Result};
@@ -35,14 +35,55 @@ const IDLE: Duration = Duration::from_secs(20);
 /// Per read/write while a request is in progress. A phone that vanished mid-upload frees its thread
 /// after this; the file stays resumable and a retry may take it over sooner (`Lan::stale_after`).
 const IO: Duration = Duration::from_secs(60);
+/// For a whole request head, the TLS handshake included.
+const HEAD_TIME: Duration = Duration::from_secs(30);
+/// A request body gets [`IO`], and longer by a second for each of these that has arrived. Some are
+/// read before anyone is authenticated, so a declared length alone must not buy time.
+const MIN_BODY_RATE: u64 = 4 * 1024;
 /// Maximum unread request body we will drain to keep a connection alive. Bodies larger than this
 /// are never drained (even for authenticated clients): the server replies with `Connection: close`
 /// and closes via `lingering_close` so a rejected multi-GB upload cannot tie up a worker thread.
 const DRAIN_LIMIT: u64 = 1 << 20;
 pub(crate) const BUF: usize = 256 * 1024;
 
-type Tls = StreamOwned<ServerConnection, TcpStream>;
+type Tls = StreamOwned<ServerConnection, Timed>;
 type Conn = BufReader<Tls>;
+
+/// A socket that can give several reads one deadline together. A read timeout alone starts again
+/// with every byte, so a peer that trickles would never run into it.
+struct Timed {
+    sock: TcpStream,
+    deadline: Option<Instant>,
+}
+
+impl std::ops::Deref for Timed {
+    type Target = TcpStream;
+    fn deref(&self) -> &TcpStream {
+        &self.sock
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.sock.set_read_timeout(Some(left.min(IDLE)))?;
+        }
+        self.sock.read(buf)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.sock.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.sock.flush()
+    }
+}
 
 pub struct Server {
     listener: TcpListener,
@@ -50,6 +91,8 @@ pub struct Server {
     tls: Arc<ServerConfig>,
     stop: AtomicBool,
     active: Arc<AtomicUsize>,
+    head_time: Duration,
+    body_time: Duration,
 }
 
 pub(crate) fn tls_config(identity: &Identity) -> Result<Arc<ServerConfig>> {
@@ -73,7 +116,7 @@ impl Server {
         }
         .map_err(|e| anyhow!("cannot listen on {bind}:{port}: {e}"))?;
         let addr = listener.local_addr()?;
-        Ok(Arc::new(Self { listener, addr, tls, stop: AtomicBool::new(false), active: Arc::new(AtomicUsize::new(0)) }))
+        Ok(Arc::new(Self { listener, addr, tls, stop: AtomicBool::new(false), active: Arc::new(AtomicUsize::new(0)), head_time: HEAD_TIME, body_time: IO }))
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -133,11 +176,13 @@ impl Server {
         let tls = ServerConnection::new(self.tls.clone()).map_err(io::Error::other)?;
         // 8 KiB covers HTTP request heads; large upload bodies read directly into `BUF` (256 KiB),
         // bypassing the BufReader buffer so idle keep-alive/long-poll connections don't hold 64 KiB.
-        let mut conn = BufReader::with_capacity(8 * 1024, StreamOwned::new(tls, sock));
+        let mut conn = BufReader::with_capacity(8 * 1024, StreamOwned::new(tls, Timed { sock, deadline: None }));
         loop {
-            conn.get_ref().sock.set_read_timeout(Some(IDLE))?;
-            let Some(head) = read_head(&mut conn)? else { break };
+            let deadline = Instant::now() + self.head_time;
+            conn.get_mut().sock.deadline = Some(deadline);
+            let Some(head) = read_head(&mut conn, deadline)? else { break };
             let head = zeroize::Zeroizing::new(head);
+            conn.get_mut().sock.deadline = None;
             conn.get_ref().sock.set_read_timeout(Some(IO))?;
             let mut req = match Request::parse(&head, &mut conn) {
                 Ok(req) => req,
@@ -146,6 +191,7 @@ impl Server {
                     break;
                 }
             };
+            req.body_time = self.body_time;
             handler(&mut req);
             if !req.responded {
                 req.respond_json(500, r#"{"error":"internal"}"#);
@@ -187,13 +233,11 @@ impl Drop for Slot {
 }
 
 /// Read one request head. `None` when the peer closed (or idled out) between requests.
-fn read_head(conn: &mut Conn) -> io::Result<Option<Vec<u8>>> {
+fn read_head(conn: &mut Conn, deadline: Instant) -> io::Result<Option<Vec<u8>>> {
     let mut head = Vec::with_capacity(512);
-    // A head trickled in byte by byte must not hold a connection slot forever.
-    let deadline = std::time::Instant::now() + IDLE + Duration::from_secs(10);
     while !head.ends_with(b"\r\n\r\n") {
         let room = MAX_HEAD.saturating_sub(head.len());
-        if room == 0 || std::time::Instant::now() > deadline {
+        if room == 0 || Instant::now() > deadline {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "request head too large or too slow"));
         }
         match conn.by_ref().take(room as u64).read_until(b'\n', &mut head) {
@@ -212,12 +256,8 @@ fn read_head(conn: &mut Conn) -> io::Result<Option<Vec<u8>>> {
 
 fn drain(conn: &mut Conn, mut left: u64) -> bool {
     let mut buf = [0u8; 8192];
-    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    conn.get_mut().sock.deadline = Some(Instant::now() + Duration::from_secs(1));
     while left > 0 {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() || conn.get_ref().sock.set_read_timeout(Some(remaining)).is_err() {
-            return false;
-        }
         let want = left.min(buf.len() as u64) as usize;
         match conn.read(&mut buf[..want]) {
             Ok(0) | Err(_) => return false,
@@ -312,6 +352,9 @@ pub struct Request<'a> {
     keep_alive: bool,
     responded: bool,
     failed: bool,
+    body_time: Duration,
+    body_started: Option<Instant>,
+    body_read: u64,
 }
 
 impl<'a> Request<'a> {
@@ -366,6 +409,9 @@ impl<'a> Request<'a> {
             keep_alive,
             responded: false,
             failed: false,
+            body_time: IO,
+            body_started: None,
+            body_read: 0,
         })
     }
 
@@ -494,6 +540,9 @@ impl Read for Request<'_> {
             out.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
             out.flush()?;
         }
+        let started = *self.body_started.get_or_insert_with(Instant::now);
+        let earned = Duration::from_secs(self.body_read / MIN_BODY_RATE);
+        self.conn.get_mut().sock.deadline = Some(started + self.body_time + earned);
         let want = self.remaining.min(buf.len() as u64) as usize;
         match self.conn.read(&mut buf[..want]) {
             Ok(0) => {
@@ -502,6 +551,7 @@ impl Read for Request<'_> {
             }
             Ok(n) => {
                 self.remaining -= n as u64;
+                self.body_read += n as u64;
                 Ok(n)
             }
             Err(e) => {
@@ -655,5 +705,59 @@ mod tests {
             assert_ne!(val, 0, "SO_KEEPALIVE must be enabled on Unix LAN socket");
         }
         drop(client);
+    }
+
+    /// Sends `start` and then a byte every half second. Returns whether the server gave up on it.
+    fn trickle(start: &[u8]) -> bool {
+        let d = tempfile::tempdir().unwrap();
+        let identity = crate::lan::load_or_create_identity(&d.path().join("id")).unwrap();
+        let mut server = Server::bind(&identity, "127.0.0.1", 0).unwrap();
+        let limits = Arc::get_mut(&mut server).unwrap();
+        (limits.head_time, limits.body_time) = (Duration::from_secs(2), Duration::from_secs(2));
+        let (srv, addr) = (server.clone(), server.addr());
+        let t = thread::spawn(move || {
+            // Like a handler that reads its body before it knows who is asking.
+            let handler = |req: &mut Request<'_>| {
+                let _ = io::copy(req, &mut io::sink());
+                req.respond_json(200, "{}");
+            };
+            srv.serve(Arc::new(handler), Arc::new(|| {}))
+        });
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(crate::lan::pem_to_der(&identity.cert_pem).unwrap().into()).unwrap();
+        let cfg = Arc::new(
+            rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        let conn = rustls::ClientConnection::new(cfg, "cloudwind.local".try_into().unwrap()).unwrap();
+        let mut c = StreamOwned::new(conn, TcpStream::connect(addr).unwrap());
+        c.write_all(start).unwrap();
+        c.sock.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let began = Instant::now();
+        let mut closed = false;
+        while !closed && began.elapsed() < Duration::from_secs(8) {
+            closed |= c.write_all(b"a").and_then(|()| c.flush()).is_err();
+            closed |= match c.read(&mut [0; 512]) {
+                // An answer means the same: the handler's read failed and the slot is coming back.
+                Ok(_) => true,
+                Err(e) => !matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut),
+            };
+        }
+        server.unblock();
+        t.join().unwrap();
+        closed
+    }
+
+    #[test]
+    fn a_trickled_request_head_does_not_keep_its_connection() {
+        assert!(trickle(b"GET /"));
+    }
+
+    #[test]
+    fn a_trickled_request_body_does_not_keep_its_connection() {
+        assert!(trickle(b"POST /lan/v1/pair HTTP/1.1\r\nContent-Length: 8000\r\n\r\n"));
     }
 }
