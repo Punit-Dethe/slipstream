@@ -61,7 +61,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError},
         Arc, Condvar, Mutex, MutexGuard,
     },
@@ -190,6 +190,9 @@ pub struct SqliteStore {
     fts: bool,
     keep_grain_out_of_all: AtomicBool,
     peer_feed_wake: (Mutex<u64>, Condvar),
+    // The connection's change count when the periodic re-share check last found no work.
+    // Every write, including a restored library, invalidates that result. MAX means unchecked.
+    reshare_checked_at: AtomicU64,
     /// When something was last copied on this computer.
     own_copy: Mutex<Option<std::time::Instant>>,
     gc_scan: Mutex<Option<(fs::ReadDir, fs::ReadDir)>>,
@@ -633,6 +636,7 @@ impl SqliteStore {
                     fts,
                     keep_grain_out_of_all: AtomicBool::new(true),
                     peer_feed_wake: Default::default(),
+                    reshare_checked_at: AtomicU64::new(u64::MAX),
                     own_copy: Default::default(),
                     gc_scan: Mutex::new(None),
             purge_due: AtomicBool::new(false),
@@ -704,6 +708,7 @@ impl SqliteStore {
                     fts,
                     keep_grain_out_of_all: AtomicBool::new(true),
                     peer_feed_wake: Default::default(),
+                    reshare_checked_at: AtomicU64::new(u64::MAX),
                     own_copy: Default::default(),
                     gc_scan: Mutex::new(None),
             purge_due: AtomicBool::new(false),
@@ -742,6 +747,7 @@ impl SqliteStore {
             fts,
             keep_grain_out_of_all: AtomicBool::new(true),
                     peer_feed_wake: Default::default(),
+            reshare_checked_at: AtomicU64::new(u64::MAX),
                     own_copy: Default::default(),
             gc_scan: Mutex::new(None),
             purge_due: AtomicBool::new(false),
