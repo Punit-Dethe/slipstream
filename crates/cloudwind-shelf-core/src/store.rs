@@ -569,6 +569,7 @@ pub trait ItemStore: Send + Sync {
 }
 
 /// Return collection IDs in their new order. Only stored category IDs can be moved.
+#[cfg(any(test, feature = "fake"))]
 pub(crate) fn move_category(
     mut ids: Vec<CategoryId>,
     id: &CategoryId,
