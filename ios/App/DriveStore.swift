@@ -111,6 +111,23 @@ actor DriveStore {
         try CloudKeychain.read(credential).map { try JSONDecoder().decode(Account.self, from: $0) }
     }
 
+    /// Drop resumable sessions and the indexes that referred to them when replacing a library.
+    static func discardLocalBackup(in library: URL, sessions: SessionStorage = .keychain) throws {
+        let files = FileManager.default
+        let folders = try files.contentsOfDirectory(at: library, includingPropertiesForKeys: [.isDirectoryKey])
+        for folder in folders where folder.lastPathComponent.hasPrefix("drive-") {
+            guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { continue }
+            let entries = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            for entry in entries where entry.lastPathComponent.hasPrefix("upload-") {
+                let data = try Data(contentsOf: entry)
+                if let upload = try? JSONDecoder().decode(Upload.self, from: data) {
+                    try sessions.remove(upload.id)
+                }
+            }
+            try files.removeItem(at: folder)
+        }
+    }
+
     func completeSignIn(_ authorization: GoogleAuthorization, code: String, persist: Bool = true) async throws -> Account {
         let signedInGeneration = generation
         let tokens = try await exchange([

@@ -150,7 +150,7 @@ final class ShelfModel: ObservableObject {
             cloud.removed = { [weak self] in self?.forgetGroup(retainDevices: true) }
             cloud.accountSwitch = CloudBackup.AccountSwitch(
                 confirm: { [weak self] email, groupConflict in await self?.confirmAccountSwitch(email, groupConflict: groupConflict) ?? false },
-                wipe: { [weak self] in await self?.wipeForAccountSwitch() })
+                wipe: { [weak self] in try await self?.wipeForAccountSwitch() })
             cloud.merged = { [weak self] in
                 guard let self else { return }
                 let previous = self.displayedRevision
@@ -1476,8 +1476,9 @@ final class ShelfModel: ObservableObject {
 
     /// Leaves the old group over the local network, stops every transfer and removes this device's data. Settings
     /// that are not data (name, Google account digest) stay.
-    private func wipeForAccountSwitch() async {
+    private func wipeForAccountSwitch() async throws {
         commitPendingDelete()
+        if let disk { try DriveStore.discardLocalBackup(in: disk.root) }
         if usesGroup, let disk, let own = pairing?.deviceID {
             let group = GroupStore(disk: disk)
             do {
@@ -1558,6 +1559,7 @@ final class ShelfModel: ObservableObject {
             try await Task.detached(priority: .userInitiated) { try CopyArchive.restore(url, into: library) }.value
             displayedRevision = nil
             refreshLocalLibrary()
+            try DriveStore.discardLocalBackup(in: library.disk.root)
         } catch { message = error.localizedDescription }
     }
 

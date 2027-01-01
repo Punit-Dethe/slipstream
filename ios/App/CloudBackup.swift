@@ -88,7 +88,7 @@ final class CloudBackup {
         /// Shows the warning and saves a copy if asked. Nothing has changed yet; false cancels.
         var confirm: @MainActor (_ email: String, _ groupConflict: Bool) async -> Bool
         /// Leaves the old group over the local network and removes this device's data.
-        var wipe: @MainActor () async -> Void
+        var wipe: @MainActor () async throws -> Void
     }
 
     struct ViewState: Equatable {
@@ -367,7 +367,7 @@ final class CloudBackup {
                 account = nil
                 try? CloudKeychain.remove(DriveStore.credential)
                 state = ViewState(signingIn: true)
-                await accountSwitch?.wipe()
+                try await accountSwitch?.wipe()
             } else if account?.id != signedIn.id {
                 try? await engine?.clearHubKey()
             }

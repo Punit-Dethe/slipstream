@@ -1869,6 +1869,32 @@ final class CloudTests: XCTestCase {
         XCTAssertEqual(try CloudDeletion.load(key: key), reopened)
     }
 
+    func testReplacingTheLibraryDiscardsAccountsLocalResumableUploads() throws {
+        let root = try directory()
+        let oldDrive = root.appendingPathComponent("drive-old")
+        try FileManager.default.createDirectory(at: oldDrive, withIntermediateDirectories: true)
+        try Data(#"{"id":"old-file","sha":"checksum"}"#.utf8).write(to: oldDrive.appendingPathComponent("upload-partial"))
+        let libraryFile = root.appendingPathComponent("library.sqlite")
+        try Data().write(to: libraryFile)
+        var removed: [String] = []
+        let sessions = DriveStore.SessionStorage(read: { _ in nil }, save: { _, _ in }, remove: { removed.append($0) })
+        try DriveStore.discardLocalBackup(in: root, sessions: sessions)
+        XCTAssertEqual(removed, ["old-file"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldDrive.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: libraryFile.path))
+    }
+
+    func testAnAndroidCopyGetsAPlatformSpecificRestoreError() throws {
+        let root = try directory()
+        let file = root.appendingPathComponent("phone-copy.zip")
+        let zip = try ZipWriter(file)
+        try zip.add("manifest.json", data: Data(#"{"format":"slipstream-copy","v":1,"app":"android"}"#.utf8))
+        try zip.finish()
+        XCTAssertThrowsError(try CopyArchive.manifest(file)) { error in
+            XCTAssertEqual(error as? CopyArchive.Failure, .differentDevice)
+        }
+    }
+
     func testMixedTopologyTwoOnLanOneRemoteAllSignedInAndOneUnsigned() async throws {
         // Case 15: A & B on same LAN, C remote (Drive only); tested with all 3 signed in and B unsigned.
         for bSignedIn in [true, false] {
