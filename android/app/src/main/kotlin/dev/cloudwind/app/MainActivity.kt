@@ -314,31 +314,31 @@ fun Root(vm: MainViewModel, onRequestNotificationsIfNeeded: () -> Unit = {}) {
         val failed = result.data?.action == ActivityResultContracts.StartIntentSenderForResult.ACTION_INTENT_SENDER_REQUEST
         vm.signInAnswered(result.data.takeUnless { failed }, launchFailed = failed)
     }
-    val consent: (GooglePrompt) -> Unit = { prompt ->
-        if (prompt is GooglePrompt.Consent) {
-            try {
-                google.launch(IntentSenderRequest.Builder(prompt.intent).build())
-            } catch (_: ActivityNotFoundException) {
-                vm.signInAnswered(null, launchFailed = true)
-            }
-        }
-    }
     val chooser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val email = if (result.resultCode == Activity.RESULT_OK) result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME) else null
-        vm.googleAccountChosen(email, show = consent)
+        vm.googleAccountChosen(email)
     }
-    val showGoogle: (GooglePrompt) -> Unit = { prompt ->
-        when (prompt) {
-            GooglePrompt.Account -> try {
-                chooser.launch(googleAccountPicker())
-            } catch (_: ActivityNotFoundException) {
-                vm.googleAccountChosen(null, launchFailed = true)
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            vm.googlePrompt.collect { prompt ->
+                if (prompt == null || !vm.takeGooglePrompt(prompt)) return@collect
+                when (prompt) {
+                    GooglePrompt.Account -> try {
+                        chooser.launch(googleAccountPicker())
+                    } catch (_: ActivityNotFoundException) {
+                        vm.googleAccountChosen(null, launchFailed = true)
+                    }
+                    is GooglePrompt.Consent -> try {
+                        google.launch(IntentSenderRequest.Builder(prompt.intent).build())
+                    } catch (_: ActivityNotFoundException) {
+                        vm.signInAnswered(null, launchFailed = true)
+                    }
+                }
             }
-            is GooglePrompt.Consent -> consent(prompt)
         }
     }
-    val signIn = { vm.signIn(false, showGoogle) }
-    val switchAccount = { vm.signIn(true, showGoogle) }
+    val signIn = { vm.signIn(false) }
+    val switchAccount = { vm.signIn(true) }
     val hasLocalData = ui.shelfCategories.isNotEmpty() || ui.shelfItems.isNotEmpty()
     when {
         !ui.loaded -> Box(Modifier.fillMaxSize().background(CwTheme.colors.bgApp))

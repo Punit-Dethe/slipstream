@@ -313,18 +313,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Cloud backup ----
 
     suspend fun followCloud() = cloud.follow()
-    internal val savedGooglePrompt: String? get() = cloud.savedGooglePrompt
-    internal fun restoreGooglePrompt(saved: String?) = cloud.restoreGooglePrompt(saved)
+    private val pendingGooglePrompt = MutableStateFlow<GooglePrompt?>(null)
+    internal val googlePrompt: StateFlow<GooglePrompt?> = pendingGooglePrompt
+    private var shownGooglePrompt: String? = null
+    internal val savedGooglePrompt: String?
+        get() = shownGooglePrompt?.takeIf { it == cloud.savedGooglePrompt }
 
-    internal fun signIn(switchAccount: Boolean, show: (GooglePrompt) -> Unit) {
-        viewModelScope.launch { cloud.requestSignIn(switchAccount)?.let(show) }
+    internal fun restoreGooglePrompt(saved: String?) {
+        if (saved == null) return
+        cloud.restoreGooglePrompt(saved)
+        shownGooglePrompt = saved
     }
 
-    internal fun googleAccountChosen(email: String?, launchFailed: Boolean = false, show: (GooglePrompt) -> Unit = {}) {
-        viewModelScope.launch { cloud.accountChosen(email, launchFailed)?.let(show) }
+    internal fun takeGooglePrompt(prompt: GooglePrompt): Boolean {
+        if (!pendingGooglePrompt.compareAndSet(prompt, null)) return false
+        shownGooglePrompt = cloud.savedGooglePrompt
+        return true
+    }
+
+    internal fun signIn(switchAccount: Boolean) {
+        viewModelScope.launch { cloud.requestSignIn(switchAccount)?.let { pendingGooglePrompt.value = it } }
+    }
+
+    internal fun googleAccountChosen(email: String?, launchFailed: Boolean = false) {
+        shownGooglePrompt = null
+        viewModelScope.launch { cloud.accountChosen(email, launchFailed)?.let { pendingGooglePrompt.value = it } }
     }
 
     fun signInAnswered(data: Intent?, launchFailed: Boolean = false) {
+        shownGooglePrompt = null
         viewModelScope.launch { cloud.answer(data, launchFailed) }
     }
 

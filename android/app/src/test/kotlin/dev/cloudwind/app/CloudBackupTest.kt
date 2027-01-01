@@ -8,6 +8,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.SystemClock
+import android.os.Looper
 import androidx.work.Configuration
 import androidx.work.NetworkType
 import androidx.work.WorkInfo
@@ -177,6 +178,25 @@ class CloudBackupTest {
         cloud.answer(Intent())
         assertTrue(cloud.signedIn)
         assertFalse(state.busy)
+    }
+
+    @Test fun aGooglePromptWaitsForTheActivityAndCanOnlyBeLaunchedOnce() = runBlocking {
+        val vm = MainViewModel(ctx as Application)
+        vm.signIn(switchAccount = false)
+        val prompt = withTimeout(5_000) {
+            while (vm.googlePrompt.value == null) {
+                shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+            }
+            vm.googlePrompt.value!!
+        }
+        assertEquals(GooglePrompt.Account, prompt)
+        assertNull(vm.savedGooglePrompt)
+        assertTrue(vm.takeGooglePrompt(prompt))
+        assertFalse(vm.takeGooglePrompt(prompt))
+        assertNotNull(vm.savedGooglePrompt)
+        vm.googleAccountChosen(null)
+        assertNull(vm.savedGooglePrompt)
     }
 
     private fun add(bytes: ByteArray, collection: String = library.createCollection("Files")): String {
@@ -734,6 +754,27 @@ class CloudBackupTest {
         assertNull(state.email)
         assertTrue(drive.keys.all { it == "@folder" })
         assertEquals(listOf("stay local"), library.viewSince(0).items.mapNotNull { it.text })
+    }
+
+    @Test fun aDifferentAccountAfterDeleteAndSignOutStartsFreshWithoutACopy() = runBlocking {
+        cloud.signIn()
+        val work = library.createCollection("Old account")
+        val oldHash = add(ByteArray(2048) { 3 }, work)
+        assertNull(finish())
+        cloud.signOut(deleteBackup = true)
+        assertNotNull(ShelfCache.contents(ctx)[oldHash])
+
+        drive.accountId = "second-account"
+        drive.accountEmail = "second@example.invalid"
+        cloud.signIn()
+        assertNotNull(state.pendingSwitch)
+        assertNull(cloud.confirmAccountSwitch(saveCopy = false) { error("A copy was not requested") })
+        assertTrue(library.viewSince(0).items.isEmpty())
+        assertFalse(oldHash in ShelfCache.contents(ctx))
+        val newHash = add(ByteArray(2048) { 9 })
+        assertNull(finish())
+        assertNotNull(drive.blob(newHash))
+        assertNull(drive.blob(oldHash))
     }
 
     @Test fun partialBackupDeletionSurvivesRestartAndRetryKeepsItsOriginalSignOutChoice() = runBlocking {
