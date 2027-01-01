@@ -2144,7 +2144,9 @@ fn file_quota_reserves_space_for_state_and_retries_when_space_returns() {
     let uid = shelf.cloud_item_uid(&file.id).unwrap().unwrap();
     let mut engine = computer(shelf.clone(), &cloud, 1);
     engine.set_limits(Limits::default());
-    assert_eq!(flush(&mut engine).over_limit, 1);
+    let blocked = flush(&mut engine);
+    assert_eq!(blocked.over_limit, 1);
+    assert_eq!(blocked.file_problem, Some(io::ErrorKind::StorageFull));
     assert_eq!(
         engine.item_backup_state(&uid).unwrap(),
         Some(BackupState::OverLimit)

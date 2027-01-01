@@ -377,6 +377,7 @@ impl<S: ObjectStore> FileHandle<S> {
             total.backed_up += status.backed_up;
             total.over_limit += status.over_limit;
             total.error |= status.error;
+            total.file_problem = total.file_problem.or(status.file_problem);
         }
         total
     }
@@ -574,6 +575,12 @@ impl<S: ObjectStore> FileHandle<S> {
                 }
             } else {
                 if !result.as_ref().err().is_some_and(paused) {
+                    if let Err(err) = &result {
+                        eprintln!(
+                            "Cloud backup files: {}",
+                            super::service::backup_error_detail(err)
+                        );
+                    }
                     work.pass_error = true;
                     if let Some(error) = result.as_ref().err().filter(|err| network_down(err)) {
                         work.network_error = io_kind(error);
@@ -729,6 +736,7 @@ impl<S: ObjectStore> FileHandle<S> {
                         total.waiting += result.waiting;
                         total.over_limit += result.over_limit;
                         total.error |= result.error;
+                        total.file_problem = total.file_problem.or(result.file_problem);
                     }
                     Err(err) => {
                         if batch_err.is_none() {
@@ -836,6 +844,12 @@ impl<S: ObjectStore> FileHandle<S> {
                 if network_down(&err) {
                     return Err(err);
                 }
+                if !over {
+                    status.file_problem = io_kind(&err);
+                    if status.file_problem.is_none() {
+                        return Err(err);
+                    }
+                }
                 if !backed && io_kind(&err) == Some(io::ErrorKind::StorageFull) {
                     over = true;
                 }
@@ -867,6 +881,10 @@ impl<S: ObjectStore> FileHandle<S> {
                     }
                     shelf.cloud_file_error(&row.hash, false, now, corrupt(&err))?;
                     if network_down(&err) {
+                        return Err(err);
+                    }
+                    status.file_problem = status.file_problem.or(io_kind(&err));
+                    if io_kind(&err).is_none() {
                         return Err(err);
                     }
                     status.error = true;
@@ -923,7 +941,11 @@ impl<S: ObjectStore> FileHandle<S> {
             }
         };
         if available.saturating_sub(limits.reserve_bytes) < bytes {
-            return Ok(false);
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "Google Drive has too little free space",
+            )
+            .into());
         }
         *used = Some(total.saturating_add(added));
         *free = Some(available.saturating_sub(bytes));

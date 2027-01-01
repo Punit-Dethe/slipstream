@@ -118,6 +118,7 @@ struct State {
     needs_sign_in: bool,
     waiting: Option<Shutdown>,
     session: Option<Session>,
+    previous: Option<Session>,
 }
 
 pub struct SignIn {
@@ -155,6 +156,7 @@ impl SignIn {
             needs_sign_in: false,
             waiting: None,
             session: None,
+            previous: None,
         };
         match vault.as_deref().map(load).transpose()? {
             Some(Loaded::Saved(saved)) if saved.client_id == credentials.id => match saved.state {
@@ -205,6 +207,7 @@ impl SignIn {
     ) -> io::Result<JoinHandle<io::Result<()>>> {
         self.start_with_result(
             TIMEOUT,
+            false,
             |url| {
                 crate::runtime::open_target(url);
                 Ok(())
@@ -213,23 +216,75 @@ impl SignIn {
         )
     }
 
+    pub(crate) fn start_switch(
+        self: &Arc<Self>,
+        done: impl FnOnce(&io::Result<()>) + Send + 'static,
+    ) -> io::Result<()> {
+        self.start_with_result(
+            TIMEOUT,
+            true,
+            |url| {
+                crate::runtime::open_target(url);
+                Ok(())
+            },
+            done,
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn accept_switch(&self) -> io::Result<()> {
+        let mut state = self.state.lock().unwrap();
+        if state.previous.is_some() {
+            let session = state.session.as_ref().ok_or_else(http::sign_in_again)?;
+            self.save(SavedState::SignedIn {
+                account: session.account.clone(),
+                refresh: session.refresh.clone(),
+            })?;
+            state.previous = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cancel_switch(&self) -> io::Result<()> {
+        let mut state = self.state.lock().unwrap();
+        if let Some(previous) = state.previous.take() {
+            state.session = Some(previous);
+            state.generation = state.generation.wrapping_add(1);
+            Ok(())
+        } else {
+            self.forget_locked(&mut state)
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn start_with(
         self: &Arc<Self>,
         timeout: Duration,
         open: impl FnOnce(&str) -> io::Result<()> + Send + 'static,
     ) -> io::Result<JoinHandle<io::Result<()>>> {
-        self.start_with_result(timeout, open, |_| {})
+        self.start_with_result(timeout, false, open, |_| {})
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_switch_with(
+        self: &Arc<Self>,
+        open: impl FnOnce(&str) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<JoinHandle<io::Result<()>>> {
+        self.start_with_result(Duration::from_secs(5), true, open, |_| {})
     }
 
     fn start_with_result(
         self: &Arc<Self>,
         timeout: Duration,
+        switching: bool,
         open: impl FnOnce(&str) -> io::Result<()> + Send + 'static,
         done: impl FnOnce(&io::Result<()>) + Send + 'static,
     ) -> io::Result<JoinHandle<io::Result<()>>> {
         let mut state = self.state.lock().unwrap();
-        if state.session.is_some() || state.waiting.is_some() {
+        if state.waiting.is_some()
+            || state.previous.is_some()
+            || switching != state.session.is_some()
+        {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         let mut flow = Loopback::new(&self.endpoints.authorize, &self.credentials.id)?;
@@ -256,10 +311,14 @@ impl SignIn {
                     }
                     state.waiting = None;
                     let session = result?;
-                    sign_in.save(SavedState::SignedIn {
-                        account: session.account.clone(),
-                        refresh: session.refresh.clone(),
-                    })?;
+                    if switching {
+                        state.previous = state.session.take();
+                    } else {
+                        sign_in.save(SavedState::SignedIn {
+                            account: session.account.clone(),
+                            refresh: session.refresh.clone(),
+                        })?;
+                    }
                     state.session = Some(session);
                     state.needs_sign_in = false;
                     Ok(())
@@ -346,6 +405,7 @@ impl SignIn {
             stop.stop();
         }
         state.session = None;
+        state.previous = None;
         state.needs_sign_in = false;
         state.generation = state.generation.wrapping_add(1);
         Ok(())

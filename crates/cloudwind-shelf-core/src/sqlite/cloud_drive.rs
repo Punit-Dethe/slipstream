@@ -80,6 +80,27 @@ impl Index {
             .db()
     }
 
+    pub fn clear(&self) -> Result<()> {
+        let mut conn = self.shelf.lock();
+        let tx = conn.transaction().db()?;
+        tx.execute(
+            "DELETE FROM drive_objects WHERE account = ?1",
+            [&self.account],
+        )
+        .db()?;
+        tx.execute(
+            "DELETE FROM drive_checkpoints WHERE account = ?1",
+            [&self.account],
+        )
+        .db()?;
+        tx.execute(
+            "DELETE FROM drive_uploads WHERE account = ?1",
+            [&self.account],
+        )
+        .db()?;
+        tx.commit().db()
+    }
+
     /// The keys that begin with this, or None before the first complete list.
     pub fn known(&self, prefix: &str) -> Result<Option<Vec<String>>> {
         if self.checkpoint()?.is_none() {

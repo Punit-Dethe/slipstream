@@ -270,7 +270,11 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
         (_, "restoring") => "Restoring this computer from the copy…".into(),
         ("signed_in", _) if snapshot.switch.is_some() => "Waiting for your answer below.".into(),
         (_, "deleting") => "Deleting the backup from Google Drive…".into(),
-        (_, "delete_failed") => "The backup isn't deleted yet. Try again.".into(),
+        (_, "delete_failed") => snapshot
+            .message
+            .as_deref()
+            .unwrap_or("Backup deletion is unfinished. Retry deletion.")
+            .into(),
         ("signed_in", "paused") if snapshot.enabled => {
             "Paused while collection syncing is off.".into()
         }
@@ -281,7 +285,11 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
             "Google Drive is limiting requests. Slipstream will try again.".into()
         }
         (_, "over_limit") => "Backup is waiting for space or a higher limit.".into(),
-        (_, "error") => "Some changes could not sync.".into(),
+        (_, "error") => snapshot
+            .message
+            .as_deref()
+            .unwrap_or("Cloud backup couldn't finish. Try Sync now.")
+            .into(),
         (_, "up_to_date") => match snapshot.last_sync {
             Some(when) => format!("Up to date · {}", ago(when)),
             None => "Up to date".into(),
