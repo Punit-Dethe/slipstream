@@ -415,6 +415,7 @@ fn clear_library(tx: &Transaction<'_>, keep: &[&str]) -> Result<()> {
         tx.execute_batch(&format!("DELETE FROM main.\"{table}\";"))
             .db()?;
     }
+    super::cloud_sync::ensure_file_usage(tx)?;
     let mut remove = tx
         .prepare(
             "SELECT key FROM main.meta WHERE key GLOB 'cloud_*' OR key GLOB 'library_reread:*'

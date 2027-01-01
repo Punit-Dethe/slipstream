@@ -1057,6 +1057,33 @@ fn add_note(service: &Service<FakeLogin>, text: &str) {
         .unwrap();
 }
 
+fn add_file(service: &Service<FakeLogin>, name: &str, data: &[u8]) {
+    use cloudwind_shelf_core::{ItemStore, Lane, NewItem, Origin};
+
+    let category = service
+        .shelf
+        .sync_create_category(name, name, None)
+        .unwrap()
+        .category
+        .id;
+    let path = service.shelf.write_owned_file(name, data, false).unwrap();
+    service
+        .shelf
+        .insert(
+            NewItem::from_file(
+                Lane::Clipboard,
+                path,
+                data.len() as u64,
+                "application/octet-stream",
+                None,
+                Origin::pc(None),
+                1000,
+            )
+            .in_category(Some(category)),
+        )
+        .unwrap();
+}
+
 fn notes(service: &Service<FakeLogin>) -> usize {
     use cloudwind_shelf_core::{ItemStore, Query};
 
@@ -1159,6 +1186,17 @@ fn switching_saves_a_copy_wipes_this_computer_and_joins_the_new_account() {
         Some("fake-account")
     );
     assert!(service.snapshot().switch.is_none());
+    wait_for(|| service.snapshot().activity == Activity::UpToDate);
+    // Files reach the new account as well, not only text.
+    add_file(&service, "photo.bin", b"pixels");
+    service.action(Action::SyncNow).unwrap();
+    wait_for(|| {
+        auth.store.advance(1);
+        auth.store
+            .keys()
+            .iter()
+            .any(|key| key.starts_with(crate::cloud::wire::BLOB))
+    });
     wait_for(|| service.snapshot().activity == Activity::UpToDate);
     assert!(
         !auth.store.keys().iter().any(|key| key.contains("old")),

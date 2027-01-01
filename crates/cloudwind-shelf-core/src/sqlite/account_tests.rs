@@ -248,10 +248,31 @@ fn wipe_removes_the_library_files_and_what_others_saw_but_keeps_settings() {
     assert!(after.full && after.collections.is_empty() && after.items.is_empty());
     assert!(a.cloud_next_record(ITEM, "").unwrap().is_none());
 
+    // A missing total would make every file upload fail.
+    assert_eq!(a.cloud_file_bytes().unwrap(), 0);
+
     // The device carries on as a fresh one.
     let fresh = cat(&a, "Fresh");
     text(&a, Some(&fresh), "new");
     assert_eq!(page(&a).items.len(), 1);
+}
+
+#[test]
+fn a_database_that_lost_its_backup_total_gets_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = open(dir.path(), 1);
+    a.lock()
+        .execute_batch(
+            "INSERT INTO cloud_inventory(key, bytes, modified) VALUES ('blob', 40, 1), ('thumb', 2, 1);
+             DELETE FROM cloud_file_usage;",
+        )
+        .unwrap();
+    drop(a);
+    let a = open(dir.path(), 1);
+    assert_eq!(a.cloud_file_bytes().unwrap(), 42);
+    assert_eq!(count(&a, "cloud_file_usage"), 1);
+    drop(a);
+    assert_eq!(count(&open(dir.path(), 1), "cloud_file_usage"), 1);
 }
 
 #[test]
@@ -280,6 +301,7 @@ fn a_copy_brings_back_all_collections_and_files_on_this_or_another_computer() {
             (restored.items, restored.collections, restored.files),
             (4, 2, 1)
         );
+        assert_eq!(store.cloud_file_bytes().unwrap(), 0);
         let items = all(store);
         let mut texts: Vec<_> = items
             .iter()

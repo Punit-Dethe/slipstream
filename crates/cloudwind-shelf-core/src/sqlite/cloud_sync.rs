@@ -121,6 +121,23 @@ pub(super) fn migrate_v23(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     migrate_dirty_triggers(tx)
 }
 
+/// The total of the files in Drive lives in one row that the triggers only change. An account
+/// switch used to delete it, and no file could be uploaded any more (up to 0.2.3).
+pub(super) fn ensure_file_usage(conn: &Connection) -> Result<()> {
+    let there: bool = conn
+        .query_row("SELECT EXISTS(SELECT 1 FROM cloud_file_usage)", [], |r| r.get(0))
+        .db()?;
+    if !there {
+        conn.execute(
+            "INSERT INTO cloud_file_usage
+             SELECT coalesce(sum(bytes), 0) FROM cloud_inventory WHERE bucket IS NULL",
+            [],
+        )
+        .db()?;
+    }
+    Ok(())
+}
+
 pub(super) fn migrate_dirty_triggers(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     // An outer library UPSERT can override INSERT OR REPLACE in a nested trigger.
     // An explicit UPSERT preserves the dirty row's version even when edits overlap merges.

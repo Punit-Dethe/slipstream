@@ -180,6 +180,7 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<bool> {
     migrate_to(conn, SCHEMA_VERSION)?;
     super::library_sync_schema::migrate_category_switches(conn)?;
     backfill_secret_search_titles(conn)?;
+    super::cloud_sync::ensure_file_usage(conn)?;
     fts_enabled(conn).db()
 }
 
