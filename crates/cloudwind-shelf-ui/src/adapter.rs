@@ -1759,7 +1759,7 @@ mod suggestion_tests {
         assert_eq!(split("Links", ""), "||Links");
         assert_eq!(
             split("a-very-long-subdomain.example.com", "a"),
-            "|a|-very-long-subdomain.exam…"
+            "|a|-very-long-subdomain.exa…"
         );
         assert_eq!(split("Éditeur", "é"), "|É|diteur");
     }

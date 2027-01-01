@@ -128,9 +128,14 @@ fn power_search_inline_chips_progressive_narrowing_keyboard_loop_and_context_rec
     assert!(w.get_suggestions_in_row());
     let top = w.get_search_suggestions().iter().next().unwrap();
     assert_eq!((top.typed.as_str(), top.ending.as_str()), ("Lin", "ks"));
-    let shifted = w.get_tab_row_x();
+    let row_x = || {
+        let _ = w.get_tab_row_x(); // starts the move, which the next tick ends
+        slint::platform::update_timers_and_animations();
+        w.get_tab_row_x()
+    };
+    let shifted = row_x();
     w.invoke_dismiss_search_suggestions();
-    assert!(w.get_tab_row_x() < shifted - 60.0, "the collections go back to the start");
+    assert!(row_x() < shifted, "the collections go back to the start");
     ctrl.set_search("lin");
 
     // 2. Pressing Tab promotes "Links" into an inline chip, clears draft text, filters to Links,

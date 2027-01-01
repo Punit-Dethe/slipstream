@@ -1873,7 +1873,7 @@ final class CloudTests: XCTestCase {
         let root = try directory()
         let oldDrive = root.appendingPathComponent("drive-old")
         try FileManager.default.createDirectory(at: oldDrive, withIntermediateDirectories: true)
-        try Data(#"{"id":"old-file","sha":"checksum"}"#.utf8).write(to: oldDrive.appendingPathComponent("upload-partial"))
+        try Data(#"{"id":"old-file","sha":"checksum","started":true}"#.utf8).write(to: oldDrive.appendingPathComponent("upload-partial"))
         let libraryFile = root.appendingPathComponent("library.sqlite")
         try Data().write(to: libraryFile)
         var removed: [String] = []
