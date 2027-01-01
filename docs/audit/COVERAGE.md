@@ -52,7 +52,11 @@ Kinds of evidence, strongest first: **Real** (real devices and networks), **Lab*
 | 2026-12-31 | File added on the phone while the computer app is closed, 8 MB | Real, Test | 25 starts after the fix: closed for 6 and 20 s, closed again before it was done, and with everything left to merge | 1 to 9 s. Before, some starts took 30 to 40 s: a file already in Drive waited until everything else had been read and merged, one small file at a time, although the phone had named it over the Wi-Fi after 2 s. A program closed in the middle of that began again with the whole list |
 | 2026-12-31 | Wake message that gets lost | Real, Test | About 160 wakes in one day, app closed, screen off, deep sleep, app just updated | The phone reacts 0.3 to 3 s after the message. Twice Google lost it or delivered it late, and the file took 36 and 39 s, because the second message went out after 31 s. Now after 10 s |
 | 2026-12-31 | A newer copy while an older file is still arriving | Test, Lab | Own copy made during the transfer, over bad connections | The late file replaced the newer copy. Fixed |
-
+| 2027-01-01 | Who can hold a listener up | Test | Head and body trickled a byte at a time, endless header lines: LAN server, local API. Sign-in listener read | LAN server and local API could be held for days, no pairing or token needed. Fixed. Sign-in listener has one deadline and a fixed buffer. Not done: nothing stops one address taking every LAN connection again and again |
+| 2027-01-01 | File names from another system | Test, Read | Long non-Latin names: computer shelf, received files, Android cleaner (alone, not in the app), iPhone cleaner (read, left to CI) | Names legal on Windows could not be written on Linux or macOS, and the phones cut by characters, not bytes. Fixed |
+| 2027-01-01 | Internet services | Test, Read | `hub/` and `relay/` with their tests, client send limits read. `worker/` read | Relay read a body of any size when no length was declared. Fixed. No app calls `worker/` |
+| 2027-01-01 | Text from the clipboard | Test | 400,000 random strings through type and secret detection and transforms, 1 MB repeats, 4,000 random searches | Nothing found |
+| 2027-01-01 | Link previews, protected items | Read | Private-address guard, what Protect and Lock leave on disk and their tests, cleanup of readable copies | Nothing found |
 Not tried: a phone that slept for hours by itself, a phone without Google services, a computer that sleeps in the middle
 of a transfer, networks that keep devices apart, more than three computers.
 
