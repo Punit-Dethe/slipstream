@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -33,8 +34,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -42,6 +48,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -114,7 +121,7 @@ fun CollectionsScreen(
                 state = pageState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 12.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 18.dp),
-            ) { placeRows(places, columns, ui, onOpenClips, onEditCollection, onEditAll) }
+            ) { placeRows(places, columns, ui, onOpenClips, onNewCollection, onEditCollection, onEditAll) }
         }
     }
 }
@@ -125,6 +132,7 @@ internal fun LazyListScope.placeRows(
     columns: Int,
     ui: UiState,
     onOpenClips: (ClipsFilter) -> Unit,
+    onNewCollection: () -> Unit,
     onEditCollection: (ShelfCategory) -> Unit,
     onEditAll: () -> Unit,
 ) = items(places.chunked(columns), key = { row -> row.first().key }) { row ->
@@ -143,7 +151,9 @@ internal fun LazyListScope.placeRows(
             },
             modifier = Modifier.weight(1f),
         )
-        repeat(columns - row.size) { Box(Modifier.weight(1f)) }
+        // A place that would stay empty at the end offers a new one.
+        if (row.size < columns) NewCollectionTile(onNewCollection, Modifier.weight(1f))
+        repeat(columns - row.size - 1) { Box(Modifier.weight(1f)) }
     }
 }
 
@@ -188,42 +198,85 @@ private fun PlaceTile(
 ) {
     val col = CwTheme.colors
     val under = place.count?.let(::itemCount) ?: if (lockedOpen) "Unlocked" else "Locked"
-    CardText {
-        Column(
-            modifier = modifier
-                // As high as a dropped card. Larger text makes it higher, and a wide screen gives it more columns.
-                .height(SmallCard * cardTextScale())
-                .springClickable(pressedScale = 0.975f, onLongClick = onLongClick, onLongClickLabel = "Collection settings", onClick = onClick)
-                .semantics(mergeDescendants = true) {
-                    contentDescription = "${place.name}, $under"
-                    role = Role.Button
-                }
-                .clip(RoundedCornerShape(CardRadius))
-                .background(col.bgCard)
-                .padding(start = 12.dp, top = 10.dp, end = 12.dp, bottom = 14.dp)
-                .clearAndSetSemantics { },
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            // The drawings fill their squares differently; like this they look equally large.
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                val icon = Modifier.size((if (place.category?.locked == true) 34.dp else 38.dp) * cardTextScale())
-                if (place.category?.locked != true) PlaceIcon(place, icon)
-                else if (lockedOpen) SecretUnlockedIcon(icon) else SecretLockIcon(icon)
-            }
-            Text(
-                text = place.name,
-                fontSize = 15.sp,
-                lineHeight = 19.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.1).sp,
-                color = col.ink1,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(under, fontSize = 12.5.sp, lineHeight = 17.sp, color = col.ink2, maxLines = 1)
+    Tile("${place.name}, $under", onClick, modifier, Modifier.clip(TileShape).background(col.bgCard), onLongClick) {
+        // The drawings fill their squares differently; like this they look equally large.
+        TileIcon {
+            val icon = Modifier.size((if (place.category?.locked == true) 34.dp else 38.dp) * cardTextScale())
+            if (place.category?.locked != true) PlaceIcon(place, icon)
+            else if (lockedOpen) SecretUnlockedIcon(icon) else SecretLockIcon(icon)
         }
+        TileName(place.name)
+        TileDetail(under)
     }
 }
+
+/** Fills the last place of the grid: a tile that is not there yet, so only its outline. */
+@Composable
+private fun NewCollectionTile(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val col = CwTheme.colors
+    Tile("New Collection", onClick, modifier, Modifier.border(1.dp, col.ink1.copy(alpha = if (col.isDark) 0.15f else 0.1f), TileShape).clip(TileShape)) {
+        TileIcon { PlusIcon(col.ink2, Modifier.size(30.dp * cardTextScale())) }
+        // As high as a name and a count, so that it stands on the line of the other names. Large text may use both lines.
+        Text(
+            text = "New Collection",
+            fontSize = 15.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.1).sp,
+            textAlign = TextAlign.Center,
+            color = col.ink2,
+            minLines = 2,
+            maxLines = 2,
+        )
+    }
+}
+
+private val TileShape = RoundedCornerShape(CardRadius)
+
+@Composable
+private fun Tile(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    look: Modifier,
+    onLongClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) = CardText {
+    Column(
+        modifier = modifier
+            // As high as a dropped card. Larger text makes it higher, and a wide screen gives it more columns.
+            .height(SmallCard * cardTextScale())
+            .springClickable(pressedScale = 0.975f, onLongClick = onLongClick, onLongClickLabel = "Collection settings", onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                role = Role.Button
+            }
+            .then(look)
+            .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 18.dp)
+            .clearAndSetSemantics { },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        content = content,
+    )
+}
+
+@Composable
+private fun ColumnScope.TileIcon(icon: @Composable () -> Unit) = Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { icon() }
+
+@Composable
+private fun TileName(name: String) = Text(
+    text = name,
+    fontSize = 15.sp,
+    lineHeight = 19.sp,
+    fontWeight = FontWeight.SemiBold,
+    letterSpacing = (-0.1).sp,
+    color = CwTheme.colors.ink1,
+    maxLines = 1,
+    overflow = TextOverflow.Ellipsis,
+)
+
+@Composable
+private fun TileDetail(text: String) =
+    Text(text, fontSize = 12.5.sp, lineHeight = 17.sp, color = CwTheme.colors.ink2, maxLines = 1)
 
 internal fun itemCount(count: Int) = when (count) {
     0 -> "Empty"
@@ -237,8 +290,21 @@ private fun PlaceIcon(place: Place, modifier: Modifier) {
     when (place.filter) {
         ClipsFilter.All -> AllFilledIcon(col.ink2, modifier)
         ClipsFilter.Favorites -> StarIcon(col.amberSolid, filled = true, modifier = modifier)
-        else -> FolderFilledIcon(collectionColor(place.category?.color, col.ink2, col.isDark), modifier)
+        else -> CollectionFolderIcon(collectionColor(place.category?.color, col.ink2, col.isDark), modifier)
     }
+}
+
+/** A folder with its back and, in front of it, its cover. */
+@Composable
+private fun CollectionFolderIcon(tint: Color, modifier: Modifier) = Canvas(modifier) {
+    val s = size.minDimension / 24f
+    val back = Path().apply {
+        addRoundRect(RoundRect(Rect(2.2f * s, 4.4f * s, 11.2f * s, 12f * s), CornerRadius(2.2f * s)))
+        addRoundRect(RoundRect(Rect(2.2f * s, 6.6f * s, 21.8f * s, 15f * s), CornerRadius(2.2f * s)))
+    }
+    val cover = Path().apply { addRoundRect(RoundRect(Rect(2.2f * s, 9.6f * s, 21.8f * s, 19.8f * s), CornerRadius(2.4f * s))) }
+    clipPath(cover, ClipOp.Difference) { drawPath(back, tint.copy(alpha = tint.alpha * 0.6f)) }
+    drawPath(cover, tint)
 }
 
 /** Four tiles, as solid as the folders next to it. */

@@ -147,7 +147,7 @@ fun ShelfHomeScreen(
                     NewCollectionButton(onNewCollection)
                 }
             }
-            placeRows(places.take(HOME_PLACES), columns, ui, onOpenClips, onEditCollection, onEditAll)
+            placeRows(places.take(HOME_PLACES), columns, ui, onOpenClips, onNewCollection, onEditCollection, onEditAll)
             if (places.size > HOME_PLACES) item(key = "more") { ViewMore(onOpenCollections) }
 
             if (TYPES.any { (shelf.byKind[it] ?: 0) > 0 }) item(key = "types") {
