@@ -51,6 +51,9 @@ File thumbnails and video playback run in separate helper processes that exit as
 
 ## What It Does
 
+### Desktop Library
+Open Slipstream to browse your saved items in a grid, search, and manage collections in the sidebar.
+
 ### Screen-Edge Shelf & Instant Preview
 Rest your cursor at any screen edge, press `Ctrl+Shift+V` (`Alt+Shift+V` on Linux), or drag a file straight to the edge. Click a card to select it, or press `Space` (or the eye icon) to zoom images, play videos inline, edit text, or copy colour formats without opening another app.
 
@@ -77,7 +80,7 @@ Need one file on your phone right now? Drag it to the edge of the screen and dro
   <img src="docs/screenshots/readme/07_quick_send.png" width="820" alt="A file being dropped on Quick Send in the desktop Shelf, with a phone below showing the video, link, note and PDF it received">
 </p>
 
-- **Works both ways:** on the phone, tap **Share → Slipstream** to send to your computer.
+- **Works both ways:** on the phone, where Quick Send is called **Drop**, tap **Share → Slipstream** to send to your computer.
 - **Doesn't pile up:** what arrives on the Shelf clears itself after a day, unless you save it.
 - **Phone out of reach?** It's sent when the phone is back on your Wi-Fi. Android receives even with the app closed; on iPhone, open the app.
 

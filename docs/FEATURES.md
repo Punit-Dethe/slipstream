@@ -30,6 +30,7 @@ Measured on **Windows 11 x64** on a **2,000-item library** *(40% images — 20% 
 ## Screen-Edge Shelf
 
 - **Edges & Styles:** Mount to the **Top, Bottom, Left, or Right** edge of any monitor (opens on the monitor under your cursor). Choose **Docked** (flush with the screen edge) or **Floating** (detached with rounded corners).
+- **Card details:** In Shelf settings under **Cards**, hide the app, type and time at the bottom of cards.
 - **Themes & Sizes:** **Dark**, **Light**, or **Match system** theme for the Shelf; **5 Shelf size tiers** (`XS`, `S`, `M`, `L`, `XL`), **4 card sizes** (`Small`, `Medium`, `Default`, `Large`), and live **text size** & **weight** controls.
 - **Multi-monitor & mixed DPI:** Full per-monitor DPI scaling and high-refresh-rate animation pacing across Windows, macOS, and Linux.
 - **Collections:** Built-in **Favorites**, **Quick Send**, **All**, and **Grain** lanes plus unlimited custom collections. Drag pills to reorder, right-click to pick from 6 muted or vivid colours, choose for each one whether it syncs with your devices and is backed up, lock it, or assign dedicated shortcuts.
@@ -48,7 +49,7 @@ Open it from the tray icon (**Open Slipstream**). It closes completely when you 
 - **Choose several:** `Ctrl+click`, `Shift+click` or `Ctrl+A`, then copy, add to a collection, send to a device or delete. A delete can be undone for 5 seconds.
 - **Drag:** onto a collection in the sidebar, or out of the window into another app. Drop files on the **Devices** page to send them.
 - **Devices in one place:** your computers and phones in rows, what each collection syncs and backs up, Google Drive, and received files are all on the **Devices** page. Drag files onto a device to send them to it.
-- **Room for the cards:** the button next to the name shrinks the sidebar to its icons.
+- **Room for the cards:** the button next to the name shrinks the sidebar to its icons. Rename collections there, and find settings at the bottom.
 
 | Shortcut | Action |
 | --- | --- |
@@ -167,6 +168,8 @@ Without Google Drive, phones reach each other through a computer, so changes bet
 ---
 
 ## Phone Transfer & Android Push Wake
+
+The phone home screen shows Recent, Dropped to you and collections; Android also shows types. It opens in light mode by default, with dark mode available. On phones, Quick Send is called **Drop**.
 
 - **Quick Send:** Drag any file, image, video, text, or link to the screen edge and drop onto **Quick Send** — or drag any existing Shelf card straight to the Quick Send box that slides in on the opposite side.
 - **Batch transfers:** Sending many files shows a single calm progress notch on desktop and one grouped notification on Android.
