@@ -41,17 +41,17 @@ import dev.cloudwind.app.formatBytes
 /** Bottom clearance added to scrollable lists when a bottom-right FAB is overlaid. */
 val FabScrollClearance = 100.dp
 
-/** Quick Send, within reach of the thumb on the home page. */
+/** Drop, within reach of the thumb on the home page. */
 @Composable
 fun SendToPcFab(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     SlipstreamFab(
-        contentDescription = "Quick Send, send files to computer",
+        contentDescription = "Drop, send files to computer",
         onClick = onClick,
         modifier = modifier,
-        label = "Quick Send",
+        label = "Drop",
     ) {
         SendPlaneIcon(tint = CwTheme.colors.onAccent, modifier = Modifier.size(21.dp))
     }
@@ -169,14 +169,14 @@ fun CategoryFileTooLargeSheet(
                 color = col.amber,
             )
             Text(
-                text = "“${SendNaming.shortDisplayName(fileName, 34)}” (${formatBytes(sizeBytes)}) is over the 50 MB limit for collections. Quick Send takes larger files straight to your computer.",
+                text = "“${SendNaming.shortDisplayName(fileName, 34)}” (${formatBytes(sizeBytes)}) is over the 50 MB limit for collections. Drop takes larger files straight to your computer.",
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
                 color = col.ink2,
                 textAlign = TextAlign.Center,
             )
             PillPrimaryButton(
-                text = "Quick Send instead",
+                text = "Drop instead",
                 onClick = onQuickSendInstead,
                 modifier = Modifier.fillMaxWidth(),
             )

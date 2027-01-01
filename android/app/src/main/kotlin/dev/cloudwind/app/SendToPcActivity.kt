@@ -447,14 +447,14 @@ private fun AddToCategorySheetHost(
                 ) {
                     Text("Too large for a collection", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = col.amber)
                     Text(
-                        text = "“${SendNaming.shortDisplayName(state.fileName, 34)}” (${formatBytes(state.sizeBytes)}) is over the 50 MB limit for collections. Quick Send takes larger files straight to your computer.",
+                        text = "“${SendNaming.shortDisplayName(state.fileName, 34)}” (${formatBytes(state.sizeBytes)}) is over the 50 MB limit for collections. Drop takes larger files straight to your computer.",
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
                         color = col.ink2,
                         textAlign = TextAlign.Center,
                     )
                     PillPrimaryButton(
-                        text = "Quick Send instead",
+                        text = "Drop instead",
                         onClick = { quickSendInstead() },
                         modifier = Modifier.fillMaxWidth(),
                     )

@@ -227,6 +227,8 @@ concurrent writers).
 - [ ] Make collections until there are more than six → Home keeps eight tiles (All and Favorites count) and shows **View more** under them;
   it opens all of them, Back from a collection returns there, and **+** next to the title makes a new one on both pages,
   and so does the outlined **New Collection** card that fills the last place when the cards are an odd number.
+- [ ] Open All, a collection with a long name, a type and **Dropped to you** → the title stands right of the back button and ends before the
+  buttons at the right. The button at the bottom of Home and the share sheet say **Drop** (the PC calls it Quick Send).
 - [ ] Copy text in another app on the phone, return to Cloudwind, and tap **Paste** → pick a collection (or tap Paste
   inside a collection) → clip appears immediately and shows up on the PC shelf.
 - [ ] Share a photo, file, link, or text via Android's Share sheet → choose **Add to Cloudwind** → pick a collection

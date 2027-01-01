@@ -315,7 +315,7 @@ class SendQueue(private val dir: File) {
         val usedBytes = current.sumOf { it.size.coerceAtLeast(0L) }
         val adding = incomingBytes.coerceAtLeast(0L)
         if (usedBytes + adding > MAX_TOTAL_BYTES) {
-            throw SendQueueLimitException(if (usedBytes == 0L) "This is too large for Quick Send (2 GB at most)."
+            throw SendQueueLimitException(if (usedBytes == 0L) "This is too large for Drop (2 GB at most)."
                 else "2 GB are already waiting to be sent. Open Slipstream on the same Wi-Fi as your computer first.")
         }
     }

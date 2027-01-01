@@ -52,7 +52,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cloudwind.app.CLIP_VIDEO
@@ -162,40 +161,7 @@ fun ClipsGridScreen(
                 .fillMaxSize()
                 .statusBarsPadding(),
         ) {
-        // ---- Top Navigation Row ----
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = "Back"
-                        role = Role.Button
-                    }
-                    .springClickable(onClick = onBack),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(col.pillBg)
-                        .border(0.5.dp, col.cardBorder, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    BackArrowIcon(col.ink1, Modifier.size(16.dp))
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
+        PageBar(screenTitle, onBack) {
                 if (filter == ClipsFilter.All && ui.sharedCollections && onEditAll != null) {
                     Box(
                         modifier = Modifier
@@ -266,27 +232,6 @@ fun ClipsGridScreen(
                         SearchIcon(if (searchOpen) col.onAccent else col.ink1, Modifier.size(16.dp))
                     }
                 }
-            }
-        }
-
-        // ---- Large Title ----
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = screenTitle,
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.9).sp,
-                color = col.ink1,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
         }
 
         AnimatedContent(
@@ -539,47 +484,9 @@ private fun FromPcFullScreen(
             .fillMaxSize()
             .background(col.bgApp)
             .statusBarsPadding()
-            .padding(horizontal = 16.dp)
             .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = "Back"
-                        role = Role.Button
-                    }
-                    .springClickable(onClick = onBack),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(col.pillBg)
-                        .border(0.5.dp, col.cardBorder, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    BackArrowIcon(col.ink1, Modifier.size(16.dp))
-                }
-            }
-        }
-        Text(
-            text = DROPPED_TO_YOU,
-            fontSize = 30.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.9).sp,
-            color = col.ink1,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        FromPcCard(ui = ui, a = a)
+        PageBar(DROPPED_TO_YOU, onBack)
+        Box(Modifier.padding(horizontal = Margin)) { FromPcCard(ui = ui, a = a) }
     }
 }

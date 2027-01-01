@@ -81,7 +81,7 @@ class HomePicturesTest {
     @Test fun collections_8() = home(collections(8), whole)
     @Test fun collections_9_dark() = home(collections(9), whole, dark = true)
 
-    /** Quick Send must leave the last row free. */
+    /** Drop must leave the last row free. */
     @Test fun home_end() = home(collections(8), end = true)
     @Test fun home_end_without_types() = home(collections(8).copy(shelfItems = emptyList()), end = true)
     @Test fun home_end_dark() = home(collections(8), dark = true, end = true)
@@ -143,6 +143,22 @@ class HomePicturesTest {
     private fun grid(dark: Boolean) = picture(phone.copy(screenHeight = 4000), dark) {
         ClipsGridScreen(ui = sample(), filter = ClipsFilter.All, homeActions = HomeActions(), onBack = {}, onSelectClip = {}, onRequestThumb = {})
     }
+    /** The title stands next to the back button and gives way to what is at the end of the row. */
+    private fun page(filter: ClipsFilter, config: DeviceConfig = phone, dark: Boolean = false, ui: UiState = sample()) = picture(config, dark) {
+        ClipsGridScreen(ui = ui, filter = filter, homeActions = HomeActions(), onBack = {}, onSelectClip = {}, onRequestThumb = {}, onEditAll = {})
+    }
+    @Test fun page_all() = page(ClipsFilter.All)
+    @Test fun page_favorites() = page(ClipsFilter.Favorites)
+    @Test fun page_type() = page(ClipsFilter.Type("image"))
+    @Test fun page_collection_dark() = page(ClipsFilter.Collection("travel"), dark = true)
+    @Test fun page_long_name() = page(ClipsFilter.Collection("ideas"), ui = crowded())
+    @Test fun page_long_name_small_large_text() = page(ClipsFilter.Collection("ideas"), small.copy(fontScale = 2f), ui = crowded())
+    @Test fun page_private_open() = page(ClipsFilter.Collection("private"), ui = sample().let { ui ->
+        ui.copy(lockedOpen = true, shelfCategories = ui.shelfCategories.map { if (it.locked) it.copy(name = "Private papers and keys of the boathouse") else it })
+    })
+    @Test fun page_all_small_large_text() = page(ClipsFilter.All, small.copy(fontScale = 2f))
+    @Test fun received_dark_small() = page(ClipsFilter.FromPc, small, dark = true)
+    @Test fun received_large_text() = page(ClipsFilter.FromPc, small.copy(fontScale = 2f))
     @Test fun received_light() = picture {
         ClipsGridScreen(ui = sample(), filter = ClipsFilter.FromPc, homeActions = HomeActions(), onBack = {}, onSelectClip = {}, onRequestThumb = {})
     }

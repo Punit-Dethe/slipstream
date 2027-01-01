@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -100,27 +101,11 @@ fun CollectionsScreen(
     BoxWithConstraints(Modifier.fillMaxSize().background(col.bgApp)) {
         val columns = placeColumns(maxWidth)
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = Margin, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                RoundIconButton("Back", onBack, alignment = Alignment.CenterStart) { BackArrowIcon(col.ink1, Modifier.size(16.dp)) }
-                NewCollectionButton(onNewCollection)
-            }
-            Text(
-                text = "Collections",
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.9).sp,
-                color = col.ink1,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = Margin, vertical = 2.dp).semantics { heading() },
-            )
+            PageBar("Collections", onBack) { NewCollectionButton(onNewCollection) }
             LazyColumn(
                 state = pageState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 12.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 18.dp),
+                contentPadding = PaddingValues(top = 8.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 18.dp),
             ) { placeRows(places, columns, ui, onOpenClips, onNewCollection, onEditCollection, onEditAll) }
         }
     }
@@ -160,6 +145,35 @@ internal fun LazyListScope.placeRows(
 @Composable
 internal fun NewCollectionButton(onClick: () -> Unit) =
     RoundIconButton("New Collection", onClick) { PlusIcon(CwTheme.colors.ink1, Modifier.size(19.dp)) }
+
+/** The top of a page that was opened from another one: the way back, its title next to it, and what can be done at the end. */
+@Composable
+internal fun PageBar(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+    val col = CwTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Margin, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RoundIconButton("Back", onBack, alignment = Alignment.CenterStart) { BackArrowIcon(col.ink1, Modifier.size(16.dp)) }
+        Box(Modifier.weight(1f).padding(end = 4.dp)) {
+            CardText {
+                Text(
+                    text = title,
+                    fontSize = 23.sp,
+                    lineHeight = 29.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp,
+                    color = col.ink1,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
+                )
+            }
+        }
+        actions()
+    }
+}
 
 /** A quiet round button that is easier to hit than it looks. */
 @Composable

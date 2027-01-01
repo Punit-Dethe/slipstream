@@ -446,7 +446,7 @@ internal fun NotSyncedBannerCard(
                         }
                         if (q.canQuickSend) {
                             TintedPill(
-                                text = "Quick Send",
+                                text = "Drop",
                                 onClick = { onQuickSend(q) },
                             )
                         }

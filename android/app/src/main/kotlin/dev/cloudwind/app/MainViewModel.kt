@@ -1314,7 +1314,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             queue.stageText(op.text, SendDelivery.QUICK)
                             shelfDb.deleteQuarantinedOp(q.opId, deleteStagedFile = false)
                         }
-                        else -> return@withContext "This change can't be sent with Quick Send"
+                        else -> return@withContext "This change can't be sent with Drop"
                     }
                     SendScheduler.enqueueBackground(app)
                     if (Device.onLocalNetwork(app)) "Sending…" else waitingForPc(settings)
