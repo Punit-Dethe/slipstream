@@ -16,6 +16,7 @@ mod cloud_backup;
 mod copy_dialog;
 mod single_instance;
 mod titlebar;
+mod window_size;
 #[cfg(test)]
 mod accessibility_tests;
 
@@ -159,44 +160,7 @@ fn main() -> anyhow::Result<()> {
 
     let library_controller = library::install(&window, library_backend, library::event_loop_poster());
 
-    // Clamp initial desktop window size so small laptops (e.g. 1366x768 @ 125-150%) never open
-    // clipped below the taskbar.
-    {
-        use slint::winit_030::WinitWindowAccessor;
-        let win_bg = window.clone_strong();
-        let _ = slint::spawn_local(async move {
-            if let Ok(winit) = win_bg.window().winit_window().await {
-                if let Some(monitor) = winit
-                    .current_monitor()
-                    .or_else(|| winit.primary_monitor())
-                    .or_else(|| winit.available_monitors().next())
-                {
-                    let scale = winit.scale_factor().max(0.25) as f32;
-                    let mon_px = monitor.size();
-                    let work_logical = cloudwind_platform::Size {
-                        width: (mon_px.width as f32 / scale).floor() as u32,
-                        height: ((mon_px.height as f32 / scale).floor() as u32).saturating_sub(48),
-                    };
-                    let preferred = cloudwind_platform::Size { width: 1180, height: 760 };
-                    let min_size = cloudwind_platform::Size { width: 720, height: 500 };
-                    // The smallest size must fit too, or the window reaches past the screen
-                    // (1280x720 at 200 %).
-                    let fits = |least: u32, room: u32| least.min(room.max(400)) as f32;
-                    win_bg.set_least_width(fits(min_size.width, work_logical.width));
-                    win_bg.set_least_height(fits(min_size.height, work_logical.height.max(300)));
-                    let clamped =
-                        cloudwind_platform::clamp_window_size_logical(preferred, min_size, work_logical);
-                    if clamped != preferred {
-                        win_bg.window().set_size(slint::LogicalSize::new(
-                            clamped.width as f32,
-                            clamped.height as f32,
-                        ));
-                    }
-                }
-            }
-        });
-    }
-
+    window_size::attach(&window);
     titlebar::attach(&window);
     send::attach(&window, api.clone());
     devices::attach(&window, api.clone());

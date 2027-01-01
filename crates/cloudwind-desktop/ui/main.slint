@@ -43,8 +43,9 @@ export component MainWindow inherits Window {
     title: "Perch";
     icon: @image-url("../../../assets/brand/slipstream-icon-64.png");
     no-frame: TitleBarState.no-frame;
-    preferred-width: 1180px;
-    preferred-height: 760px;
+    // As in src/window_size.rs.
+    preferred-width: 960px;
+    preferred-height: 640px;
     // Lowered on a screen that has less room than this (1280x720 at 200 %).
     in property <length> least-width: 720px;
     in property <length> least-height: 500px;
