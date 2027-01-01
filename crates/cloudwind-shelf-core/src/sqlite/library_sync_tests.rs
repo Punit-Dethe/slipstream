@@ -46,6 +46,42 @@ pub(super) fn snap(s: &SqliteStore) -> LibraryPage {
 }
 
 #[test]
+fn idle_reshare_check_resumes_for_new_work_and_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("local");
+    let a = SqliteStore::open_in_state_dir(&local).unwrap();
+    let b = make(dir.path(), 2);
+    let category = cat(&a, "Notes");
+    a.set_category_shared(&category, false).unwrap();
+    transfer(&b, &a, "b", 50);
+    assert!(!a.library_finish_reshare().unwrap());
+    assert_eq!(
+        a.reshare_checked_at.load(Ordering::Relaxed),
+        a.lock().total_changes()
+    );
+
+    a.set_category_shared(&category, true).unwrap();
+    assert!(!a.library_finish_reshare().unwrap());
+    assert_eq!(a.reshare_checked_at.load(Ordering::Relaxed), u64::MAX);
+    drop(a);
+
+    // The other device remains offline. The fallback should finish the persisted work.
+    let a = SqliteStore::open_in_state_dir(&local).unwrap();
+    a.lock()
+        .execute(
+            "UPDATE library_fields SET value = '0' WHERE kind = 0 AND field = ?1",
+            [super::super::library_sync_schema::RESHARE],
+        )
+        .unwrap();
+    assert!(a.library_finish_reshare().unwrap());
+    assert_eq!(
+        a.reshare_checked_at.load(Ordering::Relaxed),
+        a.lock().total_changes()
+    );
+    assert!(!a.library_finish_reshare().unwrap());
+}
+
+#[test]
 fn merges_fields_and_memberships_without_echo() {
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));

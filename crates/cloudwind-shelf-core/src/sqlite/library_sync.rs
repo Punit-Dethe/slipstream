@@ -2545,9 +2545,25 @@ impl SqliteStore {
     /// or once that took too long. Called periodically.
     pub fn library_finish_reshare(&self) -> Result<bool> {
         let mut conn = self.lock();
+        if self.reshare_checked_at.load(Ordering::Relaxed) == conn.total_changes() {
+            return Ok(false);
+        }
         let tx = conn.transaction().db()?;
         let restamped = super::library_sync_schema::finish_reshare(&tx)?;
+        let pending = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM library_fields WHERE kind = 0 AND field = ?1)",
+                [super::library_sync_schema::RESHARE],
+                |row| row.get(0),
+            )
+            .db()?;
         tx.commit().db()?;
+        let checked_at = if pending {
+            u64::MAX
+        } else {
+            conn.total_changes()
+        };
+        self.reshare_checked_at.store(checked_at, Ordering::Relaxed);
         Ok(restamped)
     }
 
