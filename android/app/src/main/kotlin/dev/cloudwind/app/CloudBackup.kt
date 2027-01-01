@@ -230,6 +230,8 @@ internal class CloudBackup(
     suspend fun signIn(switchAccount: Boolean = false): PendingIntent? =
         signIn { google.authorize(if (switchAccount) null else _state.value.email) }
 
+    suspend fun signInSelected(email: String): PendingIntent? = signIn { google.authorize(email) }
+
     suspend fun answer(data: Intent?) { signIn { google.answer(data) } }
 
     private suspend fun signIn(ask: () -> Grant): PendingIntent? = changing.withLock {

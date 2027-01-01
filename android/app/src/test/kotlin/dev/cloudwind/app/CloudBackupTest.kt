@@ -70,6 +70,12 @@ import org.robolectric.shadows.ShadowStatFs
 @Config(sdk = [30], application = Application::class, manifest = Config.NONE)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class CloudBackupTest {
+    @Test fun explicitSignInAndSwitchChooseAnAccountButRenewalDoesNot() {
+        assertTrue(chooseGoogleAccount(switchAccount = false, signedInEmail = null))
+        assertTrue(chooseGoogleAccount(switchAccount = true, signedInEmail = "current"))
+        assertFalse(chooseGoogleAccount(switchAccount = false, signedInEmail = "current"))
+    }
+
     private val ctx: Context get() = RuntimeEnvironment.getApplication()
     private lateinit var drive: FakeDrive
     private val google = object : GoogleAccess {
@@ -119,6 +125,11 @@ class CloudBackupTest {
     private val state get() = cloud.state.value
     private fun signIn() = runBlocking { cloud.signIn() }
     private fun finish() = cloud.finish { false }
+
+    @Test fun selectedAccountIsPassedToGoogleForAuthorization() = runBlocking {
+        cloud.signInSelected("chosen-account")
+        assertEquals("chosen-account", google.asked.last())
+    }
 
     private fun add(bytes: ByteArray, collection: String = library.createCollection("Files")): String {
         val file = File(ShelfCache.stageDir(ctx), "original").apply { writeBytes(bytes) }

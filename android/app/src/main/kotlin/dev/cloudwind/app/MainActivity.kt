@@ -1,6 +1,7 @@
 package dev.cloudwind.app
 
 import android.app.Activity
+import android.accounts.AccountManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -20,6 +21,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import com.google.android.gms.common.AccountPicker
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -304,14 +306,28 @@ fun Root(vm: MainViewModel, onRequestNotificationsIfNeeded: () -> Unit = {}) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.followCloud() }
     }
     val google = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { vm.signInAnswered(it.data) }
-    val launchSignIn: (Boolean) -> Unit = { switchAccount ->
-        vm.signIn(switchAccount) { screen ->
-            try {
-                google.launch(IntentSenderRequest.Builder(screen).build())
-            } catch (_: ActivityNotFoundException) {
-                vm.signInAnswered(null)
-            }
+    val showGoogle: (android.app.PendingIntent) -> Unit = { screen ->
+        try {
+            google.launch(IntentSenderRequest.Builder(screen).build())
+        } catch (_: ActivityNotFoundException) {
+            vm.signInAnswered(null)
         }
+    }
+    val accountPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val email = if (result.resultCode == Activity.RESULT_OK) result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME) else null
+        if (!email.isNullOrBlank() && (email != ui.cloud.email || ui.cloud.signInAgain)) {
+            vm.signInSelected(email, showGoogle)
+        }
+    }
+    val launchSignIn: (Boolean) -> Unit = { switchAccount ->
+        if (chooseGoogleAccount(switchAccount, ui.cloud.email)) {
+            try {
+                @Suppress("DEPRECATION")
+                accountPicker.launch(AccountPicker.newChooseAccountIntent(null, null, arrayOf("com.google"), true, null, null, null, null))
+            } catch (_: ActivityNotFoundException) {
+                vm.message("Couldn't open Google account chooser.")
+            }
+        } else vm.signIn(false, showGoogle)
     }
     val signIn = { launchSignIn(false) }
     val switchAccount = { launchSignIn(true) }

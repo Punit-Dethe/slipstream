@@ -320,6 +320,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { cloud.signIn(switchAccount)?.let(show) }
     }
 
+    fun signInSelected(email: String, show: (PendingIntent) -> Unit) {
+        viewModelScope.launch { cloud.signInSelected(email)?.let(show) }
+    }
+
     fun signInAnswered(data: Intent?) {
         viewModelScope.launch { cloud.answer(data) }
     }

@@ -27,6 +27,10 @@ import java.util.concurrent.TimeoutException
 internal class Grant(val token: String? = null, val ask: PendingIntent? = null)
 internal class GoogleNetworkException(cause: Throwable) : IOException(cause)
 
+/** Explicit sign-in and account switching need a choice; renewal keeps the current account. */
+internal fun chooseGoogleAccount(switchAccount: Boolean, signedInEmail: String?): Boolean =
+    switchAccount || signedInEmail == null
+
 /** Access to the user's Google Drive. Tests have their own. All calls can take a while. */
 internal interface GoogleAccess {
     /** Why this phone cannot sign in, or null when it can. */
