@@ -1575,8 +1575,8 @@ final class ShelfModel: ObservableObject {
             Category(id: "reading", name: "Reading", color: "#3A2E1B", order: 3, updated: 1)
         ]
         // "home-7" has seven collections, and so on.
-        let wanted = screen.split(separator: "-").dropFirst().first.flatMap { Int($0) } ?? (screen.hasPrefix("collections") ? 30 : 0)
-        if wanted > 0 {
+        let wanted = screen.split(separator: "-").dropFirst().first.flatMap { Int($0) } ?? (screen.hasPrefix("collections") ? 30 : nil)
+        if let wanted {
             let names = ["Recipes for long winter evenings", "Garden", "Gift ideas", "Workshop", "Music"]
             let colors = ["#1A2B45", "#3E1D24", "#1B3328", "#2B3321"]
             for index in categories.count..<max(wanted, categories.count) {

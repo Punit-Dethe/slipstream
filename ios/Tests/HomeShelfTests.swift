@@ -58,6 +58,12 @@ final class HomeShelfTests: XCTestCase {
         XCTAssertEqual(early[2].detail, "Unlocked")
     }
 
+    func testThereAreTwoColumnsOnEveryIPhone() {
+        for width: CGFloat in [375 - 32, 390 - 32, 402 - 32, 430 - 40, 440 - 40] { XCTAssertEqual(PlaceGrid.columns(in: width), 2, "\(width)") }
+        XCTAssertEqual(PlaceGrid.columns(in: 200), 1)
+        XCTAssertEqual(PlaceGrid.columns(in: 780), 5)
+    }
+
     func testNoProtectedItemIsShown() {
         let home = HomeShelf(shelf([category("open")], [
             clip("password", kind: LibraryContent.lockedKind, places: ["open"], secret: "password"),

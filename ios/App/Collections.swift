@@ -44,20 +44,30 @@ struct PlaceGrid: View {
     @ObservedObject var model: ShelfModel
     var places: [Place]
     var open: (Route) -> Void
+    var newCollection: () -> Void
     var syncSettings: (String) -> Void
 
+    @State private var width = UIScreen.main.bounds.width - 2 * Theme.pageMargin
+
     /// Two next to each other on every iPhone, more on a wider screen.
-    private let columns = [GridItem(.adaptive(minimum: 135), spacing: 10)]
+    nonisolated static func columns(in width: CGFloat) -> Int { max(1, Int((width + 10) / (135 + 10))) }
 
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 10) {
+        let columns = Self.columns(in: width)
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: columns), spacing: 10) {
             ForEach(places) { place in
                 Button { open(place.route) } label: { PlaceTile(place: place) }
                     .buttonStyle(CardButtonStyle())
                     .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.cardRadius, style: .continuous))
                     .contextMenu { options(place) }
             }
+            // A place that would stay empty at the end offers a new one.
+            if places.count % columns != 0 {
+                Button(action: newCollection) { NewCollectionTile() }
+                    .buttonStyle(CardButtonStyle())
+            }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
     @ViewBuilder
@@ -83,41 +93,105 @@ struct PlaceGrid: View {
 struct PlaceTile: View {
     var place: Place
 
+    var body: some View {
+        TileFrame { grown in
+            if place.isLocked {
+                MetallicFileGlyph(symbol: place.isUnlocked ? "lock.open" : "lock", size: 34 * grown)
+            } else if place.symbol == "folder.fill" {
+                CollectionFolder(tint: place.tint).frame(width: 38 * grown, height: 38 * grown)
+            } else {
+                Image(systemName: place.symbol)
+                    .font(.system(size: 27 * grown, weight: .regular))
+                    .foregroundStyle(place.tint)
+            }
+        } text: {
+            VStack(spacing: 1) {
+                Text(place.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                Text(place.detail).font(.caption).foregroundStyle(Theme.ink2)
+            }
+            .lineLimit(1)
+        }
+        .background(Theme.card, in: .rect(cornerRadius: Theme.cardRadius, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(place.name), \(place.detail)")
+    }
+}
+
+/// Fills the last place of the grid: a tile that is not there yet, so only its outline.
+private struct NewCollectionTile: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        TileFrame { grown in
+            Image(systemName: "plus")
+                .font(.system(size: 21 * grown, weight: .medium))
+                .foregroundStyle(Theme.ink2)
+        } text: {
+            // As high as a name and a count, so that it stands on the line of the other names. Large text may use both lines.
+            ZStack(alignment: .top) {
+                VStack(spacing: 1) {
+                    Text(" ").font(.subheadline.weight(.semibold))
+                    Text(" ").font(.caption)
+                }
+                Text("New Collection")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.ink2)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+            }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .strokeBorder(Theme.ink.opacity(colorScheme == .dark ? 0.15 : 0.1), lineWidth: 1)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("New Collection")
+    }
+}
+
+/// What the tiles share: an icon above its text, together in the middle.
+private struct TileFrame<Icon: View, Label: View>: View {
+    @ViewBuilder var icon: (CGFloat) -> Icon
+    @ViewBuilder var text: () -> Label
+
     @ScaledMetric(relativeTo: .subheadline) private var scale: CGFloat = 1
     private var grown: CGFloat { min(scale, 1.35) }
 
     var body: some View {
-        VStack(spacing: 1) {
-            Color.clear.overlay {
-                if place.isLocked {
-                    MetallicFileGlyph(symbol: place.isUnlocked ? "lock.open" : "lock", size: 34 * grown)
-                } else {
-                    Image(systemName: place.symbol)
-                        .font(.system(size: 27 * grown, weight: .regular))
-                        .foregroundStyle(place.tint)
-                }
-            }
-            Text(place.name)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.ink)
-                .layoutPriority(1)
-            Text(place.detail)
-                .font(.caption)
-                .foregroundStyle(Theme.ink2)
-                .layoutPriority(1)
+        VStack(spacing: 0) {
+            Color.clear.overlay { icon(grown) }
+            text().layoutPriority(1)
         }
-        .lineLimit(1)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 12)
-        .padding(.top, 10)
-        .padding(.bottom, 14)
+        .padding(.top, 8)
+        .padding(.bottom, 18)
         // As high as a dropped card.
         .frame(height: 124 * grown)
-        .background(Theme.card, in: .rect(cornerRadius: Theme.cardRadius, style: .continuous))
         .contentShape(.rect(cornerRadius: Theme.cardRadius, style: .continuous))
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(place.name), \(place.detail)")
+    }
+}
+
+/// A folder with its back and, in front of it, its cover.
+private struct CollectionFolder: View {
+    var tint: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let s = min(size.width, size.height) / 24
+            func box(_ left: CGFloat, _ top: CGFloat, _ right: CGFloat, _ bottom: CGFloat, _ radius: CGFloat) -> Path {
+                Path(roundedRect: CGRect(x: left * s, y: top * s, width: (right - left) * s, height: (bottom - top) * s), cornerRadius: radius * s)
+            }
+            let cover = box(2.2, 9.6, 21.8, 19.8, 2.4)
+            var back = box(2.2, 4.4, 11.2, 12, 2.2)
+            back.addPath(box(2.2, 6.6, 21.8, 15, 2.2))
+            context.drawLayer { layer in
+                layer.clip(to: cover, options: .inverse)
+                layer.fill(back, with: .color(tint.opacity(0.6)))
+            }
+            context.fill(cover, with: .color(tint))
+        }
     }
 }
 
@@ -145,7 +219,7 @@ struct CollectionsPage: View {
 
     var body: some View {
         ScrollView {
-            PlaceGrid(model: model, places: model.places, open: open, syncSettings: syncSettings)
+            PlaceGrid(model: model, places: model.places, open: open, newCollection: newCollection, syncSettings: syncSettings)
                 .padding(.horizontal, Theme.pageMargin)
                 .padding(.vertical, 12)
         }

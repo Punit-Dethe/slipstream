@@ -140,7 +140,8 @@ struct HomePage<SendMenu: View>: View {
             }
             // The button is higher than a title, which would push the tiles away.
             .padding(.vertical, -8)
-            PlaceGrid(model: model, places: Array(places.prefix(Place.homeLimit)), open: open, syncSettings: syncSettings)
+            PlaceGrid(model: model, places: Array(places.prefix(Place.homeLimit)), open: open, newCollection: newCollection,
+                      syncSettings: syncSettings)
             if places.count > Place.homeLimit { viewMore }
         }
         .padding(.horizontal, margin)
