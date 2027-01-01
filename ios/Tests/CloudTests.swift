@@ -1857,7 +1857,8 @@ final class CloudTests: XCTestCase {
         let key = "test-deletion-" + UUID().uuidString
         defer { try? CloudDeletion.clear(key: key) }
         let original = CloudDeletion(account: AccountMemory.digest("original-account"), signOut: true)
-        try original.save(key: key)
+        do { try original.save(key: key) }
+        catch CloudError.unavailable { throw XCTSkip("This simulator has no keychain") }
         var reopened = try XCTUnwrap(CloudDeletion.load(key: key))
         XCTAssertTrue(reopened.matches("original-account"))
         XCTAssertFalse(reopened.matches("different-account"))
