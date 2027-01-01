@@ -197,9 +197,9 @@ fn card_menu_works_from_the_keyboard_for_every_kind() {
         check_menu_page(ui, &what);
 
         for (row, page) in [
-            (1012, "categories"),
-            (1007, "transforms"),
-            (1008, "send-devices"),
+            (1011, "categories"),
+            (1003, "transforms"),
+            (1009, "send-devices"),
         ] {
             let there = tree(ui.window()).iter().any(|n| n.index() == row);
             if !there {
@@ -329,6 +329,29 @@ fn pills_are_reached_moved_and_opened_from_the_keyboard() {
     key(ui, Key::Escape);
     assert!(!ui.get_pill_menu_color_expanded());
     assert_eq!(pointed_at(ui), 1000);
+    // Every question opens below its row, with the safer answer first; Esc closes it again.
+    for (row, page, first) in [
+        ("Sync", "sync", "Sync with your devices"),
+        ("Lock…", "lock", "Cancel"),
+        ("Clear…", "clear", "Only here"),
+        ("Delete collection", "confirm-delete", "Cancel"),
+    ] {
+        key(ui, Key::Home);
+        for _ in 0..12 {
+            if label_at(ui, pointed_at(ui)) == row {
+                break;
+            }
+            key(ui, Key::DownArrow);
+        }
+        key(ui, Key::Return);
+        assert_eq!(ui.get_pill_menu_page(), page);
+        assert_eq!(label_at(ui, pointed_at(ui)), first, "{page}");
+        check_menu_page(ui, page);
+        key(ui, Key::Escape);
+        assert_eq!(ui.get_pill_menu_page(), "main");
+        assert_eq!(label_at(ui, pointed_at(ui)), row);
+    }
+    key(ui, Key::Home);
     key(ui, Key::UpArrow);
     assert_eq!(label_at(ui, pointed_at(ui)), "Delete collection");
     key(ui, Key::Return);

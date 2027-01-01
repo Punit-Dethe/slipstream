@@ -1248,6 +1248,7 @@ fun CategoryEditorSheet(
     onSave: (name: String, colorHex: String?, switches: CollectionSwitches) -> Unit,
     onDelete: (() -> Unit)? = null,
     switches: Boolean = false,
+    onClear: ((everywhere: Boolean) -> Unit)? = null,
     lock: @Composable () -> Unit = {},
 ) {
     ModalBottomSheet(
@@ -1257,7 +1258,7 @@ fun CategoryEditorSheet(
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { SheetDragHandle() },
     ) {
-        CategoryEditorBody(editing, switches, onSave, onDelete, lock)
+        CategoryEditorBody(editing, switches, onSave, onDelete, onClear, lock = lock)
     }
 }
 
@@ -1267,6 +1268,9 @@ internal fun CategoryEditorBody(
     switches: Boolean,
     onSave: (name: String, colorHex: String?, switches: CollectionSwitches) -> Unit,
     onDelete: (() -> Unit)?,
+    /** Deletes what is in the collection, or only takes it out of there. */
+    onClear: ((everywhere: Boolean) -> Unit)? = null,
+    askToClear: Boolean = false,
     /** The rows for the lock of the collection. */
     lock: @Composable () -> Unit = {},
 ) {
@@ -1378,6 +1382,26 @@ internal fun CategoryEditorBody(
             enabled = name.trim().isNotEmpty(),
             onClick = { onSave(name.trim(), selectedHex, CollectionSwitches(shared, cloud)) },
         )
+        if (editing != null && onClear != null) {
+            var asking by remember(editing.id) { mutableStateOf(askToClear) }
+            if (!asking) {
+                SheetFullButton("Clear Collection", onClick = { asking = true }, bg = col.fillSecondary, fg = col.ink1)
+            } else Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    if (editing.locked) "Delete everything in it? Starred items stay."
+                    else "Delete everything in it? \"Only here\" keeps what is also somewhere else. Starred and protected items stay.",
+                    fontSize = 14.5.sp, lineHeight = 20.sp, color = col.ink2,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val (first, second) = if (editing.locked) "Cancel" to "Delete" else "Only here" to "Everywhere"
+                    SheetFullButton(
+                        first, { if (editing.locked) asking = false else onClear(false) },
+                        Modifier.weight(1f), bg = col.fillSecondary, fg = col.ink1,
+                    )
+                    SheetFullButton(second, { onClear(true) }, Modifier.weight(1f), bg = col.redTint, fg = col.red)
+                }
+            }
+        }
         if (editing != null && onDelete != null) {
             SheetFullButton(
                 text = "Delete Collection",

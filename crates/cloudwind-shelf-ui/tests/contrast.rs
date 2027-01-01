@@ -203,6 +203,18 @@ fn text_and_icons_stand_out_from_what_is_behind_them() {
             }
             check("menu delete", t.get_red(), &[popup], TEXT);
             check(
+                "question, button",
+                t.get_ink(),
+                &[popup, t.get_toast_action_hover()],
+                TEXT,
+            );
+            check(
+                "question, red button, hovered",
+                t.get_red_on_tint(),
+                &[popup, t.get_red_tint_strong()],
+                TEXT,
+            );
+            check(
                 "menu delete, hovered",
                 t.get_red(),
                 &[popup, t.get_red_tint()],
@@ -251,31 +263,31 @@ fn text_and_icons_stand_out_from_what_is_behind_them() {
             check(
                 "suggestion",
                 t.get_ink(),
-                &[t.get_suggest_bg()],
+                &[popup],
                 TEXT,
             );
             check(
                 "suggestion, rest of the name",
                 t.get_ink_2(),
-                &[t.get_suggest_bg()],
+                &[popup],
                 TEXT,
             );
             check(
                 "suggestion, kind and count",
                 t.get_ink_detail(),
-                &[t.get_suggest_bg()],
+                &[popup],
                 TEXT,
             );
             check(
                 "suggestion, selected",
                 t.get_ink(),
-                &[t.get_suggest_bg(), t.get_suggest_hover()],
+                &[popup, popup_hover],
                 TEXT,
             );
             check(
                 "suggestion, selected, the quiet parts",
                 t.get_ink_2(),
-                &[t.get_suggest_bg(), t.get_suggest_hover()],
+                &[popup, popup_hover],
                 TEXT,
             );
             check("device icon", t.get_ink(), &[panel, t.get_chip_bg()], MARK);

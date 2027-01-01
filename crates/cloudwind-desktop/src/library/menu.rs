@@ -229,6 +229,18 @@ fn tab_rows(st: &State, tab: &str, page: Option<&str>) -> Vec<LibMenuRow> {
             text(&format!("Its items are encrypted and leave All and search. Open them with {}.", unlock_name())),
             row("lock", "lock", "Lock"),
         ],
+        Some("clear") => {
+            // What is in a locked collection is nowhere else.
+            if category.locked() {
+                let what = "Everything in it is deleted on all your devices.";
+                return vec![text(what), danger("clear-collection:everywhere", "trash", "Delete everything")];
+            }
+            vec![
+                text("The collection stays. \"Only here\" keeps what is also in All."),
+                danger("clear-collection:here", "trash", "Only here"),
+                danger("clear-collection:everywhere", "trash", "Everywhere"),
+            ]
+        }
         Some("delete") => {
             vec![text("Its items stay in All."), danger("delete-collection", "trash", "Delete collection")]
         }
@@ -248,6 +260,9 @@ fn tab_rows(st: &State, tab: &str, page: Option<&str>) -> Vec<LibMenuRow> {
                 _ => rows.push(submenu("page:lock", "lock", "Lock")),
             }
             rows.push(line());
+            if matches!(category.lock.as_str(), "" | "none" | "open") {
+                rows.push(submenu("page:clear", "slash", "Clear"));
+            }
             rows.push(LibMenuRow { submenu: true, ..danger("page:delete", "trash", "Delete collection") });
             rows
         }
@@ -261,6 +276,7 @@ fn page_title(page: &str) -> &'static str {
         "color" => "Color",
         "stop-backup" => "Stop backing up?",
         "lock" => "Lock this collection?",
+        "clear" => "Delete everything in it?",
         _ => "Delete this collection?",
     }
 }
@@ -345,7 +361,7 @@ impl Library {
         match name {
             "back" => return self.set_menu_page(None),
             "page" => {
-                let page = ["add", "send", "color", "stop-backup", "lock", "delete"].into_iter().find(|page| *page == value);
+                let page = ["add", "send", "color", "stop-backup", "lock", "clear", "delete"].into_iter().find(|page| *page == value);
                 return self.set_menu_page(page);
             }
             // Stays open: an item can go into several.
@@ -416,6 +432,10 @@ impl Library {
             }
             "unlock" => self.unlock_collection(tab),
             "remove-lock" => self.change_collection(tab, "remove-lock", json!({}), done("Lock removed")),
+            "clear-collection" => {
+                let body = json!({ "everywhere": value == "everywhere" });
+                self.change_collection(tab, "clear", body, done("Collection cleared"));
+            }
             "delete-collection" => {
                 self.change_collection(tab, "delete", json!({}), done("Collection deleted"));
             }

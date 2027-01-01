@@ -512,6 +512,29 @@ export component ChevronRightIcon inherits Rectangle {
     }
 }
 
+// Down, or up once what it stands for is open.
+export component ChevronDownIcon inherits Rectangle {
+    in property <color> icon-color: Theme.ink;
+    in property <bool> up: false;
+    width: 10px;
+    height: 10px;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: root.up ? "M 5 15 L 12 8 L 19 15" : "M 5 9 L 12 16 L 19 9";
+    }
+}
+
 export component ChevronLeftIcon inherits Rectangle {
     in property <color> icon-color: Theme.ink;
     width: 10px;

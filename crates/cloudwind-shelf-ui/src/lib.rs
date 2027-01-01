@@ -1327,6 +1327,16 @@ impl ControllerState {
             .apply(window, 1 + self.categories.len(), filter_count);
     }
 
+    /// End the change between collections and kinds at once. Without the last step the pills
+    /// would stay as faded as they were when something else stopped it.
+    fn settle_pills(&mut self, window: &ShelfWindow) {
+        self.pill_timer.stop();
+        self.pill_swap.snap_to(self.filter_mode);
+        let kinds = window.get_filter_pills().row_count();
+        self.pill_swap
+            .apply(window, 1 + self.categories.len(), kinds);
+    }
+
     fn start_pill_transition(
         state_rc: &Rc<RefCell<Self>>,
         window: &ShelfWindow,
@@ -2269,7 +2279,7 @@ impl ControllerState {
         window.set_arriving_item("".into());
         {
             let mut st = state_rc.borrow_mut();
-            st.pill_timer.stop();
+            st.settle_pills(window);
             st.stack_exit_timer.stop();
             st.stack_arrive_timer.stop();
             st.stack_exiting = None;
@@ -3722,9 +3732,7 @@ impl ControllerState {
             s.dragging = true;
             s.drag_item = s.item_by_id(id);
             s.drag_ids = ids;
-            s.pill_timer.stop();
-            let target = s.filter_mode;
-            s.pill_swap.snap_to(target);
+            s.settle_pills(window);
             (index, s.reduced_motion, Rc::clone(&s.card_send_motion))
         };
         if let Some(i) = index {
@@ -7752,17 +7760,7 @@ impl ShelfController {
             let preview = Rc::clone(&self.state.borrow().preview);
             preview.close_now();
             let mut st = self.state.borrow_mut();
-            st.pill_timer.stop();
-            let target = st.filter_mode;
-            st.pill_swap.snap_to(target);
-            let filter_count = st
-                .present_types_cache
-                .as_ref()
-                .filter(|(t, _)| *t == st.active_tab)
-                .map(|(_, types)| types.len())
-                .unwrap_or(0);
-            st.pill_swap
-                .apply(&self.window, 1 + st.categories.len(), filter_count);
+            st.settle_pills(&self.window);
             st.sync_devices(&self.window);
         }
         if was_stack {

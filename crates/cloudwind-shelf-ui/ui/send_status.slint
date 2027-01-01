@@ -5,7 +5,7 @@
 
 import { SendStatusData } from "types.slint";
 import { Theme } from "theme.slint";
-import { CheckIcon, CloseIcon } from "icons.slint";
+import { AlertIcon, CheckIcon, CloseIcon } from "icons.slint";
 
 // Determinate progress ring. While waiting (or before any bytes move) it draws only the empty
 // track; the colored arc appears only with real transfer progress.
@@ -57,44 +57,35 @@ export component SendRing inherits Rectangle {
     }
 }
 
-// Round status glyph: a progress ring, a check for success, "!" for errors.
+// Status glyph: a progress ring, a check for success, a warning sign for errors.
 export component SendStatusGlyph inherits Rectangle {
     in property <SendStatusData> status;
     in property <length> size: 16px;
 
     width: size;
     height: size;
-    border-radius: size / 2;
-    background:
-        status.is-error ? Theme.red-tint :
-        status.is-done ? Theme.green-tint :
-        transparent;
 
     if !status.is-done && !status.is-error : SendRing {
         width: 100%;
         height: 100%;
         progress: status.progress;
         waiting: status.queued;
-        stroke: root.size >= 24px ? 1.4px : 1.7px;
+        ring-color: Theme.toast-icon;
+        stroke: 1.7px;
     }
     if status.is-done : CheckIcon {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: root.size * 0.66;
-        height: root.size * 0.66;
-        icon-color: Theme.green;
+        width: root.size * 0.8;
+        height: root.size * 0.8;
+        icon-color: Theme.toast-icon;
     }
-    if status.is-error : Text {
-        accessible-role: none;
-        width: 100%;
-        height: 100%;
-        text: "!";
-        color: Theme.red;
-        font-family: Theme.font-sans;
-        font-size: root.size * 0.62;
-        font-weight: 800;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    if status.is-error : AlertIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.size * 0.86;
+        height: root.size * 0.86;
+        icon-color: Theme.toast-error;
     }
 }
 
@@ -162,7 +153,8 @@ export component StatusTooltip inherits Rectangle {
     }
 }
 
-// Normal-mode header pill. Sizes to its label up to `limit-width` (210px by default), growing
+// What a send is doing, as plain text beside the search like the other notices (toast.slint).
+// Sizes to its label up to `limit-width` (210px by default), growing
 // leftward from its right edge while keeping the close X pinned at the right edge; labels beyond
 // `limit-width` truncate with an ellipsis.
 export component SendStatusPill inherits Rectangle {
@@ -187,14 +179,6 @@ export component SendStatusPill inherits Rectangle {
 
     width: min(root.natural-width, root.limit-width);
     height: 22px;
-    border-radius: 11px;
-    background: Theme.toast-bg;
-    border-width: 1px;
-    border-color:
-        status.is-error ? Theme.red-border-mid :
-        status.is-done ? Theme.green-border :
-        Theme.toast-border;
-    animate border-color { duration: Theme.anim-fast; }
 
     private property <length> abs-x: self.absolute-position.x;
     private property <length> abs-y: self.absolute-position.y;
@@ -230,7 +214,7 @@ export component SendStatusPill inherits Rectangle {
         accessible-role: AccessibleRole.text;
         accessible-label: root.status.is-error && root.status.full-text != "" ? root.status.full-text : root.status.state-label;
         accessible-live-region: root.status.is-error ? assertive : polite;
-        color: root.status.is-error ? Theme.toast-error : Theme.toast-ink;
+        color: root.status.is-error ? Theme.toast-error : Theme.toast-quiet;
         font-family: Theme.font-sans;
         font-size: 11px;
         font-weight: 500;

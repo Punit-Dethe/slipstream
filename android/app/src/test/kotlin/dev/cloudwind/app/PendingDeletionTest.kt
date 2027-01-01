@@ -92,6 +92,19 @@ class PendingDeletionTest {
     }
 
     @Test
+    fun clearTakesOnlyWhatIsInTheCollectionAndKeepsStarredAndProtected() {
+        val items = listOf(
+            item("plain", listOf("work"), inAll = true),
+            item("elsewhere", listOf("ideas"), inAll = true),
+            item("starred", listOf("work"), inAll = false, favorite = true),
+            item("protected", listOf("work"), inAll = true).copy(secret = "password"),
+            item("two", listOf("ideas", "work"), inAll = false),
+        )
+        assertEquals(listOf("plain", "two") to 2, clearedItems(items, "work"))
+        assertEquals(emptyList<String>() to 0, clearedItems(items, "empty"))
+    }
+
+    @Test
     fun pickerAllowsReAddingAllAndRefusesUntickingLastPlace() {
         val onlyAll = item("a", emptyList(), inAll = true)
         assertFalse(dev.cloudwind.app.ui.canUntickPlaceInPicker(onlyAll, SharedLibrary.ALL_UID, sharedCollections = true))

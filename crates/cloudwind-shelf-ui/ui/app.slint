@@ -32,6 +32,8 @@ import {
     OpenIcon,
     SaveIcon,
     ExportIcon,
+    ChevronDownIcon,
+    DevicesIcon,
     ChevronRightIcon,
     ChevronLeftIcon,
     LockIcon,
@@ -117,19 +119,21 @@ component MenuSlot inherits Rectangle {
 
     width: 100%;
     height: 100%;
-    border-radius: 7px;
+    border-radius: MenuMetrics.row-radius;
     border-width: root.current ? 1.5px : 0px;
     border-color: Theme.card-focus-border;
 }
 
 // A scrolling menu page that follows the keyboard position.
 component MenuPage inherits Flickable {
+    // How high the page may get; what just opened in it may not have all its height yet.
+    in property <length> room: self.height;
     private property <length> follow: MenuCursor.top;
     changed follow => {
         if self.follow >= 0px {
             self.content-y = -clamp(
-                clamp(-self.content-y, self.follow + MenuMetrics.row-height + 6px - self.height, self.follow - 6px),
-                0px, max(0px, self.content-height - self.height));
+                clamp(-self.content-y, self.follow + MenuMetrics.row-height + 6px - self.room, self.follow - 6px),
+                0px, max(0px, self.content-height - self.room));
         }
     }
     @children
@@ -642,15 +646,33 @@ component FilterTabChip inherits Rectangle {
 }
 
 global MenuMetrics {
-    out property <length> row-height: 26px;
-    out property <length> separator-height: 9px;
-    out property <length> padding: 5px;
+    out property <length> row-height: 28px;
+    out property <length> row-radius: 8px;
+    out property <length> separator-height: 11px;
+    out property <length> padding: 6px;
     out property <length> spacing: 1px;
+    out property <length> font-size: 12px;
 
-    // Each page has one separator and one gap per action.
-    public pure function page-height(actions: int) -> length {
-        return 2 * self.padding + actions * (self.row-height + self.spacing) + self.separator-height;
+    public pure function page-height(actions: int, separators: int) -> length {
+        return 2 * self.padding + actions * (self.row-height + self.spacing)
+            + separators * (self.separator-height + self.spacing) - self.spacing;
     }
+}
+
+// The body of every menu and of the search drop-down.
+component MenuSurface inherits Rectangle {
+    border-radius: Theme.radius-menu;
+    background: Theme.popup-bg;
+    border-width: 1px;
+    border-color: Theme.popup-border;
+    drop-shadow-blur: 22px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: Theme.tooltip-shadow;
+    clip: true;
+
+    // Clicks between the rows don't dismiss it or reach what lies behind.
+    TouchArea { mouse-cursor: default; }
+    @children
 }
 
 // One row of a menu. `row` is its number for the keyboard (see `MenuCursor`).
@@ -663,10 +685,13 @@ component MenuRow inherits Rectangle {
     in property <bool> submenu: false;
     in property <bool> checked: false;
     in property <bool> switch-row: false;
+    // What belongs to the row opens below it.
+    in property <bool> expandable: false;
+    in property <bool> expanded: false;
     callback clicked();
 
     height: MenuMetrics.row-height;
-    border-radius: 7px;
+    border-radius: MenuMetrics.row-radius;
     background: enabled && ta.has-hover ? (danger ? Theme.red-tint : Theme.popup-hover) : transparent;
 
     accessible-role: button;
@@ -675,7 +700,8 @@ component MenuRow inherits Rectangle {
     accessible-enabled: root.enabled;
     accessible-checkable: root.checked || root.switch-row;
     accessible-checked: root.checked;
-    accessible-expandable: root.submenu;
+    accessible-expandable: root.submenu || root.expandable;
+    accessible-expanded: root.expanded;
     accessible-item-index: 1000 + root.row-id;
     accessible-action-default => { if root.enabled { root.clicked(); } }
 
@@ -688,10 +714,10 @@ component MenuRow inherits Rectangle {
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
-        spacing: root.switch-row ? 6px : 8px;
+        spacing: 8px;
 
         Rectangle {
-            width: root.switch-row ? 0px : 14px;
+            width: 14px;
             opacity: root.enabled ? 1 : 0.4;
             @children
         }
@@ -702,7 +728,7 @@ component MenuRow inherits Rectangle {
             text: root.text;
             color: !root.enabled ? Theme.ink-3 : root.danger ? Theme.red : Theme.ink;
             font-family: Theme.font-sans;
-            font-size: 11.5px;
+            font-size: MenuMetrics.font-size;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -723,8 +749,10 @@ component MenuRow inherits Rectangle {
             border-radius: 6.5px;
             background: root.checked ? Theme.accent : Theme.pill-chip-border;
             opacity: root.enabled ? 1 : 0.45;
+            animate background { duration: Theme.anim-fast; }
             Rectangle {
                 x: root.checked ? parent.width - self.width - 2px : 2px;
+                animate x { duration: Theme.anim-fast; easing: ease-out; }
                 y: 2px;
                 width: 9px;
                 height: 9px;
@@ -734,16 +762,23 @@ component MenuRow inherits Rectangle {
         }
 
         if root.checked && !root.switch-row : CheckIcon {
-            y: 7px;
+            y: 8px;
             width: 12px;
             height: 12px;
             icon-color: Theme.accent;
         }
 
         if root.submenu : ChevronRightIcon {
-            y: 8px;
+            y: 9px;
             width: 10px;
             height: 10px;
+            icon-color: Theme.ink-detail;
+        }
+        if root.expandable : ChevronDownIcon {
+            y: 9px;
+            width: 10px;
+            height: 10px;
+            up: root.expanded;
             icon-color: Theme.ink-detail;
         }
     }
@@ -759,11 +794,84 @@ component CollectionSwitchRow inherits MenuRow {
     switch-row: true;
 }
 
+// Opens below its row, in place.
+component MenuDrawer inherits Rectangle {
+    in property <bool> open;
+    in property <length> full;
+    private property <length> shown: root.open ? root.full : 0px;
+    animate shown { duration: Theme.anim-fast; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    height: root.shown;
+    opacity: root.full > 0px ? root.shown / root.full : 0;
+    clip: true;
+}
+
+// What a row asks before it does something: a sentence and two buttons.
+component MenuQuestion inherits VerticalLayout {
+    in property <string> text;
+    padding-left: 8px;
+    padding-right: 8px;
+    padding-top: 2px;
+    padding-bottom: 7px;
+    spacing: 8px;
+    Text {
+        text: root.text;
+        color: Theme.ink-2;
+        font-family: Theme.font-sans;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        @children
+    }
+}
+
+component MenuButton inherits Rectangle {
+    in property <int> row-id: -1;
+    in property <string> text;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 26px;
+    horizontal-stretch: 1;
+    preferred-width: 40px;
+    border-radius: 7px;
+    background: root.danger ? (ta.has-hover ? Theme.red-tint-strong : Theme.red-tint)
+        : ta.has-hover ? Theme.toast-action-hover : Theme.popup-hover;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: true;
+    accessible-item-index: 1000 + root.row-id;
+    accessible-action-default => { root.clicked(); }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Text {
+        accessible-role: none;
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        color: root.danger ? Theme.red-on-tint : Theme.ink;
+        font-family: Theme.font-sans;
+        font-size: 11.5px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    MenuSlot {
+        row-id: root.row-id;
+        activated => { root.clicked(); }
+    }
+}
+
 component MenuSeparator inherits Rectangle {
     height: MenuMetrics.separator-height;
     Rectangle {
         x: 8px;
-        y: 4px;
+        y: 5px;
         width: parent.width - 16px;
         height: 1px;
         background: Theme.popup-separator;
@@ -862,19 +970,20 @@ export component ShelfWindow inherits Window {
         ? root.near-offset + root.side-width + 16px + root.preview-reserve : root.row-max-width + root.canvas-slack;
     private property <length> base-canvas-height: root.vertical
         ? root.side-length + root.canvas-slack : root.near-offset + root.shelf-height + 16px + root.preview-reserve;
-    out property <length> shelf-canvas-width: root.category-menu-open
+    private property <bool> any-menu: root.category-menu-open || root.pill-menu-open;
+    out property <length> shelf-canvas-width: root.any-menu
         ? max(root.base-canvas-width, root.menu-canvas-width) : root.base-canvas-width;
-    out property <length> shelf-canvas-height: root.category-menu-open
+    out property <length> shelf-canvas-height: root.any-menu
         ? max(root.base-canvas-height, root.menu-canvas-height) : root.base-canvas-height;
     callback menu-canvas-changed();
-    changed menu-canvas-width => { if root.category-menu-open { root.menu-canvas-changed(); } }
-    changed menu-canvas-height => { if root.category-menu-open { root.menu-canvas-changed(); } }
+    changed menu-canvas-width => { if root.any-menu { root.menu-canvas-changed(); } }
+    changed menu-canvas-height => { if root.any-menu { root.menu-canvas-changed(); } }
+    changed any-menu => { root.menu-canvas-changed(); }
     changed category-menu-open => {
         if !root.category-menu-open {
             root.menu-card = root.empty-card;
             root.category-menu-page = "main";
         }
-        root.menu-canvas-changed();
     }
 
     // Menu anchor and geometry are in monitor work-area coordinates. The canvas is flush
@@ -885,7 +994,7 @@ export component ShelfWindow inherits Window {
         : root.edge == NotchEdge.left ? 0px : (root.work-width - root.width) / 2;
     private property <length> canvas-top: root.edge == NotchEdge.bottom ? root.work-height - root.height
         : root.edge == NotchEdge.top ? 0px : (root.work-height - root.height) / 2;
-    private property <length> menu-width: min(212px, max(1px, root.work-width - 12px));
+    private property <length> menu-width: min(224px, max(1px, root.work-width - 12px));
     // Right-click on a card inside a multi-selection: Send, Delete, Move and the paste stack
     // act on all of it (0 = just the clicked card).
     private property <int> menu-sel-n: root.menu-card.selected && root.selected-count > 1 ? root.selected-count : 0;
@@ -901,37 +1010,44 @@ export component ShelfWindow inherits Window {
         ? MenuMetrics.page-height(7 + (root.menu-delete-everywhere-visible ? 1 : 0)
             + (root.menu-can-open ? 1 : 0)
             + (root.menu-can-show-context ? 1 : 0)
-            + (root.menu-card.secret-unlocked ? 1 : 0))
+            + (root.menu-card.secret-unlocked ? 1 : 0), 3)
         : MenuMetrics.page-height(7 + (root.menu-delete-everywhere-visible ? 1 : 0)
             + (root.menu-can-open ? 1 : 0) + (root.menu-can-reveal ? 1 : 0)
             + (root.menu-can-copy-plain ? 1 : 0) + (root.menu-can-transform ? 1 : 0)
             + (root.menu-can-show-context ? 1 : 0)
-            + (root.menu-card.can-save ? 1 : 0) - (root.menu-card.in-locked ? 1 : 0));
+            + (root.menu-card.can-save ? 1 : 0) - (root.menu-card.in-locked ? 1 : 0), 3);
     private property <int> transform-page-actions: 1
         + (root.menu-card.kind == CardKind.text ? 5 : root.menu-card.kind == CardKind.color ? 3 : 1);
-    private property <length> transform-page-height: MenuMetrics.page-height(root.transform-page-actions);
-    private property <length> category-page-height: MenuMetrics.page-height(2 + root.categories.length);
-    private property <length> send-devices-page-height: MenuMetrics.page-height(1 + root.sendable-device-count);
+    private property <length> transform-page-height: MenuMetrics.page-height(root.transform-page-actions, 1);
+    private property <length> category-page-height: MenuMetrics.page-height(2 + root.categories.length, 1);
+    private property <length> send-devices-page-height: MenuMetrics.page-height(1 + root.sendable-device-count, 1);
     private property <length> menu-height: min(
         root.category-menu-page == "main" ? root.main-menu-height
             : root.category-menu-page == "transforms" ? root.transform-page-height
             : root.category-menu-page == "send-devices" ? root.send-devices-page-height
             : root.category-page-height,
         540px, max(1px, root.work-height - 12px));
+    // The collection menu keeps its room while rows of it open and close.
+    private property <length> menu-reach: !root.pill-menu-open ? root.menu-height
+        : min(root.pill-menu-cat-id == "all" ? 150px : root.pill-menu-lock == 0 ? 320px : 340px, max(1px, root.work-height - 12px));
+    private property <length> menu-x: root.pill-menu-open ? root.pill-menu-x : root.category-menu-x;
+    private property <length> menu-y: root.pill-menu-open ? root.pill-menu-y : root.category-menu-y;
+    private property <bool> menu-up: root.menu-y + root.menu-reach + 6px > root.work-height;
     private property <length> menu-left: clamp(
-        root.category-menu-x + (root.category-menu-x + root.menu-width + 6px > root.work-width ? -root.menu-width : 0px),
+        root.menu-x + (root.menu-x + root.menu-width + 6px > root.work-width ? -root.menu-width : 0px),
         6px, max(6px, root.work-width - root.menu-width - 6px));
     private property <length> menu-top: clamp(
-        root.category-menu-y + (root.category-menu-y + root.menu-height + 6px > root.work-height ? -root.menu-height : 0px),
-        6px, max(6px, root.work-height - root.menu-height - 6px));
-    private property <length> menu-canvas-width: min(root.work-width, 2px + (
+        root.menu-y + (root.menu-up ? -root.menu-reach : 0px),
+        6px, max(6px, root.work-height - root.menu-reach - 6px));
+    // With room for the shadow.
+    private property <length> menu-canvas-width: min(root.work-width, 24px + (
         root.edge == NotchEdge.left ? root.menu-left + root.menu-width
         : root.edge == NotchEdge.right ? root.work-width - root.menu-left
         : 2 * max(root.work-width / 2 - root.menu-left, root.menu-left + root.menu-width - root.work-width / 2)));
-    private property <length> menu-canvas-height: min(root.work-height, 2px + (
-        root.edge == NotchEdge.top ? root.menu-top + root.menu-height
+    private property <length> menu-canvas-height: min(root.work-height, 30px + (
+        root.edge == NotchEdge.top ? root.menu-top + root.menu-reach
         : root.edge == NotchEdge.bottom ? root.work-height - root.menu-top
-        : 2 * max(root.work-height / 2 - root.menu-top, root.menu-top + root.menu-height - root.work-height / 2)));
+        : 2 * max(root.work-height / 2 - root.menu-top, root.menu-top + root.menu-reach - root.work-height / 2)));
     out property <length> shelf-extra-spacing: root.shelf-height - root.effective-top-inset - 206px;
     // Row body width (top/bottom). Medium fits 4 cards when <=4 items and expands to 920px;
     // Large/XL fit 5/6 cards before expanding to their tier max width; XS/S clamp to tier max.
@@ -1190,14 +1306,17 @@ export component ShelfWindow inherits Window {
     in-out property <int> pill-menu-lock: 0;
     // What the system asks with: "Windows Hello", "Touch ID", …
     in property <string> unlock-name: "Windows Hello";
-    // "lock", "open", "close" or "remove"
+    // "lock", "open", "close", "remove", "clear" or "clear-everywhere"
     callback lock-action(id: string, action: string);
     callback lock-finished(action: string, id: string, error: string);
-    // "main", "confirm-delete", "backup-off" or "lock"
+    // What is open below its row: "main" (nothing), "sync", "backup-off", "lock", "clear" or
+    // "confirm-delete"
     in-out property <string> pill-menu-page: "main";
     in property <[CategoryColorSwatch]> color-swatches-muted;
     in property <[CategoryColorSwatch]> color-swatches-tonal;
     pure callback category-color-info(hex: string) -> CategoryColorSwatch;
+    private property <bool> pill-menu-can-clear: root.pill-menu-cat-id != "all"
+        && (root.pill-menu-lock == 0 || root.pill-menu-lock == 2);
     private property <CategoryColorSwatch> pill-menu-current-swatch: root.category-color-info(root.pill-menu-color);
     out property <string> pill-menu-color-name: root.pill-menu-current-swatch.name;
     private property <length> pill-swatch-drawer-h: root.pill-menu-color-expanded ? 76px : 0px;
@@ -1485,7 +1604,7 @@ export component ShelfWindow inherits Window {
     callback stack-toggle-card(id: string);
     // Alt+S: queue the selection (or the focused card) in on-screen order and arm at once.
     callback stack-add-selection();
-    // Right-click "Create stack" / "Add to stack": queue this card (or its selection) and go live.
+    // Right-click "Add to stack": queue this card (or its selection) and go live.
     callback stack-create(id: string);
     callback stack-arm();
     // Kept for compatibility with tests/hosts; Option A closes & clears on Esc / × instead of pausing.
@@ -1719,12 +1838,16 @@ export component ShelfWindow inherits Window {
     // with the rows below; `tests/keyboard.rs` compares them.
     pure function menu-mask() -> int {
         if root.pill-menu-open {
-            return root.pill-menu-page == "confirm-delete" ? 128 + 256
-                : root.pill-menu-page == "backup-off" ? 512 + 1024 + 2048
-                : root.pill-menu-page == "lock" ? 4096 + 8192
-                : (root.pill-menu-cat-id != "all" ? 1 + 8 + 64 + (root.pill-menu-lock == 3 ? 0 : 16) : 0)
-                    + (root.pill-menu-lock == 0 ? 2 : 0) + (root.pill-menu-private ? 0 : 4)
-                    + (root.pill-menu-lock == 1 || root.pill-menu-lock == 2 ? 32 : 0);
+            let page = root.pill-menu-page;
+            let all = root.pill-menu-cat-id == "all";
+            return (all ? 0 : 1 + 2 + 64 + 16384 + (root.pill-menu-lock == 3 ? 0 : 128))
+                + (page == "sync" && root.pill-menu-lock == 0 ? 4 : 0)
+                + (all || (page == "sync" && !root.pill-menu-private) ? 8 : 0)
+                + (page == "backup-off" ? 16 + 32 : 0)
+                + (page == "lock" ? 256 + 512 : 0)
+                + (root.pill-menu-lock == 1 || root.pill-menu-lock == 2 ? 1024 : 0)
+                + (root.pill-menu-can-clear ? 2048 : 0) + (page == "clear" ? 4096 + 8192 : 0)
+                + (page == "confirm-delete" ? 32768 + 65536 : 0);
         }
         if root.category-menu-page == "transforms" {
             return 1 + (root.menu-card.kind == CardKind.text ? 62 : root.menu-card.kind == CardKind.link ? 64
@@ -1738,18 +1861,19 @@ export component ShelfWindow inherits Window {
         }
         let secret = root.menu-card.secret-concealed;
         let open = !secret || root.menu-card.secret-unlocked;
-        return (secret ? 1 + 4 : 0) + 2
-            + (root.menu-can-open ? 8 : 0) + (root.menu-can-reveal ? 16 : 0)
-            + (root.menu-can-show-context ? 32 : 0) + (root.menu-can-copy-plain ? 64 : 0)
-            + (root.menu-can-transform ? 128 : 0) + (open && root.has-sendable-device ? 256 : 0)
-            + (root.menu-card.can-save && !secret && root.menu-card.save-state == "" ? 512 : 0)
-            + (secret ? 0 : 1024) + 2048 + 4096 + (root.menu-card.in-locked ? 0 : 8192)
+        return (secret ? 1 : 0) + 2
+            + (root.menu-can-copy-plain ? 4 : 0) + (root.menu-can-transform ? 8 : 0)
+            + (root.menu-can-open ? 16 : 0) + (root.menu-can-reveal ? 32 : 0)
+            + (root.menu-can-show-context ? 64 : 0) + 128
+            + (root.menu-card.can-save && !secret && root.menu-card.save-state == "" ? 256 : 0)
+            + (open && root.has-sendable-device ? 512 : 0)
+            + 1024 + 2048 + (root.menu-card.in-locked ? 0 : 4096)
             + (root.menu-sel-n > 0 || (!root.menu-card.favorite && open) ? 16384 : 0)
             + (root.menu-delete-everywhere-visible && !root.menu-card.favorite && open ? 32768 : 0);
     }
 
     pure function menu-rows() -> int {
-        return root.pill-menu-open ? 14
+        return root.pill-menu-open ? 17
             : root.category-menu-page == "categories" ? 2 + root.categories.length
             : root.category-menu-page == "send-devices" ? 1 + root.devices.length : 16;
     }
@@ -1767,18 +1891,43 @@ export component ShelfWindow inherits Window {
         MenuCursor.pressed = -1;
         if MenuCursor.current >= 0 {
             MenuCursor.current = page != "main" ? root.menu-first()
-                : from == "transforms" ? 7 : from == "send-devices" ? 8 : 12;
+                : from == "transforms" ? 3 : from == "send-devices" ? 9 : 11;
         }
     }
 
     function open-pill-menu-page(page: string) {
         let from = root.pill-menu-page;
         root.pill-menu-page = page;
+        if page != "main" { root.pill-menu-color-expanded = false; }
         MenuCursor.top = -1px;
         MenuCursor.pressed = -1;
         if MenuCursor.current >= 0 {
-            MenuCursor.current = page != "main" ? root.menu-first()
-                : from == "confirm-delete" ? 6 : from == "lock" ? 4 : 2;
+            MenuCursor.current = page == "sync" ? (from == "backup-off" || root.pill-menu-lock != 0 ? 3 : 2)
+                : page == "backup-off" ? 4 : page == "lock" ? 8 : page == "clear" ? 12 : page == "confirm-delete" ? 15
+                : from == "confirm-delete" ? 14 : from == "clear" ? 11 : from == "lock" ? 7
+                : from == "sync" ? 1 : root.pill-menu-cat-id == "all" ? 3 : 1;
+        }
+    }
+
+    // A second press on the row closes what it opened.
+    function toggle-pill-menu-page(page: string) {
+        root.open-pill-menu-page(root.pill-menu-page == page || (page == "sync" && root.pill-menu-page == "backup-off") ? "main" : page);
+    }
+
+    function toggle-pill-colors() {
+        let open = !root.pill-menu-color-expanded;
+        root.pill-menu-page = "main";
+        root.pill-menu-color-expanded = open;
+    }
+
+    function toggle-pill-backup() {
+        if root.pill-menu-cloud-off {
+            root.category-set-cloud(root.pill-menu-cat-id, true);
+        } else if root.pill-menu-page == "backup-off" {
+            root.open-pill-menu-page("main");
+        } else {
+            // Ask once whether what is already in Drive stays.
+            root.open-pill-menu-page("backup-off");
         }
     }
 
@@ -1793,7 +1942,7 @@ export component ShelfWindow inherits Window {
     // opens below the colour row.
     function menu-step(step: int) {
         let at = MenuCursor.current;
-        let drawer = root.pill-menu-open && root.pill-menu-page == "main" && root.pill-menu-color-expanded;
+        let drawer = root.pill-menu-open && root.pill-menu-color-expanded;
         if drawer && at >= 100 {
             let to = step > 0 ? (at < 106 ? at + 6 : at < 112 ? 112 : root.cursor-step(root.menu-mask(), root.menu-rows(), 0, 1)) : (at == 112 ? 106 : at >= 106 ? at - 6 : 0);
             MenuCursor.current = to;
@@ -1828,10 +1977,12 @@ export component ShelfWindow inherits Window {
             let right = ev.text == Key.RightArrow;
             if at >= 100 {
                 MenuCursor.current = clamp(at + (right ? 1 : -1), 100, 112);
+            } else if root.pill-menu-open && (right ? at == 4 || at == 8 || at == 12 || at == 15 : at == 5 || at == 9 || at == 13 || at == 16) {
+                root.menu-step(right ? 1 : -1);
             } else if !root.pill-menu-open && !right && page != "main" {
                 root.open-card-menu-page("main");
             } else if !root.pill-menu-open && right && page == "main"
-                && (at == 7 || at == 12 || (at == 8 && root.sendable-device-count > 1)) {
+                && (at == 3 || at == 11 || (at == 9 && root.sendable-device-count > 1)) {
                 MenuCursor.pressed = at;
             }
         } else if ev.text == Key.Escape || root.is-menu-key(ev) {
@@ -1840,7 +1991,7 @@ export component ShelfWindow inherits Window {
                 root.pill-menu-color-expanded = false;
                 if at >= 100 { MenuCursor.current = 0; }
             } else if ev.text == Key.Escape && root.pill-menu-open && page != "main" {
-                root.open-pill-menu-page("main");
+                root.open-pill-menu-page(page == "backup-off" && root.pill-menu-cat-id != "all" ? "sync" : "main");
             } else if ev.text == Key.Escape && !root.pill-menu-open && page != "main" {
                 root.open-card-menu-page("main");
             } else {
@@ -1929,7 +2080,7 @@ export component ShelfWindow inherits Window {
         let along = root.vertical ? ly : lx;
         let depth = at-start ? along : (root.vertical ? cards-row.height : cards-row.width) - along;
         // Until the devices are out the drag stays on Quick Send.
-        if depth <= root.send-square && (!root.send-open || root.send-spread < 1) {
+        if depth <= root.send-square && (!root.send-open || root.send-spread < 0.9) {
             return 0;
         }
         if !root.send-open {
@@ -2161,8 +2312,8 @@ export component ShelfWindow inherits Window {
         root.pill-menu-color = tab.color-hex;
         root.pill-menu-color-expanded = false;
         root.pill-menu-page = "main";
-        root.pill-menu-x = x;
-        root.pill-menu-y = y;
+        root.pill-menu-x = root.canvas-left + x;
+        root.pill-menu-y = root.canvas-top + y;
         MenuCursor.current = -1;
         MenuCursor.top = -1px;
         MenuCursor.pressed = -1;
@@ -3414,6 +3565,15 @@ export component ShelfWindow inherits Window {
                                     spacing: Theme.tab-gap;
                                     alignment: start;
 
+                                    // Without cards there are no kinds to choose from.
+                                    if root.filter-pills.length == 0 : Text {
+                                        accessible-label: self.text;
+                                        text: "Nothing to filter here";
+                                        color: Theme.ink-detail;
+                                        font-family: Theme.font-sans;
+                                        font-size: Theme.tab-font-size;
+                                        vertical-alignment: center;
+                                    }
                                     for fp[i] in root.filter-pills : FilterTabChip {
                                         chip: fp;
                                         key-index: 3 + i;
@@ -4154,529 +4314,15 @@ export component ShelfWindow inherits Window {
                 }
             }
 
-            // Category pill right-click menu (S7 + S8): colour swatches, Private toggle, Delete category.
-            if root.pill-menu-open : pill-menu-layer := Rectangle {
-                width: 100%;
-                height: 100%;
-                background: Theme.menu-backdrop;
-
-                TouchArea {
-                    width: 100%;
-                    height: 100%;
-                    clicked => { root.close-pill-menu(); }
-                    pointer-event(ev) => {
-                        if ev.kind == PointerEventKind.down && ev.button != PointerEventButton.left {
-                            root.close-pill-menu();
-                        }
-                    }
-                    scroll-event(ev) => {
-                        root.close-pill-menu();
-                        accept
-                    }
-                }
-
-                pill-menu-box := Rectangle {
-                    x: clamp(root.pill-menu-x - pill-menu-layer.absolute-position.x, 6px, max(6px, parent.width - self.width - 6px));
-                    y: clamp(root.pill-menu-y - pill-menu-layer.absolute-position.y, 6px, max(6px, parent.height - self.height - 6px));
-                    width: min(196px, max(164px, parent.width - 12px));
-                    height: min(
-                        root.pill-menu-page == "main" ? pill-main-col.preferred-height
-                            : root.pill-menu-page == "backup-off" ? pill-backup-col.preferred-height
-                            : root.pill-menu-page == "lock" ? pill-lock-col.preferred-height
-                            : pill-confirm-col.preferred-height,
-                        parent.height - 12px
-                    );
-                    border-radius: Theme.radius-menu;
-                    background: Theme.popup-bg;
-                    border-width: 1px;
-                    border-color: Theme.popup-border;
-                    clip: true;
-
-                    // Swallow clicks on the menu chrome so they don't dismiss it.
-                    TouchArea {}
-
-                    MenuPage {
-                        visible: root.pill-menu-page == "main";
-                        width: parent.width;
-                        height: parent.height;
-                        content-width: self.width;
-                        content-height: pill-main-col.preferred-height;
-
-                        pill-main-col := VerticalLayout {
-                            width: parent.width;
-                            height: self.preferred-height;
-                            padding: 5px;
-                            spacing: 1px;
-
-                            // F4: Compact "Colour" row showing current choice (swatch dot + name, or
-                            // "None"). Clicking expands inline into the 6x2 swatches + None; picking
-                            // one applies it and collapses the drawer.
-                            if root.pill-menu-cat-id != "all" : VerticalLayout {
-                                spacing: 0px;
-
-                                Rectangle {
-                                    height: MenuMetrics.row-height;
-                                    border-radius: 7px;
-                                    background: color-row-ta.has-hover ? Theme.popup-hover : transparent;
-
-                                    accessible-role: button;
-                                    accessible-label: "Colour: " + root.pill-menu-current-swatch.name;
-                                    accessible-expandable: true;
-                                    accessible-expanded: root.pill-menu-color-expanded;
-                                    accessible-item-index: 1000;
-                                    accessible-action-default => { color-row-ta.clicked(); }
-
-                                    MenuSlot {
-                                        row-id: 0;
-                                        activated => { color-row-ta.clicked(); }
-                                    }
-
-                                    color-row-ta := TouchArea {
-                                        mouse-cursor: pointer;
-                                        clicked => {
-                                            root.pill-menu-color-expanded = !root.pill-menu-color-expanded;
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        padding-left: 8px;
-                                        padding-right: 8px;
-                                        spacing: 8px;
-
-                                        Rectangle {
-                                            width: 14px;
-                                            PaletteIcon {
-                                                x: 0.5px;
-                                                y: 6.5px;
-                                                width: 13px;
-                                                height: 13px;
-                                                icon-color: Theme.ink-2;
-                                            }
-                                        }
-
-                                        Text {
-                                            accessible-role: none;
-                                            horizontal-stretch: 1;
-                                            text: "Colour";
-                                            color: Theme.ink;
-                                            font-family: Theme.font-sans;
-                                            font-size: 11.5px;
-                                            vertical-alignment: center;
-                                        }
-
-                                        // Current colour chip in the same pill style as the "None" chip.
-                                        Rectangle {
-                                            y: (parent.height - self.height) / 2;
-                                            height: 18px;
-                                            width: min(100px, current-color-chip.preferred-width);
-                                            border-radius: 9px;
-                                            background: root.pill-menu-color-expanded
-                                                ? Theme.pill-chip-active-bg
-                                                : color-row-ta.has-hover ? Theme.pill-chip-hover-bg : transparent;
-                                            border-width: 1px;
-                                            border-color: root.pill-menu-color-expanded ? Theme.pill-chip-active-border : Theme.pill-chip-border;
-
-                                            current-color-chip := HorizontalLayout {
-                                                padding-left: 6px;
-                                                padding-right: 7px;
-                                                spacing: 4px;
-                                                alignment: center;
-
-                                                if root.pill-menu-current-swatch.hex == "" : SlashIcon {
-                                                    y: 4px;
-                                                    width: 10px;
-                                                    height: 10px;
-                                                    icon-color: Theme.ink-2;
-                                                }
-
-                                                if root.pill-menu-current-swatch.hex != "" : Rectangle {
-                                                    y: 5px;
-                                                    width: 8px;
-                                                    height: 8px;
-                                                    border-radius: 4px;
-                                                    background: root.pill-menu-current-swatch.color;
-                                                    border-width: 1px;
-                                                    border-color: Theme.swatch-dot-border;
-                                                }
-
-                                                Text {
-                                                    accessible-role: none;
-                                                    text: root.pill-menu-current-swatch.name;
-                                                    color: root.pill-menu-current-swatch.hex != "" ? Theme.ink : Theme.ink-2;
-                                                    font-family: Theme.font-sans;
-                                                    font-size: 10px;
-                                                    font-weight: 500;
-                                                    vertical-alignment: center;
-                                                    overflow: elide;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Inline animated swatch drawer: 6 hues x 2 shades + None.
-                                Rectangle {
-                                    height: root.pill-swatch-drawer-h;
-                                    opacity: root.pill-swatch-drawer-h / 76px;
-                                    clip: true;
-
-                                    if root.pill-swatch-drawer-h > 0px || root.pill-menu-color-expanded : VerticalLayout {
-                                        x: 0px;
-                                        y: 0px;
-                                        width: parent.width;
-                                        height: 76px;
-                                        padding-left: 8px;
-                                        padding-right: 8px;
-                                        padding-top: 4px;
-                                        padding-bottom: 4px;
-                                        spacing: 5px;
-
-                                        HorizontalLayout {
-                                            height: 20px;
-                                            alignment: space-between;
-
-                                            for sw[i] in root.color-swatches-muted : ColorSwatch {
-                                                row-id: 100 + i;
-                                                swatch-color: sw.color;
-                                                selected: root.pill-menu-color == sw.hex;
-                                                enabled: root.pill-menu-color-expanded;
-                                                accessible-name: sw.name;
-                                                clicked => { root.choose-color(sw.hex); }
-                                            }
-                                        }
-
-                                        HorizontalLayout {
-                                            height: 20px;
-                                            alignment: space-between;
-
-                                            for sw[i] in root.color-swatches-tonal : ColorSwatch {
-                                                row-id: 106 + i;
-                                                swatch-color: sw.color;
-                                                selected: root.pill-menu-color == sw.hex;
-                                                enabled: root.pill-menu-color-expanded;
-                                                accessible-name: sw.name;
-                                                clicked => { root.choose-color(sw.hex); }
-                                            }
-                                        }
-
-                                        HorizontalLayout {
-                                            height: 18px;
-                                            alignment: start;
-
-                                            Rectangle {
-                                                height: 18px;
-                                                width: none-row.preferred-width;
-                                                border-radius: 9px;
-                                                background: root.pill-menu-color == ""
-                                                    ? Theme.pill-chip-active-bg
-                                                    : none-ta.has-hover ? Theme.popup-hover : transparent;
-                                                border-width: 1px;
-                                                border-color: root.pill-menu-color == "" ? Theme.pill-chip-active-border : Theme.pill-chip-border;
-
-                                                accessible-role: radio-button;
-                                                accessible-label: "None";
-                                                accessible-enabled: root.pill-menu-color-expanded;
-                                                accessible-checkable: true;
-                                                accessible-checked: root.pill-menu-color == "";
-                                                accessible-item-index: 1112;
-                                                accessible-action-default => { none-ta.clicked(); }
-
-                                                MenuSlot {
-                                                    row-id: 112;
-                                                    border-radius: 9px;
-                                                    activated => { root.choose-color(""); }
-                                                }
-
-                                                none-ta := TouchArea {
-                                                    enabled: root.pill-menu-color-expanded;
-                                                    mouse-cursor: root.pill-menu-color-expanded ? pointer : default;
-                                                    clicked => { root.choose-color(""); }
-                                                }
-
-                                                none-row := HorizontalLayout {
-                                                    padding-left: 6px;
-                                                    padding-right: 7px;
-                                                    spacing: 3px;
-                                                    alignment: center;
-
-                                                    SlashIcon {
-                                                        y: 4px;
-                                                        width: 10px;
-                                                        height: 10px;
-                                                        icon-color: root.pill-menu-color == "" ? Theme.ink : Theme.ink-2;
-                                                    }
-
-                                                    Text {
-                                                        accessible-role: none;
-                                                        text: "None";
-                                                        color: root.pill-menu-color == "" ? Theme.ink : Theme.ink-2;
-                                                        font-family: Theme.font-sans;
-                                                        font-size: 10px;
-                                                        font-weight: 500;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if root.pill-menu-cat-id != "all" : MenuSeparator {}
-
-                            // A locked collection always syncs.
-                            if root.pill-menu-lock == 0 : CollectionSwitchRow {
-                                row-id: 1;
-                                text: "Sync with your devices";
-                                checked: !root.pill-menu-private;
-                                clicked => {
-                                    root.category-toggle-private(root.pill-menu-cat-id);
-                                    root.close-pill-menu();
-                                }
-                            }
-
-                            CollectionSwitchRow {
-                                row-id: 2;
-                                text: "Back up to Google Drive";
-                                checked: !root.pill-menu-cloud-off;
-                                enabled: !root.pill-menu-private;
-                                clicked => {
-                                    if root.pill-menu-cloud-off {
-                                        root.category-set-cloud(root.pill-menu-cat-id, true);
-                                        root.close-pill-menu();
-                                    } else {
-                                        // Ask once whether what is already in Drive stays.
-                                        root.open-pill-menu-page("backup-off");
-                                    }
-                                }
-                            }
-
-                            if root.pill-menu-cat-id != "all" : MenuRow {
-                                row-id: 3;
-                                text: "Shortcut…";
-                                clicked => {
-                                    root.close-pill-menu();
-                                    root.category-shortcut(root.pill-menu-cat-id);
-                                }
-                                // A keycap.
-                                Rectangle {
-                                    y: 7.5px;
-                                    width: 13px;
-                                    height: 11px;
-                                    border-radius: 2.5px;
-                                    border-width: 1.2px;
-                                    border-color: Theme.ink-2;
-                                    Rectangle { y: 6.5px; x: 3.5px; width: 6px; height: 1.2px; background: Theme.ink-2; }
-                                }
-                            }
-
-                            if root.pill-menu-cat-id != "all" && root.pill-menu-lock != 3 : MenuSeparator {}
-
-                            if root.pill-menu-cat-id != "all" && root.pill-menu-lock != 3 : MenuRow {
-                                row-id: 4;
-                                text: root.pill-menu-lock == 0 ? "Lock…"
-                                    : root.pill-menu-lock == 1 ? "Unlock" : "Lock now";
-                                clicked => {
-                                    if root.pill-menu-lock == 0 && !root.pill-menu-private {
-                                        root.open-pill-menu-page("lock");
-                                    } else {
-                                        root.close-pill-menu();
-                                        root.lock-action(root.pill-menu-cat-id, root.pill-menu-lock == 0 ? "lock"
-                                            : root.pill-menu-lock == 1 ? "open" : "close");
-                                    }
-                                }
-                                LockIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; open: root.pill-menu-lock == 1; }
-                            }
-                            if root.pill-menu-lock == 1 || root.pill-menu-lock == 2 : MenuRow {
-                                row-id: 5;
-                                text: "Remove lock";
-                                clicked => {
-                                    root.close-pill-menu();
-                                    root.lock-action(root.pill-menu-cat-id, "remove");
-                                }
-                            }
-                            if root.pill-menu-cat-id != "all" : MenuSeparator {}
-
-                            if root.pill-menu-cat-id != "all" : MenuRow {
-                                row-id: 6;
-                                text: "Delete collection";
-                                danger: true;
-                                clicked => { root.open-pill-menu-page("confirm-delete"); }
-                                TrashIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.red; }
-                            }
-                        }
-                    }
-
-                    pill-confirm-col := VerticalLayout {
-                        visible: root.pill-menu-page == "confirm-delete";
-                        padding: 5px;
-                        spacing: 1px;
-
-                        VerticalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            padding-top: 5px;
-                            padding-bottom: 5px;
-                            spacing: 3px;
-
-                            Text {
-                                text: "Delete \"" + root.pill-menu-cat-name + "\"?";
-                                color: Theme.ink;
-                                font-family: Theme.font-sans;
-                                font-size: 11.5px;
-                                font-weight: 600;
-                                overflow: elide;
-                            }
-
-                            Text {
-                                text: root.pill-menu-lock == 0 ? "Its items stay in All."
-                                    : "Everything in it is deleted on all your devices.";
-                                color: Theme.ink-2;
-                                font-family: Theme.font-sans;
-                                font-size: 10.5px;
-                                wrap: word-wrap;
-                            }
-                        }
-
-                        MenuSeparator {}
-
-                        MenuRow {
-                            row-id: 7;
-                            text: "Cancel";
-                            clicked => { root.close-pill-menu(); }
-                        }
-
-                        MenuRow {
-                            row-id: 8;
-                            text: "Delete collection";
-                            danger: true;
-                            clicked => {
-                                root.category-delete(root.pill-menu-cat-id);
-                                root.close-pill-menu();
-                            }
-                            TrashIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.red; }
-                        }
-                    }
-
-                    // Turning "Back up to Google Drive" off: keep what is in Drive (default) or
-                    // remove it from Drive. Nothing is deleted on any device either way.
-                    pill-backup-col := VerticalLayout {
-                        visible: root.pill-menu-page == "backup-off";
-                        padding: 5px;
-                        spacing: 1px;
-
-                        VerticalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            padding-top: 5px;
-                            padding-bottom: 5px;
-                            spacing: 3px;
-
-                            Text {
-                                text: "Stop backing up \"" + root.pill-menu-cat-name + "\"?";
-                                color: Theme.ink;
-                                font-family: Theme.font-sans;
-                                font-size: 11.5px;
-                                font-weight: 600;
-                                overflow: elide;
-                            }
-
-                            Text {
-                                text: "It stays on your devices either way.";
-                                color: Theme.ink-2;
-                                font-family: Theme.font-sans;
-                                font-size: 10.5px;
-                                wrap: word-wrap;
-                            }
-                        }
-
-                        MenuSeparator {}
-
-                        MenuRow {
-                            row-id: 9;
-                            text: "Keep what's in Drive";
-                            clicked => {
-                                root.category-backup-off(root.pill-menu-cat-id, false);
-                                root.close-pill-menu();
-                            }
-                        }
-
-                        MenuRow {
-                            row-id: 10;
-                            text: "Remove it from Drive";
-                            clicked => {
-                                root.category-backup-off(root.pill-menu-cat-id, true);
-                                root.close-pill-menu();
-                            }
-                        }
-
-                        MenuRow {
-                            row-id: 11;
-                            text: "Cancel";
-                            clicked => { root.close-pill-menu(); }
-                        }
-                    }
-
-                    pill-lock-col := VerticalLayout {
-                        visible: root.pill-menu-page == "lock";
-                        padding: 5px;
-                        spacing: 1px;
-
-                        VerticalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            padding-top: 5px;
-                            padding-bottom: 5px;
-                            spacing: 3px;
-
-                            Text {
-                                text: "Lock \"" + root.pill-menu-cat-name + "\"?";
-                                color: Theme.ink;
-                                font-family: Theme.font-sans;
-                                font-size: 11.5px;
-                                font-weight: 600;
-                                overflow: elide;
-                            }
-
-                            Text {
-                                text: "Its items are encrypted and leave All and search. Open them with " + root.unlock-name + ".";
-                                color: Theme.ink-2;
-                                font-family: Theme.font-sans;
-                                font-size: 10.5px;
-                                wrap: word-wrap;
-                            }
-                        }
-
-                        MenuSeparator {}
-
-                        MenuRow {
-                            row-id: 12;
-                            text: "Lock";
-                            clicked => {
-                                root.close-pill-menu();
-                                root.lock-action(root.pill-menu-cat-id, "lock");
-                            }
-                            LockIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
-                        }
-
-                        MenuRow {
-                            row-id: 13;
-                            text: "Cancel";
-                            clicked => { root.close-pill-menu(); }
-                        }
-                    }
-                }
-            }
-
             // Search suggestions: a list under the search field, as many whole rows as fit.
             if root.search-suggestions-open && root.search-suggestions.length > 0
                 && !root.is-stack && root.mode == UiShelfMode.normal
                 && !root.show-about && !root.category-menu-open && !root.pill-menu-open
-                && !root.preview.active : Rectangle {
+                && !root.preview.active : MenuSurface {
                 private property <length> body-w: root.vertical ? root.side-width : root.shelf-width;
                 private property <length> body-h: root.vertical ? root.side-length : root.shelf-height;
                 private property <length> row-h: 32px;
-                private property <length> inset: 6px;
+                private property <length> inset: MenuMetrics.padding;
                 private property <int> rows: clamp(
                     floor((self.body-h - CardMetrics.search-y - CardMetrics.search-row-height - 16px - 2 * self.inset) / self.row-h),
                     1, root.search-suggestions.length);
@@ -4690,14 +4336,6 @@ export component ShelfWindow inherits Window {
                 y: CardMetrics.search-y + root.effective-top-inset + CardMetrics.search-row-height + 4px;
                 width: min(290px, self.body-w - 16px);
                 height: self.rows * self.row-h + 2 * self.inset;
-                border-radius: 16px;
-                background: Theme.suggest-bg;
-                drop-shadow-blur: 28px;
-                drop-shadow-offset-y: 10px;
-                drop-shadow-color: Theme.tooltip-shadow;
-
-                // Clicks between the rows don't reach the cards.
-                TouchArea { mouse-cursor: default; }
 
                 Flickable {
                     x: parent.inset;
@@ -4714,8 +4352,8 @@ export component ShelfWindow inherits Window {
                         private property <bool> selected: i == root.search-suggestion-index;
                         y: i * 32px;
                         height: 32px;
-                        border-radius: 10px;
-                        background: self.selected ? Theme.suggest-hover : transparent;
+                        border-radius: MenuMetrics.row-radius;
+                        background: self.selected ? Theme.popup-hover : transparent;
                         accessible-role: button;
                         accessible-label: sug.label + ", " + sug.category-label;
                         accessible-item-selectable: true;
@@ -5010,6 +4648,488 @@ export component ShelfWindow inherits Window {
             }
         }
 
+        // Right-click menu of a collection (and, with one switch, of All). Small at first: what
+        // needs more room opens in place, under its row. Lies over the shelf, like the card menu.
+        if root.pill-menu-open : Rectangle {
+            width: 100%;
+            height: 100%;
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                clicked => { root.close-pill-menu(); }
+                pointer-event(ev) => {
+                    if ev.kind == PointerEventKind.down && ev.button != PointerEventButton.left {
+                        root.close-pill-menu();
+                    }
+                }
+                scroll-event(ev) => {
+                    root.close-pill-menu();
+                    accept
+                }
+            }
+
+            MenuSurface {
+                x: root.menu-left - root.canvas-left;
+                y: root.menu-top - root.canvas-top + (root.menu-up ? root.menu-reach - self.height : 0px);
+                width: root.menu-width;
+                height: min(pill-main-col.preferred-height, root.menu-reach);
+
+                MenuPage {
+                    width: parent.width;
+                    height: parent.height;
+                    room: root.menu-reach;
+                    content-width: self.width;
+                    content-height: pill-main-col.preferred-height;
+
+                    pill-main-col := VerticalLayout {
+                        width: parent.width;
+                        height: self.preferred-height;
+                        padding: MenuMetrics.padding;
+                        spacing: MenuMetrics.spacing;
+
+                        // The colour it has now; the swatches open below.
+                        if root.pill-menu-cat-id != "all" : VerticalLayout {
+                            spacing: 0px;
+
+                            Rectangle {
+                                height: MenuMetrics.row-height;
+                                border-radius: MenuMetrics.row-radius;
+                                background: color-row-ta.has-hover ? Theme.popup-hover : transparent;
+
+                                accessible-role: button;
+                                accessible-label: "Colour: " + root.pill-menu-current-swatch.name;
+                                accessible-enabled: true;
+                                accessible-expandable: true;
+                                accessible-expanded: root.pill-menu-color-expanded;
+                                accessible-item-index: 1000;
+                                accessible-action-default => { color-row-ta.clicked(); }
+
+                                MenuSlot {
+                                    row-id: 0;
+                                    activated => { color-row-ta.clicked(); }
+                                }
+
+                                color-row-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.toggle-pill-colors();
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 8px;
+
+                                    Rectangle {
+                                        width: 14px;
+                                        PaletteIcon {
+                                            x: 0.5px;
+                                            y: 7.5px;
+                                            width: 13px;
+                                            height: 13px;
+                                            icon-color: Theme.ink-2;
+                                        }
+                                    }
+
+                                    Text {
+                                        accessible-role: none;
+                                        horizontal-stretch: 1;
+                                        text: "Colour";
+                                        color: Theme.ink;
+                                        font-family: Theme.font-sans;
+                                        font-size: MenuMetrics.font-size;
+                                        vertical-alignment: center;
+                                    }
+
+                                    // Current colour chip in the same pill style as the "None" chip.
+                                    Rectangle {
+                                        y: (parent.height - self.height) / 2;
+                                        height: 18px;
+                                        width: min(100px, current-color-chip.preferred-width);
+                                        border-radius: 9px;
+                                        background: root.pill-menu-color-expanded
+                                            ? Theme.pill-chip-active-bg
+                                            : color-row-ta.has-hover ? Theme.pill-chip-hover-bg : transparent;
+                                        border-width: 1px;
+                                        border-color: root.pill-menu-color-expanded ? Theme.pill-chip-active-border : Theme.pill-chip-border;
+
+                                        current-color-chip := HorizontalLayout {
+                                            padding-left: 6px;
+                                            padding-right: 7px;
+                                            spacing: 4px;
+                                            alignment: center;
+
+                                            if root.pill-menu-current-swatch.hex == "" : SlashIcon {
+                                                y: 4px;
+                                                width: 10px;
+                                                height: 10px;
+                                                icon-color: Theme.ink-2;
+                                            }
+
+                                            if root.pill-menu-current-swatch.hex != "" : Rectangle {
+                                                y: 5px;
+                                                width: 8px;
+                                                height: 8px;
+                                                border-radius: 4px;
+                                                background: root.pill-menu-current-swatch.color;
+                                                border-width: 1px;
+                                                border-color: Theme.swatch-dot-border;
+                                            }
+
+                                            Text {
+                                                accessible-role: none;
+                                                text: root.pill-menu-current-swatch.name;
+                                                color: root.pill-menu-current-swatch.hex != "" ? Theme.ink : Theme.ink-2;
+                                                font-family: Theme.font-sans;
+                                                font-size: 10px;
+                                                font-weight: 500;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Inline animated swatch drawer: 6 hues x 2 shades + None.
+                            Rectangle {
+                                height: root.pill-swatch-drawer-h;
+                                opacity: root.pill-swatch-drawer-h / 76px;
+                                clip: true;
+
+                                if root.pill-swatch-drawer-h > 0px || root.pill-menu-color-expanded : VerticalLayout {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    height: 76px;
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    padding-top: 4px;
+                                    padding-bottom: 4px;
+                                    spacing: 5px;
+
+                                    HorizontalLayout {
+                                        height: 20px;
+                                        alignment: space-between;
+
+                                        for sw[i] in root.color-swatches-muted : ColorSwatch {
+                                            row-id: 100 + i;
+                                            swatch-color: sw.color;
+                                            selected: root.pill-menu-color == sw.hex;
+                                            enabled: root.pill-menu-color-expanded;
+                                            accessible-name: sw.name;
+                                            clicked => { root.choose-color(sw.hex); }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        height: 20px;
+                                        alignment: space-between;
+
+                                        for sw[i] in root.color-swatches-tonal : ColorSwatch {
+                                            row-id: 106 + i;
+                                            swatch-color: sw.color;
+                                            selected: root.pill-menu-color == sw.hex;
+                                            enabled: root.pill-menu-color-expanded;
+                                            accessible-name: sw.name;
+                                            clicked => { root.choose-color(sw.hex); }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        height: 18px;
+                                        alignment: start;
+
+                                        Rectangle {
+                                            height: 18px;
+                                            width: none-row.preferred-width;
+                                            border-radius: 9px;
+                                            background: root.pill-menu-color == ""
+                                                ? Theme.pill-chip-active-bg
+                                                : none-ta.has-hover ? Theme.popup-hover : transparent;
+                                            border-width: 1px;
+                                            border-color: root.pill-menu-color == "" ? Theme.pill-chip-active-border : Theme.pill-chip-border;
+
+                                            accessible-role: radio-button;
+                                            accessible-label: "None";
+                                            accessible-enabled: root.pill-menu-color-expanded;
+                                            accessible-checkable: true;
+                                            accessible-checked: root.pill-menu-color == "";
+                                            accessible-item-index: 1112;
+                                            accessible-action-default => { none-ta.clicked(); }
+
+                                            MenuSlot {
+                                                row-id: 112;
+                                                border-radius: 9px;
+                                                activated => { root.choose-color(""); }
+                                            }
+
+                                            none-ta := TouchArea {
+                                                enabled: root.pill-menu-color-expanded;
+                                                mouse-cursor: root.pill-menu-color-expanded ? pointer : default;
+                                                clicked => { root.choose-color(""); }
+                                            }
+
+                                            none-row := HorizontalLayout {
+                                                padding-left: 6px;
+                                                padding-right: 7px;
+                                                spacing: 3px;
+                                                alignment: center;
+
+                                                SlashIcon {
+                                                    y: 4px;
+                                                    width: 10px;
+                                                    height: 10px;
+                                                    icon-color: root.pill-menu-color == "" ? Theme.ink : Theme.ink-2;
+                                                }
+
+                                                Text {
+                                                    accessible-role: none;
+                                                    text: "None";
+                                                    color: root.pill-menu-color == "" ? Theme.ink : Theme.ink-2;
+                                                    font-family: Theme.font-sans;
+                                                    font-size: 10px;
+                                                    font-weight: 500;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.pill-menu-cat-id != "all" : MenuRow {
+                            row-id: 1;
+                            text: "Sync";
+                            detail: root.pill-menu-private ? "Off" : "On";
+                            expandable: true;
+                            expanded: root.pill-menu-page == "sync" || root.pill-menu-page == "backup-off";
+                            clicked => { root.toggle-pill-menu-page("sync"); }
+                            DevicesIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        }
+
+                        // All has nothing but its backup.
+                        if root.pill-menu-cat-id == "all" : CollectionSwitchRow {
+                            row-id: 3;
+                            text: "Back up to Google Drive";
+                            checked: !root.pill-menu-cloud-off;
+                            clicked => { root.toggle-pill-backup(); }
+                        }
+
+                        if root.pill-menu-cat-id != "all" : MenuDrawer {
+                            open: root.pill-menu-page == "sync";
+                            full: sync-body.preferred-height;
+                            sync-body := VerticalLayout {
+                                visible: parent.open;
+                                width: parent.width;
+                                height: self.preferred-height;
+                                padding-top: 2px;
+                                padding-bottom: 2px;
+                                spacing: MenuMetrics.spacing;
+
+                                // A locked collection always syncs.
+                                if root.pill-menu-lock == 0 : CollectionSwitchRow {
+                                    row-id: 2;
+                                    text: "Your devices";
+                                    accessible-label: "Sync with your devices";
+                                    checked: !root.pill-menu-private;
+                                    clicked => { root.category-toggle-private(root.pill-menu-cat-id); }
+                                }
+                                CollectionSwitchRow {
+                                    row-id: 3;
+                                    text: "Google Drive";
+                                    accessible-label: "Back up to Google Drive";
+                                    checked: !root.pill-menu-cloud-off;
+                                    enabled: !root.pill-menu-private;
+                                    clicked => { root.toggle-pill-backup(); }
+                                }
+                            }
+                        }
+
+                        // Turning the backup off: keep what is in Drive or remove it there. Nothing
+                        // is deleted on any device either way.
+                        MenuDrawer {
+                            open: root.pill-menu-page == "backup-off";
+                            full: backup-body.preferred-height;
+                            backup-body := MenuQuestion {
+                                visible: parent.open;
+                                width: parent.width;
+                                height: self.preferred-height;
+                                text: "Stop backing up. Keep the copy that is in Drive? It stays on your devices either way.";
+                                MenuButton {
+                                    row-id: 4;
+                                    text: "Keep";
+                                    accessible-label: "Keep what's in Drive";
+                                    clicked => {
+                                        root.category-backup-off(root.pill-menu-cat-id, false);
+                                        root.close-pill-menu();
+                                    }
+                                }
+                                MenuButton {
+                                    row-id: 5;
+                                    text: "Remove";
+                                    accessible-label: "Remove it from Drive";
+                                    danger: true;
+                                    clicked => {
+                                        root.category-backup-off(root.pill-menu-cat-id, true);
+                                        root.close-pill-menu();
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.pill-menu-cat-id != "all" : MenuSeparator {}
+
+                        if root.pill-menu-cat-id != "all" : MenuRow {
+                            row-id: 6;
+                            text: "Shortcut…";
+                            clicked => {
+                                root.close-pill-menu();
+                                root.category-shortcut(root.pill-menu-cat-id);
+                            }
+                            // A keycap.
+                            Rectangle {
+                                y: 8.5px;
+                                width: 13px;
+                                height: 11px;
+                                border-radius: 2.5px;
+                                border-width: 1.2px;
+                                border-color: Theme.ink-2;
+                                Rectangle { y: 6.5px; x: 3.5px; width: 6px; height: 1.2px; background: Theme.ink-2; }
+                            }
+                        }
+
+                        if root.pill-menu-cat-id != "all" && root.pill-menu-lock != 3 : MenuRow {
+                            row-id: 7;
+                            text: root.pill-menu-lock == 0 ? "Lock…"
+                                : root.pill-menu-lock == 1 ? "Unlock" : "Lock now";
+                            clicked => {
+                                if root.pill-menu-lock == 0 && !root.pill-menu-private {
+                                    root.toggle-pill-menu-page("lock");
+                                } else {
+                                    root.close-pill-menu();
+                                    root.lock-action(root.pill-menu-cat-id, root.pill-menu-lock == 0 ? "lock"
+                                        : root.pill-menu-lock == 1 ? "open" : "close");
+                                }
+                            }
+                            LockIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; open: root.pill-menu-lock == 1; }
+                        }
+                        MenuDrawer {
+                            open: root.pill-menu-page == "lock";
+                            full: lock-body.preferred-height;
+                            lock-body := MenuQuestion {
+                                visible: parent.open;
+                                width: parent.width;
+                                height: self.preferred-height;
+                                text: "Its items are encrypted and leave All and search. Open them with " + root.unlock-name + ".";
+                                MenuButton {
+                                    row-id: 8;
+                                    text: "Cancel";
+                                    clicked => { root.open-pill-menu-page("main"); }
+                                }
+                                MenuButton {
+                                    row-id: 9;
+                                    text: "Lock";
+                                    clicked => {
+                                        root.close-pill-menu();
+                                        root.lock-action(root.pill-menu-cat-id, "lock");
+                                    }
+                                }
+                            }
+                        }
+                        if root.pill-menu-lock == 1 || root.pill-menu-lock == 2 : MenuRow {
+                            row-id: 10;
+                            text: "Remove lock";
+                            clicked => {
+                                root.close-pill-menu();
+                                root.lock-action(root.pill-menu-cat-id, "remove");
+                            }
+                            CloseIcon { x: 1px; y: 8.5px; width: 11px; height: 11px; icon-color: Theme.ink-2; }
+                        }
+
+                        if root.pill-menu-cat-id != "all" : MenuSeparator {}
+
+                        if root.pill-menu-can-clear : MenuRow {
+                            row-id: 11;
+                            text: "Clear…";
+                            clicked => { root.toggle-pill-menu-page("clear"); }
+                            SlashIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        }
+                        MenuDrawer {
+                            open: root.pill-menu-page == "clear";
+                            full: clear-body.preferred-height;
+                            clear-body := MenuQuestion {
+                                visible: parent.open;
+                                width: parent.width;
+                                height: self.preferred-height;
+                                text: root.pill-menu-lock == 0
+                                    ? "Delete everything in \"" + root.pill-menu-cat-name + "\"? \"Only here\" keeps what is also in All."
+                                    : "Delete everything in \"" + root.pill-menu-cat-name + "\" on all your devices?";
+                                // What is in a locked collection is nowhere else.
+                                MenuButton {
+                                    row-id: 12;
+                                    text: root.pill-menu-lock == 0 ? "Only here" : "Cancel";
+                                    clicked => {
+                                        if root.pill-menu-lock == 0 {
+                                            root.close-pill-menu();
+                                            root.lock-action(root.pill-menu-cat-id, "clear");
+                                        } else {
+                                            root.open-pill-menu-page("main");
+                                        }
+                                    }
+                                }
+                                MenuButton {
+                                    row-id: 13;
+                                    text: root.pill-menu-lock == 0 ? "Everywhere" : "Delete";
+                                    danger: true;
+                                    clicked => {
+                                        root.close-pill-menu();
+                                        root.lock-action(root.pill-menu-cat-id, "clear-everywhere");
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.pill-menu-cat-id != "all" : MenuRow {
+                            row-id: 14;
+                            text: "Delete collection";
+                            danger: true;
+                            clicked => { root.toggle-pill-menu-page("confirm-delete"); }
+                            TrashIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.red; }
+                        }
+                        MenuDrawer {
+                            open: root.pill-menu-page == "confirm-delete";
+                            full: delete-body.preferred-height;
+                            delete-body := MenuQuestion {
+                                visible: parent.open;
+                                width: parent.width;
+                                height: self.preferred-height;
+                                text: root.pill-menu-lock == 0 ? "Its items stay in All."
+                                    : "Everything in it is deleted on all your devices.";
+                                MenuButton {
+                                    row-id: 15;
+                                    text: "Cancel";
+                                    clicked => { root.open-pill-menu-page("main"); }
+                                }
+                                MenuButton {
+                                    row-id: 16;
+                                    text: "Delete";
+                                    danger: true;
+                                    clicked => {
+                                        root.category-delete(root.pill-menu-cat-id);
+                                        root.close-pill-menu();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if root.category-menu-open : menu-layer := Rectangle {
             width: 100%;
             height: 100%;
@@ -5037,19 +5157,11 @@ export component ShelfWindow inherits Window {
                 }
             }
 
-            menu-box := Rectangle {
+            menu-box := MenuSurface {
                 x: root.menu-left - root.canvas-left;
                 y: root.menu-top - root.canvas-top;
                 width: root.menu-width;
                 height: root.menu-height;
-                border-radius: Theme.radius-menu;
-                background: Theme.popup-bg;
-                border-width: 1px;
-                border-color: Theme.popup-border;
-                clip: true;
-
-                // Swallow clicks on the menu chrome so they don't dismiss it.
-                TouchArea {}
 
                 if root.category-menu-page == "main" : MenuPage {
                     width: 100%;
@@ -5069,7 +5181,7 @@ export component ShelfWindow inherits Window {
                                 root.close-card-menu();
                                 root.card-unlock(id);
                             }
-                            LockIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.orange; }
+                            LockIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
                         if root.menu-card.secret-concealed && root.menu-card.secret-unlocked : MenuRow {
@@ -5081,7 +5193,7 @@ export component ShelfWindow inherits Window {
                                 root.close-card-menu();
                                 root.card-lock(id);
                             }
-                            LockIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                            LockIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
                         if root.menu-card.secret-concealed : MenuRow {
@@ -5092,7 +5204,7 @@ export component ShelfWindow inherits Window {
                                 root.close-card-menu();
                                 root.card-copy(id);
                             }
-                            CopyIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                            CopyIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
                         if !root.menu-card.secret-concealed : MenuRow {
@@ -5103,56 +5215,11 @@ export component ShelfWindow inherits Window {
                                 root.close-card-menu();
                                 root.menu-copy(id);
                             }
-                            CopyIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
-                        }
-
-                        if root.menu-card.secret-concealed : MenuRow {
-                            row-id: 2;
-                            text: "Rename title";
-                            clicked => {
-                                let id = root.menu-card.id;
-                                root.close-card-menu();
-                                root.open-edit-clip(id);
-                            }
-                            EditIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
-                        }
-
-                        if root.menu-can-open : MenuRow {
-                            row-id: 3;
-                            text: "Open";
-                            clicked => {
-                                let id = root.menu-card.id;
-                                root.close-card-menu();
-                                root.card-open(id);
-                            }
-                            OpenIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
-                        }
-
-                        if root.menu-can-reveal : MenuRow {
-                            row-id: 4;
-                            text: "Show in folder";
-                            clicked => {
-                                let id = root.menu-card.id;
-                                root.close-card-menu();
-                                root.card-reveal(id);
-                            }
-                            FolderIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
-                        }
-
-                        if root.menu-can-show-context : MenuRow {
-                            row-id: 5;
-                            text: root.menu-card.is-quick-send ? "Show in Drop" : "Show in All";
-                            detail: root.mac-keys ? "⌘G" : "Ctrl+G";
-                            clicked => {
-                                let id = root.menu-card.id;
-                                root.close-card-menu();
-                                root.show-in-context(id);
-                            }
-                            HistoryIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                            CopyIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
                         if root.menu-can-copy-plain : MenuRow {
-                            row-id: 6;
+                            row-id: 2;
                             text: "Copy as plain text";
                             detail: root.mac-keys ? "⇧↵" : "Shift+Enter";
                             clicked => {
@@ -5160,19 +5227,94 @@ export component ShelfWindow inherits Window {
                                 root.close-card-menu();
                                 root.card-copy-plain(id);
                             }
-                            CopyIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                            CopyIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
                         if root.menu-can-transform : MenuRow {
-                            row-id: 7;
+                            row-id: 3;
                             text: "Transform & copy";
                             submenu: true;
                             clicked => { root.open-card-menu-page("transforms"); }
-                            TransformIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                            TransformIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
-                        if !root.menu-card.secret-concealed || root.menu-card.secret-unlocked : MenuRow {
+                        MenuSeparator {}
+
+                        if root.menu-can-open : MenuRow {
+                            row-id: 4;
+                            text: "Open";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.card-open(id);
+                            }
+                            OpenIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        }
+
+                        if root.menu-can-reveal : MenuRow {
+                            row-id: 5;
+                            text: "Show in folder";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.card-reveal(id);
+                            }
+                            FolderIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        }
+
+                        if root.menu-can-show-context : MenuRow {
+                            row-id: 6;
+                            text: root.menu-card.is-quick-send ? "Show in Drop" : "Show in All";
+                            detail: root.mac-keys ? "⌘G" : "Ctrl+G";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.show-in-context(id);
+                            }
+                            HistoryIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        }
+
+                        if root.menu-card.secret-concealed : MenuRow {
+                            row-id: 7;
+                            text: "Rename title";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.open-edit-clip(id);
+                            }
+                            EditIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        }
+
+                        if !root.menu-card.secret-concealed : MenuRow {
+                            row-id: 7;
+                            text: root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link ? "Edit clip" : "Rename";
+                            detail: root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link
+                                ? (root.mac-keys ? "⌘E" : "Ctrl+E")
+                                : (root.mac-keys ? "⌘R" : "Ctrl+R");
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.open-edit-clip(id);
+                            }
+                            EditIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        }
+
+                        if root.menu-card.can-save && !root.menu-card.secret-concealed : MenuRow {
                             row-id: 8;
+                            text: root.menu-card.save-state == "saved" ? "Saved to device" : root.menu-card.save-state == "saving" ? "Saving" : "Save to device";
+                            enabled: root.menu-card.save-state == "";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.card-save(id);
+                            }
+                            ExportIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; state: root.menu-card.save-state; }
+                        }
+
+                        MenuSeparator {}
+
+                        if !root.menu-card.secret-concealed || root.menu-card.secret-unlocked : MenuRow {
+                            row-id: 9;
                             text: root.menu-sel-n > 0 ? "Send " + root.menu-sel-n + " items" : "Send to device";
                             enabled: root.has-sendable-device;
                             submenu: root.sendable-device-count > 1;
@@ -5186,43 +5328,14 @@ export component ShelfWindow inherits Window {
                                     root.card-send(id);
                                 }
                             }
-                            SendIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.accent; }
+                            SendIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
-                        if root.menu-card.can-save && !root.menu-card.secret-concealed : MenuRow {
-                            row-id: 9;
-                            text: root.menu-card.save-state == "saved" ? "Saved to device" : root.menu-card.save-state == "saving" ? "Saving" : "Save to device";
-                            enabled: root.menu-card.save-state == "";
-                            clicked => {
-                                let id = root.menu-card.id;
-                                root.close-card-menu();
-                                root.card-save(id);
-                            }
-                            ExportIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; state: root.menu-card.save-state; }
-                        }
-
-                        if !root.menu-card.secret-concealed : MenuRow {
-                            row-id: 10;
-                            text: root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link ? "Edit clip" : "Rename";
-                            detail: root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link
-                                ? (root.mac-keys ? "⌘E" : "Ctrl+E")
-                                : (root.mac-keys ? "⌘R" : "Ctrl+R");
-                            clicked => {
-                                let id = root.menu-card.id;
-                                root.close-card-menu();
-                                root.open-edit-clip(id);
-                            }
-                            EditIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
-                        }
-
-                        // Unified Paste-style Stack action: creates a live stack when none is active,
-                        // or adds/removes in the active stack without an unarmed middle state.
+                        // One action for the paste stack: the first card starts it.
                         MenuRow {
-                            row-id: 11;
-                            text: root.stack-armed
-                                ? (root.menu-sel-n > 0 ? "Add " + root.menu-sel-n + " to stack"
-                                    : root.menu-card.stack-order > 0 ? "Remove from stack" : "Add to stack")
-                                : (root.menu-sel-n > 0 ? "Create stack (" + root.menu-sel-n + ")" : "Create stack");
+                            row-id: 10;
+                            text: root.menu-sel-n > 0 ? "Add " + root.menu-sel-n + " to stack"
+                                : root.stack-armed && root.menu-card.stack-order > 0 ? "Remove from stack" : "Add to stack";
                             detail: root.stack-armed && root.menu-sel-n == 0 && root.menu-card.stack-order > 0 ? "" : "Alt+S";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -5234,21 +5347,21 @@ export component ShelfWindow inherits Window {
                                     root.stack-create(id);
                                 }
                             }
-                            StackIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                            StackIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
                         MenuRow {
-                            row-id: 12;
+                            row-id: 11;
                             text: root.menu-sel-n > 0 ? "Add " + root.menu-sel-n + " to a collection"
                                 : root.menu-card.ttl-text == "" ? "Collections" : "Save to a collection";
                             submenu: true;
                             clicked => { root.open-card-menu-page("categories"); }
-                            FolderIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                            FolderIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
                         // Everything in a locked collection is encrypted already.
                         if !root.menu-card.in-locked : MenuRow {
-                            row-id: 13;
+                            row-id: 12;
                             text: root.menu-card.secret-concealed ? "Unprotect"
                                 : root.menu-sel-n > 0 ? "Protect " + root.menu-sel-n + " items" : "Protect";
                             detail: root.menu-card.secret-concealed ? "" : "Encrypt";
@@ -5258,7 +5371,7 @@ export component ShelfWindow inherits Window {
                                 root.close-card-menu();
                                 root.card-protect(id, protect);
                             }
-                            LockIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.orange; }
+                            LockIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
                         MenuSeparator {}
@@ -5278,7 +5391,7 @@ export component ShelfWindow inherits Window {
                                 root.close-card-menu();
                                 root.menu-delete(id);
                             }
-                            TrashIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.red; }
+                            TrashIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.red; }
                         }
                         if root.menu-delete-everywhere-visible : MenuRow {
                             row-id: 15;
@@ -5290,7 +5403,7 @@ export component ShelfWindow inherits Window {
                                 root.close-card-menu();
                                 root.menu-delete-everywhere(id);
                             }
-                            TrashIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.red; }
+                            TrashIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.red; }
                         }
                     }
                 }
@@ -5309,7 +5422,7 @@ export component ShelfWindow inherits Window {
                             row-id: 0;
                             text: "Transform & copy";
                             clicked => { root.open-card-menu-page("main"); }
-                            ChevronLeftIcon { y: 8px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
+                            ChevronLeftIcon { y: 9px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
                         }
 
                         MenuSeparator {}
@@ -5420,7 +5533,7 @@ export component ShelfWindow inherits Window {
                             row-id: 0;
                             text: root.menu-card.ttl-text == "" ? "Collections" : "Save to a collection";
                             clicked => { root.open-card-menu-page("main"); }
-                            ChevronLeftIcon { y: 8px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
+                            ChevronLeftIcon { y: 9px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
                         }
 
                         MenuSeparator {}
@@ -5464,7 +5577,7 @@ export component ShelfWindow inherits Window {
                             row-id: 0;
                             text: root.menu-sel-n > 0 ? "Send " + root.menu-sel-n + " items" : "Send to device";
                             clicked => { root.open-card-menu-page("main"); }
-                            ChevronLeftIcon { y: 8px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
+                            ChevronLeftIcon { y: 9px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
                         }
 
                         MenuSeparator {}
@@ -5482,8 +5595,8 @@ export component ShelfWindow inherits Window {
                                 root.close-card-menu();
                                 root.card-send-to(id, target);
                             }
-                            if dev.device-type == "mobile" : PhoneIcon { y: 6.5px; width: 13px; height: 13px; icon-color: dev.online ? Theme.accent : Theme.ink-2; }
-                            if dev.device-type != "mobile" : LaptopIcon { y: 6.5px; width: 13px; height: 13px; icon-color: dev.online ? Theme.accent : Theme.ink-2; }
+                            if dev.device-type == "mobile" : PhoneIcon { y: 7.5px; width: 13px; height: 13px; icon-color: dev.online ? Theme.accent : Theme.ink-2; }
+                            if dev.device-type != "mobile" : LaptopIcon { y: 7.5px; width: 13px; height: 13px; icon-color: dev.online ? Theme.accent : Theme.ink-2; }
                         }
                     }
                 }

@@ -426,9 +426,26 @@ fn collection_menu_shots(out: &Path) -> anyhow::Result<()> {
             let x = window.get_tab_clip_x() + 155.0;
             let y = window.get_tab_row_y() + window.get_tab_row_height() + 4.0;
             window.invoke_open_pill_menu_for_slot(slot as i32, x, y);
+            fit_canvas(&ctrl);
             render_window_to_png(&out.join(format!("{theme_name}-{state}.png")), light)?;
+            if state == "shared" {
+                window.set_pill_menu_color_expanded(true);
+                render_window_to_png(&out.join(format!("{theme_name}-open-colour.png")), light)?;
+                window.set_pill_menu_color_expanded(false);
+                for page in ["sync", "backup-off", "lock", "clear", "confirm-delete"] {
+                    window.set_pill_menu_page(page.into());
+                    let file = out.join(format!("{theme_name}-open-{page}.png"));
+                    render_window_to_png(&file, light)?;
+                }
+            }
             window.set_pill_menu_open(false);
+            fit_canvas(&ctrl);
         }
+        window.invoke_open_menu_for_slot(0, 300.0, 120.0);
+        fit_canvas(&ctrl);
+        render_window_to_png(&out.join(format!("{theme_name}-card.png")), light)?;
+        window.set_category_menu_open(false);
+        fit_canvas(&ctrl);
     }
 
     let slot = window
@@ -449,6 +466,7 @@ fn collection_menu_shots(out: &Path) -> anyhow::Result<()> {
         };
         let y = window.get_tab_row_y() + window.get_tab_row_height() + 4.0;
         window.invoke_open_pill_menu_for_slot(slot as i32, x, y);
+        fit_canvas(&ctrl);
         render_edge_to_png(
             &out.join(format!("{name}-edge-backup-off.png")),
             light,
@@ -2167,6 +2185,7 @@ fn main() -> anyhow::Result<()> {
             muted_ctrl
                 .window()
                 .invoke_open_pill_menu_for_slot(2, menu_x, menu_y);
+            fit_canvas(&muted_ctrl);
             render_window_to_png(&out_dir.join("46e_category_pill_menu.png"), false)?;
             muted_ctrl.window().set_pill_menu_color_expanded(true);
             render_window_to_png(
@@ -2186,11 +2205,15 @@ fn main() -> anyhow::Result<()> {
                 &out_dir.join("46f_category_pill_menu_delete_confirm.png"),
                 false,
             )?;
-            muted_ctrl.window().set_pill_menu_page("backup-off".into());
-            render_window_to_png(
-                &out_dir.join("46g_category_pill_menu_backup_off.png"),
-                false,
-            )?;
+            for (page, name) in [
+                ("backup-off", "46g_category_pill_menu_backup_off.png"),
+                ("sync", "46h_category_pill_menu_sync.png"),
+                ("lock", "46i_category_pill_menu_lock.png"),
+                ("clear", "46j_category_pill_menu_clear.png"),
+            ] {
+                muted_ctrl.window().set_pill_menu_page(page.into());
+                render_window_to_png(&out_dir.join(name), false)?;
+            }
             muted_ctrl.window().set_pill_menu_open(false);
 
             // 46d: All 6 brighter Material You tonal shades (with a coloured pill selected).

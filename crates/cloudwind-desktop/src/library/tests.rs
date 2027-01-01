@@ -465,6 +465,23 @@ fn all_and_every_collection_have_their_two_switches() {
 }
 
 #[test]
+fn clearing_a_collection_asks_first() {
+    let page = Page::new(2);
+    let state = page.state();
+    let has = |id: &str| state.get_menu().iter().any(|row| row.id == id);
+    state.invoke_open_menu("tab".into(), "cat:work".into(), 0.0, 0.0);
+    state.invoke_pick_menu("page:clear".into());
+    page.rest();
+    assert!(page.posts().is_empty() && has("clear-collection:here"));
+    state.invoke_pick_menu("clear-collection:everywhere".into());
+    page.rest();
+    assert_eq!(page.posts(), ["categories/work/clear {\"everywhere\":true}"]);
+    // What is in a closed one can't be seen, so there is nothing to clear.
+    state.invoke_open_menu("tab".into(), "cat:safe".into(), 0.0, 0.0);
+    assert!(has("page:delete") && !has("page:clear"));
+}
+
+#[test]
 fn filters_and_search_narrow_the_list() {
     let page = Page::new(10);
     let state = page.state();

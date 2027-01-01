@@ -29,8 +29,8 @@ export component StatusNotch inherits Window {
     in property <NotchEdge> edge: NotchEdge.top;
     // "Received from" / "Sent to" (or "Received" / "Sent" with no device name).
     in property <string> lead;
-    // 0 = check (green), 1 = queued dots (blue), 2 = error "!" (red),
-    // 3 = batch progress ring (accent), 4 = partial failure "!" (amber), 5 = computer (pairing).
+    // 0 = check, 1 = queued dots (blue), 2 = error "!" (red),
+    // 3 = batch progress ring, 4 = partial failure "!" (amber), 5 = computer (pairing).
     in property <int> notice-icon: 0;
     // The device name, drawn brighter after `lead` (or before `lead` when `device-first` is set). Empty hides it.
     in property <string> device;
@@ -169,7 +169,7 @@ export component StatusNotch inherits Window {
                     root.notice-icon == 4 ? Theme.orange-tint :
                     root.notice-icon == 2 ? Theme.status-error-bg :
                     root.notice-icon == 1 || root.notice-icon == 5 ? Theme.status-queued-bg :
-                    Theme.green-tint;
+                    Theme.chip-bg;
                 opacity: root.notice-icon == 3 ? 1 : min(1, root.tick * 2.5);
 
                 if root.notice-icon == 3 : SendRing {
@@ -177,7 +177,7 @@ export component StatusNotch inherits Window {
                     height: 100%;
                     progress: root.transfer-progress;
                     waiting: false;
-                    ring-color: Theme.accent;
+                    ring-color: Theme.ink;
                     stroke: 2.2px;
                 }
                 if root.notice-icon == 1 : HorizontalLayout {
@@ -226,11 +226,11 @@ export component StatusNotch inherits Window {
                     height: parent.height;
                     clip: true;
                     CheckIcon {
-                        x: 3px;
-                        y: 3px;
-                        width: 14px;
-                        height: 14px;
-                        icon-color: Theme.green;
+                        x: 4px;
+                        y: 4px;
+                        width: 12px;
+                        height: 12px;
+                        icon-color: Theme.ink;
                     }
                 }
             }

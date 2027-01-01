@@ -1208,6 +1208,13 @@ fun ClipboardFirstHost(
                         }
                     }
                 },
+                // Only what this phone can see is cleared, so a locked collection has to be open.
+                onClear = currentEdit?.takeIf { ui.sharedCollections && (!it.locked || ui.lockedOpen) }?.let { cat ->
+                    { everywhere ->
+                        editingCategory = null
+                        vm.scheduleClearCategory(cat, everywhere)
+                    }
+                },
                 lock = {
                     if (currentEdit != null && ui.sharedCollections) CollectionLockRows(
                         lock = if (!currentEdit.locked) CollectionLock.NONE else if (ui.lockedOpen) CollectionLock.OPEN else CollectionLock.CLOSED,

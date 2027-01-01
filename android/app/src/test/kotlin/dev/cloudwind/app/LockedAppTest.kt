@@ -220,6 +220,10 @@ class LockedAppTest {
         assertEquals(listOf("added now"), vm.state.value.lockedItems.map { it.text })
         vm.undoPendingDelete()
         assertEquals(2, vm.state.value.lockedItems.size)
+        vm.scheduleClearCategory(vm.state.value.shelfCategories.single { it.id == work }, everywhere = true)
+        assertTrue(vm.state.value.lockedItems.isEmpty())
+        vm.undoPendingDelete()
+        assertEquals(2, vm.state.value.lockedItems.size)
 
         val opened = OpenedFiles.create(ctx, "open.txt").apply { writeText("inside") }
         vm.closeLocked()

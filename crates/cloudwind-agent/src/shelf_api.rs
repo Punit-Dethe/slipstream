@@ -1661,6 +1661,28 @@ mod tests {
         api.set_favorite(&item.id, false).unwrap();
         api.delete_from_place(&item.id, None).unwrap();
         assert!(store.get(&item.id).is_none());
+
+        // Clearing a collection: starred items stay, what is also elsewhere stays there.
+        let add = |text: &str| {
+            let origin = Origin::pc(None);
+            let item = NewItem::from_text(Lane::Clipboard, text, origin, now_secs());
+            store.insert(item.in_category(Some(work.clone()))).unwrap().id
+        };
+        let (starred, in_both, only_here) = (add("one"), add("two"), add("three"));
+        api.set_favorite(&starred, true).unwrap();
+        api.add_category(&in_both, &ideas).unwrap();
+        api.delete_from_place(&only_here, Some("all")).unwrap();
+        assert_eq!(api.clear_category(&work, false).unwrap(), 1);
+        let inside = store.list(&Query::Category(work.clone()), 10, 0);
+        assert_eq!(inside.iter().map(|item| &item.id).collect::<Vec<_>>(), [&starred]);
+        assert!(store.get(&in_both).unwrap().has_category(&ideas));
+        assert!(!store.get(&in_both).unwrap().hidden_from_history);
+        assert!(store.get(&only_here).is_none());
+        assert_eq!(api.clear_category(&ideas, false).unwrap(), 0);
+        assert!(store.get(&in_both).is_some(), "still in All");
+        api.add_category(&in_both, &work).unwrap();
+        assert_eq!(api.clear_category(&work, true).unwrap(), 1);
+        assert!(store.get(&in_both).is_none() && store.get(&starred).is_some());
     }
 
     #[test]

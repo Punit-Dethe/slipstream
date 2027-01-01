@@ -239,6 +239,13 @@ struct PendingDeletion: Equatable {
         self.message = message
     }
 
+    /// What Clear deletes from a collection, and how many items it keeps: starred and protected ones stay.
+    static func cleared(_ category: String, in shelf: Shelf) -> (ids: [String], kept: Int) {
+        let inside = shelf.items.values.filter { $0.isInCategory(category) }
+        let ids = inside.filter { !$0.favorite && !$0.isProtected }.map(\.id).sorted()
+        return (ids, inside.count - ids.count)
+    }
+
     static func toastMessage(clips: [Clip], place: String?, in shelf: Shelf) -> String {
         let removed = place != nil && clips.contains { shelf.places(of: $0).count > 1 }
         if clips.count <= 1 { return removed ? "Removed" : "Deleted" }

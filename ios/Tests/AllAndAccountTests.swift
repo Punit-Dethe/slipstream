@@ -485,6 +485,15 @@ final class AllAndAccountTests: XCTestCase {
         XCTAssertEqual(PendingDeletion.toastMessage(clips: [inBoth, twoCols], place: "work", in: shelf), "2 removed")
         XCTAssertEqual(PendingDeletion.toastMessage(clips: [inBoth, twoCols], place: nil, in: shelf), "2 deleted")
 
+        // Clear leaves starred and protected items alone.
+        var kept = shelf
+        kept.items["a"]?.favorite = true
+        kept.items["c"]?.secret = "password"
+        XCTAssertEqual(PendingDeletion.cleared("work", in: shelf).ids, ["a", "b", "c"])
+        XCTAssertEqual(PendingDeletion.cleared("work", in: kept).ids, ["b"])
+        XCTAssertEqual(PendingDeletion.cleared("work", in: kept).kept, 2)
+        XCTAssertEqual(PendingDeletion.cleared("ideas", in: shelf).ids, ["c"])
+
         // Removing from non-last place hides only from that place without touching All.
         let removedWork = shelf.applying(PendingDeletion(target: .items(ids: ["a"], place: "work"), message: "Removed"))
         XCTAssertEqual(removedWork.items["a"]?.inAll, true)

@@ -242,9 +242,48 @@ fn lock_open_and_close() {
     shelf.menu("Keys", &["Lock…", "Lock"]);
     shelf.answer();
     let left = api.store.counts().clipboard;
-    shelf.menu("Keys", &["Delete collection", "Delete collection"]);
+    shelf.menu("Keys", &["Delete collection", "Delete"]);
     shelf.answer();
     assert!(ui.get_tabs().iter().all(|tab| tab.label != "Keys"));
     assert!(api.store.categories().iter().all(|c| c.id != keys));
     assert_eq!(api.store.counts().clipboard, left, "nothing came into All");
+
+    clearing_asks_and_keeps_what_is_starred(&shelf);
+}
+
+// Part of the one test, because a process has one platform.
+fn clearing_asks_and_keeps_what_is_starred(shelf: &Shelf) {
+    let (ui, api) = (shelf.ui(), &shelf.api);
+    let work = CategoryId::from("Work");
+    api.note("one", Some("Work"), 20);
+    api.note("two", Some("Work"), 30);
+    shelf.ctrl.suspend();
+    shelf.ctrl.resume();
+    let inside = || {
+        let query = cloudwind_shelf_core::Query::Category(work.clone());
+        api.store.list(&query, 100, 0)
+    };
+    let all = inside();
+    assert!(all.len() > 1);
+    api.store.set_favorite(&all[0].id, true).unwrap();
+
+    // The question can be left without an answer.
+    shelf.menu("Work", &["Clear…", "Clear…"]);
+    assert_eq!(inside().len(), all.len());
+    ui.set_pill_menu_open(false);
+
+    shelf.menu("Work", &["Clear…", "Only here"]);
+    shelf.answer();
+    let left: Vec<_> = inside().into_iter().map(|item| item.id).collect();
+    assert_eq!(left, [all[0].id.clone()]);
+    assert_eq!(ui.get_toast_text(), "Cleared · starred kept");
+    let gone = |item: &cloudwind_shelf_core::Item| api.store.get(&item.id).is_none();
+    assert!(!all.iter().any(gone), "they are also in All");
+
+    api.store.set_favorite(&all[0].id, false).unwrap();
+    shelf.menu("Work", &["Clear…", "Everywhere"]);
+    shelf.answer();
+    assert!(gone(&all[0]));
+    assert_eq!(ui.get_toast_text(), "Cleared");
+    assert!(api.store.categories().iter().any(|c| c.id == work));
 }

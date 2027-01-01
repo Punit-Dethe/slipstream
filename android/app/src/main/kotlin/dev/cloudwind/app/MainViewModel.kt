@@ -160,6 +160,12 @@ internal fun deleteToastMessage(items: List<ShelfItem>, place: String?): String 
     return if (items.size <= 1) done else "${items.size} ${done.lowercase()}"
 }
 
+/** What Clear deletes from [collection], and how many items it keeps. */
+internal fun clearedItems(items: List<ShelfItem>, collection: String): Pair<List<String>, Int> {
+    val (keep, clear) = items.filter { it.isInCategory(collection) }.distinctBy { it.id }.partition { it.favorite || it.secret != null }
+    return clear.map { it.id } to keep.size
+}
+
 internal fun applyPendingDeletion(
     categories: List<ShelfCategory>,
     items: List<ShelfItem>,
@@ -1170,6 +1176,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val msg = deleteToastMessage(eligible, effectivePlace)
         stagePendingDeletion(PendingDeletion.Items(eligible.map { it.id }, effectivePlace, msg))
         return true
+    }
+
+    /**
+     * Deletes what is in the collection, with Undo; the collection stays. [everywhere] also deletes what is in
+     * other places too. Starred and locked items stay.
+     */
+    fun scheduleClearCategory(category: ShelfCategory, everywhere: Boolean) {
+        val (clear, keep) = synchronized(shelfRefresh) { clearedItems(rawItems + rawLocked, category.id) }
+        if (clear.isEmpty()) return message(if (keep > 0) "Starred kept" else "Nothing to clear")
+        val place = category.id.takeIf { !everywhere }
+        val msg = if (keep > 0) "Cleared · starred kept" else "Cleared"
+        stagePendingDeletion(PendingDeletion.Items(clear, place, msg))
     }
 
     /** Schedules collection deletion with a 4.2 s Undo window; commits to DB/sync only when Undo expires or app backgrounds. */

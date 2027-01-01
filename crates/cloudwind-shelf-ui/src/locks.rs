@@ -156,7 +156,7 @@ impl ControllerState {
         if self.secret_in_flight {
             return;
         }
-        if action == "delete" {
+        if matches!(action, "delete" | "clear" | "clear-everywhere") {
             // Undo could not bring them back once the collection is gone.
             self.commit_pending_delete(window);
         }
@@ -167,7 +167,14 @@ impl ControllerState {
         let (action, id) = (action.to_owned(), id.to_owned());
         std::thread::spawn(move || {
             let collection = CategoryId(id.clone());
+            let mut action = action;
             let result = match action.as_str() {
+                "clear" | "clear-everywhere" => {
+                    let everywhere = action == "clear-everywhere";
+                    api.clear_category(&collection, everywhere).map(|kept| {
+                        action = if kept > 0 { "clear-kept" } else { "clear" }.to_owned();
+                    })
+                }
                 "lock" => api.lock_collection(&collection),
                 "open" => api.open_locked_collections(),
                 "remove" => api.remove_collection_lock(&collection),
@@ -200,6 +207,8 @@ impl ControllerState {
             "lock" => self.toast(w, ToastKind::Success, "Locked"),
             "remove" => self.toast(w, ToastKind::Success, "Lock removed"),
             "delete" => self.toast(w, ToastKind::Success, "Collection deleted"),
+            "clear" => self.toast(w, ToastKind::Success, "Cleared"),
+            "clear-kept" => self.toast(w, ToastKind::Success, "Cleared · starred kept"),
             _ => {}
         }
     }

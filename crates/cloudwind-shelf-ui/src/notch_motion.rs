@@ -183,6 +183,9 @@ impl FrameDriver for NotchMotion {
 // ---------------------------------------------------------------------------
 
 const CARD_SEND_DURATION: f32 = 0.14;
+/// The devices come out slowly enough to see where they come from, and go back faster.
+const SPREAD_OPEN_DURATION: f32 = 0.36;
+const SPREAD_CLOSE_DURATION: f32 = 0.22;
 
 /// Smooth ease-out fade/slide state for the in-shelf Quick Send box (`CardSendZone`).
 #[derive(Default)]
@@ -191,9 +194,18 @@ struct CardSendState {
     value: f32,
     t: f32,
     running: bool,
+    /// Starts and ends gently (the devices) instead of starting at full speed (the box).
+    gentle: bool,
 }
 
 impl CardSendState {
+    fn gentle() -> Self {
+        Self {
+            gentle: true,
+            ..Self::default()
+        }
+    }
+
     fn set_target(&mut self, show: bool, reduced_motion: bool) -> bool {
         let target = if show { 1.0 } else { 0.0 };
         self.target = target;
@@ -210,7 +222,9 @@ impl CardSendState {
             return false;
         }
         // Resume seamlessly from current visual progress without jumping.
-        let linear_done = if show {
+        let linear_done = if self.gentle {
+            inv_smoothstep(if show { self.value } else { 1.0 - self.value })
+        } else if show {
             1.0 - (1.0 - self.value.clamp(0.0, 1.0)).cbrt()
         } else {
             1.0 - self.value.clamp(0.0, 1.0).cbrt()
@@ -232,9 +246,17 @@ impl CardSendState {
         if !self.running {
             return true;
         }
-        self.t = (self.t + dt.max(0.0) / CARD_SEND_DURATION).min(1.0);
-        let inv = 1.0 - self.t;
-        let eased = 1.0 - inv * inv * inv;
+        let duration = match (self.gentle, self.target >= 0.5) {
+            (false, _) => CARD_SEND_DURATION,
+            (true, true) => SPREAD_OPEN_DURATION,
+            (true, false) => SPREAD_CLOSE_DURATION,
+        };
+        self.t = (self.t + dt.max(0.0) / duration).min(1.0);
+        let eased = if self.gentle {
+            self.t * self.t * (3.0 - 2.0 * self.t)
+        } else {
+            ease_out_cubic(self.t)
+        };
         self.value = if self.target >= 0.5 {
             eased
         } else {
@@ -268,7 +290,7 @@ impl CardSendMotion {
         let motion = Rc::new(Self {
             ui: ui.as_weak(),
             state: RefCell::new(CardSendState::default()),
-            spread: RefCell::new(CardSendState::default()),
+            spread: RefCell::new(CardSendState::gentle()),
             last_frame: Cell::new(None),
             compositor_backed: Cell::new(false),
             fallback_timer: Timer::default(),
@@ -411,6 +433,10 @@ const STATUS_NOTCH_TICK_SECS: f32 = 0.22;
 fn ease_out_cubic(t: f32) -> f32 {
     let inv = 1.0 - t.clamp(0.0, 1.0);
     1.0 - inv * inv * inv
+}
+
+fn inv_smoothstep(v: f32) -> f32 {
+    0.5 - ((1.0 - 2.0 * v.clamp(0.0, 1.0)).asin() / 3.0).sin()
 }
 
 fn inv_ease_out_cubic(v: f32) -> f32 {

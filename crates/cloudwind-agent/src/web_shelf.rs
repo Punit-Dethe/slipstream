@@ -19,7 +19,8 @@
 //! - `POST /api/shelf/items/{id}/send` `{"device":id}`
 //! - `GET  /api/shelf/devices`
 //! - `POST /api/shelf/categories` `{"name"}`; `POST /api/shelf/categories/{id}/rename` `{"name"}`;
-//!   `POST /api/shelf/categories/{id}/delete` (items stay, uncategorized)
+//!   `POST /api/shelf/categories/{id}/delete` (items stay, uncategorized) and `/clear`
+//!   `{"everywhere"?:bool}` -> `{"kept"}` (the collection stays, and so do starred and protected items)
 //! - `POST /api/shelf/categories/{id}/unlock` | `/lock` | `/remove-lock` and `POST /api/shelf/close-locked`:
 //!   locked collections (docs/LOCKED_COLLECTIONS.md); the first three may ask the person
 //! - `POST /api/shelf/copy` `{"ids":[..]}` copies several items at once
@@ -649,6 +650,20 @@ pub(crate) fn handle(
                 Err(e) => send_shelf_error(&mut stream, e),
             }
         }
+        ("POST", ["categories", id, "clear"]) => {
+            #[derive(Deserialize)]
+            struct Req {
+                #[serde(default)]
+                everywhere: bool,
+            }
+            let Some(req) = parse_body::<Req>(&mut stream, body) else { return };
+            let id = CategoryId(percent_decode(id));
+            // Item by item, so it may take a moment.
+            std::thread::spawn(move || match api.clear_category(&id, req.everywhere) {
+                Ok(kept) => send_json(&mut stream, &json!({ "kept": kept })),
+                Err(e) => send_shelf_error(&mut stream, e),
+            });
+        }
         ("POST", ["categories", id, "delete"]) => {
             match api.delete_category(&CategoryId(percent_decode(id))) {
                 Ok(()) => ok(&mut stream),
@@ -1275,6 +1290,9 @@ mod tests {
         assert_eq!(get("/categories")["categories"][0]["shared"], false);
         assert!(matches!(post("/categories", json!({"name": "  "})), Err(ureq::Error::Status(400, _))));
         assert!(matches!(post("/items/nope/category", json!({"category": null})), Err(ureq::Error::Status(404, _))));
+        let cleared = post(&format!("/categories/{cat_id}/clear"), json!({})).unwrap();
+        assert_eq!(cleared.into_json::<Value>().unwrap(), json!({ "kept": 0 }));
+        assert_eq!(get("/overview")["categories"][0]["count"], 0);
         post(&format!("/categories/{cat_id}/delete"), json!({})).unwrap();
         assert!(get("/overview")["categories"].as_array().unwrap().is_empty());
         assert_eq!(store.get(&ids[0].as_str().into()).unwrap().category, None);

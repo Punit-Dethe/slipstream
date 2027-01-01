@@ -533,6 +533,7 @@ struct ClipGrid: View {
     @State private var name = ""
     @State private var locking = false
     @State private var deletingLocked = false
+    @State private var clearing = false
 
     private var category: Category? {
         guard case .category(let id) = mode else { return nil }
@@ -641,6 +642,18 @@ struct ClipGrid: View {
         } message: { _ in
             Text("Everything in it is deleted on all your devices.")
         }
+        .confirmationDialog("Clear “\(category?.name ?? "")”?", isPresented: $clearing, titleVisibility: .visible,
+                            presenting: category) { category in
+            if category.isLocked {
+                Button("Delete", role: .destructive) { model.scheduleClear(category, everywhere: true) }
+            } else {
+                Button("Only Here") { model.scheduleClear(category, everywhere: false) }
+                Button("Everywhere", role: .destructive) { model.scheduleClear(category, everywhere: true) }
+            }
+        } message: { category in
+            Text(category.isLocked ? "Everything in it is deleted. Starred items stay."
+                : "Everything in it is deleted. “Only Here” keeps what is also somewhere else. Starred and protected items stay.")
+        }
         .alert("Rename Collection", isPresented: $renaming) {
             TextField("Name", text: $name)
             Button("Save") {
@@ -683,6 +696,10 @@ struct ClipGrid: View {
             }
             if model.hasLocalLibrary {
                 Button("Sync & Backup") { syncSettings = true }
+            }
+            // Only what this phone can see is cleared, so a locked collection has to be open.
+            if model.hasLocalLibrary, !category.isLocked || model.opened != nil {
+                Button("Clear…") { clearing = true }
             }
             Button("Delete Collection", role: .destructive) {
                 if category.isLocked {

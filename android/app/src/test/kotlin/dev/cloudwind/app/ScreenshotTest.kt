@@ -482,10 +482,10 @@ class ScreenshotTest {
 
     // ==================== Collection switches ====================
 
-    private fun collectionSheet(editing: dev.cloudwind.core.ShelfCategory) = paparazzi.snapshot {
+    private fun collectionSheet(editing: dev.cloudwind.core.ShelfCategory, clearing: Boolean = false) = paparazzi.snapshot {
         CloudwindTheme(dark = true, dynamic = false) {
             Surface(Modifier.fillMaxSize(), color = dev.cloudwind.app.ui.CwTheme.colors.sheetBg) {
-                dev.cloudwind.app.ui.CategoryEditorBody(editing, switches = true, onSave = { _, _, _ -> }, onDelete = {})
+                dev.cloudwind.app.ui.CategoryEditorBody(editing, switches = true, onSave = { _, _, _ -> }, onDelete = {}, onClear = {}, askToClear = clearing)
             }
         }
     }
@@ -494,6 +494,9 @@ class ScreenshotTest {
 
     @Test
     fun collection_switches_on_dark() = collectionSheet(ideas)
+
+    @Test
+    fun collection_clear_dark() = collectionSheet(ideas, clearing = true)
 
     @Test
     fun collection_switches_sync_off_dark() = collectionSheet(ideas.copy(shared = false, cloud = false))

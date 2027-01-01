@@ -620,6 +620,19 @@ final class ShelfModel: ObservableObject {
         stagePendingDeletion(PendingDeletion(target: .items(ids: eligible.map(\.id), place: effectivePlace), message: text))
     }
 
+    /// Deletes what is in the collection, with Undo; the collection stays. `everywhere` also deletes what is in
+    /// other places too.
+    func scheduleClear(_ category: Category, everywhere: Bool) {
+        commitPendingDelete()
+        let (ids, kept) = PendingDeletion.cleared(category.id, in: category.isLocked ? openedShelf : rawShelf)
+        guard !ids.isEmpty else {
+            message = kept > 0 ? "Starred kept" : "Nothing to clear"
+            return
+        }
+        stagePendingDeletion(PendingDeletion(target: .items(ids: ids, place: everywhere ? nil : category.id),
+                                             message: kept > 0 ? "Cleared · starred kept" : "Cleared"))
+    }
+
     /// Schedules deleting a category with a 4.2 s Undo window before committing to library, sync, or disk.
     func scheduleDeleteCategory(_ category: Category) {
         commitPendingDelete()

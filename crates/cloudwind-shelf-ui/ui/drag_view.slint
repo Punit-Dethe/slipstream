@@ -86,8 +86,10 @@ component SendTile inherits Rectangle {
     in property <SendTargetData> target;
     in property <bool> lit: false;
     border-radius: root.vertical ? min(Theme.radius-card, self.height / 2) : Theme.radius-card;
+    // Not animated: a system drag runs its own loop, in which the colour would stay behind the text.
     background: root.lit ? Theme.send-tile-hot-bg : Theme.send-tile-bg;
-    animate background { duration: Theme.anim-fast; }
+    border-width: 1px;
+    border-color: root.lit ? Theme.send-tile-hot-bg : Theme.send-tile-border;
 
     TargetFace {
         width: 100%;
@@ -153,7 +155,8 @@ export component SendStrip inherits Rectangle {
         height: root.vertical ? root.card-along : root.height;
         border-radius: min(Theme.radius-card, self.height / 2);
         background: self.lit ? Theme.send-tile-hot-bg : Theme.send-tile-bg;
-        animate background { duration: Theme.anim-fast; }
+        border-width: 1px;
+        border-color: self.lit ? Theme.send-tile-hot-bg : Theme.send-tile-border;
         accessible-role: button;
         accessible-label: root.as-devices ? root.first.name : "Quick Send";
 

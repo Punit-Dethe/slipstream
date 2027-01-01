@@ -781,6 +781,39 @@ pub trait ShelfApi: Send + Sync {
         }
     }
 
+    /// Delete everything in a collection, which itself stays: only there, so that what is also in
+    /// All or another collection stays in those, or `everywhere`. Starred and protected items are
+    /// left as they are. Returns how many those were. May take a moment.
+    fn clear_category(&self, category: &CategoryId, everywhere: bool) -> Result<usize> {
+        let filter = crate::LibraryFilter {
+            tab: crate::LibraryTab::Category(category.clone()),
+            ..Default::default()
+        };
+        let mut kept = 0;
+        for id in self
+            .store()
+            .try_list_card_ids(&filter, usize::MAX, 0, &[])?
+        {
+            let Some(item) = self.store().try_get(&id)? else {
+                continue;
+            };
+            let allowed = self
+                .protection_state(&item)
+                .allows(crate::ItemAction::Delete);
+            if item.favorite || !allowed {
+                kept += 1;
+                continue;
+            }
+            let place = (!everywhere).then_some(category.as_str());
+            match self.delete_from_place(&id, place) {
+                // Another device or its time limit was faster.
+                Err(ShelfError::ItemNotFound(_)) => {}
+                other => other?,
+            }
+        }
+        Ok(kept)
+    }
+
     fn remove_category(&self, id: &ItemId, category: &CategoryId) -> Result<()> {
         self.store().remove_category(id, category)
     }

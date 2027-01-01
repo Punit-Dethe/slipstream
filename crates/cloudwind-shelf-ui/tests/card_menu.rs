@@ -231,30 +231,30 @@ fn right_click_open_and_show_in_folder_dispatch_real_ids_for_every_item_type() {
     };
 
     // Menu geometry on Top edge with menu opened at (400, 60):
-    // menu_top = 60, padding = 5, row_height = 26, spacing = 1 => row i center y = 60 + 5 + i*27 + 13.
-    let click_menu_row = |slot: i32, row_index: usize| {
+    // menu_top = 60, padding = 6, row_height = 28, spacing = 1, and 12 for each line before the row.
+    let click_menu_row = |slot: i32, row_index: usize, lines: usize| {
         ui.invoke_open_menu_for_slot(slot, 400.0, 60.0);
         assert!(ui.get_category_menu_open());
         slint::platform::update_timers_and_animations();
         fit_canvas();
         let canvas_left = (1000.0 - ui.get_shelf_canvas_width()) / 2.0;
         let x = 400.0 - canvas_left + 40.0;
-        let y = 60.0 + 5.0 + (row_index as f32) * 27.0 + 13.0;
+        let y = 60.0 + 6.0 + row_index as f32 * 29.0 + lines as f32 * 12.0 + 14.0;
         click_at(ui, LogicalPosition::new(x, y));
     };
 
-    // Link: row 0 = Copy, row 1 = Open (no Show in folder).
-    click_menu_row(slot_of(&link.id.0), 1);
+    // Link: Copy, Transform & copy, a line, Open (no Show in folder).
+    click_menu_row(slot_of(&link.id.0), 2, 1);
     assert!(!ui.get_category_menu_open());
     assert_eq!(api.calls().last(), Some(&FakeCall::Open(link.id.clone())));
     assert!(picked_ext.get());
 
-    // File, image, video: row 0 = Copy, row 1 = Open, row 2 = Show in folder.
+    // File, image, video: Copy, a line, Open, Show in folder.
     for item in [&pdf, &image, &video] {
         let slot = slot_of(&item.id.0);
         let before_picks = picked_count.get();
         picked_ext.set(false);
-        click_menu_row(slot, 1);
+        click_menu_row(slot, 1, 1);
         assert!(!ui.get_category_menu_open());
         assert_eq!(
             api.calls().last(),
@@ -266,7 +266,7 @@ fn right_click_open_and_show_in_folder_dispatch_real_ids_for_every_item_type() {
         assert!(picked_ext.get());
 
         picked_ext.set(false);
-        click_menu_row(slot, 2);
+        click_menu_row(slot, 2, 1);
         assert!(!ui.get_category_menu_open());
         assert_eq!(
             api.calls().last(),
@@ -287,15 +287,15 @@ fn right_click_open_and_show_in_folder_dispatch_real_ids_for_every_item_type() {
     ui.invoke_preview_reveal_file();
     assert_eq!(api.calls().last(), Some(&FakeCall::Reveal(video.id.clone())));
 
-    // Protected file: rows are Unlock, Copy secret, Rename title, Open, Create stack,
-    // Categories; Show in folder is NOT present, so row 5 opens the Categories submenu
-    // and NEVER calls api.reveal.
+    // Protected file: Unlock, Copy secret, a line, Open, Rename title, a line, Add to stack,
+    // Collections. Show in folder is NOT present, so row 5 opens the collections and NEVER calls
+    // api.reveal.
     let reveals_before = api
         .calls()
         .iter()
         .filter(|c| matches!(c, FakeCall::Reveal(_)))
         .count();
-    click_menu_row(slot_of(&protected_file.id.0), 5);
+    click_menu_row(slot_of(&protected_file.id.0), 5, 2);
     assert_eq!(
         ui.get_category_menu_page().as_str(),
         "categories",
@@ -362,12 +362,13 @@ fn card_send_is_one_step_with_one_target_and_opens_device_picker_with_multiple_t
     assert_eq!(ui_one.get_sendable_device_count(), 1);
     assert_eq!(ui_one.get_selected_device_alias().as_str(), "Studio");
 
-    // Plain text card menu rows: 0 Copy, 1 Copy as plain text, 2 Transform & copy, 3 Send to device.
+    // Plain text card menu: Copy, Copy as plain text, Transform & copy, a line, Edit, a line, Send.
+    let send_y = 60.0 + 6.0 + 4.0 * 29.0 + 2.0 * 12.0 + 14.0;
     ui_one.invoke_open_menu_for_slot(0, 400.0, 60.0);
     slint::platform::update_timers_and_animations();
     fit_one();
     let canvas_left = (1000.0 - ui_one.get_shelf_canvas_width()) / 2.0;
-    click_at(ui_one, LogicalPosition::new(400.0 - canvas_left + 40.0, 60.0 + 5.0 + 3.0 * 27.0 + 13.0));
+    click_at(ui_one, LogicalPosition::new(400.0 - canvas_left + 40.0, send_y));
     assert!(!ui_one.get_category_menu_open());
     assert!(api_one.calls().iter().any(|c| matches!(
         c,
@@ -432,17 +433,17 @@ fn card_send_is_one_step_with_one_target_and_opens_device_picker_with_multiple_t
     slint::platform::update_timers_and_animations();
     fit_two();
     let canvas_left = (1000.0 - ui_two.get_shelf_canvas_width()) / 2.0;
-    click_at(ui_two, LogicalPosition::new(400.0 - canvas_left + 40.0, 60.0 + 5.0 + 3.0 * 27.0 + 13.0));
+    click_at(ui_two, LogicalPosition::new(400.0 - canvas_left + 40.0, send_y));
     assert!(ui_two.get_category_menu_open());
     assert_eq!(ui_two.get_category_menu_page().as_str(), "send-devices");
     assert!(api_two.calls().iter().all(|c| !matches!(c, FakeCall::Send(_, _))));
 
-    // Submenu rows: back row (26px) + separator (9px) + phone row (26px) + laptop row (26px).
+    // Submenu: back row, a line, phone row, laptop row.
     slint::platform::update_timers_and_animations();
     fit_two();
     let canvas_left = (1000.0 - ui_two.get_shelf_canvas_width()) / 2.0;
     // Click second device row ("Work Laptop").
-    let laptop_y = 60.0 + 5.0 + 26.0 + 1.0 + 9.0 + 1.0 + 26.0 + 1.0 + 13.0;
+    let laptop_y = 60.0 + 6.0 + 2.0 * 29.0 + 12.0 + 14.0;
     click_at(ui_two, LogicalPosition::new(400.0 - canvas_left + 40.0, laptop_y));
     assert!(!ui_two.get_category_menu_open());
     assert_eq!(ui_two.get_selected_device_alias().as_str(), "Work Laptop");
