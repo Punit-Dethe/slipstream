@@ -69,7 +69,7 @@ impl std::fmt::Display for KeyKept {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
             "The device was removed, but it can still connect to your other devices over the \
-             internet. Slipstream will try again to change the connection key.",
+             internet. Perch will try again to change the connection key.",
         )
     }
 }

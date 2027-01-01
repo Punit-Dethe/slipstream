@@ -78,7 +78,7 @@ class SlipstreamWakeServiceTest {
             resolvePushWakeStatus(isBuiltIn = true, playServicesReady = true, notificationsEnabled = true),
         )
         assertTrue(pushWakeSettingsFootnote(PushWakeStatus.NO_PLAY_SERVICES).contains("Google Play services"))
-        assertTrue(pushWakeSettingsFootnote(PushWakeStatus.NOT_BUILT_IN).contains("Open Slipstream"))
+        assertTrue(pushWakeSettingsFootnote(PushWakeStatus.NOT_BUILT_IN).contains("Open Perch"))
         assertTrue(pushWakeSettingsFootnote(PushWakeStatus.AVAILABLE).contains("Nothing runs while idle"))
     }
 
@@ -104,7 +104,7 @@ class SlipstreamWakeServiceTest {
         )
         val note = pushWakeSettingsFootnote(PushWakeStatus.NOT_WORKING, problem)
         assertTrue(note, note.contains("different Firebase project"))
-        assertTrue(pushWakeSettingsFootnote(PushWakeStatus.SETTING_UP).contains("open Slipstream"))
+        assertTrue(pushWakeSettingsFootnote(PushWakeStatus.SETTING_UP).contains("open Perch"))
     }
 
     @Test fun relayRegistrationProblemsReadPlainly() {

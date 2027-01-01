@@ -719,7 +719,7 @@ component MenuSeparator inherits Rectangle {
 }
 
 export component ShelfWindow inherits Window {
-    title: "Slipstream Shelf";
+    title: "Perch Shelf";
     preferred-width: root.shelf-canvas-width;
     preferred-height: root.shelf-canvas-height;
     min-width: root.vertical ? root.shelf-canvas-width : 360px;
@@ -2114,7 +2114,7 @@ export component ShelfWindow inherits Window {
         // The focus stays here while the arrow keys move over menu rows, pills, buttons and
         // cards; this tells a screen reader which one they are on.
         accessible-role: region;
-        accessible-label: "Slipstream Shelf";
+        accessible-label: "Perch Shelf";
         accessible-delegate-focus:
             root.pill-menu-open || root.category-menu-open ? (MenuCursor.current >= 0 ? 1000 + MenuCursor.current : -1)
             : root.nav-region == 1 ? root.nav-pos

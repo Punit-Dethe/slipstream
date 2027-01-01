@@ -438,7 +438,7 @@ actor DriveStore {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: [
-                "id": id, "name": "Slipstream", "mimeType": Self.folderType, "appProperties": properties("@folder"),
+                "id": id, "name": "Perch", "mimeType": Self.folderType, "appProperties": properties("@folder"),
             ])
             let (data, http) = try await response(request, extra: [409])
             let created = http.statusCode == 409 ? try await metadata(id) : try JSONDecoder().decode(DriveObject.self, from: data)
@@ -452,7 +452,7 @@ actor DriveStore {
 
         if try await list(key: "@readme").isEmpty {
             let readme = directory.appendingPathComponent("readme.txt")
-            try Data("Slipstream stores cloud backups and sync data here. Please do not edit these files.\n".utf8).write(to: readme)
+            try Data("Perch stores cloud backups and sync data here. Please do not edit these files.\n".utf8).write(to: readme)
             defer { try? FileManager.default.removeItem(at: readme) }
             let digest = try fileDigest(readme)
             let result = try await create("@readme", name: "Read me.txt", mime: "text/plain", parent: folderID,

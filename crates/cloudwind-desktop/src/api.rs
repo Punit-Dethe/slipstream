@@ -25,8 +25,8 @@ pub fn seems_stopped() -> bool {
 
 fn no_answer(error: ureq::Transport) -> anyhow::Error {
     UNANSWERED.fetch_add(1, Ordering::Relaxed);
-    eprintln!("no answer from Slipstream: {error}");
-    anyhow::anyhow!("Slipstream isn't answering. Try again in a moment")
+    eprintln!("no answer from Perch: {error}");
+    anyhow::anyhow!("Perch isn't answering. Try again in a moment")
 }
 
 fn answered(response: ureq::Response) -> ureq::Response {
@@ -198,7 +198,7 @@ impl Api {
     }
 }
 
-const UNREADABLE: &str = "This window and Slipstream are different versions. Restart Slipstream";
+const UNREADABLE: &str = "This window and Perch are different versions. Restart Perch";
 
 fn extract_error(resp: ureq::Response) -> anyhow::Error {
     let body: serde_json::Value = resp.into_json().unwrap_or_default();
@@ -209,9 +209,9 @@ fn extract_error(resp: ureq::Response) -> anyhow::Error {
 fn sentence(error: &str) -> String {
     match error {
         "not_found" => "This is no longer there".to_owned(),
-        "device_not_found" => "This device is no longer connected to Slipstream".to_owned(),
+        "device_not_found" => "This device is no longer connected to Perch".to_owned(),
         "forbidden_origin" | "token_required" => {
-            "Slipstream was restarted. Close this window and open it again".to_owned()
+            "Perch was restarted. Close this window and open it again".to_owned()
         }
         "payload_too_large" => "This is too large".to_owned(),
         text if text.contains(' ') => {
@@ -230,12 +230,12 @@ mod tests {
     fn codes_and_technical_errors_become_sentences() {
         assert_eq!(sentence("The disk is full"), "The disk is full");
         assert_eq!(sentence("choose a device first"), "Choose a device first");
-        assert_eq!(sentence("device_not_found"), "This device is no longer connected to Slipstream");
+        assert_eq!(sentence("device_not_found"), "This device is no longer connected to Perch");
         for unknown in ["invalid_json", "", "outbox_unavailable"] {
             assert_eq!(sentence(unknown), "Something went wrong. Try again");
         }
         let error = Api::new("http://127.0.0.1:1").get::<serde_json::Value>("/api/settings").unwrap_err();
-        assert_eq!(error.to_string(), "Slipstream isn't answering. Try again in a moment");
+        assert_eq!(error.to_string(), "Perch isn't answering. Try again in a moment");
     }
 
     #[test]

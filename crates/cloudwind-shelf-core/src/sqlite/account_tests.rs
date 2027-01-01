@@ -287,7 +287,7 @@ fn a_copy_brings_back_all_collections_and_files_on_this_or_another_computer() {
     text(&a, Some(&private), "private text");
     text(&a, None, "only in All");
     file(&a, &ideas, "photo.bin", b"pixels");
-    let copy = dir.path().join("Slipstream copy.tar");
+    let copy = dir.path().join("Perch copy.tar");
     let saved = a.write_copy(&copy, "Desk").unwrap();
     assert_eq!((saved.items, saved.collections, saved.files), (4, 2, 1));
 
@@ -353,7 +353,7 @@ fn restore_refuses_other_files_and_copies_from_newer_versions() {
     let other = dir.path().join("notes.txt");
     fs::write(&other, b"just some text").unwrap();
     let err = a.restore_copy(&other, &[]).unwrap_err().to_string();
-    assert!(err.contains("not a Slipstream copy"), "{err}");
+    assert!(err.contains("not a Perch copy"), "{err}");
 
     let newer = dir.path().join("newer.tar");
     let json = br#"{"format":"slipstream-copy","v":2,"created":0,"device":"x","items":0,"collections":0,"files":[]}"#;
@@ -362,7 +362,7 @@ fn restore_refuses_other_files_and_copies_from_newer_versions() {
     out.write_all(&[0; 1024]).unwrap();
     drop(out);
     let err = a.restore_copy(&newer, &[]).unwrap_err().to_string();
-    assert!(err.contains("newer Slipstream"), "{err}");
+    assert!(err.contains("newer Perch"), "{err}");
     assert_eq!(all(&a).len(), 1);
 }
 

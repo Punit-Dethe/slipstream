@@ -216,7 +216,7 @@ struct ShelfHome: View {
             }
             Button("Cancel", role: .cancel) { sendInput?.release(); sendInput = nil }
         }
-        .alert("Slipstream", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
+        .alert("Perch", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") { model.message = nil }
         } message: { Text(model.message ?? "") }
         .overlay(alignment: .top) {
@@ -563,7 +563,7 @@ struct SettingsView: View {
                          : "Replaces everything on this iPhone with a copy you saved. Sign out and leave your devices first.")
                 }
                 Section("About") {
-                    LabeledContent("Slipstream", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
+                    LabeledContent("Perch", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
                 }
             }
             .listRowBackground(Theme.card)
@@ -698,12 +698,12 @@ private struct CloudBackupSection: View {
         } footer: {
             if model.cloudState.email == nil {
                 if hasOtherDevices {
-                    Text("Sign in with the same Google account as your other devices to keep your collections in sync away from home. Each device signs in on its own. Your files are stored in your Google Drive without additional encryption from Slipstream.")
+                    Text("Sign in with the same Google account as your other devices to keep your collections in sync away from home. Each device signs in on its own. Your files are stored in your Google Drive without additional encryption from Perch.")
                 } else {
-                    Text("Back up your collections and keep them in sync away from home. Your files are stored in your Google Drive without additional encryption from Slipstream.")
+                    Text("Back up your collections and keep them in sync away from home. Your files are stored in your Google Drive without additional encryption from Perch.")
                 }
             } else {
-                Text("Your files are stored in your Google Drive without additional encryption from Slipstream.")
+                Text("Your files are stored in your Google Drive without additional encryption from Perch.")
             }
         }
         .confirmationDialog("Sign out of Google Drive?", isPresented: $signingOut, titleVisibility: .visible) {

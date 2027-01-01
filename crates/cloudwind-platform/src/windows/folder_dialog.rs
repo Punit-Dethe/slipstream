@@ -77,7 +77,7 @@ mod tests {
     #[test]
     #[ignore = "opens a window on the desktop"]
     fn closing_the_picker_is_a_cancel() {
-        let title = "Slipstream folder picker test";
+        let title = "Perch folder picker test";
         let closer = thread::spawn(move || {
             let wide: Vec<u16> = title.encode_utf16().chain([0]).collect();
             for _ in 0..100 {

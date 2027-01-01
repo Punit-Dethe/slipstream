@@ -594,7 +594,7 @@ final class CloudTests: XCTestCase {
                 XCTFail("Expected rate limit error for \(status) \(reason ?? "")")
             } catch {
                 XCTAssertEqual(error as? CloudError, .rateLimited)
-                XCTAssertEqual(error.localizedDescription, "Google Drive is busy. Slipstream will try again shortly.")
+                XCTAssertEqual(error.localizedDescription, "Google Drive is busy. Perch will try again shortly.")
             }
         }
 

@@ -35,7 +35,7 @@ const FILE_FIELDS: &str =
 const FOLDER: &str = "application/vnd.google-apps.folder";
 const BINARY: &str = "application/octet-stream";
 const README: &[u8] =
-    b"Slipstream stores cloud backups and sync data here. Please do not edit these files.\n";
+    b"Perch stores cloud backups and sync data here. Please do not edit these files.\n";
 const SMALL_UPLOAD: u64 = 5 * 1024 * 1024;
 const PAGE_LIMIT: u64 = 1024 * 1024;
 const ID_BATCH: usize = 100;
@@ -428,7 +428,7 @@ impl Drive {
             let reservation = self.reserve(FOLDER_KEY)?;
             let body = json!({
                 "id": reservation.id,
-                "name": "Slipstream",
+                "name": "Perch",
                 "mimeType": FOLDER,
                 "appProperties": self.properties(FOLDER_KEY),
             });

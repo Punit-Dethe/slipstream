@@ -124,7 +124,7 @@ fn initialize(exe: &Path, profile: &Path) -> Result<()> {
         String::from_utf8_lossy(&init.stderr)
     );
     let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&config)?)?;
-    json["device_name"] = "Slipstream Bench".into();
+    json["device_name"] = "Perch Bench".into();
     json["receive_dir"] = profile.join("receive").to_string_lossy().as_ref().into();
     json["lan_port"] = 49_986.into();
     json["ui_port"] = 49_987.into();

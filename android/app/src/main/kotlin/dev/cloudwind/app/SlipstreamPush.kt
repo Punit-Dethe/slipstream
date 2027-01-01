@@ -453,9 +453,9 @@ object SlipstreamPush {
                 }
                 SyncOutcome.SYNCED
             } else {
-                Log.w(TAG, "sync: the PC's Slipstream doesn't support push wake (HTTP 404)")
+                Log.w(TAG, "sync: the PC's Perch doesn't support push wake (HTTP 404)")
                 sp.edit().putInt(KEY_PC_VERSION, 0).apply()
-                setProblem(ctx, "your PC's Slipstream is too old for push wake; update it")
+                setProblem(ctx, "your PC's Perch is too old for push wake; update it")
                 SyncOutcome.UNSUPPORTED
             }
         } catch (e: LanRevoked) {

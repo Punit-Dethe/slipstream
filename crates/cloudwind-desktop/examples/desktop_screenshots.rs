@@ -1014,7 +1014,7 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_cloud_activity_tone("red".into());
     s.set_cloud_backed_up("120 items · 9.8 GB · 4 waiting · 3 over the limit".into());
     s.set_cloud_free("0.4 GB".into());
-    s.set_cloud_message("Google Drive returned a temporary server error while uploading large attachments. Slipstream will keep trying automatically.".into());
+    s.set_cloud_message("Google Drive returned a temporary server error while uploading large attachments. Perch will keep trying automatically.".into());
     render_window_to_png(
         window,
         720.0,

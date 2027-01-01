@@ -360,7 +360,7 @@ fun PairingScreen(
             Image(painterResource(R.drawable.slipstream_logo), contentDescription = null, modifier = Modifier.size(22.dp))
             Spacer(Modifier.size(8.dp))
             Text(
-                text = "Slipstream",
+                text = "Perch",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = (-0.4).sp,
@@ -389,7 +389,7 @@ fun PairingScreen(
         Spacer(Modifier.height(8.dp))
 
         Text(
-            text = "Open Add a device in Slipstream on your computer, then scan the QR code.",
+            text = "Open Add a device in Perch on your computer, then scan the QR code.",
             fontSize = 14.5.sp,
             lineHeight = 20.sp,
             color = col.ink2,

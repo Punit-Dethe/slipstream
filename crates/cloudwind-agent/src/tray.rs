@@ -24,7 +24,7 @@ pub fn run(runtime: Arc<Runtime>, has_ui: bool) -> Result<()> {
     use crate::desktop_launch::open_desktop;
 
     let menu = Menu::new();
-    let item_open = MenuItem::new("Open Slipstream", has_ui, None);
+    let item_open = MenuItem::new("Open Perch", has_ui, None);
     #[cfg(feature = "shelf")]
     let item_shelf = MenuItem::new("Open shelf", runtime.shelf_ui.get().is_some(), None);
     let item_send = MenuItem::new("Send…", has_ui, None);
@@ -62,7 +62,7 @@ pub fn run(runtime: Arc<Runtime>, has_ui: bool) -> Result<()> {
     let _tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
-        .with_tooltip("Slipstream")
+        .with_tooltip("Perch")
         .with_icon(icon)
         .build()?;
 
@@ -201,7 +201,7 @@ fn macos_tray(runtime: Arc<Runtime>, has_ui: bool) -> Result<tray_icon::TrayIcon
 
     let tray = objc2::rc::autoreleasepool(|_| -> Result<tray_icon::TrayIcon> {
         let menu = Menu::new();
-        let desktop = MenuItem::new("Open Slipstream", has_ui, None);
+        let desktop = MenuItem::new("Open Perch", has_ui, None);
         let shelf = MenuItem::new("Open shelf", true, None);
         let send = MenuItem::new("Send…", has_ui, None);
         let quit = MenuItem::new("Quit", true, None);
@@ -219,7 +219,7 @@ fn macos_tray(runtime: Arc<Runtime>, has_ui: bool) -> Result<tray_icon::TrayIcon
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
-            .with_tooltip("Slipstream")
+            .with_tooltip("Perch")
             .with_icon(icon)
             .build()?;
         let rt_menu = runtime.clone();

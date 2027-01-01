@@ -373,7 +373,7 @@ struct ClosedCollection: View {
             Label("\(category.name) is locked", systemImage: "lock.fill")
         } description: {
             Text(model.hasLockKey
-                 ? "Open it with \(model.phoneUnlock.method). It locks again when you leave Slipstream."
+                 ? "Open it with \(model.phoneUnlock.method). It locks again when you leave Perch."
                  : "Its key is still on the way from your other devices. It comes with the next sync.")
         } actions: {
             if model.hasLockKey {

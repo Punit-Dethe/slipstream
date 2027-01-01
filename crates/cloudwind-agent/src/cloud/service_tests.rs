@@ -1418,7 +1418,7 @@ fn a_failed_copy_removes_nothing() {
     wait_for(|| !service.state.lock().unwrap().replacing);
     assert_eq!(
         service.snapshot().message,
-        Some("This file is not a Slipstream copy, or it is damaged.")
+        Some("This file is not a Perch copy, or it is damaged.")
     );
     assert_eq!(notes(&service), 1);
 }

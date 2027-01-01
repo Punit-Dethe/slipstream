@@ -23,7 +23,7 @@ pub fn mark_received(path: &Path) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        xattr::set(path, format!("0081;{now:08x};Slipstream;").as_bytes());
+        xattr::set(path, format!("0081;{now:08x};Perch;").as_bytes());
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     let _ = path;

@@ -113,7 +113,7 @@ pub(crate) fn select_backend() -> Result<()> {
                 .with_decorations(false)
                 .with_transparent(true)
                 .with_resizable(false)
-                .with_title("Slipstream Shelf")
+                .with_title("Perch Shelf")
         })
         .select()?;
     Ok(())
@@ -2001,7 +2001,7 @@ fn portal_bindings(runtime: &Runtime, wanted: &[Wanted], slots: &[String]) -> Ve
     };
     let mut bindings = vec![PortalBinding {
         id: "open".into(),
-        description: "Open Slipstream Shelf".into(),
+        description: "Open Perch Shelf".into(),
         trigger: spec_of(&Binding::OpenShelf),
     }];
     if let Some(trigger) = spec_of(&Binding::Pause) {

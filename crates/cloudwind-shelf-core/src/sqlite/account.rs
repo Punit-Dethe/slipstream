@@ -246,7 +246,7 @@ impl SqliteStore {
     /// touched; this device reads everything again from them afterwards.
     pub fn restore_copy(&self, source: &Path, keep: &[&str]) -> Result<CopySummary> {
         let mut tar = TarReader(BufReader::new(File::open(source)?));
-        let not_a_copy = || invalid_copy("This file is not a Slipstream copy.");
+        let not_a_copy = || invalid_copy("This file is not a Perch copy.");
         let size = tar.expect(MANIFEST).ok_or_else(not_a_copy)?;
         if size > MANIFEST_LIMIT {
             return Err(not_a_copy());
@@ -260,7 +260,7 @@ impl SqliteStore {
         }
         if manifest.v > VERSION {
             return Err(invalid_copy(
-                "This copy was made by a newer Slipstream. Update Slipstream first.",
+                "This copy was made by a newer Perch. Update Perch first.",
             ));
         }
         let work = tempfile::Builder::new()
@@ -620,7 +620,7 @@ impl<R: Read> TarReader<R> {
         let mut check = header;
         check[148..156].fill(b' ');
         if check.iter().map(|&b| u32::from(b)).sum::<u32>() != stored {
-            return Err(invalid_copy("This file is not a Slipstream copy."));
+            return Err(invalid_copy("This file is not a Perch copy."));
         }
         let end = header[..100].iter().position(|&b| b == 0).unwrap_or(100);
         let name = String::from_utf8_lossy(&header[..end]).into_owned();

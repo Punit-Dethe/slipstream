@@ -1047,7 +1047,7 @@ fn device_view(p: &PeerDevice, now: u64) -> DeviceView {
         "incompatible" => (
             "Needs update",
             "neutral",
-            format!("Update Slipstream on {name}"),
+            format!("Update Perch on {name}"),
         ),
         "paused" => ("Sync is off", "neutral", os.to_owned()),
         _ => ("Offline", "neutral", offline_detail(os, p.last_seen, now)),
@@ -1170,7 +1170,7 @@ fn change_error(error: &CallError) -> &'static str {
     match error_code(error) {
         "key_kept" => {
             "Device removed, but it can still connect to your other devices over the internet. \
-             Slipstream will try again to change the connection key."
+             Perch will try again to change the connection key."
         }
         _ => "Couldn't save the change",
     }
@@ -1387,7 +1387,7 @@ mod tests {
         };
         assert_eq!(label("connecting").0, "Connecting…");
         assert_eq!(label("needs_pairing").0, "Pair again");
-        assert_eq!(label("incompatible").1, "Update Slipstream on Mac");
+        assert_eq!(label("incompatible").1, "Update Perch on Mac");
         assert_eq!(label("paused").0, "Sync is off");
         assert_eq!(label("offline").1, "");
         assert_eq!(label("account_conflict").0, "Uses another Google account");

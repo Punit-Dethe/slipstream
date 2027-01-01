@@ -1999,7 +1999,7 @@ impl Outbox {
 
         let mut state = self.lock();
         if self.inner.stop.load(Ordering::Acquire) {
-            bail!("Slipstream is closing. Send it again after the next start");
+            bail!("Perch is closing. Send it again after the next start");
         }
         #[cfg(feature = "shelf")]
         if private_bytes > 0 {
@@ -2108,10 +2108,10 @@ impl Outbox {
             .map(|v| v.size)
             .sum::<u64>();
         if state.staging_memory.saturating_add(memory) > MAX_STAGING_MEMORY {
-            bail!("Slipstream is still preparing other items. Try again in a moment");
+            bail!("Perch is still preparing other items. Try again in a moment");
         }
         if state.jobs.len() >= MAX_STAGING_JOBS {
-            bail!("Slipstream is still preparing other items. Try again in a moment");
+            bail!("Perch is still preparing other items. Try again in a moment");
         }
 
         let mut all_tickets = Vec::with_capacity(validated.len() * targets.len());

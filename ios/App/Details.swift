@@ -1091,7 +1091,7 @@ struct ItemDetail: View {
                 Button("Cancel", role: .cancel) {}
             }
             .quickLookPreview($preview)
-            .alert("Slipstream", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            .alert("Perch", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK") { error = nil }
             } message: { Text(error ?? "") }
         }

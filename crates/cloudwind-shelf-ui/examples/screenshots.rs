@@ -695,6 +695,17 @@ fn main() -> anyhow::Result<()> {
     render_window_to_png(&out_dir.join("13b_keyboard_focus.png"), false)?;
     ctrl.window().set_keyboard_nav(false);
 
+    // 13e. Filters offered while typing.
+    ctrl.window().set_keyboard_active(true);
+    ctrl.window().invoke_focus_search();
+    ctrl.set_search("s");
+    ctrl.open_search_suggestions();
+    render_window_to_png(&out_dir.join("13e_search_suggestions.png"), false)?;
+    ctrl.set_search("");
+    ctrl.window().invoke_focus_cards();
+    ctrl.select_tab("history");
+    ctrl.window().set_keyboard_active(false);
+
     // 13d. Search-to-jump: a query that starts a collection name offers it (Tab enters it).
     ctrl.window().set_keyboard_active(true);
     ctrl.set_search("insp");
@@ -5291,7 +5302,7 @@ fn figma_cards_shots(out_dir: &Path) -> anyhow::Result<()> {
     pill_store.insert(c1)?;
     let mut c2 = NewItem::from_file(
         Lane::Clipboard,
-        tmp.join("Slipstream design notes.pdf"),
+        tmp.join("Perch design notes.pdf"),
         420_000,
         "application/pdf",
         None,
@@ -5428,7 +5439,7 @@ fn figma_cards_shots(out_dir: &Path) -> anyhow::Result<()> {
     ))?;
     hero_store.insert(NewItem::from_file(
         Lane::Clipboard,
-        tmp.join("Slipstream design notes.pdf"),
+        tmp.join("Perch design notes.pdf"),
         420_000,
         "application/pdf",
         None,

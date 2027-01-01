@@ -1436,7 +1436,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Called with the text of a scanned or pasted pairing code. */
     fun pair(text: String) {
         val p = Pairing.parse(text)
-        if (p == null) { message("That isn't a Slipstream code. Open Add a device in Slipstream on your computer and use the code shown there."); return }
+        if (p == null) { message("That isn't a Perch code. Open Add a device in Perch on your computer and use the code shown there."); return }
         _state.update { it.copy(busy = true, message = null) }
         viewModelScope.launch {
             val app = getApplication<Application>()
@@ -1463,7 +1463,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 is LanSession.Enrollment.Single -> enrollment.pairing
                 LanSession.Enrollment.TooOld -> {
                     val pc = p.pcName ?: "that computer"
-                    _state.update { it.copy(busy = false, message = "Update Slipstream on $pc first. The version there can't share collections between several devices.") }
+                    _state.update { it.copy(busy = false, message = "Update Perch on $pc first. The version there can't share collections between several devices.") }
                     return@launch
                 }
                 LanSession.Enrollment.Unreachable -> {
@@ -1539,7 +1539,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val app = getApplication<Application>()
             if (YourDevices.remove(app, id, cloud::sendMembership) != null && !cloud.rotateHub()) {
                 message("The device was removed, but for now it can still reach your other devices over the internet. " +
-                    "Slipstream keeps trying to end that.")
+                    "Perch keeps trying to end that.")
             }
         }
     }

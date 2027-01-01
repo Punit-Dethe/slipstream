@@ -278,7 +278,7 @@ pub fn set_enabled(enable: bool, config: Option<&std::path::Path>) -> Result<()>
     let mut pending = tempfile::NamedTempFile::new_in(dir)?;
     write!(
         pending,
-        "[Desktop Entry]\nType=Application\nName=Slipstream\nComment=Clipboard shelf and LAN transfer\nIcon=app.slipstream.agent\nExec={exec}{config}{args}\nTryExec={try_exec}\nTerminal=false\nStartupNotify=false\nX-GNOME-Autostart-enabled=true\n"
+        "[Desktop Entry]\nType=Application\nName=Perch\nComment=Clipboard shelf and LAN transfer\nIcon=app.slipstream.agent\nExec={exec}{config}{args}\nTryExec={try_exec}\nTerminal=false\nStartupNotify=false\nX-GNOME-Autostart-enabled=true\n"
     )?;
     pending.persist(path)?;
     Ok(())
@@ -315,7 +315,7 @@ mod unix_autostart_tests {
 
     #[test]
     fn desktop_entry_enabled_respects_hidden_and_gnome_autostart_flags() {
-        assert!(desktop_entry_enabled("[Desktop Entry]\nName=Slipstream\nX-GNOME-Autostart-enabled=true\n"));
+        assert!(desktop_entry_enabled("[Desktop Entry]\nName=Perch\nX-GNOME-Autostart-enabled=true\n"));
         assert!(!desktop_entry_enabled("[Desktop Entry]\nHidden=true\n"));
         assert!(!desktop_entry_enabled("[Desktop Entry]\nX-GNOME-Autostart-enabled=false\n"));
     }

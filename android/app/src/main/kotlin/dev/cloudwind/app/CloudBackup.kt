@@ -811,19 +811,19 @@ internal class CloudBackup(
         }
 
         internal fun message(e: IOException, internetValidated: Boolean = false): String = when ((e as? CloudException)?.reason) {
-            null -> e.message?.takeIf { it.startsWith("Update Slipstream") || it.startsWith("Couldn't") } ?: when {
+            null -> e.message?.takeIf { it.startsWith("Update Perch") || it.startsWith("Couldn't") } ?: when {
                 !internetValidated -> OFFLINE
                 e is GoogleNetworkException -> "Couldn't connect to Google sign-in. Try again."
-                else -> "Cloud backup couldn't finish. Slipstream will try again."
+                else -> "Cloud backup couldn't finish. Perch will try again."
             }
             Reason.SIGN_IN -> SIGN_IN_AGAIN
-            Reason.PERMISSION -> "Allow Slipstream to access its files in Google Drive to turn on cloud backup."
-            Reason.NOT_REGISTERED -> "This version of Slipstream isn't set up for Google sign-in yet."
+            Reason.PERMISSION -> "Allow Perch to access its files in Google Drive to turn on cloud backup."
+            Reason.NOT_REGISTERED -> "This version of Perch isn't set up for Google sign-in yet."
             Reason.NO_SPACE -> "Google Drive is low on space."
             Reason.SIGN_IN_FAILED -> "Couldn't sign in with Google. Try again."
             else -> (e as CloudException).let { error ->
                 when {
-                    error.status == 429 || error.status == 403 && error.detail in RATE_LIMITS -> "Google Drive is busy. Slipstream will try again shortly."
+                    error.status == 429 || error.status == 403 && error.detail in RATE_LIMITS -> "Google Drive is busy. Perch will try again shortly."
                     error.status == 403 -> "Google Drive couldn't complete the request."
                     else -> "Google Drive is temporarily unavailable."
                 }

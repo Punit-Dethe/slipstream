@@ -119,7 +119,7 @@ fn main() -> anyhow::Result<()> {
                 attrs
                     .with_decorations(false)
                     .with_resizable(true)
-                    .with_title("Slipstream")
+                    .with_title("Perch")
                     .with_name("app.slipstream.agent", "slipstream")
                     .with_theme(Some(Theme::Dark))
             })
@@ -138,7 +138,7 @@ fn main() -> anyhow::Result<()> {
             if let Some(window) = weak.upgrade() {
                 let started = start_agent();
                 if let Err(err) = &started {
-                    eprintln!("could not start Slipstream: {err:#}");
+                    eprintln!("could not start Perch: {err:#}");
                 }
                 window.set_agent_message(
                     if started.is_ok() { "Starting…" } else { AGENT_NOT_STARTED }.into(),
@@ -536,7 +536,7 @@ fn apply_motion_preference(window: &MainWindow) {
 }
 
 const AGENT_NOT_STARTED: &str =
-    "Slipstream didn't start. Try again, or restart the computer if it happens again.";
+    "Perch didn't start. Try again, or restart the computer if it happens again.";
 
 fn start_agent() -> anyhow::Result<()> {
     let mut exe = std::env::current_exe()?;

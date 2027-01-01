@@ -140,7 +140,7 @@ class ConnectionStatusTest {
             zoneId = utc,
             locale = Locale.US,
         )
-        assertEquals("Update Slipstream on Studio PC", unsupported.statusText)
+        assertEquals("Update Perch on Studio PC", unsupported.statusText)
         assertEquals(ConnectionTone.WARNING, unsupported.tone)
 
         val connecting = connectionPopoverModel(

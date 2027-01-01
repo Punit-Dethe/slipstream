@@ -50,15 +50,15 @@ impl ShelfError {
         match self {
             Self::ItemNotFound(_) => "This item is no longer there".into(),
             Self::CategoryNotFound(_) => "This collection was deleted".into(),
-            Self::DeviceNotFound(_) => "This device is no longer connected to Slipstream".into(),
+            Self::DeviceNotFound(_) => "This device is no longer connected to Perch".into(),
             Self::InvalidInput(text) => sentence(text),
             Self::Cancelled => CANCELLED.into(),
             Self::Unsupported(_) => "This isn't available here".into(),
             Self::Storage { kind, .. } => match kind {
                 StorageHealthKind::DiskFull => "The disk is full. Free some space and try again",
-                StorageHealthKind::Corrupt => "Slipstream's library is damaged",
+                StorageHealthKind::Corrupt => "Perch's library is damaged",
                 StorageHealthKind::NewerSchema => {
-                    "Your library was changed by a newer version of Slipstream. Update to use it"
+                    "Your library was changed by a newer version of Perch. Update to use it"
                 }
                 StorageHealthKind::ReadOnlyOrLocked | StorageHealthKind::Ok => {
                     "Another program is using this file. Try again in a moment"

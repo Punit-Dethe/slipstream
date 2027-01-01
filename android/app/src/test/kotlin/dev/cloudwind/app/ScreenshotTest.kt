@@ -145,7 +145,7 @@ class ScreenshotTest {
             ),
             dev.cloudwind.core.ShelfItem(
                 id = "i5", category = "c1", kind = "link",
-                title = "Slipstream Local Transfer Guide", url = "https://slipstream.dev/lan-sync", text = "https://slipstream.dev/lan-sync",
+                title = "Perch Local Transfer Guide", url = "https://slipstream.dev/lan-sync", text = "https://slipstream.dev/lan-sync",
                 size = 30, favorite = false, source = "Firefox", created = nowMs - 1_800_000L, updated = nowMs - 1_800_000L,
             ),
             dev.cloudwind.core.ShelfItem(
@@ -400,7 +400,7 @@ class ScreenshotTest {
 
     @Test
     fun cloud_settings_not_allowed_dark() = cloudSettings(
-        sampleShelfState().copy(devices = devices, cloud = CloudState(status = "Allow Slipstream to access its files in Google Drive to turn on cloud backup.")),
+        sampleShelfState().copy(devices = devices, cloud = CloudState(status = "Allow Perch to access its files in Google Drive to turn on cloud backup.")),
     )
 
     @Test
@@ -721,7 +721,7 @@ class ScreenshotTest {
             verticalArrangement = Arrangement.spacedBy(28.dp),
         ) {
             Text(
-                text = "Slipstream Adaptive Icons",
+                text = "Perch Adaptive Icons",
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,

@@ -430,7 +430,7 @@ final class ShelfModel: ObservableObject {
     func pair(_ code: String) async {
         guard pairing == nil || usesGroup, !pairingInProgress else { return }
         guard var offer = Pairing.parse(code) else {
-            message = "That isn't a Slipstream code. Open Add a device in Slipstream on your computer and use the code shown there."
+            message = "That isn't a Perch code. Open Add a device in Perch on your computer and use the code shown there."
             return
         }
         let alreadyInGroup = usesGroup
@@ -449,7 +449,7 @@ final class ShelfModel: ObservableObject {
                 offNetwork = false
             }
             if alreadyInGroup, paired.group != true {
-                message = "Update Slipstream on \(paired.pcName ?? "that computer") first."
+                message = "Update Perch on \(paired.pcName ?? "that computer") first."
                 return
             }
             try PairingStore.save(paired)

@@ -52,7 +52,7 @@ public class ShelfDragFixture : Form {
 
     public static IntPtr Shelf(int pid) {
         var hwnd = IntPtr.Zero;
-        while ((hwnd = FindWindowEx(IntPtr.Zero, hwnd, null, "Slipstream Shelf")) != IntPtr.Zero) {
+        while ((hwnd = FindWindowEx(IntPtr.Zero, hwnd, null, "Perch Shelf")) != IntPtr.Zero) {
             int owner;
             GetWindowThreadProcessId(hwnd, out owner);
             if (owner == pid) return hwnd;

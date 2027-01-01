@@ -783,16 +783,16 @@ fn preview_sqlite_large_html_full_fetch_rich_badge_and_preview_editing() {
         w.get_preview_edit_body().as_str(),
         "https://slipstream.example.com/docs"
     );
-    w.set_preview_edit_title("Slipstream Docs".into());
+    w.set_preview_edit_title("Perch Docs".into());
     w.set_preview_edit_body("https://slipstream.example.com/v2/docs".into());
     w.invoke_try_preview_edit_save();
     let updated_link = store.get(&link_item.id).unwrap();
-    assert_eq!(updated_link.custom_title.as_deref(), Some("Slipstream Docs"));
+    assert_eq!(updated_link.custom_title.as_deref(), Some("Perch Docs"));
     assert_eq!(
         updated_link.payload,
         Payload::Url("https://slipstream.example.com/v2/docs".into())
     );
-    assert_eq!(w.get_preview().title.as_str(), "Slipstream Docs");
+    assert_eq!(w.get_preview().title.as_str(), "Perch Docs");
 
     // Rename a non-previewable audio file via right-click -> open_edit_clip (works even if previews are off!).
     ctrl.set_previews_enabled(false);

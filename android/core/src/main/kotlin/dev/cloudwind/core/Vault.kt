@@ -126,7 +126,7 @@ class VaultKey private constructor(private val key: PrivateKey, val vault: Vault
 
     fun open(purpose: String, sealed: ByteArray): ByteArray {
         if (sealed.size < 1 + Vault.PUBLIC + TAG) throw Explained(CANT_READ_ITEM)
-        if (sealed[0] != 1.toByte()) throw Explained("This was locked by a newer version of Slipstream. Update Slipstream to open it.")
+        if (sealed[0] != 1.toByte()) throw Explained("This was locked by a newer version of Perch. Update Perch to open it.")
         val sender = sealed.copyOfRange(1, 1 + Vault.PUBLIC)
         try {
             val from = P256.decode(sender) ?: throw Explained(CANT_READ_ITEM)

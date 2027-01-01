@@ -48,17 +48,17 @@ import dev.cloudwind.core.ConnectionState
 
 internal fun pushWakeSettingsFootnote(status: PushWakeStatus, problem: String? = null): String = when (status) {
     PushWakeStatus.AVAILABLE ->
-        "Transfers from your PC wake Slipstream briefly and stop when done. Nothing runs while idle."
+        "Transfers from your PC wake Perch briefly and stop when done. Nothing runs while idle."
     PushWakeStatus.SETTING_UP ->
-        "Push wake is being set up. Until it's ready, open Slipstream on home Wi-Fi to receive transfers from your PC."
+        "Push wake is being set up. Until it's ready, open Perch on home Wi-Fi to receive transfers from your PC."
     PushWakeStatus.NOT_WORKING ->
-        "Push wake isn't working${problem?.let { ": $it" } ?: ""}. Open Slipstream on home Wi-Fi to receive transfers from your PC."
+        "Push wake isn't working${problem?.let { ": $it" } ?: ""}. Open Perch on home Wi-Fi to receive transfers from your PC."
     PushWakeStatus.NOTIFICATIONS_OFF ->
-        "Notifications are off. Turn them on to receive transfers while Slipstream is closed, or open the app to receive."
+        "Notifications are off. Turn them on to receive transfers while Perch is closed, or open the app to receive."
     PushWakeStatus.NO_PLAY_SERVICES ->
-        "Push wake isn't available without Google Play services. Open Slipstream on home Wi-Fi to receive transfers from your PC."
+        "Push wake isn't available without Google Play services. Open Perch on home Wi-Fi to receive transfers from your PC."
     PushWakeStatus.NOT_BUILT_IN ->
-        "Push wake isn't enabled in this build. Open Slipstream on home Wi-Fi to receive transfers from your PC."
+        "Push wake isn't enabled in this build. Open Perch on home Wi-Fi to receive transfers from your PC."
 }
 
 /**
@@ -279,7 +279,7 @@ fun SettingsScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    text = "Slipstream ${BuildConfig.VERSION_NAME}",
+                    text = "Perch ${BuildConfig.VERSION_NAME}",
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = col.ink2,

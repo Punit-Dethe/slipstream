@@ -64,7 +64,7 @@ private struct ShareScreen: View {
                 } else if busy {
                     ProgressView("Preparing share…")
                 } else if localPairing == nil {
-                    Text("Open Slipstream to join your devices.").foregroundStyle(.secondary)
+                    Text("Open Perch to join your devices.").foregroundStyle(.secondary)
                 } else {
                     if pairing != nil {
                         Section {
@@ -106,7 +106,7 @@ private struct ShareScreen: View {
                     }
                 }
             }
-            .navigationTitle("Slipstream")
+            .navigationTitle("Perch")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -147,7 +147,7 @@ private struct ShareScreen: View {
                 }
                 Button("Cancel", role: .cancel) {}
             }
-            .alert("Slipstream", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            .alert("Perch", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK") { error = nil }
             } message: { Text(error ?? "") }
         }
@@ -275,7 +275,7 @@ private struct ShareScreen: View {
                 }
                 let queued = FileManager.default.fileExists(atPath: disk.jobDirectory(job.id).path)
                 if queued {
-                    result = "Waiting to send. Open Slipstream to finish."
+                    result = "Waiting to send. Open Perch to finish."
                 } else if error == nil {
                     cleanup()
                     done()

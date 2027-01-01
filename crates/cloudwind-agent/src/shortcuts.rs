@@ -293,7 +293,7 @@ impl ShelfShortcuts {
         let ui = runtime
             .shelf_ui
             .get()
-            .ok_or_else(|| anyhow::anyhow!("Slipstream is still starting. Try again in a moment"))?
+            .ok_or_else(|| anyhow::anyhow!("Perch is still starting. Try again in a moment"))?
             .clone();
         let snapshot = runtime.update_settings_checked(patch, |next| {
             let mut probe = next.clone();

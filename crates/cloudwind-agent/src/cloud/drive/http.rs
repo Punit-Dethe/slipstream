@@ -161,7 +161,7 @@ impl Http {
                 .timeout_per_write(Some(progress))
                 .input_buffer_size(32 * 1024)
                 .output_buffer_size(64 * 1024)
-                .user_agent("Slipstream (gzip)")
+                .user_agent("Perch (gzip)")
                 .tls_config(
                     ureq3::tls::TlsConfig::builder()
                         .root_certs(ureq3::tls::RootCerts::PlatformVerifier)

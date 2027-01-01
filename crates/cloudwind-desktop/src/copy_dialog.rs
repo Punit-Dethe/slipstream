@@ -19,7 +19,7 @@ pub fn default_name(unix_secs: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("Slipstream copy {year:04}-{month:02}-{day:02}.tar")
+    format!("Perch copy {year:04}-{month:02}-{day:02}.tar")
 }
 
 #[cfg(windows)]
@@ -34,7 +34,7 @@ fn dialog(save: bool, name: &str) -> anyhow::Result<Option<PathBuf>> {
     for (slot, unit) in buf.iter_mut().zip(name.encode_utf16()) {
         *slot = unit;
     }
-    let filter: Vec<u16> = "Slipstream copy (*.tar)\0*.tar\0All files (*.*)\0*.*\0\0"
+    let filter: Vec<u16> = "Perch copy (*.tar)\0*.tar\0All files (*.*)\0*.*\0\0"
         .encode_utf16()
         .collect();
     let ext: Vec<u16> = "tar\0".encode_utf16().collect();
@@ -162,11 +162,11 @@ mod tests {
 
     #[test]
     fn the_proposed_name_carries_the_date() {
-        assert_eq!(default_name(0), "Slipstream copy 1970-01-01.tar");
-        assert_eq!(default_name(951_782_400), "Slipstream copy 2000-02-29.tar");
+        assert_eq!(default_name(0), "Perch copy 1970-01-01.tar");
+        assert_eq!(default_name(951_782_400), "Perch copy 2000-02-29.tar");
         assert_eq!(
             default_name(1_798_000_000),
-            "Slipstream copy 2026-12-23.tar"
+            "Perch copy 2026-12-23.tar"
         );
     }
 }

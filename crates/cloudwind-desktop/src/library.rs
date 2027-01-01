@@ -1134,7 +1134,7 @@ impl Library {
                 "read_only_or_locked" => "Can't save to your library",
                 "disk_full" => "The disk is full",
                 "corrupt" => "Your library is damaged",
-                "newer_schema" => "Update Slipstream",
+                "newer_schema" => "Update Perch",
                 _ => "Can't open your library",
             };
             (title.to_owned(), health.banner_text().unwrap_or_default())
@@ -1143,7 +1143,7 @@ impl Library {
                 "Can't open your library".to_owned(),
                 st.storage_error
                     .clone()
-                    .unwrap_or_else(|| "Nothing was deleted. Restart Slipstream to try again.".to_owned()),
+                    .unwrap_or_else(|| "Nothing was deleted. Restart Perch to try again.".to_owned()),
             )
         } else if let Some(category) = collection.filter(|category| category.closed()) {
             let body = if category.lock == "no_key" {

@@ -126,7 +126,7 @@ mod imp {
 
         #[zbus(property)]
         fn title(&self) -> &str {
-            "Slipstream"
+            "Perch"
         }
 
         #[zbus(property)]
@@ -185,7 +185,7 @@ mod imp {
             (
                 String::new(),
                 Vec::new(),
-                "Slipstream".to_owned(),
+                "Perch".to_owned(),
                 "Clipboard shelf and LAN transfer".to_owned(),
             )
         }
@@ -245,7 +245,7 @@ mod imp {
                     put_str(&mut m, "children-display", "submenu");
                 }
                 ID_OPEN => {
-                    put_str(&mut m, "label", "Open Slipstream");
+                    put_str(&mut m, "label", "Open Perch");
                     put_bool(&mut m, "enabled", self.has_ui);
                     put_bool(&mut m, "visible", true);
                 }
@@ -454,7 +454,7 @@ mod imp {
         let Some(conn) = active_conn else {
             if !stopped.is_closed() {
                 runtime.record_info(
-                    "System tray host not active (GNOME needs the AppIndicator extension). Right-click the Slipstream icon in the dock to open or quit".into(),
+                    "System tray host not active (GNOME needs the AppIndicator extension). Right-click the Perch icon in the dock to open or quit".into(),
                 );
                 runtime.note_background_activity();
             }

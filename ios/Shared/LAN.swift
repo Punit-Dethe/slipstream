@@ -14,7 +14,7 @@ struct LANError: LocalizedError {
         case "account_conflict": "These devices use different Google accounts. Sign in with the same one on both."
         case "invalid_pair_token", "offer_closed": "That code is no longer shown. Open Add a device on the other computer again."
         case "wrong_time": "The date is wrong on this phone or on the computer. Correct it, then try again."
-        case "key_kept": "The device was removed, but for now it can still reach your other devices over the internet. Slipstream keeps trying to end that."
+        case "key_kept": "The device was removed, but for now it can still reach your other devices over the internet. Perch keeps trying to end that."
         case "too_large": "This item is too large for a collection (50 MB at most)."
         case "offline": "Couldn't reach your computer. Check that it's on and on the same Wi-Fi."
         case "offer_unreachable": "Couldn't reach the other device. Check the internet connection, or connect both to the same Wi-Fi."

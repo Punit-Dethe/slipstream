@@ -37,7 +37,7 @@ object FromPcIntents {
     /** For encrypted items: the keyboard and the system do not show what was copied. */
     fun copySecret(ctx: Context, text: String) = copy(ctx, secretClip(text))
 
-    internal fun secretClip(text: String): ClipData = ClipData.newPlainText("Slipstream", text).apply {
+    internal fun secretClip(text: String): ClipData = ClipData.newPlainText("Perch", text).apply {
         // The name of ClipDescription.EXTRA_IS_SENSITIVE, which older versions of Android know as well.
         description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
     }
@@ -192,9 +192,9 @@ object FromPcNotifications {
             Notifications.ensureChannel(ctx)
             val pcLabel = from ?: Settings(ctx).pcName ?: "your computer"
             val body = when {
-                noSpace -> "This phone is low on space. Free some up and Slipstream will try again."
-                integrityError -> "It didn't arrive complete. Slipstream will try again."
-                else -> "Open Slipstream on the same Wi-Fi as your computer to try again."
+                noSpace -> "This phone is low on space. Free some up and Perch will try again."
+                integrityError -> "It didn't arrive complete. Perch will try again."
+                else -> "Open Perch on the same Wi-Fi as your computer to try again."
             }
             val n = NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat)

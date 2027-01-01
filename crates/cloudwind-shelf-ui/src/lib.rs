@@ -4022,12 +4022,12 @@ fn storage_error_copy(health: &StorageHealth, fallback_err: Option<&str>) -> (St
         StorageHealthKind::ReadOnlyOrLocked => "Can't save to your library",
         StorageHealthKind::DiskFull => "The disk is full",
         StorageHealthKind::Corrupt => "Your library is damaged",
-        StorageHealthKind::NewerSchema => "Update Slipstream",
+        StorageHealthKind::NewerSchema => "Update Perch",
         StorageHealthKind::Ok => "Can't open your library",
     };
     let body = health.banner_text().unwrap_or_else(|| {
         fallback_err.map(str::to_owned).unwrap_or_else(|| {
-            "Nothing was deleted. Restart Slipstream to try again.".to_owned()
+            "Nothing was deleted. Restart Perch to try again.".to_owned()
         })
     });
     (title.to_owned(), body)
@@ -6262,7 +6262,7 @@ impl ShelfController {
                                 .iter()
                                 .any(|d| d.id == device_id && d.can_send());
                             if !still_sendable {
-                                s.show_error(&w, "This device is no longer connected to Slipstream");
+                                s.show_error(&w, "This device is no longer connected to Perch");
                                 return;
                             }
                             s.api.send_unlocked_to_device(&device_id, &item_ids)

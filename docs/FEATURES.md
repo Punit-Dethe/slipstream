@@ -1,6 +1,6 @@
-# Slipstream Features & Power-User Guide
+# Perch Features & Power-User Guide
 
-A complete reference for everything included in **Slipstream** — keyboard shortcuts, Paste Stack, rich formats, secrets protection, Grain integration, phone sync, and performance details.
+A complete reference for everything included in **Perch** — keyboard shortcuts, Paste Stack, rich formats, secrets protection, Grain integration, phone sync, and performance details.
 
 For a quick overview and downloads, see the main **[README](../README.md)**.
 
@@ -8,7 +8,7 @@ For a quick overview and downloads, see the main **[README](../README.md)**.
 
 ## Performance & Footprint (Windows)
 
-Slipstream is built in Rust with native OS hooks and Slint — no Electron, and no bundled browser engine.
+Perch is built in Rust with native OS hooks and Slint — no Electron, and no bundled browser engine.
 
 Measured on **Windows 11 x64** on a **2,000-item library** *(40% images — 20% 2K/4K, 50% ~1080p, 30% ≤720p — plus 60% links, files, and text)*:
 
@@ -41,7 +41,7 @@ Measured on **Windows 11 x64** on a **2,000-item library** *(40% images — 20% 
 
 ## Desktop App: Your Library
 
-Open it from the tray icon (**Open Slipstream**). It closes completely when you close the window; the Shelf keeps working.
+Open it from the tray icon (**Open Perch**). It closes completely when you close the window; the Shelf keeps working.
 
 - **Everything in one grid:** All, Starred, Quick Send and your collections are in the sidebar. The cards all have the same size.
 - **Narrow it down:** filter by text, code, links, images, videos, files or colours, by what is on this computer or only in the cloud, or search with `Ctrl+F`.
@@ -135,7 +135,7 @@ Open with the hover **eye** icon or `Space` — slides out beside the Shelf with
 
 ## Security, Secrets Protection & Excluded Apps
 
-Slipstream is designed to keep sensitive data safe without getting in your way:
+Perch is designed to keep sensitive data safe without getting in your way:
 
 - **Automatic secret detection:** Detects **API keys, auth tokens, passwords, private keys, credit cards (Luhn-validated), database connection strings, sign-in magic links, and license keys** as you copy them.
   - Sign-in links are stored as plain text so link previewers never fetch them.
@@ -158,7 +158,7 @@ Join a computer or phone **once** and it syncs with all your other devices. Ther
 - **Joining:** A computer joins with a short code from any of your computers, a phone by scanning a computer's QR code. A new device first receives all shared collections and adds its own. Joining never deletes anything.
 - **Collections everywhere:** Shared collections and their items stay the same on every computer and phone: adding, editing, renaming, moving, starring and deleting. Turn off **Sync with your devices** to keep a collection on one device.
 - **Offline changes:** Changes made while devices are apart are merged when they next meet. The most recent action wins, whatever order the devices reconnect in. Delete an item on one device and edit it later on another, and the edit is kept.
-- **Google Drive (optional):** Sign in with Google to back up your collections to your own Drive and sync them between different networks. Devices with the same Google account connect by themselves. Slipstream can only see the files it made there. Each collection has its own **Back up to Google Drive** switch; **All** is not backed up unless you turn it on.
+- **Google Drive (optional):** Sign in with Google to back up your collections to your own Drive and sync them between different networks. Devices with the same Google account connect by themselves. Perch can only see the files it made there. Each collection has its own **Back up to Google Drive** switch; **All** is not backed up unless you turn it on.
 - **Live clipboard between computers:** What you copy on one computer is added to the others' history and clipboard. Choose text, links, images and files separately, set a file size limit (default 512 MB), or turn it off. Phones don't take part.
 - **Quick Send to any device:** Send to a chosen computer or phone.
 - **Leaving and removing:** Remove a lost device from any other device, or leave from the device itself. It stops syncing and keeps its own copy of the items.
@@ -194,7 +194,7 @@ If you use **[Grain](https://github.com/Punit-Dethe/grain)** for voice dictation
 
 - **Where data lives (Windows):** Settings and Shelf database are in `%USERPROFILE%\.config\cloudwind\`. Received files save to `%USERPROFILE%\Downloads\Cloudwind` (configurable in Settings).
 - **Uninstall safety:** Uninstalling removes the app and shortcuts only — it **never deletes your library, settings, or received files**.
-- **Manual backup:** Quit Slipstream from the tray, then copy `state/shelf.db` and `state/shelf/` together.
+- **Manual backup:** Quit Perch from the tray, then copy `state/shelf.db` and `state/shelf/` together.
 - **Phone can't connect on Wi-Fi?**
   - Confirm both devices are on the same Wi-Fi (not Guest Wi-Fi / client isolation).
   - On Windows, set your home Wi-Fi profile to **Private** and make sure TCP port **47615** is allowed (the Windows installer offers a one-click Private firewall option).

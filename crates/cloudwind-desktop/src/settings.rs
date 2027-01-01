@@ -207,13 +207,13 @@ impl ShelfHealthPayload {
                 self.message
                     .clone()
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "Slipstream can't open your library right now.".to_owned()),
+                    .unwrap_or_else(|| "Perch can't open your library right now.".to_owned()),
             );
         }
         if let Some(backup) = &self.recovered_backup {
             return Some(self.message.clone().unwrap_or_else(|| {
                 format!(
-                    "Your library was damaged, so Slipstream started a new one. The old one is kept as {backup}, and your own files were not touched."
+                    "Your library was damaged, so Perch started a new one. The old one is kept as {backup}, and your own files were not touched."
                 )
             }));
         }
@@ -880,13 +880,13 @@ pub fn attach(window: &MainWindow, api: Api) {
                             Some(message) => crate::notifications::show(&weak2, &message, true),
                             None => crate::notifications::show(
                                 &weak2,
-                                "Slipstream is installed",
+                                "Perch is installed",
                                 false,
                             ),
                         }
                     }
                     Err(err) => {
-                        crate::notifications::show(&weak2, &format!("Couldn't install Slipstream. {err}"), true)
+                        crate::notifications::show(&weak2, &format!("Couldn't install Perch. {err}"), true)
                     }
                 });
             });

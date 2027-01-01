@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/readme/01_hero_shelf.png" width="100%" alt="Slipstream top-docked Shelf showing NASA's Cosmic Cliffs nebula photo, a coral colour swatch, a Linear link, a masked API key, a Coldplay link preview, and a JSON file">
+  <img src="docs/screenshots/readme/01_hero_shelf.png" width="100%" alt="Perch top-docked Shelf showing NASA's Cosmic Cliffs nebula photo, a coral colour swatch, a Linear link, a masked API key, a Coldplay link preview, and a JSON file">
 </p>
 
 Save anything you copy, find it in a second, and have it on all your devices. **No account, no subscription, and almost no RAM.**
@@ -25,7 +25,7 @@ Save anything you copy, find it in a second, and have it on all your devices. **
 
 ## Built to Be Tiny
 
-Most modern clipboard apps eat huge amounts of RAM just sitting quietly in your tray — and grow heavier the more you copy. Slipstream is built natively in Rust + Slint so it stays light, even when you save thousands of clips.
+Most modern clipboard apps eat huge amounts of RAM just sitting quietly in your tray — and grow heavier the more you copy. Perch is built natively in Rust + Slint so it stays light, even when you save thousands of clips.
 
 On Windows with 2,000 saved items, 800 of them pictures: **about 1 MB** while the Shelf is closed and **about 9 MB** while it is open.
 
@@ -52,13 +52,13 @@ File thumbnails and video playback run in separate helper processes that exit as
 ## What It Does
 
 ### Desktop Library
-Open Slipstream to browse your saved items in a grid, search, and manage collections in the sidebar.
+Open Perch to browse your saved items in a grid, search, and manage collections in the sidebar.
 
 ### Screen-Edge Shelf & Instant Preview
 Rest your cursor at any screen edge, press `Ctrl+Shift+V` (`Alt+Shift+V` on Linux), or drag a file straight to the edge. Click a card to select it, or press `Space` (or the eye icon) to zoom images, play videos inline, edit text, or copy colour formats without opening another app.
 
 <p align="center">
-  <img src="docs/screenshots/readme/02_shelf_preview.png" width="820" alt="Slipstream top-docked Shelf with the Instant Preview panel open below showing a full-resolution image">
+  <img src="docs/screenshots/readme/02_shelf_preview.png" width="820" alt="Perch top-docked Shelf with the Instant Preview panel open below showing a full-resolution image">
 </p>
 
 ### The Same Collections on Every Device
@@ -80,12 +80,12 @@ Need one file on your phone right now? Drag it to the edge of the screen and dro
   <img src="docs/screenshots/readme/07_quick_send.png" width="820" alt="A file being dropped on Quick Send in the desktop Shelf, with a phone below showing the video, link, note and PDF it received">
 </p>
 
-- **Works both ways:** on the phone, where Quick Send is called **Drop**, tap **Share → Slipstream** to send to your computer.
+- **Works both ways:** on the phone, where Quick Send is called **Drop**, tap **Share → Perch** to send to your computer.
 - **Doesn't pile up:** what arrives on the Shelf clears itself after a day, unless you save it.
 - **Phone out of reach?** It's sent when the phone is back on your Wi-Fi. Android receives even with the app closed; on iPhone, open the app.
 
 ### Passwords and Private Things Stay Locked
-Copy a password, API key or card number and Slipstream hides and encrypts it by itself. You can also protect any note, picture or file, or **lock a whole collection**, which keeps it out of All and out of search.
+Copy a password, API key or card number and Perch hides and encrypts it by itself. You can also protect any note, picture or file, or **lock a whole collection**, which keeps it out of All and out of search.
 
 <p align="center">
   <img src="docs/screenshots/readme/04_secrets.png" width="820" alt="The Shelf with hidden API key, password and token cards, and two collections with a lock on them">
@@ -97,20 +97,20 @@ They open with **Windows Hello**, **Touch ID**, or your phone's fingerprint, fac
 Mount the Shelf to the **top, bottom, left, or right** edge of any monitor, switch between **Docked** and **Floating**, pick **Dark**, **Light**, or **Match system**, and choose from **5 sizes**.
 
 <p align="center">
-  <img src="docs/screenshots/readme/06_layouts.png" width="820" alt="Slipstream showing all four layouts on one screen: Top Docked Dark, Left Docked Light, Bottom Floating Light, and Right Floating Dark">
+  <img src="docs/screenshots/readme/06_layouts.png" width="820" alt="Perch showing all four layouts on one screen: Top Docked Dark, Left Docked Light, Bottom Floating Light, and Right Floating Dark">
 </p>
 
 ### Built-In Grain (Speech-to-Text) Integration
-Heavy voice dictation usually wrecks clipboard managers — hundreds of daily dictations quickly bury the links, images, and snippets you actually copied. Slipstream pairs natively with **[Grain](https://github.com/Punit-Dethe/grain)** (our equally tiny speech-to-text app) so every dictation routes straight into its own **Grain** collection and stays out of **All** by default. Your main clipboard stays clean, while every past dictation remains searchable, editable, and one `Tab` — or custom collection hotkey — away.
+Heavy voice dictation usually wrecks clipboard managers — hundreds of daily dictations quickly bury the links, images, and snippets you actually copied. Perch pairs natively with **[Grain](https://github.com/Punit-Dethe/grain)** (our equally tiny speech-to-text app) so every dictation routes straight into its own **Grain** collection and stays out of **All** by default. Your main clipboard stays clean, while every past dictation remains searchable, editable, and one `Tab` — or custom collection hotkey — away.
 
 ---
 
 ## Built for Power Users
 
-Slipstream stays effortless on the surface without giving up any power-user workflows:
+Perch stays effortless on the surface without giving up any power-user workflows:
 
 <p align="center">
-  <img src="docs/screenshots/readme/03_paste_stack.png" width="820" alt="Slipstream top-docked live Paste Stack view showing a four-item sequence: an article title, NASA's Carina Nebula Cosmic Cliffs photo, the science.nasa.gov link, and a multi-line description numbered 1 to 4 with Add, Reverse, and Plain text controls">
+  <img src="docs/screenshots/readme/03_paste_stack.png" width="820" alt="Perch top-docked live Paste Stack view showing a four-item sequence: an article title, NASA's Carina Nebula Cosmic Cliffs photo, the science.nasa.gov link, and a multi-line description numbered 1 to 4 with Add, Reverse, and Plain text controls">
 </p>
 
 - **Paste Stack:** Copy multiple items in a row and paste them back in order using normal `Ctrl+V` / `Cmd+V` — with a live Shelf queue and zero idle hooks.
@@ -133,7 +133,7 @@ Grab the latest builds from **[GitHub Releases](https://github.com/Punit-Dethe/s
 | Platform | How to install |
 | --- | --- |
 | **Windows 10/11 (x64)** | Run `slipstream-*-windows-x64-setup.exe` (per-user, no admin needed) or unzip the portable build. |
-| **macOS 12+ (Apple Silicon & Intel)**\* | Open the `.dmg`, drag **Slipstream** to Applications, then allow it under **Privacy & Security**. |
+| **macOS 12+ (Apple Silicon & Intel)**\* | Open the `.dmg`, drag **Perch** to Applications, then allow it under **Privacy & Security**. |
 | **Linux (x86_64)**\* | `sudo apt install ./slipstream-*-linux-x86_64.deb` on Ubuntu/Debian, or extract the `.tar.gz`. |
 | **Android 11+** | Open `slipstream-*-android.apk` on your phone and allow **Install unknown apps** if prompted. |
 | **iPhone (iOS 17+)**\* | Sideload `slipstream-*-ios-unsigned.ipa` with a free Apple ID and [Sideloadly](https://sideloadly.io). |
@@ -147,7 +147,7 @@ Grab the latest builds from **[GitHub Releases](https://github.com/Punit-Dethe/s
 ## Privacy
 
 - **Local-first:** Everything works without an account, over an encrypted connection between your devices. A small relay helps them find each other and never sees your clips or files.
-- **If you turn on Google Drive:** Your backup goes to your own Drive, and Slipstream can only see the files it made there. The relay then also passes encrypted library changes between your devices.
+- **If you turn on Google Drive:** Your backup goes to your own Drive, and Perch can only see the files it made there. The relay then also passes encrypted library changes between your devices.
 - **Battery-friendly Android wake:** When your PC sends to a closed Android phone, only a tiny anonymous wake ping passes through Firebase to wake the app — the actual transfer still happens directly over your Wi-Fi.
 - **Respectful:** You can pause or turn off clipboard history at any time, link previews are off until you want them, password managers are skipped, and the phone apps never read your clipboard in the background.
 

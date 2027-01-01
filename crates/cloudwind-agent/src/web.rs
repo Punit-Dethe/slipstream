@@ -464,7 +464,7 @@ fn handle_conn(
                 &mut stream,
                 "200 OK",
                 "text/plain; charset=utf-8",
-                b"Slipstream local API (JSON only). Open the Slipstream desktop app.\n",
+                b"Perch local API (JSON only). Open the Perch desktop app.\n",
             );
         }
         ("GET", "/api/status") => {
@@ -951,7 +951,7 @@ fn handle_conn(
                         .get()
                         .filter(|peers| peers.quick_target(&req.device_id))
                         .map(|_| vec![req.device_id.clone()])
-                        .ok_or_else(|| "This device is no longer connected to Slipstream".into())
+                        .ok_or_else(|| "This device is no longer connected to Perch".into())
                 } else if runtime.paired_devices().is_some() || runtime.peers.get().is_some() {
                     let records = runtime.paired_phone_ids();
                     if records.is_empty() {
@@ -963,7 +963,7 @@ fn handle_conn(
                     } else if records.contains(&req.device_id) {
                         Ok(vec![req.device_id.clone()])
                     } else {
-                        Err("This device is no longer connected to Slipstream".into())
+                        Err("This device is no longer connected to Perch".into())
                     }
                 } else if outbox.phone_at(crate::outbox::now_secs()).is_some()
                     && (req.device_id == LEGACY_DEVICE_ID
@@ -972,7 +972,7 @@ fn handle_conn(
                 {
                     Ok(vec![LEGACY_DEVICE_ID.to_string()])
                 } else {
-                    Err("Open Slipstream on the phone once, then send again".into())
+                    Err("Open Perch on the phone once, then send again".into())
                 };
                 targets.and_then(|ids| {
                     outbox
@@ -981,7 +981,7 @@ fn handle_conn(
                         .map_err(|e| plain(&e))
                 })
             } else {
-                Err("Slipstream is still starting. Try again in a moment".into())
+                Err("Perch is still starting. Try again in a moment".into())
             };
             match send_result {
                 Ok(handle) => {
@@ -1020,7 +1020,7 @@ fn handle_conn(
                 api.cancel_send(&SendHandle(req.handle))
                     .map_err(|e| e.user_message())
             } else {
-                Err("Slipstream is still starting. Try again in a moment".into())
+                Err("Perch is still starting. Try again in a moment".into())
             };
             match res {
                 Ok(()) => write_response(

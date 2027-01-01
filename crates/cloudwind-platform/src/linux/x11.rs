@@ -872,7 +872,7 @@ impl Strips {
                     window,
                     AtomEnum::WM_NAME,
                     AtomEnum::STRING,
-                    b"Slipstream edge",
+                    b"Perch edge",
                 )
                 .map_err(error)?;
             if kde_desktop() {

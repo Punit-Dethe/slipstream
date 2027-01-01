@@ -324,7 +324,7 @@ impl Host {
                     Err(_) => {
                         if !self.hover_hint_logged.replace(true) {
                             self.runtime.record_error(
-                                "Edge hover unavailable: allow Slipstream in System Settings → Privacy & Security → Input Monitoring."
+                                "Edge hover unavailable: allow Perch in System Settings → Privacy & Security → Input Monitoring."
                                     .into(),
                             );
                         }
@@ -484,7 +484,7 @@ impl Host {
     fn maybe_log_accessibility_hint(&self) {
         if !macos::accessibility_granted() && !self.accessibility_hint_logged.replace(true) {
             self.runtime.record_info(
-                "Copied to clipboard. Allow Slipstream in System Settings → Privacy & Security → Accessibility for automatic paste."
+                "Copied to clipboard. Allow Perch in System Settings → Privacy & Security → Accessibility for automatic paste."
                     .into(),
             );
         }

@@ -45,7 +45,15 @@ pub fn installed_app_exe() -> Option<PathBuf> {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn start_menu_shortcut() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
-        .map(|d| PathBuf::from(d).join("Microsoft").join("Windows").join("Start Menu").join("Programs").join("Slipstream.lnk"))
+        .map(|d| PathBuf::from(d).join("Microsoft").join("Windows").join("Start Menu").join("Programs").join("Perch.lnk"))
+}
+
+/// The app had other names before.
+#[cfg(windows)]
+fn remove_old_shortcuts(lnk: &std::path::Path) {
+    for name in ["Cloudwind.lnk", "Slipstream.lnk"] {
+        let _ = std::fs::remove_file(lnk.with_file_name(name));
+    }
 }
 
 pub fn is_installed() -> bool {
@@ -66,7 +74,8 @@ pub fn install(enable_autostart: bool, lan_port: u16) -> Result<Option<String>> 
             if let Some(parent) = lnk.parent() {
                 fs::create_dir_all(parent)?;
             }
-            create_shortcut(&lnk, &app, "", dir, "Slipstream")?;
+            create_shortcut(&lnk, &app, "", dir, "Perch")?;
+            remove_old_shortcuts(&lnk);
         }
         if enable_autostart {
             crate::autostart::set_enabled(true)?;
@@ -103,8 +112,8 @@ pub fn install(enable_autostart: bool, lan_port: u16) -> Result<Option<String>> 
         if let Some(parent) = lnk.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        create_shortcut(&lnk, &dst_app, "", &dir, "Slipstream")?;
-        let _ = fs::remove_file(lnk.with_file_name("Cloudwind.lnk"));
+        create_shortcut(&lnk, &dst_app, "", &dir, "Perch")?;
+        remove_old_shortcuts(&lnk);
     }
 
     // Register in Windows "Installed apps" (HKCU Uninstall key)
@@ -134,9 +143,9 @@ pub fn install(enable_autostart: bool, lan_port: u16) -> Result<Option<String>> 
             + fs::metadata(&dst_desktop).map(|m| m.len()).unwrap_or(0))
             / 1024) as u32;
 
-        set_reg_sz(hkey, "DisplayName", "Slipstream");
+        set_reg_sz(hkey, "DisplayName", "Perch");
         set_reg_sz(hkey, "DisplayVersion", env!("CARGO_PKG_VERSION"));
-        set_reg_sz(hkey, "Publisher", "Slipstream");
+        set_reg_sz(hkey, "Publisher", "Perch");
         set_reg_sz(hkey, "DisplayIcon", &format!("{},0", dst_app.display()));
         set_reg_sz(hkey, "InstallLocation", &dir.display().to_string());
         set_reg_sz(hkey, "UninstallString", &uninstall_cmd);
@@ -150,10 +159,10 @@ pub fn install(enable_autostart: bool, lan_port: u16) -> Result<Option<String>> 
         crate::autostart::set_enabled(true)?;
     }
 
-    println!("Installed Slipstream to {}", dir.display());
-    println!("Start Menu: Search for \"Slipstream\" to launch.");
+    println!("Installed Perch to {}", dir.display());
+    println!("Start Menu: Search for \"Perch\" to launch.");
     if enable_autostart {
-        println!("Startup: Enabled (Slipstream will start quietly in the tray when Windows starts).");
+        println!("Startup: Enabled (Perch will start quietly in the tray when Windows starts).");
     }
     let warning = (!allow_private_lan(&dst_app, lan_port)).then(|| {
         format!(
@@ -197,7 +206,7 @@ pub fn uninstall() -> Result<()> {
 
     let _ = crate::autostart::set_enabled(false);
     if let Some(lnk) = start_menu_shortcut() {
-        let _ = fs::remove_file(lnk.with_file_name("Cloudwind.lnk"));
+        remove_old_shortcuts(&lnk);
         let _ = fs::remove_file(lnk);
     }
     unsafe {
@@ -216,7 +225,7 @@ pub fn uninstall() -> Result<()> {
             let _ = fs::remove_dir(&dir);
         }
     }
-    println!("Uninstalled Slipstream app shortcuts and startup entry. Your photos and config were NOT touched.");
+    println!("Uninstalled Perch app shortcuts and startup entry. Your photos and config were NOT touched.");
     Ok(())
 }
 

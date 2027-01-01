@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Slipstream
+Name=Perch
 Comment=Clipboard shelf and LAN transfer
 Exec=cloudwind-app
 Icon=app.slipstream.agent
@@ -12,7 +12,7 @@ Keywords=clipboard;shelf;transfer;lan;files;
 Actions=open;send;quit;
 
 [Desktop Action open]
-Name=Open Slipstream
+Name=Open Perch
 Exec=cloudwind-app --do open
 
 [Desktop Action send]

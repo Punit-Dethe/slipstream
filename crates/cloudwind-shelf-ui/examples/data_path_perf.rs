@@ -523,7 +523,7 @@ mod bench {
         .collect();
 
         // Build ~16 KiB base text templates so rows match MEMORY_STORAGE_AUDIT.md
-        let filler_prose = "Slipstream keeps your clipboard history local, fast, and searchable without cloud bloat. ".repeat(185);
+        let filler_prose = "Perch keeps your clipboard history local, fast, and searchable without cloud bloat. ".repeat(185);
         let filler_code = "pub fn compute_hash(input: &[u8]) -> u64 {\n    let mut h = 0xcbf29ce484222325u64;\n    for &b in input { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); }\n    h\n}\n".repeat(95);
 
         let mut visible_image_id = ItemId("".into());
@@ -611,7 +611,7 @@ mod bench {
                 let _ = store.set_link_meta(
                     &stored.id,
                     Some(LinkMeta {
-                        title: Some(format!("Slipstream Guide {i}")),
+                        title: Some(format!("Perch Guide {i}")),
                         description: Some("A short description for link preview card.".into()),
                         image: Some(thumb_paths[i % thumb_paths.len()].clone()),
                         image_kind: if i % 40 == 1 {

@@ -413,7 +413,7 @@ impl cloudwind_platform::DropSink for DesktopDropSink {
             }
 
             if files.is_empty() && text.as_deref().unwrap_or("").is_empty() {
-                crate::notifications::show(&weak, "Slipstream can't send this. Try a file, image, link or text", true);
+                crate::notifications::show(&weak, "Perch can't send this. Try a file, image, link or text", true);
                 return;
             }
 

@@ -105,7 +105,7 @@ pub struct Offline(pub String);
 
 impl std::fmt::Display for Offline {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Slipstream is not running ({})", self.0)
+        write!(f, "Perch is not running ({})", self.0)
     }
 }
 
@@ -116,7 +116,7 @@ pub fn is_offline(e: &anyhow::Error) -> bool {
 /// Text for a toast: the agent's message, or a short offline note.
 pub fn error_text(e: &anyhow::Error) -> String {
     if is_offline(e) {
-        "Slipstream is not running".into()
+        "Perch is not running".into()
     } else if let Some(api) = e.downcast_ref::<ApiError>() {
         api.message.clone()
     } else {
@@ -260,13 +260,13 @@ impl StorageHealthDto {
                 self.message
                     .clone()
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "Slipstream can't open your library right now.".to_owned()),
+                    .unwrap_or_else(|| "Perch can't open your library right now.".to_owned()),
             );
         }
         if let Some(backup) = &self.recovered_backup {
             return Some(self.message.clone().unwrap_or_else(|| {
                 format!(
-                    "Your library was damaged, so Slipstream started a new one. The old one is kept as {backup}, and your own files were not touched."
+                    "Your library was damaged, so Perch started a new one. The old one is kept as {backup}, and your own files were not touched."
                 )
             }));
         }

@@ -582,15 +582,15 @@ impl<A: Login> Service<A> {
             return Ok(self.snapshot());
         }
         let auth = self.auth.as_ref().ok_or_else(|| {
-            anyhow::anyhow!("Google backup isn't running. Restart Slipstream and try again")
+            anyhow::anyhow!("Google backup isn't running. Restart Perch and try again")
         })?;
         let collections = self.collections_enabled();
         {
             let mut state = self.state.lock().unwrap();
-            anyhow::ensure!(!state.closed, "Slipstream is quitting");
+            anyhow::ensure!(!state.closed, "Perch is quitting");
             anyhow::ensure!(
                 !state.replacing,
-                "Slipstream is replacing the data on this computer"
+                "Perch is replacing the data on this computer"
             );
             let mut prefs = state.prefs.clone();
             anyhow::ensure!(
@@ -859,10 +859,10 @@ impl<A: Login> Service<A> {
 
     fn restore(self: &Arc<Self>, path: String) -> anyhow::Result<()> {
         let mut state = self.state.lock().unwrap();
-        anyhow::ensure!(!state.closed, "Slipstream is quitting");
+        anyhow::ensure!(!state.closed, "Perch is quitting");
         anyhow::ensure!(
             !state.replacing,
-            "Slipstream is replacing the data on this computer"
+            "Perch is replacing the data on this computer"
         );
         let scope = self.auth.as_ref().and_then(|auth| auth.scope().ok());
         anyhow::ensure!(
@@ -891,10 +891,10 @@ impl<A: Login> Service<A> {
                     Err(cloudwind_shelf_core::ShelfError::InvalidInput(reason))
                         if reason.contains("newer") =>
                     {
-                        "This copy was made by a newer Slipstream. Update Slipstream first."
+                        "This copy was made by a newer Perch. Update Perch first."
                     }
                     Err(cloudwind_shelf_core::ShelfError::InvalidInput(_)) => {
-                        "This file is not a Slipstream copy, or it is damaged."
+                        "This file is not a Perch copy, or it is damaged."
                     }
                     Err(_) => "Could not restore the copy. Nothing was changed.",
                 });
@@ -1327,7 +1327,7 @@ impl<A: Login> Service<A> {
                     let runtime = self
                         .runtime
                         .upgrade()
-                        .ok_or_else(|| anyhow::anyhow!("Slipstream is quitting"))?;
+                        .ok_or_else(|| anyhow::anyhow!("Perch is quitting"))?;
                     let peers = runtime
                         .peers
                         .get()
@@ -1863,7 +1863,7 @@ fn handle_service<A: Login>(
                 service
                     .ok_or_else(|| {
                         anyhow::anyhow!(
-                            "Google backup isn't running. Restart Slipstream and try again"
+                            "Google backup isn't running. Restart Perch and try again"
                         )
                     })?
                     .action(action)

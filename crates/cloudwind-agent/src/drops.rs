@@ -791,7 +791,7 @@ impl DropStore {
             return Ok(false);
         };
         if !allow_saved && items[idx].mode != DropMode::Quick {
-            bail!("Slipstream only deletes files it has not saved yet");
+            bail!("Perch only deletes files it has not saved yet");
         }
         let path = items[idx].path.clone();
         if items[idx].mode == DropMode::Quick && is_removable_regular_file(&path) {

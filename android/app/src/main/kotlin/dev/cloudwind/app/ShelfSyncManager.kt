@@ -412,8 +412,8 @@ object SyncNowStatus {
             ShelfSyncManager.Outcome.OffNetwork -> "Connect to the same Wi-Fi as $pc to sync"
             // Only reported while on Wi-Fi, so the likely causes are a sleeping PC, another network,
             // or Windows Firewall (Public profile) / router client isolation blocking the port.
-            ShelfSyncManager.Outcome.PcNotFound -> "Couldn't reach $pc. Check that it's on, that Slipstream is open there, and that both use the same Wi-Fi."
-            ShelfSyncManager.Outcome.Unsupported -> "Update Slipstream on $pc"
+            ShelfSyncManager.Outcome.PcNotFound -> "Couldn't reach $pc. Check that it's on, that Perch is open there, and that both use the same Wi-Fi."
+            ShelfSyncManager.Outcome.Unsupported -> "Update Perch on $pc"
             ShelfSyncManager.Outcome.Unpaired, ShelfSyncManager.Outcome.Revoked -> "Connect a computer to sync"
         }
     }

@@ -40,7 +40,7 @@ export {
 }
 
 export component MainWindow inherits Window {
-    title: "Slipstream";
+    title: "Perch";
     icon: @image-url("../../../assets/brand/slipstream-icon-64.png");
     no-frame: TitleBarState.no-frame;
     preferred-width: 1180px;
@@ -57,7 +57,7 @@ export component MainWindow inherits Window {
     in-out property <string> page: "library";
     callback page-changed(string);
     in property <bool> agent-offline: false;
-    in property <string> agent-message: "Start Slipstream to manage devices and settings.";
+    in property <string> agent-message: "Start Perch to manage devices and settings.";
     callback start-agent();
 
     function select-settings-tab(tab: string) {
@@ -176,7 +176,7 @@ export component MainWindow inherits Window {
                         spacing: 12px;
                         padding: 28px;
                         Text {
-                            text: "Slipstream isn't running";
+                            text: "Perch isn't running";
                             color: DesktopTheme.ink;
                             font-family: DesktopTheme.font-display;
                             font-size: 24px;
@@ -193,7 +193,7 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             alignment: center;
                             PillButton {
-                                label: "Start Slipstream";
+                                label: "Start Perch";
                                 variant: "primary";
                                 clicked => { root.start-agent(); }
                             }

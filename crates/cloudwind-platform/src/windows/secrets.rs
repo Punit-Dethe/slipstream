@@ -159,7 +159,7 @@ fn try_windows_hello(reason: &str) -> Option<bool> {
 }
 
 fn prompt_credui(reason: &str) -> Result<bool> {
-    let caption: Vec<u16> = "Slipstream\0".encode_utf16().collect();
+    let caption: Vec<u16> = "Perch\0".encode_utf16().collect();
     let message: Vec<u16> = format!("{reason}\0").encode_utf16().collect();
     let ui = CREDUI_INFOW {
         cbSize: size_of::<CREDUI_INFOW>() as u32,

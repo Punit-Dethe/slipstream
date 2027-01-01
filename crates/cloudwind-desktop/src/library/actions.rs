@@ -14,7 +14,7 @@ use crate::LibraryState;
 
 /// How long a delete can be undone.
 const UNDO_TIME: Duration = Duration::from_secs(5);
-const NOT_HERE: &str = "This file isn't here yet. Open Slipstream on the device that has it.";
+const NOT_HERE: &str = "This file isn't here yet. Open Perch on the device that has it.";
 
 fn item_path(id: &str, verb: &str) -> String {
     format!("/api/shelf/items/{}/{verb}", backend::encode(id))

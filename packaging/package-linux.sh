@@ -63,7 +63,7 @@ Depends: libc6 (>= $glibc), libgcc-s1, libfontconfig1, libxkbcommon0, libxkbcomm
 Recommends: xdg-desktop-portal, polkitd | policykit-1
 Section: utils
 Priority: optional
-Description: Slipstream clipboard shelf and LAN transfer
+Description: Perch clipboard shelf and LAN transfer
  Clipboard history shelf with local LAN file and text transfer between your PC and phone.
 EOF
     # A removed Slipstream does not go on running. An updated one does, until it is started again.

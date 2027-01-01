@@ -333,7 +333,7 @@ fn every_control_on_every_page_has_a_name_and_a_tab_stop() {
     audit(&ui, "signed out of Google");
 
     ui.set_agent_offline(true);
-    audit(&ui, "Slipstream not running");
+    audit(&ui, "Perch not running");
 }
 
 #[test]

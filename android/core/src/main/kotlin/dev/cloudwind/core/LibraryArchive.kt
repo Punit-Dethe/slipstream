@@ -243,8 +243,8 @@ object LibraryArchive {
                             val rootObj = try {
                                 libraryJson.parseToJsonElement(rawManifest) as? JsonObject
                             } catch (e: IllegalArgumentException) {
-                                throw Explained("This file isn't a Slipstream backup copy.", e)
-                            } ?: throw Explained("This file isn't a Slipstream backup copy.")
+                                throw Explained("This file isn't a Perch backup copy.", e)
+                            } ?: throw Explained("This file isn't a Perch backup copy.")
                             val appTag = (rootObj["app"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                             val formatTag = (rootObj["format"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                             if ((appTag != null && appTag != APP_ID) || (formatTag == "slipstream-copy" && appTag != APP_ID)) {
@@ -276,11 +276,11 @@ object LibraryArchive {
                     zip.closeEntry()
                 }
             }
-            val parsed = manifest ?: throw Explained("This file isn't a Slipstream backup copy.")
+            val parsed = manifest ?: throw Explained("This file isn't a Perch backup copy.")
             if (parsed.app != APP_ID) {
                 throw Explained("This copy was made on another kind of device, so it can't be restored on this phone.")
             }
-            if (parsed.v != FORMAT_VERSION) throw Explained("This copy was made by a newer version of Slipstream.")
+            if (parsed.v != FORMAT_VERSION) throw Explained("This copy was made by a newer version of Perch.")
 
             // Persist extracted files into the library's file store before starting the DB transaction.
             val savedPaths = HashMap<String, Pair<String, StagedFile>>()

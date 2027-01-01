@@ -102,7 +102,7 @@ impl KeyPair {
         let (head, body) = sealed.split_at_checked(1 + PUBLIC).ok_or_else(unreadable)?;
         if head[0] != 1 {
             return Err(ShelfError::InvalidInput(
-                "This was locked by a newer version of Slipstream. Update Slipstream to open it."
+                "This was locked by a newer version of Perch. Update Perch to open it."
                     .into(),
             ));
         }

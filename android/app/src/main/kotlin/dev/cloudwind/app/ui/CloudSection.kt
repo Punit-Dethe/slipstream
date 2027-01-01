@@ -27,7 +27,7 @@ data class CloudActions(
     val restoreFromCopy: () -> Unit = {},
 )
 
-internal const val NOT_ENCRYPTED = "Your files are stored in your Google Drive without additional encryption from Slipstream."
+internal const val NOT_ENCRYPTED = "Your files are stored in your Google Drive without additional encryption from Perch."
 
 private fun isCalmCloudStatus(status: String): Boolean =
     status.isEmpty() || status == "Up to date" || status == "Syncing…" || "waiting for" in status

@@ -152,7 +152,7 @@ fun connectionPopoverModel(
     val editWord = if (ui.shelfPendingCount == 1) "change" else "changes"
     val (tone, statusText) = when {
         ui.shelfUnsupported -> ConnectionTone.WARNING to (
-            if (hasPcName) "Update Slipstream on $cleanPcName" else "Update Slipstream on your computer"
+            if (hasPcName) "Update Perch on $cleanPcName" else "Update Perch on your computer"
             )
         isConnected && ui.shelfPendingCount > 0 -> ConnectionTone.SYNCING to "Syncing ${ui.shelfPendingCount} $editWord…"
         isConnected && computers.size > 1 ->

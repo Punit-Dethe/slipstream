@@ -489,7 +489,7 @@ class ShelfMirrorLogicTest {
         assertEquals("Synced with Studio PC", SyncNowStatus.messageFor(ShelfSyncManager.Outcome.Synced(1, true, 0, 0), "Studio PC"))
         assertEquals("Up to date with Studio PC", SyncNowStatus.messageFor(ShelfSyncManager.Outcome.Synced(1, false, 0, 0), "Studio PC"))
         assertEquals("Connect to the same Wi-Fi as Studio PC to sync", SyncNowStatus.messageFor(ShelfSyncManager.Outcome.OffNetwork, "Studio PC"))
-        assertEquals("Couldn't reach your computer. Check that it's on, that Slipstream is open there, and that both use the same Wi-Fi.", SyncNowStatus.messageFor(ShelfSyncManager.Outcome.PcNotFound, ""))
+        assertEquals("Couldn't reach your computer. Check that it's on, that Perch is open there, and that both use the same Wi-Fi.", SyncNowStatus.messageFor(ShelfSyncManager.Outcome.PcNotFound, ""))
     }
 
     @Test

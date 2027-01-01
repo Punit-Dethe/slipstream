@@ -55,7 +55,7 @@ pub fn activation_token() -> Option<String> {
 }
 
 fn message(id: &str, screen: usize, time: u32) -> String {
-    format!("new: ID={id} NAME=Slipstream SCREEN={screen} TIMESTAMP={time}")
+    format!("new: ID={id} NAME=Perch SCREEN={screen} TIMESTAMP={time}")
 }
 
 /// Messages of 20 bytes, ended by a zero.
@@ -78,7 +78,7 @@ mod tests {
 
     #[test]
     fn the_message_goes_out_in_pieces_and_always_ends_with_a_zero() {
-        assert_eq!(message("a_TIME7", 0, 7), "new: ID=a_TIME7 NAME=Slipstream SCREEN=0 TIMESTAMP=7");
+        assert_eq!(message("a_TIME7", 0, 7), "new: ID=a_TIME7 NAME=Perch SCREEN=0 TIMESTAMP=7");
         let text = "x".repeat(40);
         let sent = pieces(&text);
         assert_eq!(sent.len(), 3);

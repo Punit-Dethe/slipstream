@@ -473,8 +473,8 @@ private fun AddToCategorySheetHost(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text("No computer yet", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
-                    Text("Open Slipstream and connect a computer first.", fontSize = 14.sp, color = col.ink2)
-                    PillPrimaryButton("Open Slipstream", onClick = onOpenApp, modifier = Modifier.fillMaxWidth())
+                    Text("Open Perch and connect a computer first.", fontSize = 14.sp, color = col.ink2)
+                    PillPrimaryButton("Open Perch", onClick = onOpenApp, modifier = Modifier.fillMaxWidth())
                 }
             }
 

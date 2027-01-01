@@ -243,8 +243,8 @@ class CloudBackupTest {
             assertEquals(text, state.status)
             assertFalse(state.busy || cloud.signedIn || library.active)
         }
-        says("Allow Slipstream to access its files in Google Drive to turn on cloud backup.") { throw CloudException(Reason.PERMISSION) }
-        says("This version of Slipstream isn't set up for Google sign-in yet.") { throw CloudException(Reason.NOT_REGISTERED) }
+        says("Allow Perch to access its files in Google Drive to turn on cloud backup.") { throw CloudException(Reason.PERMISSION) }
+        says("This version of Perch isn't set up for Google sign-in yet.") { throw CloudException(Reason.NOT_REGISTERED) }
         says("Connect to the internet and try again.") { throw IOException("no route") }
         google.missing = "Cloud backup needs Google Play services, which this phone doesn't have."
         runBlocking { cloud.check() }
@@ -261,9 +261,9 @@ class CloudBackupTest {
     @Test fun driveFailuresSayWhatHappened() {
         fun says(text: String, status: Int, detail: String? = null) =
             assertEquals(text, CloudBackup.message(CloudException(Reason.UNAVAILABLE, status, detail = detail)))
-        says("Google Drive is busy. Slipstream will try again shortly.", 429)
-        says("Google Drive is busy. Slipstream will try again shortly.", 403, "userRateLimitExceeded")
-        says("Google Drive is busy. Slipstream will try again shortly.", 403, "rateLimitExceeded")
+        says("Google Drive is busy. Perch will try again shortly.", 429)
+        says("Google Drive is busy. Perch will try again shortly.", 403, "userRateLimitExceeded")
+        says("Google Drive is busy. Perch will try again shortly.", 403, "rateLimitExceeded")
         says("Google Drive couldn't complete the request.", 403, "accessNotConfigured")
         says("Google Drive couldn't complete the request.", 403)
         says("Google Drive is temporarily unavailable.", 503)
@@ -273,7 +273,7 @@ class CloudBackupTest {
     @Test fun anOlderComputerHasToBeUpdatedFirst() {
         SecureStore(ctx).savePairing(Pairing(lanFingerprint = "a".repeat(64), lanPort = 1234, deviceId = "d", lanToken = "t", pcName = "Desk"))
         signIn()
-        assertEquals("Couldn't sign in yet. Update Slipstream on Desk first, then try again with both on the same Wi-Fi.", state.status)
+        assertEquals("Couldn't sign in yet. Update Perch on Desk first, then try again with both on the same Wi-Fi.", state.status)
         assertFalse(cloud.signedIn)
         assertNotNull(SecureStore(ctx).loadPairing())
     }
@@ -445,7 +445,7 @@ class CloudBackupTest {
         shadowOf(manager).setNetworkCapabilities(checkNotNull(manager.activeNetwork), capabilities)
         drive.fault = { _, _, _, _ -> throw IOException("connection reset") }
         assertNotNull(finish())
-        assertEquals("Cloud backup couldn't finish. Slipstream will try again.", state.status)
+        assertEquals("Cloud backup couldn't finish. Perch will try again.", state.status)
         assertEquals("Couldn't connect to Google sign-in. Try again.",
             CloudBackup.message(GoogleNetworkException(IOException()), internetValidated = true))
     }

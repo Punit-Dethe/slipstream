@@ -114,7 +114,7 @@ internal object YourDevices {
         synchronized(lock) {
             if (current(ctx) == null) {
                 SecureStore(ctx).loadPairing()?.let {
-                    throw Explained("Couldn't sign in yet. Update Slipstream on ${it.pcName ?: "your computer"} first, then try again with both on the same Wi-Fi.")
+                    throw Explained("Couldn't sign in yet. Update Perch on ${it.pcName ?: "your computer"} first, then try again with both on the same Wi-Fi.")
                 }
                 save(ctx, DeviceList.start(publicKey(), Settings(ctx).effectiveDeviceName(), null, HubClock.now(), ::sign))
             }

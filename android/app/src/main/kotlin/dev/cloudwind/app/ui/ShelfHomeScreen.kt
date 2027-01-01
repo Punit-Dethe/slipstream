@@ -169,7 +169,7 @@ private fun HomeHeader(ui: UiState, onOpenSettings: () -> Unit, onSyncNow: () ->
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "Slipstream",
+            text = "Perch",
             fontSize = 32.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = (-1.0).sp,
@@ -267,13 +267,13 @@ private fun UpdateNote(pcName: String) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
-            text = if (pcName.isNotBlank()) "Update Slipstream on $pcName" else "Update Slipstream on your computer",
+            text = if (pcName.isNotBlank()) "Update Perch on $pcName" else "Update Perch on your computer",
             fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
             color = col.ink1,
         )
         Text(
-            text = "Shared collections need a newer Slipstream app on your computer. Received items still work.",
+            text = "Shared collections need a newer Perch app on your computer. Received items still work.",
             fontSize = 14.sp,
             lineHeight = 20.sp,
             color = col.ink2,

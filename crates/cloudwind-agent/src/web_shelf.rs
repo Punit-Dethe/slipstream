@@ -727,7 +727,7 @@ pub(crate) fn handle(
                         return send_error(
                             &mut stream,
                             "409 Conflict",
-                            "This file isn't here yet. Open Slipstream on the device that has it.",
+                            "This file isn't here yet. Open Perch on the device that has it.",
                         );
                     };
                     let copied = token.is_some_and(|token| {
@@ -764,7 +764,7 @@ pub(crate) fn handle(
                     send_error(
                         &mut stream,
                         "409 Conflict",
-                        "This file isn't here yet. Open Slipstream on the device that has it.",
+                        "This file isn't here yet. Open Perch on the device that has it.",
                     );
                 }
             });

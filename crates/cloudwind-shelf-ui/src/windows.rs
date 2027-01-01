@@ -676,7 +676,7 @@ impl Win32WindowAdapter {
             CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                 shelf_class_name().as_ptr(),
-                wide("Slipstream Shelf").as_ptr(),
+                wide("Perch Shelf").as_ptr(),
                 WS_POPUP,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,

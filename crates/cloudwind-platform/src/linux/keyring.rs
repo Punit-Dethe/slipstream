@@ -125,7 +125,7 @@ impl SecretService {
         let properties = HashMap::from([
             (
                 "org.freedesktop.Secret.Item.Label",
-                Value::from("Slipstream: protected items"),
+                Value::from("Perch: protected items"),
             ),
             (
                 "org.freedesktop.Secret.Item.Attributes",

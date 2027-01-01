@@ -369,12 +369,24 @@ fn text_and_icons_stand_out_from_what_is_behind_them() {
                     MARK,
                 );
                 check(
+                    &format!("selected ring{state}"),
+                    t.get_card_selected_border(),
+                    &[bg],
+                    MARK,
+                );
+                check(
                     &format!("card focus ring{state}"),
                     t.get_card_focus_border(),
                     &[bg],
                     MARK,
                 );
             }
+            check(
+                "selection number",
+                t.get_on_selected(),
+                &[t.get_card_selected_border()],
+                TEXT,
+            );
             check(
                 "focus ring on panel",
                 t.get_card_focus_border(),

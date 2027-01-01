@@ -117,7 +117,7 @@ fn fit(ui: &ShelfWindow) {
 fn pointed_at(ui: &ShelfWindow) -> i32 {
     tree(ui.window())
         .iter()
-        .find(|n| n.label == "Slipstream Shelf")
+        .find(|n| n.label == "Perch Shelf")
         .expect("the Shelf itself")
         .get(Prop::DelegateFocus)
         .parse()

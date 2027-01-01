@@ -106,7 +106,7 @@ internal fun LockedCollectionNotice(name: String, hasKey: Boolean, onUnlock: () 
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = if (hasKey) "Open it with $UNLOCK_WITH. It locks again when you leave Slipstream." else KEY_ON_ITS_WAY,
+                text = if (hasKey) "Open it with $UNLOCK_WITH. It locks again when you leave Perch." else KEY_ON_ITS_WAY,
                 fontSize = 14.5.sp,
                 lineHeight = 20.sp,
                 color = col.ink2,

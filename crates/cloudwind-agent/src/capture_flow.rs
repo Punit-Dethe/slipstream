@@ -521,7 +521,7 @@ fn macos_screenshot(runtime: &Arc<Runtime>, ui: &Arc<dyn ShelfUiHandle>, target:
             target,
             target_name: String::new(),
             result: CaptureResult::Failed(
-                "Allow Screen Recording for Slipstream in System Settings".into(),
+                "Allow Screen Recording for Perch in System Settings".into(),
             ),
         });
         return;

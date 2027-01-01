@@ -276,9 +276,9 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
         }
         ("signed_in", "paused") => "Cloud backup is off.".into(),
         (_, "syncing") => "Syncing…".into(),
-        (_, "offline") => "Offline. Slipstream will try again.".into(),
+        (_, "offline") => "Offline. Perch will try again.".into(),
         (_, "rate_limited") => {
-            "Google Drive is limiting requests. Slipstream will try again.".into()
+            "Google Drive is limiting requests. Perch will try again.".into()
         }
         (_, "over_limit") => "Backup is waiting for space or a higher limit.".into(),
         (_, "error") => "Some changes could not sync.".into(),

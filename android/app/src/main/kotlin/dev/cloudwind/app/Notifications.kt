@@ -115,7 +115,7 @@ object Notifications {
 
     fun foreground(context: Context, text: String, done: Int, total: Int, id: Int): ForegroundInfo {
         val progress = TransferProgress(
-            title = "Slipstream",
+            title = "Perch",
             text = if (total > 0) "$text (${done + 1}/$total)" else text,
             progress = done,
             progressMax = total,

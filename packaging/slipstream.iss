@@ -1,12 +1,14 @@
-; Inno Setup 6 script for Slipstream (per-user Windows x64 installer).
+; Inno Setup 6 script for Perch, earlier Slipstream (per-user Windows x64 installer).
 ;
 ; Build via:
 ;   .\packaging\package-windows.ps1 -Shelf -Installer
 ; or directly:
 ;   iscc /DMyAppVersion=0.2.3 /DStageDir=..\dist\slipstream-0.2.3-windows-x64 packaging\slipstream.iss
 
-#define MyAppName "Slipstream"
-#define MyAppPublisher "Slipstream"
+#define MyAppName "Perch"
+#define MyAppPublisher "Perch"
+; The folder, registry keys and firewall rules keep the first name, so an update finds what is installed.
+#define OldAppName "Slipstream"
 #define MyAppURL "https://github.com/Punit-Dethe/slipstream"
 #define MyAppExeName "cloudwind-app.exe"
 #define FirewallKey "Software\Slipstream\Installer"
@@ -37,7 +39,7 @@ VersionInfoDescription={#MyAppName} Installer
 
 ; Per-user install under %LOCALAPPDATA%\Programs\Slipstream — no admin rights needed.
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\{#MyAppName}
+DefaultDirName={localappdata}\Programs\{#OldAppName}
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -63,7 +65,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
-Name: "privatefirewall"; Description: "Allow Slipstream transfers and discovery on Private networks (Windows will ask for administrator approval)"; Flags: unchecked
+Name: "privatefirewall"; Description: "Allow {#MyAppName} transfers and discovery on Private networks (Windows will ask for administrator approval)"; Flags: unchecked
 
 [Files]
 Source: "{#StageDir}\cloudwind.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -72,9 +74,13 @@ Source: "{#StageDir}\cloudwind-desktop.exe"; DestDir: "{app}"; Flags: ignorevers
 Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
 
+[InstallDelete]
+Type: files; Name: "{autoprograms}\{#OldAppName}.lnk"
+Type: files; Name: "{autodesktop}\{#OldAppName}.lnk"
+
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppExeName}"; Comment: "Slipstream clipboard shelf and LAN transfer"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppExeName}"; Comment: "Slipstream clipboard shelf and LAN transfer"; Tasks: desktopicon
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppExeName}"; Comment: "{#MyAppName} clipboard shelf and LAN transfer"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppExeName}"; Comment: "{#MyAppName} clipboard shelf and LAN transfer"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
@@ -159,7 +165,7 @@ begin
   begin
     if (PreviousPath = '') or ((CompareText(PreviousPath, ProgramPath) = 0) and (RuleVersion >= 2)) then
       Exit;
-    if MsgBox('Update the Slipstream firewall rules for transfers and discovery? Windows will ask for administrator approval.',
+    if MsgBox('Update the {#MyAppName} firewall rules for transfers and discovery? Windows will ask for administrator approval.',
       mbConfirmation, MB_YESNO) <> IDYES then
       Exit;
   end;
@@ -169,7 +175,7 @@ begin
     RegWriteDWordValue(HKEY_CURRENT_USER, '{#FirewallKey}', 'FirewallRuleVersion', 2);
   end
   else
-    MsgBox('Slipstream is installed. To allow phone transfers, run Setup again and approve the Private network firewall option. See Settings > General for manual steps.',
+    MsgBox('{#MyAppName} is installed. To allow phone transfers, run Setup again and approve the Private network firewall option. See Settings > General for manual steps.',
       mbInformation, MB_OK);
 end;
 

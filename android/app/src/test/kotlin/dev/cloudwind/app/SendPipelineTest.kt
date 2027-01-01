@@ -62,7 +62,7 @@ class SendPipelineTest {
             onScheduleBackground = { scheduled++ },
         )
         assertEquals(QuickSendOutcome.NotPaired, unpaired)
-        assertEquals("Open Slipstream and connect a computer first", unpaired.toastMessage())
+        assertEquals("Open Perch and connect a computer first", unpaired.toastMessage())
         assertEquals(0, scheduled)
     }
 
@@ -246,7 +246,7 @@ class SendPipelineTest {
             enqueueFile = { _, _ -> error("must not enqueue") },
             onEnqueued = { syncTriggered++ },
         )
-        assertEquals(CategoryAddOutcome.Error("Slipstream isn't allowed to read this. Try adding it again."), err)
+        assertEquals(CategoryAddOutcome.Error("Perch isn't allowed to read this. Try adding it again."), err)
         assertEquals(listOf("/tmp/one.txt"), cleaned)
         assertEquals(0, syncTriggered)
 

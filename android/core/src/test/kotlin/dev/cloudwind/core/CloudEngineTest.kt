@@ -675,7 +675,7 @@ class CloudEngineTest {
         assertEquals(1, cloud.objects.values.count { it.key == DriveStore.FOLDER })
         assertEquals(1, cloud.objects.values.count { it.key == DriveStore.README })
         val folder = cloud.objects.values.single { it.key == DriveStore.FOLDER }
-        assertEquals("Slipstream" to DriveStore.FOLDER_TYPE, folder.name to folder.mime)
+        assertEquals("Perch" to DriveStore.FOLDER_TYPE, folder.name to folder.mime)
         assertTrue(cloud.objects.values.filter { it !== folder }.all { it.parents == listOf(folder.id) })
         val b = phone(2)
         b.library.createCollection("More")

@@ -67,8 +67,8 @@ cat > "$app/Contents/Info.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
     <key>CFBundleIdentifier</key><string>app.slipstream.agent</string>
-    <key>CFBundleName</key><string>Slipstream</string>
-    <key>CFBundleDisplayName</key><string>Slipstream</string>
+    <key>CFBundleName</key><string>Perch</string>
+    <key>CFBundleDisplayName</key><string>Perch</string>
     <key>CFBundleExecutable</key><string>cloudwind-app</string>
     <key>CFBundleIconFile</key><string>Slipstream</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -78,7 +78,7 @@ cat > "$app/Contents/Info.plist" <<EOF
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSLocalNetworkUsageDescription</key><string>Slipstream finds your paired devices on your local network to sync the clipboard and transfer files.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Perch finds your paired devices on your local network to sync the clipboard and transfer files.</string>
     <key>LSEnvironment</key><dict>
         <key>SLINT_DESTROY_WINDOW_ON_HIDE</key><string>1</string>
     </dict>
@@ -97,12 +97,12 @@ if [ -n "$dmg_out" ]; then
     mkdir -p "$(dirname "$dmg_out")"
     dmg_stage="$work_tmp/dmg"
     mkdir -p "$dmg_stage"
-    cp -R "$app" "$dmg_stage/Slipstream.app"
+    cp -R "$app" "$dmg_stage/Perch.app"
     ln -s /Applications "$dmg_stage/Applications"
     rm -f "$dmg_out"
     # hdiutil can fail with "Resource busy" while the system still indexes the new files.
     attempt=1
-    until hdiutil create -volname "Slipstream" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg_out" >/dev/null; do
+    until hdiutil create -volname "Perch" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg_out" >/dev/null; do
         [ "$attempt" -lt 5 ] || exit 1
         attempt=$((attempt + 1))
         sleep 5

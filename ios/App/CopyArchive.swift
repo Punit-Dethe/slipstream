@@ -53,7 +53,7 @@ enum CopyArchive {
         var errorDescription: String? {
             switch self {
             case .unreadable: return "This copy can't be read."
-            case .unsupported: return "This copy was made by a newer version of Slipstream."
+            case .unsupported: return "This copy was made by a newer version of Perch."
             }
         }
     }
@@ -62,7 +62,7 @@ enum CopyArchive {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH.mm"
-        return "Slipstream copy \(formatter.string(from: date)).zip"
+        return "Perch copy \(formatter.string(from: date)).zip"
     }
 
     /// Writes a copy of the library into a new folder inside `directory` and returns the zip file.

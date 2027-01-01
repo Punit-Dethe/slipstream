@@ -483,7 +483,7 @@ impl SignIn {
         if !has_drive_scope(tokens.scope.as_deref()) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Slipstream needs permission for its own Drive files",
+                "Perch needs permission for its own Drive files",
             ));
         }
         let mut refresh = tokens.refresh_token.take().ok_or_else(|| {
@@ -767,7 +767,7 @@ impl Loopback {
                 continue;
             };
             drop(listener);
-            let body = "<!doctype html><meta charset=utf-8><title>Slipstream</title>You can close this window and return to Slipstream.";
+            let body = "<!doctype html><meta charset=utf-8><title>Perch</title>You can close this window and return to Perch.";
             let status = if result.is_ok() {
                 "200 OK"
             } else {

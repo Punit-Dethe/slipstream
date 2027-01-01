@@ -260,7 +260,7 @@ pub(super) fn preview(s: &Summary, detail: Option<&Detail>, downloading: bool, i
         }
         .into();
     } else if missing {
-        out.note = "This file was moved or deleted outside Slipstream.".into();
+        out.note = "This file was moved or deleted outside Perch.".into();
     }
     if concealed {
         let what = s.secret_label.as_deref().unwrap_or("Secret");

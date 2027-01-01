@@ -11,7 +11,7 @@ struct LockedError: LocalizedError, Equatable {
 
     static let damaged = Self(message: "This item can't be read. It may be damaged.")
     static let damagedFile = Self(message: "This file can't be read. It may be damaged.")
-    static let newer = Self(message: "This was locked by a newer version of Slipstream. Update Slipstream to open it.")
+    static let newer = Self(message: "This was locked by a newer version of Perch. Update Perch to open it.")
     static let noKey = Self(message: "The key of your locked collections isn't on this phone yet. It comes with the next sync.")
     static let elsewhere = Self(message: "This file is still on your other devices.")
     static let changed = Self(message: "This item just changed. Try again.")

@@ -809,7 +809,7 @@ fn uploads_recover_conflicts_and_chunk_interruptions_with_ranges() {
         state
             .files
             .values()
-            .filter(|f| f.metadata["name"] == "Slipstream")
+            .filter(|f| f.metadata["name"] == "Perch")
             .count(),
         1
     );
@@ -1675,7 +1675,7 @@ fn missing_drive_scope_fails_sign_in_without_storing_anything() {
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(
             err.to_string(),
-            "Slipstream needs permission for its own Drive files"
+            "Perch needs permission for its own Drive files"
         );
         assert_eq!(sign_in.state(), SignInState::SignedOut);
         assert!(!vault.exists());

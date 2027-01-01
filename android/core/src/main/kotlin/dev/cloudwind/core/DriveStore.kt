@@ -271,7 +271,7 @@ class DriveStore(
         val id = (upload(FOLDER) ?: renew(FOLDER, "")).id
         val body = buildJsonObject {
             put("id", id)
-            put("name", "Slipstream")
+            put("name", "Perch")
             put("mimeType", FOLDER_TYPE)
             put("appProperties", properties(FOLDER))
         }.toString().toByteArray()
@@ -537,10 +537,10 @@ class DriveStore(
         private const val API = "/drive/v3/"
         private const val UPLOAD = "/upload/drive/v3/files"
         private const val SPACE = "slipstream-v1"
-        private const val README_TEXT = "Slipstream stores cloud backups and sync data here. Please do not edit these files.\n"
+        private const val README_TEXT = "Perch stores cloud backups and sync data here. Please do not edit these files.\n"
         private const val FIELDS = "id,appProperties,trashed,mimeType,size,modifiedTime,sha256Checksum"
         private val ALL = "supportsAllDrives" to "true"
-        private val ZIPPED = listOf("Accept-Encoding" to "gzip", "User-Agent" to "Slipstream (gzip)")
+        private val ZIPPED = listOf("Accept-Encoding" to "gzip", "User-Agent" to "Perch (gzip)")
         private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
         private fun properties(key: String) = buildJsonObject {
             put("s", SPACE)

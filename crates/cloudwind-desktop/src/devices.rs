@@ -268,7 +268,7 @@ fn apply_devices(w: &MainWindow, data: DevicesPayload) {
     } else if data.phone.can_send {
         "Gets things once it connects"
     } else if data.phone.paired {
-        "Open Slipstream on the phone once"
+        "Open Perch on the phone once"
     } else {
         "Add a phone to connect"
     };

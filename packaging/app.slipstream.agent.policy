@@ -2,11 +2,11 @@
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
 <policyconfig>
-  <vendor>Slipstream</vendor>
+  <vendor>Perch</vendor>
   <icon_name>app.slipstream.agent</icon_name>
   <action id="app.slipstream.agent.unlock">
     <description>Open protected items</description>
-    <message>Enter your password to open protected items in Slipstream</message>
+    <message>Enter your password to open protected items in Perch</message>
     <defaults>
       <allow_any>auth_self</allow_any>
       <allow_inactive>auth_self</allow_inactive>

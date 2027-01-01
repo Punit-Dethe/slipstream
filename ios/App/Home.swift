@@ -52,7 +52,7 @@ struct HomePage<SendMenu: View>: View {
             .padding(.horizontal, margin)
             .padding(.bottom, 8)
         }
-        .navigationTitle("Slipstream")
+        .navigationTitle("Perch")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 ConnectionButton(model: model)
@@ -272,7 +272,7 @@ private struct JoinCard: View {
                 Text("Join Your Devices")
                     .font(.title2.weight(.bold))
                     .foregroundStyle(Theme.ink)
-                Text("Open Add a device in Slipstream on your computer, then scan the QR code.")
+                Text("Open Add a device in Perch on your computer, then scan the QR code.")
                     .font(.subheadline)
                     .foregroundStyle(Theme.ink2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -317,7 +317,7 @@ private struct JoinCard: View {
         if !model.cloudState.status.isEmpty {
             Text(model.cloudState.status).font(.footnote).foregroundStyle(Theme.warning)
         }
-        Text("Gets the collections you back up. Your files are stored in your Google Drive without additional encryption from Slipstream.")
+        Text("Gets the collections you back up. Your files are stored in your Google Drive without additional encryption from Perch.")
             .font(.footnote)
             .foregroundStyle(Theme.ink2)
             .fixedSize(horizontal: false, vertical: true)

@@ -191,7 +191,7 @@ impl ControllerState {
             if items.is_empty() {
                 announce(
                     StatusNotice::FileReady,
-                    "This file isn't here yet. Open Slipstream on the device that has it.".into(),
+                    "This file isn't here yet. Open Perch on the device that has it.".into(),
                 );
             } else if matches!(intent.action, Action::Stack) {
                 let mut stack = stack.lock().unwrap_or_else(|e| e.into_inner());
@@ -400,7 +400,7 @@ impl ControllerState {
         self.downloads.retry_stack = matches!(intent.action, Action::Stack);
         window.set_download_can_retry(!self.downloads.retry.is_empty());
         if ready.is_empty() {
-            self.announce_download(window, "This file isn't here yet. Open Slipstream on the device that has it.", None);
+            self.announce_download(window, "This file isn't here yet. Open Perch on the device that has it.", None);
             return None;
         }
         if matches!(intent.action, Action::Stack) {

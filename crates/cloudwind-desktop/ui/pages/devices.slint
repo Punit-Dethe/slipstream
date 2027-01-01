@@ -75,7 +75,7 @@ export component PairingQrCard inherits SurfaceCard {
                 y: 6px;
                 width: 162px;
                 height: 162px;
-                accessible-label: "QR code to scan with Slipstream on your phone";
+                accessible-label: "QR code to scan with Perch on your phone";
                 source: DevicesState.pair-qr;
                 image-fit: contain;
                 image-rendering: pixelated;
@@ -109,7 +109,7 @@ export component PairingQrCard inherits SurfaceCard {
                 accessible-live-region: polite;
                 text: DevicesState.pair-replacing && DevicesState.pair-joined-name != ""
                     ? DevicesState.pair-joined-name + " joined your devices. A new code will appear in a moment."
-                    : "Scan this with Slipstream on your phone, or type the code on your other computer.";
+                    : "Scan this with Perch on your phone, or type the code on your other computer.";
                 color: DesktopTheme.ink-2;
                 font-family: Theme.font-sans;
                 font-size: 12px;

@@ -8,9 +8,9 @@ fn main() {
         println!("cargo:rerun-if-changed={ICON}");
         let mut res = winresource::WindowsResource::new();
         res.set_icon(ICON)
-            .set("ProductName", "Slipstream")
-            .set("FileDescription", "Slipstream")
-            .set("CompanyName", "Slipstream");
+            .set("ProductName", "Perch")
+            .set("FileDescription", "Perch")
+            .set("CompanyName", "Perch");
         // Segment heap (Windows 10 2004+; older builds ignore the element) and Per-Monitor DPI v2
         // awareness declared in the manifest so early OS/shell/DLL calls use physical coordinates
         // before `SetProcessDpiAwarenessContext` runs. Measurements: docs/perf/A-process-memory.md.
@@ -27,7 +27,7 @@ fn main() {
 </assembly>
 "#,
         );
-        res.compile().expect("embed Slipstream Windows resources");
+        res.compile().expect("embed Perch Windows resources");
     }
     delay_load_rare_dlls();
 }

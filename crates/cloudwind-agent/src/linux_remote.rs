@@ -106,7 +106,7 @@ pub(crate) fn start(primary: bool) -> bool {
     match request {
         _ if !primary => {
             if let Err(error) = ask(request.unwrap_or(Request::Shelf)) {
-                eprintln!("warning: Slipstream is running and does not answer: {error}");
+                eprintln!("warning: Perch is running and does not answer: {error}");
             }
             return false;
         }
@@ -176,7 +176,7 @@ pub(crate) fn serve(runtime: &Arc<Runtime>, has_ui: bool) {
 /// on (a switch in General turns it off), and show the shelf, or it looks as if nothing happened.
 pub(crate) fn first_start() {
     if let Err(error) = crate::autostart::set_enabled(true, None) {
-        eprintln!("warning: Slipstream will not start at login: {error:#}");
+        eprintln!("warning: Perch will not start at login: {error:#}");
     }
     let _ = FIRST.set(Request::Shelf);
 }

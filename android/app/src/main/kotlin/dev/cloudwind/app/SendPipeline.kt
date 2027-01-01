@@ -67,7 +67,7 @@ sealed interface CategoryAddOutcome {
 internal fun waitingForPcMessage(pcName: String?): String =
     "Sends once this phone and ${pcName?.trim()?.takeIf { it.isNotEmpty() } ?: "your computer"} are on the same Wi-Fi"
 
-internal const val CONNECT_FIRST = "Open Slipstream and connect a computer first"
+internal const val CONNECT_FIRST = "Open Perch and connect a computer first"
 internal const val DOWNLOADS_LATER = "Downloads once this phone and your computer are on the same Wi-Fi"
 
 internal fun shelfKindForMime(mime: String?): String =
@@ -106,7 +106,7 @@ internal fun <T> enqueueQuickSendItems(
         if (queued == 0) QuickSendOutcome.Error(explain(e, "Couldn't read this. Try sharing it again."))
         else QuickSendOutcome.PartialError(queued, explain(e, "Sending $queued. The rest couldn't be read."))
     } catch (_: SecurityException) {
-        if (queued == 0) QuickSendOutcome.Error("Slipstream isn't allowed to read this. Try sharing it again.")
+        if (queued == 0) QuickSendOutcome.Error("Perch isn't allowed to read this. Try sharing it again.")
         else QuickSendOutcome.PartialError(queued, "Sending $queued. The rest couldn't be read.")
     } finally {
         if (queued > 0) onScheduleBackground()
@@ -163,7 +163,7 @@ internal fun <T> enqueueCategoryItems(
     } catch (e: IOException) {
         CategoryAddOutcome.Error(explain(e, "Couldn't read this. Try adding it again."))
     } catch (_: SecurityException) {
-        CategoryAddOutcome.Error("Slipstream isn't allowed to read this. Try adding it again.")
+        CategoryAddOutcome.Error("Perch isn't allowed to read this. Try adding it again.")
     } finally {
         if (committedCount < stagedFiles.size) {
             for (i in committedCount until stagedFiles.size) {

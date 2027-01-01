@@ -73,7 +73,7 @@ use cloudwind_core::LibraryKey;
 use serde::{Deserialize, Serialize};
 
 #[derive(Parser)]
-#[command(name = "cloudwind", version, about = "Slipstream PC agent")]
+#[command(name = "cloudwind", version, about = "Perch PC agent")]
 struct Cli {
     /// Config file (default: ~/.config/cloudwind/config.json)
     #[arg(long, global = true)]
@@ -753,7 +753,7 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
         }
         started => started,
     }
-    .context("Slipstream can't use the network on this computer. Check the firewall or security software and start it again")?;
+    .context("Perch can't use the network on this computer. Check the firewall or security software and start it again")?;
     println!("listening on {addr} (certificate {})", identity.fingerprint);
 
     let (ui_server, ui_url) = if opts.no_ui {
@@ -1363,7 +1363,7 @@ fn run_shortcut(config: &Path, keys: &str) -> Result<()> {
     }
     let port = load(config)?.0.ui_port.unwrap_or(web::DEFAULT_UI_PORT);
     let token = fs::read_to_string(config.with_file_name("api-token"))
-        .context("Slipstream is not running")?;
+        .context("Perch is not running")?;
     let body = serde_json::json!({ "keys": keys }).to_string();
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
         .inspect_err(|_| {
@@ -1371,7 +1371,7 @@ fn run_shortcut(config: &Path, keys: &str) -> Result<()> {
             #[cfg(feature = "shelf")]
             shelf_ui::forget_gnome_keys();
         })
-        .context("Slipstream is not running")?;
+        .context("Perch is not running")?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     write!(
         stream,
@@ -1384,7 +1384,7 @@ fn run_shortcut(config: &Path, keys: &str) -> Result<()> {
     let read = stream.read(&mut answer)?;
     anyhow::ensure!(
         answer[..read].starts_with(b"HTTP/1.1 204"),
-        "Slipstream did not take the shortcut"
+        "Perch did not take the shortcut"
     );
     Ok(())
 }

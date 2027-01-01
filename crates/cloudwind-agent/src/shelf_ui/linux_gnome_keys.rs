@@ -83,7 +83,7 @@ fn write(keys: &[Key], config: Option<&std::path::Path>) {
         let entry = format!("{CUSTOM}:{path}");
         let now = gsettings(&["list-recursively", &entry]).unwrap_or_default();
         for (field, value) in [
-            ("name", format!("Slipstream: {}", key.name)),
+            ("name", format!("Perch: {}", key.name)),
             ("command", command(&key.spec, config)),
             ("binding", accelerator(&key.spec)),
         ] {

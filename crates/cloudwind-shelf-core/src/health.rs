@@ -72,7 +72,7 @@ impl StorageHealth {
     pub fn recovered(backup_name: impl Into<String>, wal_warning: Option<String>) -> Self {
         let backup = backup_name.into();
         let message = format!(
-            "Your library was damaged, so Slipstream started a new one. The old one is kept as {backup}, and your own files were not touched."
+            "Your library was damaged, so Perch started a new one. The old one is kept as {backup}, and your own files were not touched."
         );
         Self {
             kind: StorageHealthKind::Ok,
@@ -105,7 +105,7 @@ impl StorageHealth {
         if let Some(backup) = &self.recovered_backup {
             return Some(self.message.clone().unwrap_or_else(|| {
                 format!(
-                    "Your library was damaged, so Slipstream started a new one. The old one is kept as {backup}, and your own files were not touched."
+                    "Your library was damaged, so Perch started a new one. The old one is kept as {backup}, and your own files were not touched."
                 )
             }));
         }
@@ -118,18 +118,18 @@ pub fn default_message(kind: StorageHealthKind) -> String {
     match kind {
         StorageHealthKind::Ok => String::new(),
         StorageHealthKind::ReadOnlyOrLocked => {
-            "Another program is using Slipstream's library, so nothing new can be saved. Close it or restart the computer. Nothing was deleted.".to_owned()
+            "Another program is using Perch's library, so nothing new can be saved. Close it or restart the computer. Nothing was deleted.".to_owned()
         }
         StorageHealthKind::DiskFull => {
             "The disk is full, so nothing new can be saved. Free some space to continue."
                 .to_owned()
         }
         StorageHealthKind::Corrupt => {
-            "Slipstream's library is damaged and can't be read. Your own files were not touched."
+            "Perch's library is damaged and can't be read. Your own files were not touched."
                 .to_owned()
         }
         StorageHealthKind::NewerSchema => {
-            "Your library was changed by a newer version of Slipstream. Update Slipstream to use it."
+            "Your library was changed by a newer version of Perch. Update Perch to use it."
                 .to_owned()
         }
     }
