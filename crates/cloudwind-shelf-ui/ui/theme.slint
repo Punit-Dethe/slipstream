@@ -350,6 +350,9 @@ export global Theme {
     out property <color> card-surface-subtle: is-light ? #e6e6ec : #111113;
 
     out property <color> popup-bg: is-light ? #ffffff : #1c1c1e;
+    // Search suggestions: a step above the cards they lie on.
+    out property <color> suggest-bg: is-light ? #ffffff : #28282b;
+    out property <color> suggest-hover: is-light ? #0000000d : #ffffff17;
     out property <color> popup-border: is-light ? #0000001f : #ffffff1a;
     out property <color> popup-hover: is-light ? #0000000d : #ffffff14;
     out property <color> popup-separator: is-light ? #00000014 : #ffffff12;
@@ -393,12 +396,11 @@ export global Theme {
     out property <color> drop-zone-stroke: is-light ? #00000038 : #ffffff33;
     out property <color> drop-zone-stroke-hot: is-light ? #0066dc99 : #ffffff5c;
     out property <color> drop-zone-stroke-muted: is-light ? #00000024 : #ffffff24;
-    out property <color> quick-send-bg: is-light ? #0066dc14 : #0a84ff1f;
-    out property <color> quick-send-hot-bg: is-light ? #0066dc2e : #0a84ff47;
-    out property <color> quick-send-border: is-light ? #0066dc59 : #0a84ff66;
-    out property <color> quick-send-icon-bg: is-light ? #0066dc22 : #ffffff1f;
-    out property <color> quick-send-icon-fg: is-light ? #0052b4 : #f5f5f7;
-    out property <color> quick-send-hot-ink: is-light ? #0052b4 : #6cb4ff;
+    // Quick Send and its devices: plain cards, turned around under the pointer.
+    out property <color> send-tile-bg: is-light ? #ffffff : #1f2023;
+    out property <color> send-tile-hot-bg: is-light ? #1c1c1e : #f4f5f8;
+    out property <color> send-tile-hot-ink: is-light ? #ffffff : #0c0c0e;
+    out property <color> send-tile-hot-ink-2: is-light ? #ffffffb3 : #0c0c0ea6;
 
     // Text hierarchy
     out property <color> ink: is-light ? #141418 : #f5f5f7;

@@ -42,18 +42,18 @@ export function encodePng({ width, height, px }) {
 /** The paper the star lies on, and its ink. */
 export const PAPER = [0xf3, 0xf1, 0xee], INK = [0x0a, 0x0a, 0x0a];
 
-/** The star: 12 x 12 pixels, exactly the owner's picture of 2027-01-02. Dots are paper. */
+/** The star: 12 x 12 pixels, the owner's picture of 2027-01-02 with blue for its yellow. Dots are paper. */
 export const STAR = `
   ...... ...... ...... ...... ...... ...... ...... ...... ...... f79ccb fc699f f2e8e5
   ...... ...... ...... ...... d1eac1 8fc766 d9d5c5 ...... f89ecb fd4b8e fb3a5d f4e0de
   ...... ...... ...... ...... cfdcb8 c6a99f ecb5ce f4a9cf fc498c ff3559 f5bbbd ......
   ...... ...... ...... ...... e6cfd3 f08cc4 fc77bb ff4689 ff2e53 f3acae ...... ......
-  dfedd3 73da4a a4c983 e0c4ca f5afd7 ff69ba fe4689 fe2d4c f59799 f2e1d9 f3e0cc f4e7d5
-  e1ebd4 9bc676 caa6a2 f389c3 0a0a0a ffffff fe2e4e 0a0a0a ffffff fb6c29 f89b26 f4c728
-  ...... ...... f2a4d0 ff69b7 fc4484 fd2d4c fd2e2d fa472a fa6d2c f99e35 f3c940 eaec59
-  f1dfe6 f594c9 ff65b5 fe4282 fb2c49 fe2e2d fb4928 fb702b f8a232 f1df89 f3f2e2 ......
-  f8b5da ff66b5 f95c93 f87287 fc302b fa644d f2d3c4 f3b45c f2ca28 e7ef2b dafb44 ......
-  f0e9ea f4c1d3 f2ece8 f9776f fc4928 f7a989 ...... ...... ecf0bb defa57 c6f962 ......
+  dfedd3 73da4a a4c983 e0c4ca f5afd7 ff69ba fe4689 fe2d4c f59799 f2e1d9 e6edf2 e0eaf1
+  e1ebd4 9bc676 caa6a2 f389c3 0a0a0a ffffff fe2e4e 0a0a0a ffffff fb6c29 7cc4ec 5fb4e6
+  ...... ...... f2a4d0 ff69b7 fc4484 fd2d4c fd2e2d fa472a fa6d2c ff8a3d 98d1f0 7cc4ec
+  f1dfe6 f594c9 ff65b5 fe4282 fb2c49 fe2e2d fb4928 fb702b f8a232 98d1f0 cfe5f0 eaf0f1
+  f8b5da ff66b5 f95c93 f87287 fc302b fa644d f2d3c4 f3a874 7cc4ec 5fb4e6 5fb4e6 ......
+  f0e9ea f4c1d3 f2ece8 f9776f fc4928 f7a989 ...... ...... cfe5f0 7cc4ec 98d1f0 ......
   ...... ...... f4eee8 f95732 fb732e f1dfcb ...... ...... ...... ...... ...... ......
   ...... ...... f2ccbb fc732e f3a946 ...... ...... ...... ...... ...... ...... ......
 `.trim().split('\n').map(row => row.trim().split(' ').map(c => c[0] === '.' ? null : [0, 2, 4].map(i => parseInt(c.slice(i, i + 2), 16))));
@@ -87,6 +87,17 @@ export function square(size, cell = cellFor(size), inside = () => true) {
 export function star(size) {
   const at = starAt(size, size / CELLS);
   return draw(size, size, (x, y) => { const c = at(x, y); return c ? [...c, 1] : [0, 0, 0, 0]; }, 1);
+}
+
+/** The star for a light page: the paper mixed into its faded squares becomes see-through. */
+export function bareStar() {
+  return draw(CELLS, CELLS, (x, y) => {
+    const c = STAR[Math.floor(y)][Math.floor(x)];
+    if (!c) return [0, 0, 0, 0];
+    if (c.every(v => v > 250) || c.every(v => v < 20)) return [...c, 1];
+    const ink = Math.min(1, Math.max(Math.max(...c.map((v, i) => PAPER[i] - v)) / 150, (Math.max(...c) - Math.min(...c)) / 118));
+    return [...c.map((v, i) => Math.max(0, Math.min(255, PAPER[i] + (v - PAPER[i]) / ink))), ink];
+  }, 1);
 }
 
 /** The star on a wide paper plate with room for the name at its right. */

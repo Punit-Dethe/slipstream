@@ -427,6 +427,10 @@ impl AgentShelfApi {
     }
 
     pub(crate) fn send_items(&self, dev: &DeviceId, items: Vec<Outgoing>) -> Result<SendHandle> {
+        #[cfg(feature = "pretend-devices")]
+        if let Some(sent) = crate::pretend_devices::send(dev, items.len()) {
+            return sent;
+        }
         if items.is_empty() {
             return Err(ShelfError::InvalidInput("Nothing to send".into()));
         }
@@ -859,6 +863,8 @@ impl ShelfApi for AgentShelfApi {
             .get()
             .map(|peers| peers.quick_targets())
             .unwrap_or_default();
+        #[cfg(feature = "pretend-devices")]
+        devices.extend(crate::pretend_devices::devices());
         if let Some(pd) = self.runtime.paired_devices() {
             let records = pd.list();
             for rec in records.iter().filter(|record| {
@@ -926,6 +932,10 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn send_to_device(&self, dev: &DeviceId, items: &[ItemId]) -> Result<SendHandle> {
+        #[cfg(feature = "pretend-devices")]
+        if let Some(sent) = crate::pretend_devices::send(dev, items.len()) {
+            return sent;
+        }
         let store = self.store();
         let items = items
             .iter()
@@ -958,6 +968,10 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn send_unlocked_to_device(&self, dev: &DeviceId, items: &[ItemId]) -> Result<SendHandle> {
+        #[cfg(feature = "pretend-devices")]
+        if let Some(sent) = crate::pretend_devices::send(dev, items.len()) {
+            return sent;
+        }
         if items.is_empty() {
             return Err(ShelfError::InvalidInput("Nothing to send".into()));
         }
@@ -1052,6 +1066,10 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn send_progress(&self, handle: &SendHandle) -> SendProgress {
+        #[cfg(feature = "pretend-devices")]
+        if let Some(progress) = crate::pretend_devices::progress(handle) {
+            return progress;
+        }
         if let Some(id) = handle.0.strip_prefix(OUTBOX_HANDLE) {
             if let Some(progress) = self
                 .runtime

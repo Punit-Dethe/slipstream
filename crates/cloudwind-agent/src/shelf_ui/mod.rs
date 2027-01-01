@@ -3,8 +3,8 @@
 use std::cell::Cell;
 
 use cloudwind_platform::{Edge, HoverWindowState, IncomingDrag};
-use cloudwind_shelf_core::{SendHandle, ShelfApi, ShelfAppearance, ShelfEdge};
-use cloudwind_shelf_ui::{ShelfController, ThemeMode};
+use cloudwind_shelf_core::{ShelfApi, ShelfAppearance, ShelfEdge};
+use cloudwind_shelf_ui::{tab_drop::send_target_device, ShelfController, StartedSend, ThemeMode};
 
 use crate::{
     outbox::Outgoing,
@@ -245,13 +245,37 @@ fn drop_input(
     }
 }
 
+/// Send what was dropped to every one of `devices`.
 fn send_drop(
     api: &AgentShelfApi,
     incoming: IncomingDrag,
-    device: cloudwind_shelf_core::DeviceId,
-) -> cloudwind_shelf_core::Result<SendHandle> {
+    devices: Vec<(cloudwind_shelf_core::DeviceId, String)>,
+) -> Vec<StartedSend> {
+    let started = |(device, alias), result| StartedSend {
+        device,
+        alias,
+        result,
+    };
+    match dropped_items(incoming) {
+        Ok(items) => devices
+            .into_iter()
+            .map(|device| {
+                let result = api.send_items(&device.0, items.clone());
+                started(device, result)
+            })
+            .collect(),
+        Err(err) => devices
+            .into_iter()
+            .take(1)
+            .zip([err])
+            .map(|(device, err)| started(device, Err(err)))
+            .collect(),
+    }
+}
+
+fn dropped_items(incoming: IncomingDrag) -> cloudwind_shelf_core::Result<Vec<Outgoing>> {
     let input = drop_input(incoming, None);
-    let items = if !input.files.is_empty() {
+    Ok(if !input.files.is_empty() {
         outgoing_files(&input)
     } else if let Some(image) = input.image {
         vec![Outgoing::Png(
@@ -270,8 +294,7 @@ fn send_drop(
             })
             .into_iter()
             .collect()
-    };
-    api.send_items(&device, items)
+    })
 }
 
 fn outgoing_files(input: &cloudwind_shelf_core::capture::CaptureInput) -> Vec<Outgoing> {

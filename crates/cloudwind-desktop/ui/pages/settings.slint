@@ -2,6 +2,7 @@
 // Clean Apple macOS System Settings design system in independent Light & Dark mode.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
+import { Logo } from "../logo.slint";
 import { ShelfPicture } from "shelf_picture.slint";
 import {
     ButtonFocus,
@@ -1574,13 +1575,7 @@ export component SettingsPage inherits Rectangle {
 
                     HorizontalLayout {
                         alignment: center;
-                        Image {
-                            width: 88px;
-                            height: 88px;
-                            accessible-role: none;
-                            source: DesktopTheme.logo(self.width / 1phx);
-                            image-fit: contain;
-                        }
+                        Logo { star: DesktopTheme.dark ? 72px : 96px; }
                     }
 
                     VerticalLayout {

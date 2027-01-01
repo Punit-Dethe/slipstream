@@ -5,234 +5,184 @@
 // - left: a large dashed drop zone. Dropping there saves to History. The tab pills above are
 //   drop targets too (one per collection), and hovering one switches the zone's copy to
 //   "Drop to add to collection".
-// - right: the square Quick Send box fills the row height, with accent styling, a device picker and
-//   compact send status (progress ring, "Sent", or an error with a dismiss control).
+// - right: the square Quick Send card. Moving onto it opens it into one card per device; only one
+//   device and there is nothing to open. More devices than fit: the last ones are behind "More".
 // A column shelf (left/right edge) stacks them: the drop zone fills the column and the Quick
-// Send box spans its width at the bottom.
+// Send card spans its width at the bottom, with the devices as rows above it.
 
-import { DeviceChipData, SendStatusData } from "types.slint";
+import { SendTargetData } from "types.slint";
 import { Theme } from "theme.slint";
-import { SendIcon, PhoneIcon, LaptopIcon, FileDropIcon, FolderPlusIcon } from "icons.slint";
-import { SendStatusGlyph, StatusCloseButton, StatusTooltip } from "send_status.slint";
+import { SendIcon, PhoneIcon, LaptopIcon, DevicesIcon, MoreIcon, FileDropIcon, FolderPlusIcon } from "icons.slint";
+import { StatusCloseButton } from "send_status.slint";
 
 
-// Compact device picker inside the square Quick Send box: one round icon per device, the
-// selected one filled with the accent, a small presence dot bottom-right.
-component DeviceDot inherits Rectangle {
-    in property <DeviceChipData> device;
-    callback clicked(id: string);
-    callback drag-hovered(id: string);
+component TargetGlyph inherits Rectangle {
+    in property <string> kind;
+    in property <color> ink;
+    if root.kind == "send" : SendIcon { width: 100%; height: 100%; icon-color: root.ink; }
+    if root.kind == "mobile" : PhoneIcon { width: 100%; height: 100%; icon-color: root.ink; }
+    if root.kind == "desktop" : LaptopIcon { width: 100%; height: 100%; icon-color: root.ink; }
+    if root.kind == "all" : DevicesIcon { width: 100%; height: 100%; icon-color: root.ink; }
+    if root.kind == "more" : MoreIcon { width: 100%; height: 100%; icon-color: root.ink; }
+}
 
-    width: 20px;
-    height: 20px;
-    border-radius: 10px;
-    opacity: device.sendable ? 1.0 : 0.45;
-    background:
-        device.selected && device.sendable ? Theme.accent :
-        ta.has-hover && device.sendable ? Theme.chip-hover :
-        Theme.chip-bg;
-    animate background { duration: Theme.anim-fast; }
+// Icon, name and a small line, one below the other (a card) or side by side (a row in a column
+// shelf).
+component TargetFace inherits Rectangle {
+    in property <bool> side-by-side: false;
+    in property <string> kind;
+    in property <string> name;
+    in property <string> note;
+    in property <color> ink: Theme.ink;
+    in property <color> ink-2: Theme.ink-detail;
 
-    accessible-role: button;
-    accessible-label: device.alias;
+    private property <length> icon: root.side-by-side ? 18px : 26px;
+    private property <length> block: root.icon + 11px + 16px + (root.note != "" ? 17px : 0px);
 
-    ta := TouchArea {
-        enabled: device.sendable;
-        mouse-cursor: device.sendable ? pointer : default;
-        clicked => { root.clicked(device.id); }
-        changed has-hover => {
-            if self.has-hover && device.sendable { root.drag-hovered(device.id); }
-        }
+    TargetGlyph {
+        x: root.side-by-side ? 14px : (parent.width - self.width) / 2;
+        y: root.side-by-side ? (parent.height - self.height) / 2 : max(4px, (parent.height - root.block) / 2);
+        width: root.icon;
+        height: root.icon;
+        kind: root.kind;
+        ink: root.ink;
     }
 
-    if device.device-type == "mobile" : PhoneIcon {
-        x: 5px;
-        y: 5px;
-        width: 10px;
-        height: 10px;
-        icon-color: device.selected && device.sendable ? Theme.on-accent : Theme.ink;
+    Text {
+        accessible-role: none;
+        x: root.side-by-side ? 44px : 6px;
+        y: root.side-by-side ? 0px : max(4px, (parent.height - root.block) / 2) + root.icon + 11px;
+        width: parent.width - self.x - (root.side-by-side ? note-text.width + 14px : 6px);
+        height: root.side-by-side ? parent.height : 16px;
+        text: root.name;
+        color: root.ink;
+        font-family: Theme.font-sans;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: root.side-by-side ? left : center;
+        vertical-alignment: center;
+        overflow: elide;
     }
 
-    if device.device-type != "mobile" : LaptopIcon {
-        x: 5px;
-        y: 5px;
-        width: 10px;
-        height: 10px;
-        icon-color: device.selected && device.sendable ? Theme.on-accent : Theme.ink;
-    }
-
-    Rectangle {
-        x: parent.width - 7px;
-        y: parent.height - 7px;
-        width: 7px;
-        height: 7px;
-        border-radius: 3.5px;
-        border-width: 1.5px;
-        border-color: Theme.card-bg;
-        background: device.online ? Theme.green : Theme.ink-detail;
+    note-text := Text {
+        accessible-role: none;
+        x: root.side-by-side ? parent.width - self.width - 12px : 6px;
+        y: root.side-by-side ? 0px : max(4px, (parent.height - root.block) / 2) + root.icon + 28px;
+        width: root.side-by-side ? self.preferred-width : parent.width - 12px;
+        height: root.side-by-side ? parent.height : 14px;
+        text: root.note;
+        color: root.ink-2;
+        font-family: Theme.font-sans;
+        font-size: 10.5px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
     }
 }
 
+// One device (or "All devices", "More"): an upright card, or a row in a column shelf.
+component SendTile inherits Rectangle {
+    in property <bool> vertical: false;
+    in property <SendTargetData> target;
+    in property <bool> lit: false;
+    border-radius: root.vertical ? min(Theme.radius-card, self.height / 2) : Theme.radius-card;
+    background: root.lit ? Theme.send-tile-hot-bg : Theme.send-tile-bg;
+    animate background { duration: Theme.anim-fast; }
 
-// The Quick Send drop box. Its accent fill and send glyph set it apart from the drop
-// zone. Every state uses the same footprint.
-export component QuickSendBox inherits Rectangle {
-    in property <[DeviceChipData]> devices;
+    TargetFace {
+        width: 100%;
+        height: 100%;
+        side-by-side: root.vertical;
+        kind: root.target.kind;
+        name: root.target.name;
+        note: root.target.note;
+        opacity: root.target.sendable ? 1 : 0.42;
+        ink: root.lit ? Theme.send-tile-hot-ink : Theme.ink;
+        ink-2: root.lit ? Theme.send-tile-hot-ink-2 : Theme.ink-detail;
+    }
+}
+
+// The Quick Send card and, as `spread` goes from 0 to 1, the devices that come out from behind
+// it. The card itself narrows into the first device, so that all of them look the same.
+export component SendStrip inherits Rectangle {
+    in property <bool> vertical: false;
+    // The Quick Send card sits at the start of the row (left / top) instead of its end.
+    in property <bool> at-start: false;
+    in property <float> spread: 0;
+    in property <[SendTargetData]> targets;
     in property <bool> has-sendable-device: false;
-    in property <string> selected-device-alias: "";
-    in property <bool> selected-device-awaits-checkin: false;
-    in property <string> hovered-drop-target: "";
-    in property <SendStatusData> send-status;
-    in property <length> quick-size: 116px;
-    // Open the error tooltip above the box (column shelf) instead of to its left.
-    in property <bool> tooltip-above: false;
+    // The target under the pointer, -1 for none.
+    in property <int> hot: -1;
+    // Sizes along the row, shared with the hit test in ShelfWindow.
+    in property <length> square: 116px;
+    in property <length> thin: 104px;
+    in property <length> gap: 8px;
+    callback clicked();
 
-    callback select-device(device-id: string);
-    callback drop-on-quick-send();
-    callback dismiss-send-status();
+    // How far the strip reaches from its end of the row.
+    out property <length> extent: root.card-along + max(0, root.targets.length - 1) * (root.thin + root.gap) * root.spread;
 
-    private property <bool> qs-hot: (root.hovered-drop-target == "quick-send"
-        || (qs-ta.has-hover && !root.send-status.active))
-        && root.has-sendable-device;
+    private property <length> along: root.vertical ? root.height : root.width;
+    private property <length> card-along: root.square + (root.thin - root.square) * root.spread;
+    private property <bool> as-devices: root.spread > 0.5;
+    private property <SendTargetData> first: root.targets[0];
 
-    horizontal-stretch: 0;
-    width: root.quick-size;
-    height: root.quick-size;
-    border-radius: Theme.radius-card;
-    background:
-        root.qs-hot ? Theme.quick-send-hot-bg :
-        root.send-status.active ? Theme.card-bg :
-        !root.has-sendable-device ? Theme.card-surface-subtle :
-        Theme.quick-send-bg;
-    border-width: 1px;
-    border-color:
-        root.qs-hot ? Theme.accent :
-        root.send-status.is-error ? Theme.red-border-strong :
-        root.send-status.is-done ? Theme.green-border-strong :
-        root.send-status.active ? Theme.quick-send-border :
-        !root.has-sendable-device ? Theme.drop-zone-border :
-        Theme.quick-send-border;
-
-    animate background, border-color { duration: Theme.anim-med; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-
-    accessible-role: button;
-    accessible-label: root.send-status.active ? root.send-status.full-text : "Quick Send";
-
-    qs-ta := TouchArea {
-        enabled: root.has-sendable-device || root.send-status.active;
-        mouse-cursor: root.has-sendable-device ? pointer : default;
-        clicked => {
-            if root.has-sendable-device { root.drop-on-quick-send(); }
-        }
+    for target[i] in root.targets : SendTile {
+        private property <length> offset: i * (root.thin + root.gap) * root.spread;
+        private property <length> at: root.at-start ? self.offset : root.along - self.offset - root.thin;
+        visible: i > 0 && root.spread > 0.01;
+        opacity: root.spread;
+        x: root.vertical ? 0px : self.at;
+        y: root.vertical ? self.at : 0px;
+        width: root.vertical ? root.width : root.thin;
+        height: root.vertical ? root.thin : root.height;
+        vertical: root.vertical;
+        target: target;
+        lit: root.hot == i;
+        accessible-role: button;
+        accessible-label: target.name;
     }
 
-    VerticalLayout {
-        padding: 10px;
-        padding-top: 12px;
-        spacing: 4px;
-        alignment: center;
+    card := Rectangle {
+        private property <bool> lit: root.hot == 0;
+        private property <color> ink: self.lit ? Theme.send-tile-hot-ink : Theme.ink;
+        private property <color> ink-2: self.lit ? Theme.send-tile-hot-ink-2 : Theme.ink-detail;
+        x: root.vertical || root.at-start ? 0px : root.width - self.width;
+        y: !root.vertical || root.at-start ? 0px : root.height - self.height;
+        width: root.vertical ? root.width : root.card-along;
+        height: root.vertical ? root.card-along : root.height;
+        border-radius: min(Theme.radius-card, self.height / 2);
+        background: self.lit ? Theme.send-tile-hot-bg : Theme.send-tile-bg;
+        animate background { duration: Theme.anim-fast; }
+        accessible-role: button;
+        accessible-label: root.as-devices ? root.first.name : "Quick Send";
 
-        HorizontalLayout {
-            alignment: center;
-
-            if root.send-status.active : SendStatusGlyph {
-                size: 32px;
-                status: root.send-status;
-            }
-
-            if !root.send-status.active : Rectangle {
-                width: 32px;
-                height: 32px;
-                border-radius: 16px;
-                background: root.has-sendable-device ? Theme.quick-send-icon-bg : Theme.chip-bg;
-
-                SendIcon {
-                    x: 8px;
-                    y: 8.5px;
-                    width: 16px;
-                    height: 16px;
-                    icon-color: root.has-sendable-device ? Theme.quick-send-icon-fg : Theme.ink-2;
-                }
-            }
+        TouchArea {
+            mouse-cursor: root.has-sendable-device ? pointer : default;
+            clicked => { if root.has-sendable-device { root.clicked(); } }
         }
 
-        Text {
-            text: root.send-status.active ? root.send-status.verb : "Quick Send";
-            color:
-                root.send-status.is-error ? Theme.red :
-                root.has-sendable-device || root.send-status.active ? Theme.ink :
-                Theme.ink-2;
-            font-family: Theme.font-sans;
-            font-size: 12px;
-            font-weight: 600;
-            horizontal-alignment: center;
-            overflow: elide;
+        if !root.as-devices : TargetFace {
+            width: 100%;
+            height: 100%;
+            kind: "send";
+            name: "Quick Send";
+            note: root.has-sendable-device ? root.first.name : "Add a device to send";
+            opacity: root.has-sendable-device ? max(0, 1 - root.spread * 2) : 0.5;
+            ink: card.ink;
+            ink-2: card.ink-2;
         }
-
-        // Errors: up to two lines of reason, elided. Everything else: one line.
-        Text {
-            height: root.send-status.is-error ? 26px : 13px;
-            text:
-                root.send-status.active ? (
-                    root.send-status.is-error ? root.send-status.detail :
-                    root.send-status.queued ? (
-                        root.send-status.detail == ""
-                            ? (root.send-status.target-alias == "" ? "waiting to connect" : "waiting for " + root.send-status.target-alias)
-                            : root.send-status.detail
-                    ) :
-                    root.send-status.target-alias == "" ? "" :
-                    "to " + root.send-status.target-alias
-                ) :
-                !root.has-sendable-device ? "Add a device to send" :
-                root.qs-hot ? "Drop to send" :
-                root.selected-device-awaits-checkin ? (
-                    root.selected-device-alias == "" ? "waiting to connect" : "waiting for " + root.selected-device-alias
-                ) :
-                "to " + root.selected-device-alias;
-            color: root.qs-hot ? Theme.quick-send-hot-ink : Theme.ink-2;
-            font-family: Theme.font-sans;
-            font-size: 10px;
-            font-weight: root.qs-hot ? 600 : 400;
-            horizontal-alignment: center;
-            wrap: root.send-status.is-error ? word-wrap : no-wrap;
-            overflow: elide;
+        if root.as-devices : TargetFace {
+            width: 100%;
+            height: 100%;
+            side-by-side: root.vertical;
+            kind: root.first.kind;
+            name: root.first.name;
+            note: root.first.note;
+            opacity: max(0, root.spread * 2 - 1);
+            ink: card.ink;
+            ink-2: card.ink-2;
         }
-
-        // Device picker (only when there is more than one device to choose from).
-        if !root.send-status.active && root.has-sendable-device && root.devices.length > 1 : Rectangle {
-            height: 20px;
-            clip: true;
-
-            HorizontalLayout {
-                spacing: 4px;
-                alignment: center;
-
-                for dev in root.devices : DeviceDot {
-                    device: dev;
-                    clicked(id) => { root.select-device(id); }
-                    drag-hovered(id) => {
-                        if root.hovered-drop-target == "quick-send" { root.select-device(id); }
-                    }
-                }
-            }
-        }
-    }
-
-    // Errors keep a dismiss control in the corner; successes clear themselves.
-    if root.send-status.active && (root.send-status.is-error || !root.send-status.finished) : StatusCloseButton {
-        x: parent.width - self.width - 5px;
-        y: 5px;
-        size: 18px;
-        clicked => { root.dismiss-send-status(); }
-    }
-
-    // Full error text on hover, opening to the left over the category strip (above the box in
-    // a column shelf).
-    if root.send-status.is-error && qs-ta.has-hover : StatusTooltip {
-        x: root.tooltip-above ? 0px : -self.width - 8px;
-        y: root.tooltip-above ? -self.height - 8px : 0px;
-        limit-width: root.tooltip-above ? max(120px, root.width) : 280px;
-        text: root.send-status.full-text;
     }
 }
 
@@ -367,69 +317,51 @@ component DropZone inherits Rectangle {
 }
 
 export component DragDropRow inherits Rectangle {
-    // Column shelf: stack the zone above a full-width Quick Send box.
+    // Column shelf: stack the zone above a full-width Quick Send card.
     in property <bool> vertical: false;
-    in property <[DeviceChipData]> devices;
+    in property <float> spread: 0;
+    in property <[SendTargetData]> targets;
     in property <bool> has-sendable-device: false;
-    in property <string> selected-device-alias: "";
-    in property <bool> selected-device-awaits-checkin: false;
-    // "history" (the zone), "quick-send", a tab id (a pill), or "".
+    in property <int> hot-target: -1;
+    // "history" (the zone), a send target, a tab id (a pill), or "".
     in property <string> hovered-drop-target: "";
-    in property <SendStatusData> send-status;
+    in property <length> square;
+    in property <length> thin;
+    in property <length> gap;
 
     callback drop-on-history();
-    callback select-device(device-id: string);
     callback drop-on-quick-send();
-    callback dismiss-send-status();
 
-    // Native OLE drop hit-testing for this row (window coordinates, logical px): "quick-send",
-    // "history" for the zone, or "". The tab pills are hit-tested by the controller.
-    public function target-at(x: length, y: length) -> string {
-        if x >= quick-box.absolute-position.x && x < quick-box.absolute-position.x + quick-box.width
-            && y >= quick-box.absolute-position.y && y < quick-box.absolute-position.y + quick-box.height {
-            return "quick-send";
-        }
-        if x >= zone.absolute-position.x && x < zone.absolute-position.x + zone.width
-            && y >= zone.absolute-position.y && y < zone.absolute-position.y + zone.height {
-            return "history";
-        }
-        return "";
-    }
-
-    private property <length> gap: root.vertical ? 10px : 14px;
-    private property <length> quick: root.vertical ? 116px : root.height;
+    private property <length> zone-gap: root.vertical ? 10px : 14px;
 
     zone := DropZone {
         x: 0px;
         y: 0px;
-        width: root.vertical ? root.width : max(0px, root.width - root.quick - root.gap);
-        height: root.vertical ? max(0px, root.height - root.quick - root.gap) : root.height;
+        width: root.vertical ? root.width : max(0px, root.width - strip.extent - root.zone-gap);
+        height: root.vertical ? max(0px, root.height - strip.extent - root.zone-gap) : root.height;
+        clip: true;
         zone-hot: root.hovered-drop-target == "history";
-        collection-hot: root.hovered-drop-target != "" && root.hovered-drop-target != "history"
-            && root.hovered-drop-target != "quick-send";
+        collection-hot: root.hovered-drop-target != "" && root.hovered-drop-target != "history" && root.hot-target < 0;
         clicked => { root.drop-on-history(); }
     }
 
-    quick-box := QuickSendBox {
-        x: root.vertical ? 0px : root.width - self.width;
-        y: root.vertical ? root.height - self.height : 0px;
-        width: root.vertical ? root.width : root.quick;
-        height: root.quick;
-        tooltip-above: root.vertical;
-        devices: root.devices;
+    strip := SendStrip {
+        width: 100%;
+        height: 100%;
+        vertical: root.vertical;
+        spread: root.spread;
+        targets: root.targets;
         has-sendable-device: root.has-sendable-device;
-        selected-device-alias: root.selected-device-alias;
-        selected-device-awaits-checkin: root.selected-device-awaits-checkin;
-        hovered-drop-target: root.hovered-drop-target;
-        send-status: root.send-status;
-        select-device(id) => { root.select-device(id); }
-        drop-on-quick-send => { root.drop-on-quick-send(); }
-        dismiss-send-status => { root.dismiss-send-status(); }
+        hot: root.hot-target;
+        square: root.square;
+        thin: root.thin;
+        gap: root.gap;
+        clicked => { root.drop-on-quick-send(); }
     }
 }
 
 // While a card that is already in the shelf is dragged (one card or a multi-selection), the
-// same Quick Send box appears over one end of the card row: on a black backing that fades to
+// same Quick Send card appears over one end of the card row: on a black backing that fades to
 // transparent on its inner edge, on the side farther from the dragged card (`at-start`: left,
 // or top in a column shelf). Dropping on it sends the dragged items; the rest of the row stays
 // visible, and dragging past the shelf still drops into other apps.
@@ -438,39 +370,22 @@ export component CardSendZone inherits Rectangle {
     in property <bool> at-start: false;
     // 0 (hidden) .. 1 (fully visible), driven by CardSendMotion (140 ms ease-out).
     in property <float> reveal: 1;
-    in property <[DeviceChipData]> devices;
+    in property <float> spread: 0;
+    in property <[SendTargetData]> targets;
     in property <bool> has-sendable-device: false;
-    in property <string> selected-device-alias: "";
-    in property <bool> selected-device-awaits-checkin: false;
-    // "quick-send" while the dragged card is over the box.
-    in property <string> hovered-drop-target: "";
-    in property <SendStatusData> send-status;
-
-    callback select-device(device-id: string);
-    callback dismiss-send-status();
+    in property <int> hot-target: -1;
+    in property <length> square;
+    in property <length> thin;
+    in property <length> gap;
 
     private property <float> progress: clamp(root.reveal, 0, 1);
-    private property <length> quick: root.vertical ? 116px : root.height;
-    private property <length> gap: root.vertical ? 10px : 14px;
     private property <length> fade: 44px;
-    private property <length> solid: root.quick + root.gap;
-    private property <length> slide: (1 - root.progress) * 10px;
-    private property <length> box-w: root.vertical ? root.width : root.quick;
-    private property <length> box-h: root.quick;
-    private property <length> rest-x: root.vertical ? 0px : root.at-start ? 0px : root.width - root.box-w;
-    private property <length> rest-y: !root.vertical ? 0px : root.at-start ? 0px : root.height - root.box-h;
+    private property <length> solid: strip.extent + (root.vertical ? 10px : 14px);
+    private property <length> slide: (root.at-start ? -1 : 1) * (1 - root.progress) * 10px;
 
     opacity: root.progress;
 
-    // Window-coordinate hit test against the box's resting footprint (logical px), so drops
-    // register immediately even during the 140 ms fade-in.
-    public function target-at(x: length, y: length) -> bool {
-        let bx = root.absolute-position.x + root.rest-x;
-        let by = root.absolute-position.y + root.rest-y;
-        return x >= bx && x < bx + root.box-w && y >= by && y < by + root.box-h;
-    }
-
-    // Solid black behind the box, out to the row's edge.
+    // Solid black behind the cards, out to the row's edge.
     Rectangle {
         x: root.vertical ? 0px : root.at-start ? 0px : root.width - root.solid;
         y: !root.vertical ? 0px : root.at-start ? 0px : root.height - root.solid;
@@ -494,21 +409,124 @@ export component CardSendZone inherits Rectangle {
         );
     }
 
-    box := QuickSendBox {
-        x: root.vertical ? 0px : root.at-start ? -root.slide : root.width - self.width + root.slide;
-        y: !root.vertical ? 0px : root.at-start ? -root.slide : root.height - self.height + root.slide;
-        width: root.box-w;
-        height: root.box-h;
-        tooltip-above: root.vertical;
-        devices: root.devices;
+    strip := SendStrip {
+        x: root.vertical ? 0px : root.slide;
+        y: root.vertical ? root.slide : 0px;
+        width: root.width;
+        height: root.height;
+        vertical: root.vertical;
+        at-start: root.at-start;
+        spread: root.spread;
+        targets: root.targets;
         has-sendable-device: root.has-sendable-device;
-        selected-device-alias: root.selected-device-alias;
-        selected-device-awaits-checkin: root.selected-device-awaits-checkin;
-        hovered-drop-target: root.hovered-drop-target;
-        send-status: root.send-status;
-        select-device(id) => { root.select-device(id); }
+        hot: root.hot-target;
+        square: root.square;
+        thin: root.thin;
+        gap: root.gap;
         // A click is not a drop: sending happens only when the dragged cards land here.
-        drop-on-quick-send => { }
-        dismiss-send-status => { root.dismiss-send-status(); }
+        clicked => { }
+    }
+}
+
+// More devices than fit beside each other: after a drop on "More" the whole card row lists them.
+// The wheel scrolls, a click sends, the first card takes it back.
+export component SendPicker inherits Rectangle {
+    in property <bool> vertical: false;
+    in property <[SendTargetData]> targets;
+    in property <length> square;
+    in property <length> thin;
+    in property <length> gap;
+    callback picked(string);
+    callback cancel();
+
+    private property <length> lead: root.vertical ? root.thin : root.square;
+    private property <length> view: (root.vertical ? root.height : root.width) - root.lead - root.gap;
+    private property <length> content: root.targets.length * (root.thin + root.gap) - root.gap;
+    private property <length> max-scroll: max(0px, root.content - root.view);
+    private property <length> scroll: 0px;
+    private property <length> shown: clamp(root.scroll, 0px, root.max-scroll);
+    animate shown { duration: Theme.anim-fast; easing: ease-out; }
+
+    background: Theme.fade-solid;
+
+    // Nothing behind it takes clicks or the wheel.
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        scroll-event(ev) => {
+            let d = abs(ev.delta-x) > abs(ev.delta-y) ? ev.delta-x : ev.delta-y;
+            root.scroll = clamp(root.scroll - d * 1.6, 0px, root.max-scroll);
+            accept
+        }
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: root.vertical ? root.width : root.lead;
+            height: root.vertical ? root.lead : root.height;
+            border-radius: root.vertical ? min(Theme.radius-card, self.height / 2) : Theme.radius-card;
+            border-width: 1px;
+            border-color: Theme.drop-zone-stroke-muted;
+
+            TargetFace {
+                width: 100%;
+                height: 100%;
+                side-by-side: root.vertical;
+                kind: "send";
+                name: "Send to";
+                note: root.vertical ? "" : "Pick a device";
+            }
+
+            StatusCloseButton {
+                x: parent.width - self.width - (root.vertical ? 12px : 5px);
+                y: root.vertical ? (parent.height - self.height) / 2 : 5px;
+                size: 18px;
+                clicked => { root.cancel(); }
+            }
+        }
+
+        Rectangle {
+            x: root.vertical ? 0px : root.lead + root.gap;
+            y: root.vertical ? root.lead + root.gap : 0px;
+            width: root.vertical ? root.width : root.view;
+            height: root.vertical ? root.view : root.height;
+            clip: true;
+
+            for target[i] in root.targets : SendTile {
+                private property <length> at: i * (root.thin + root.gap) - root.shown;
+                x: root.vertical ? 0px : self.at;
+                y: root.vertical ? self.at : 0px;
+                width: root.vertical ? root.width : root.thin;
+                height: root.vertical ? root.thin : root.height;
+                vertical: root.vertical;
+                target: target;
+                lit: target.sendable && tile-ta.has-hover;
+                accessible-role: button;
+                accessible-label: target.name;
+                accessible-enabled: target.sendable;
+                accessible-action-default => { tile-ta.clicked(); }
+
+                tile-ta := TouchArea {
+                    mouse-cursor: target.sendable ? pointer : default;
+                    clicked => { if target.sendable { root.picked(target.id); } }
+                }
+            }
+
+            // More that way.
+            if root.shown < root.max-scroll - 1px : Rectangle {
+                x: root.vertical ? 0px : parent.width - self.width;
+                y: root.vertical ? parent.height - self.height : 0px;
+                width: root.vertical ? parent.width : 36px;
+                height: root.vertical ? 28px : parent.height;
+                background: @linear-gradient(root.vertical ? 180deg : 90deg, Theme.fade-clear 0%, Theme.fade-solid 100%);
+            }
+            if root.shown > 1px : Rectangle {
+                x: 0px;
+                y: 0px;
+                width: root.vertical ? parent.width : 36px;
+                height: root.vertical ? 28px : parent.height;
+                background: @linear-gradient(root.vertical ? 0deg : 270deg, Theme.fade-clear 0%, Theme.fade-solid 100%);
+            }
+        }
     }
 }

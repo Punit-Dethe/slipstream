@@ -32,6 +32,8 @@ shelf = [
 # Diagnostics (docs/perf/HARNESS.md): track live Rust allocations by stack and probe phase
 # for `shelf_perf --memdump` (very slow; never for a shipped build).
 exp-alloc-trace = []
+# Devices that don't exist, to try sending to several at once (never for a shipped build).
+pretend-devices = []
 
 [dependencies]
 cloudwind-core = { path = "../cloudwind-core" }

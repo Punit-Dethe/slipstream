@@ -15,6 +15,7 @@ import {
     CategoryColorSwatch,
     DeviceChipData,
     SendStatusData,
+    SendTargetData,
 } from "types.slint";
 import { Theme, CardMetrics } from "theme.slint";
 import {
@@ -48,7 +49,7 @@ import {
     CloudIcon,
 } from "icons.slint";
 import { ShelfCard } from "card.slint";
-import { DragDropRow, CardSendZone } from "drag_view.slint";
+import { DragDropRow, CardSendZone, SendPicker } from "drag_view.slint";
 import { SendRing, SendStatusPill } from "send_status.slint";
 import { ShelfToast } from "toast.slint";
 import { PreviewPanel, HeaderTextButton, PressFocus, PreviewKeys, PreviewData, PreviewColorRow, PreviewVideo } from "preview.slint";
@@ -72,6 +73,7 @@ export {
     CategoryColorSwatch,
     DeviceChipData,
     SendStatusData,
+    SendTargetData,
     PreviewData,
     PreviewColorRow,
     PreviewVideo,
@@ -537,79 +539,6 @@ component SuggestionGlyph inherits Rectangle {
          && sug.icon-kind != "collection" : GridIcon {
         x: 1px; y: 1px; width: 12px; height: 12px;
         icon-color: root.ink;
-    }
-}
-
-// A search suggestion in the collections row.
-component SuggestionPill inherits Rectangle {
-    in property <SearchSuggestionData> sug;
-    in property <bool> selected;
-    callback clicked();
-
-    height: Theme.tab-height;
-    border-radius: self.height / 2;
-    background: root.selected || ta.has-hover ? Theme.tab-hover : Theme.tab-bg;
-    accessible-role: button;
-    accessible-label: sug.label + ", " + sug.category-label;
-    accessible-item-selectable: true;
-    accessible-item-selected: root.selected;
-    accessible-action-default => { root.clicked(); }
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-
-    HorizontalLayout {
-        padding-left: Theme.tab-pad-x - 2px;
-        padding-right: root.selected ? 7px : Theme.tab-pad-x;
-        spacing: CardMetrics.pill-icon-gap - 1px;
-
-        SuggestionGlyph {
-            y: (Theme.tab-height - self.height) / 2;
-            sug: sug;
-            lit: root.selected;
-        }
-
-        HorizontalLayout {
-            for part[i] in [sug.before, sug.typed, sug.after] : Text {
-                accessible-role: none;
-                text: part;
-                color: i == 1 ? Theme.ink : Theme.ink-2;
-                font-family: Theme.font-sans;
-                font-size: Theme.tab-font-size;
-                font-weight: Theme.tab-font-weight;
-                vertical-alignment: center;
-            }
-        }
-
-        if sug.count > 0 : Text {
-            accessible-role: none;
-            text: sug.count;
-            color: Theme.tab-count;
-            font-family: Theme.font-sans;
-            font-size: Theme.tab-count-size;
-            vertical-alignment: center;
-        }
-
-        if root.selected : Rectangle {
-            y: (Theme.tab-height - self.height) / 2;
-            width: tab-key.preferred-width + 8px;
-            height: 15px;
-            border-radius: 7.5px;
-            background: Theme.card-hint-bg;
-
-            tab-key := Text {
-                accessible-role: none;
-                text: "Tab";
-                color: Theme.ink-2;
-                font-family: Theme.font-sans;
-                font-size: 9px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
     }
 }
 
@@ -1164,6 +1093,32 @@ export component ShelfWindow inherits Window {
     // Where the Quick Send box sits while a shelf card is dragged: the start of the card row
     // (left / top) or its end. Set by the controller from the dragged card's position.
     in property <bool> card-send-at-start: false;
+    // Where Quick Send can send to (the first is Quick Send itself), which one the drag is over
+    // (-1: none), and how far they have come out of it (0..1, driven by CardSendMotion).
+    in property <[SendTargetData]> send-targets;
+    in property <int> send-hot-target: -1;
+    in property <float> send-spread: 0.0;
+    // The devices are out (the hit test; `send-spread` follows a moment later).
+    in property <bool> send-open: false;
+    private property <length> send-square: root.vertical ? 116px : cards-row.height;
+    private property <length> send-gap: root.vertical ? 6px : 8px;
+    private property <length> send-row: root.vertical ? cards-row.height : cards-row.width;
+    private property <length> send-min: root.vertical ? 44px : 104px;
+    private property <length> send-rest: root.send-row - root.send-targets.length * (root.send-min + root.send-gap);
+    // The devices all look the same. With less than a card left beside them they take the whole row.
+    private property <length> send-thin: root.send-rest >= (root.vertical ? root.card-height : root.card-width) ? root.send-min
+        : max(1px, min(root.send-square, (root.send-row + root.send-gap) / max(1, root.send-targets.length) - root.send-gap));
+    // How many fit; the others are behind "More".
+    out property <int> send-capacity: floor((root.send-row + root.send-gap) / (root.send-min + root.send-gap));
+    // Something was dropped on "More" and waits for a device to be picked.
+    in property <bool> send-picking: false;
+    in property <[SendTargetData]> send-pick-targets;
+    callback send-picked(string);
+    callback send-pick-cancel();
+    changed active-tab-id => { if root.send-picking { root.send-pick-cancel(); } }
+    changed search-query => { if root.send-picking { root.send-pick-cancel(); } }
+    // Runs a moment after a drop has put the shelf back to normal: that one stays.
+    changed mode => { if root.send-picking && root.mode != UiShelfMode.normal { root.send-pick-cancel(); } }
     // While any drag is active (external drag mode or dragging a shelf card), the row always
     // shows the tab pills (drop targets) at full opacity, never the filter pills.
     out property <bool> show-filter-row:
@@ -1180,7 +1135,7 @@ export component ShelfWindow inherits Window {
     private property <length> tab-row-b-y: root.vertical ? CardMetrics.nav-row-height + root.tab-row-gap : 0px;
     private property <length> pill-y-inset: (CardMetrics.nav-row-height - Theme.tab-height) / 2;
     // Tab row geometry in window coordinates; pill x/width relative to the row.
-    out property <length> tab-row-x: tab-viewport.absolute-position.x + root.tab-shift - root.tab-scroll-x;
+    out property <length> tab-row-x: tab-viewport.absolute-position.x - root.tab-scroll-x;
     out property <length> tab-row-y: tab-viewport.absolute-position.y + root.tab-row-b-y;
     out property <length> tab-clip-x: tab-viewport.absolute-position.x;
     out property <length> tab-clip-width: tab-viewport.width;
@@ -1197,16 +1152,9 @@ export component ShelfWindow inherits Window {
     // Inline / pinned "+" add-category flow (S6)
     in-out property <bool> adding-category: false;
     in-out property <string> new-category-name: "";
-    // Search suggestions stand at the start of the one-row tab strip, right under the typed text,
-    // and the collections follow them. Left/right shelves are too narrow for that: a list there.
-    out property <bool> suggestions-in-row: !root.vertical
-        && root.search-suggestions-open && root.search-suggestions.length > 0
-        && !root.is-stack && root.mode == UiShelfMode.normal && !root.adding-category;
-    private property <length> tab-shift: root.suggestions-in-row
-        ? suggestion-row.preferred-width + Theme.tab-gap * 2 + 1px : 0px;
-    animate tab-shift { duration: Theme.anim-fast; easing: ease-out; }
-    changed suggestions-in-row => { if root.suggestions-in-row { root.reset-tab-scroll(); } }
-    private property <length> tab-pills-end: root.tab-shift + lead.preferred-width + Theme.tab-gap + tab-group.preferred-width;
+    // A left/right shelf has no room for the key behind the kind of a suggestion.
+    private property <bool> body-fits-tab-hint: !root.vertical;
+    private property <length> tab-pills-end: lead.preferred-width + Theme.tab-gap + tab-group.preferred-width;
     private property <length> add-input-width: min(168px, max(120px, tab-viewport.width - 28px));
     out property <bool> tab-plus-overflows: !root.show-filter-row
         && !root.vertical
@@ -1330,7 +1278,6 @@ export component ShelfWindow inherits Window {
     in property <bool> has-sendable-device: false;
     in property <int> sendable-device-count: 0;
     in property <string> selected-device-alias: "";
-    in property <bool> selected-device-awaits-checkin: false;
     in property <SendStatusData> send-status;
     // Reported geometry of the visible SendStatusPill in window coordinates (for layout tests).
     out property <length> send-pill-x: 0px;
@@ -1391,7 +1338,7 @@ export component ShelfWindow inherits Window {
     private property <length> tab-scroll-target: 0px;
     private property <length> tab-scroll-x: root.tab-scroll-target;
     animate tab-scroll-x { duration: Theme.anim-scroll; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-    private property <length> tab-max-scroll: max(0px, root.tab-shift + tab-row.preferred-width - tab-viewport.width);
+    private property <length> tab-max-scroll: max(0px, tab-row.preferred-width - tab-viewport.width);
     private property <bool> pending-scroll-tabs-end: false;
 
     changed card-scroll-x => { root.emit-visible-range(); }
@@ -1528,7 +1475,6 @@ export component ShelfWindow inherits Window {
     in-out property <bool> pick-external-launch: false;
     callback drop-on-history();
     callback drop-on-category(category-id: string);
-    callback select-device(device-id: string);
     callback drop-on-quick-send();
     callback dismiss-send-status();
     callback retry-send();
@@ -1634,10 +1580,6 @@ export component ShelfWindow inherits Window {
     // Keep the focused pill of the scrolling row in view.
     function reveal-pill(x: length, w: length) {
         root.pill-focus-x = x;
-        root.reveal-in-row(root.tab-shift + x, w);
-    }
-
-    function reveal-in-row(x: length, w: length) {
         root.pending-scroll-tabs-end = false;
         let room = root.tab-clip-width - root.tab-pinned-cover;
         if x - 26px < root.tab-scroll-target {
@@ -1952,7 +1894,7 @@ export component ShelfWindow inherits Window {
     }
 
     // Drag mode hit-testing outside the tab pills (the controller tests those first):
-    // "quick-send", "history" for the dashed zone, or "".
+    // "history" for the dashed zone, or "".
     public function drop-target-at(x: length, y: length) -> string {
         if root.mode != UiShelfMode.drag {
             return "";
@@ -1962,14 +1904,8 @@ export component ShelfWindow inherits Window {
         let rw = cards-row.width;
         let rh = cards-row.height;
         let gap = root.vertical ? 10px : 14px;
-        let quick = root.vertical ? 116px : rh;
-        let qw = root.vertical ? rw : quick;
-        let qh = quick;
-        let qx = rx + (root.vertical ? 0px : rw - qw);
-        let qy = ry + (root.vertical ? rh - qh : 0px);
-        if x >= qx && x < qx + qw && y >= qy && y < qy + qh {
-            return "quick-send";
-        }
+        let quick = root.send-open
+            ? root.send-targets.length * (root.send-thin + root.send-gap) - root.send-gap : root.send-square;
         let zw = root.vertical ? rw : max(0px, rw - quick - gap);
         let zh = root.vertical ? max(0px, rh - quick - gap) : rh;
         if x >= rx && x < rx + zw && y >= ry && y < ry + zh {
@@ -1978,19 +1914,29 @@ export component ShelfWindow inherits Window {
         return "";
     }
 
-    // While a shelf card is dragged: whether (x, y) is over the in-shelf Quick Send box.
-    public function card-send-target-at(x: length, y: length) -> bool {
-        if !root.card-dragging || root.mode != UiShelfMode.normal || root.show-about {
-            return false;
+    // Which of `send-targets` a drag at (x, y) is over, -1 for none. The gap between two of them
+    // counts for the nearer one.
+    public function send-target-at(x: length, y: length) -> int {
+        if root.show-about || !(root.mode == UiShelfMode.drag || (root.card-dragging && root.mode == UiShelfMode.normal)) {
+            return -1;
         }
-        let rw = cards-viewport.width;
-        let rh = cards-viewport.height;
-        let quick = root.vertical ? 116px : rh;
-        let bw = root.vertical ? rw : quick;
-        let bh = quick;
-        let bx = cards-viewport.absolute-position.x + (root.vertical ? 0px : root.card-send-at-start ? 0px : rw - bw);
-        let by = cards-viewport.absolute-position.y + (!root.vertical ? 0px : root.card-send-at-start ? 0px : rh - bh);
-        return x >= bx && x < bx + bw && y >= by && y < by + bh;
+        let lx = x - cards-row.absolute-position.x;
+        let ly = y - cards-row.absolute-position.y;
+        if lx < 0px || ly < 0px || lx >= cards-row.width || ly >= cards-row.height {
+            return -1;
+        }
+        let at-start = root.mode == UiShelfMode.normal && root.card-send-at-start;
+        let along = root.vertical ? ly : lx;
+        let depth = at-start ? along : (root.vertical ? cards-row.height : cards-row.width) - along;
+        // Until the devices are out the drag stays on Quick Send.
+        if depth <= root.send-square && (!root.send-open || root.send-spread < 1) {
+            return 0;
+        }
+        if !root.send-open {
+            return -1;
+        }
+        let i = floor((depth + root.send-gap / 2) / (root.send-thin + root.send-gap));
+        return i < root.send-targets.length ? i : -1;
     }
 
     in-out property <int> reorder-source: -1;
@@ -2356,7 +2302,7 @@ export component ShelfWindow inherits Window {
                 return accept;
             }
             // Power Search keyboard loop while typing in search:
-            // - Down/Up arrows (then also Left/Right in the collections row) walk the suggestions (Down on empty input opens contextual filters).
+            // - Down/Up arrows walk the suggestions (Down on empty input opens contextual filters).
             // - Enter accepts an explicitly arrow-selected suggestion, or focuses the filtered cards.
             // - Backspace on an empty input pops the rightmost filter chip.
             if ev.text == Key.DownArrow && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt {
@@ -2368,15 +2314,6 @@ export component ShelfWindow inherits Window {
                     root.open-search-suggestions();
                     return accept;
                 }
-            }
-            if (ev.text == Key.LeftArrow || ev.text == Key.RightArrow) && !ev.modifiers.shift
-                && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt
-                && root.suggestions-in-row && root.search-suggestion-navigated {
-                root.search-suggestion-index = mod(
-                    root.search-suggestion-index + (ev.text == Key.LeftArrow ? root.search-suggestions.length - 1 : 1),
-                    root.search-suggestions.length,
-                );
-                return accept;
             }
             if ev.text == Key.UpArrow && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt
                 && root.search-suggestions-open && root.search-suggestions.length > 0 {
@@ -2453,6 +2390,10 @@ export component ShelfWindow inherits Window {
                 }
                 if root.adding-category {
                     root.cancel-add-category();
+                    return accept;
+                }
+                if root.send-picking {
+                    root.send-pick-cancel();
                     return accept;
                 }
                 if root.search-suggestions-open {
@@ -3355,12 +3296,12 @@ export component ShelfWindow inherits Window {
                             key-scope.focus();
                         }
                         scroll-event(ev) => {
-                            if root.search-suggestions-open && root.vertical { root.dismiss-search-suggestions(); }
+                            if root.search-suggestions-open { root.dismiss-search-suggestions(); }
                             root.scroll-tabs(ev.delta-x, ev.delta-y) ? accept : reject
                         }
 
                         tab-row := HorizontalLayout {
-                            x: root.tab-shift - root.tab-scroll-x;
+                            x: -root.tab-scroll-x;
                             y: root.pill-y-inset;
                             width: max(parent.width, self.preferred-width);
                             height: Theme.tab-height;
@@ -3496,7 +3437,7 @@ export component ShelfWindow inherits Window {
                     // On top/bottom shelves they start the scrolling row; on left/right ones they stay
                     // put on the upper row. Wheel over them scrolls the row like the rest of it.
                     lead-layer := TouchArea {
-                        x: root.vertical ? 0px : root.tab-shift - root.tab-scroll-x;
+                        x: root.vertical ? 0px : -root.tab-scroll-x;
                         y: 0px;
                         width: lead.preferred-width;
                         height: CardMetrics.nav-row-height;
@@ -3598,39 +3539,6 @@ export component ShelfWindow inherits Window {
                                     ? Theme.tab-active-fg
                                     : Theme.tab-icon-ink;
                             }
-                        }
-                    }
-
-                    // Search suggestions. The strip grows with the shift of the pills behind it.
-                    suggestion-strip := Rectangle {
-                        x: -root.tab-scroll-x;
-                        width: root.tab-shift;
-                        height: root.vertical ? 0px : CardMetrics.nav-row-height;
-                        clip: true;
-
-                        suggestion-row := HorizontalLayout {
-                            x: 0px;
-                            y: root.pill-y-inset;
-                            width: self.preferred-width;
-                            height: Theme.tab-height;
-                            spacing: Theme.tab-gap;
-
-                            for sug[i] in root.vertical ? [] : root.search-suggestions : SuggestionPill {
-                                sug: sug;
-                                selected: i == root.search-suggestion-index;
-                                changed selected => {
-                                    if self.selected && root.suggestions-in-row { root.reveal-in-row(self.x, self.width); }
-                                }
-                                clicked => { root.search-suggestion-accepted(sug.id); }
-                            }
-                        }
-
-                        if root.suggestions-in-row : Rectangle {
-                            x: suggestion-row.preferred-width + Theme.tab-gap;
-                            y: (parent.height - self.height) / 2;
-                            width: 1px;
-                            height: 16px;
-                            background: Theme.popup-border;
                         }
                     }
 
@@ -3909,17 +3817,17 @@ export component ShelfWindow inherits Window {
                         vertical: root.vertical;
                         width: 100%;
                         height: 100%;
-                        devices: root.devices;
+                        spread: root.send-spread;
+                        targets: root.send-targets;
                         has-sendable-device: root.has-sendable-device;
-                        selected-device-alias: root.selected-device-alias;
-                        selected-device-awaits-checkin: root.selected-device-awaits-checkin;
+                        hot-target: root.send-hot-target;
                         hovered-drop-target: root.hovered-drop-target;
-                        send-status: root.send-status;
+                        square: root.send-square;
+                        thin: root.send-thin;
+                        gap: root.send-gap;
 
                         drop-on-history => { if !root.native-host { root.drop-on-history(); } }
-                        select-device(did) => { root.select-device(did); }
                         drop-on-quick-send => { if !root.native-host { root.drop-on-quick-send(); } }
-                        dismiss-send-status => { root.dismiss-send-status(); }
                     }
 
                     cards-viewport := Rectangle {
@@ -4222,14 +4130,25 @@ export component ShelfWindow inherits Window {
                             height: 100%;
                             vertical: root.vertical;
                             at-start: root.card-send-at-start;
-                            devices: root.devices;
+                            spread: root.send-spread;
+                            targets: root.send-targets;
                             has-sendable-device: root.has-sendable-device;
-                            selected-device-alias: root.selected-device-alias;
-                            selected-device-awaits-checkin: root.selected-device-awaits-checkin;
-                            hovered-drop-target: root.card-drop-tab == "quick-send" ? "quick-send" : "";
-                            send-status: root.send-status;
-                            select-device(did) => { root.select-device(did); }
-                            dismiss-send-status => { root.dismiss-send-status(); }
+                            hot-target: root.send-hot-target;
+                            square: root.send-square;
+                            thin: root.send-thin;
+                            gap: root.send-gap;
+                        }
+
+                        if root.send-picking && root.mode == UiShelfMode.normal : SendPicker {
+                            width: 100%;
+                            height: 100%;
+                            vertical: root.vertical;
+                            targets: root.send-pick-targets;
+                            square: root.send-square;
+                            thin: root.send-min;
+                            gap: root.send-gap;
+                            picked(target) => { root.send-picked(target); }
+                            cancel => { root.send-pick-cancel(); }
                         }
                     }
                 }
@@ -4749,121 +4668,118 @@ export component ShelfWindow inherits Window {
                 }
             }
 
-            // Search suggestions of a left/right shelf: a list under the search field. Top/bottom
-            // shelves show them in the collections row.
-            if root.vertical && root.search-suggestions-open && root.search-suggestions.length > 0
+            // Search suggestions: a list under the search field, as many whole rows as fit.
+            if root.search-suggestions-open && root.search-suggestions.length > 0
                 && !root.is-stack && root.mode == UiShelfMode.normal
                 && !root.show-about && !root.category-menu-open && !root.pill-menu-open
                 && !root.preview.active : Rectangle {
                 private property <length> body-w: root.vertical ? root.side-width : root.shelf-width;
-                private property <length> max-h: 114px;
+                private property <length> body-h: root.vertical ? root.side-length : root.shelf-height;
+                private property <length> row-h: 32px;
+                private property <length> inset: 6px;
+                private property <int> rows: clamp(
+                    floor((self.body-h - CardMetrics.search-y - CardMetrics.search-row-height - 16px - 2 * self.inset) / self.row-h),
+                    1, root.search-suggestions.length);
                 z: 18;
                 x: clamp(
-                    12px + search-input-wrap.x - 6px,
-                    16px,
-                    max(16px, self.body-w - self.width - 16px),
+                    12px + search-input-wrap.x - 15px,
+                    8px,
+                    max(8px, self.body-w - self.width - 8px),
                 );
                 animate x { duration: Theme.anim-fast; easing: ease-out; }
-                y: CardMetrics.search-y + root.effective-top-inset + CardMetrics.search-row-height + 3px;
-                width: min(260px, max(188px, self.body-w - 32px));
-                height: min(sug-col.preferred-height, self.max-h);
-                border-radius: 10px;
-                background: Theme.popup-bg;
-                border-width: 1px;
-                border-color: Theme.popup-border;
-                drop-shadow-blur: 14px;
-                drop-shadow-offset-y: 4px;
+                y: CardMetrics.search-y + root.effective-top-inset + CardMetrics.search-row-height + 4px;
+                width: min(290px, self.body-w - 16px);
+                height: self.rows * self.row-h + 2 * self.inset;
+                border-radius: 16px;
+                background: Theme.suggest-bg;
+                drop-shadow-blur: 28px;
+                drop-shadow-offset-y: 10px;
                 drop-shadow-color: Theme.tooltip-shadow;
-                clip: true;
+
+                // Clicks between the rows don't reach the cards.
+                TouchArea { mouse-cursor: default; }
 
                 Flickable {
-                    width: 100%;
-                    height: 100%;
+                    x: parent.inset;
+                    y: parent.inset;
+                    width: parent.width - 2 * parent.inset;
+                    height: parent.rows * parent.row-h;
                     content-width: self.width;
-                    content-height: sug-col.preferred-height;
-                    content-y: -clamp(
-                        root.search-suggestion-index * 27px - 80px,
-                        0px,
-                        max(0px, sug-col.preferred-height - parent.height),
-                    );
-                    interactive: true;
+                    content-height: root.search-suggestions.length * parent.row-h;
+                    content-y: -clamp((root.search-suggestion-index - parent.rows + 1) * parent.row-h, 0px,
+                        max(0px, self.content-height - self.height));
+                    interactive: false;
 
-                    sug-col := VerticalLayout {
-                        width: parent.width;
-                        padding: 4px;
-                        spacing: 1px;
+                    for sug[i] in root.search-suggestions : sug-row := Rectangle {
+                        private property <bool> selected: i == root.search-suggestion-index;
+                        y: i * 32px;
+                        height: 32px;
+                        border-radius: 10px;
+                        background: self.selected ? Theme.suggest-hover : transparent;
+                        accessible-role: button;
+                        accessible-label: sug.label + ", " + sug.category-label;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: self.selected;
+                        accessible-action-default => { root.search-suggestion-accepted(sug.id); }
 
-                        for sug[i] in root.search-suggestions : sug-row := Rectangle {
-                            private property <bool> selected: i == root.search-suggestion-index;
-                            height: 26px;
-                            border-radius: 6px;
-                            background: (self.selected || sug-ta.has-hover) ? Theme.popup-hover : transparent;
-                            accessible-role: button;
-                            accessible-label: sug.label + ", " + sug.category-label;
-                            accessible-item-selectable: true;
-                            accessible-item-selected: self.selected;
-                            accessible-action-default => { root.search-suggestion-accepted(sug.id); }
+                        sug-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.search-suggestion-accepted(sug.id); }
+                            moved => {
+                                if root.search-suggestion-index != i { root.search-suggestion-index = i; }
+                            }
+                        }
 
-                            sug-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.search-suggestion-accepted(sug.id);
-                                }
-                                moved => {
-                                    if root.search-suggestion-index != i {
-                                        root.search-suggestion-index = i;
-                                    }
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: sug-row.selected ? 7px : 10px;
+                            spacing: 10px;
+
+                            SuggestionGlyph { y: 9px; sug: sug; lit: sug-row.selected; }
+
+                            // What is typed stands out from the rest of the name.
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                alignment: start;
+                                for part[p] in [sug.before, sug.typed, sug.after] : Text {
+                                    accessible-role: none;
+                                    // An empty part would still take the room of a caret.
+                                    width: part == "" ? 0px : self.preferred-width;
+                                    text: part;
+                                    color: p == 1 || sug.typed == "" ? Theme.ink : Theme.ink-2;
+                                    font-family: Theme.font-sans;
+                                    font-size: 12.5px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
                                 }
                             }
 
-                            HorizontalLayout {
-                                padding-left: 7px;
-                                padding-right: 6px;
-                                spacing: 7px;
+                            Text {
+                                accessible-role: none;
+                                horizontal-stretch: 0;
+                                text: sug.count > 0 ? sug.category-label + "  " + sug.count : sug.category-label;
+                                color: sug-row.selected ? Theme.ink-2 : Theme.ink-detail;
+                                font-family: Theme.font-sans;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
 
-                                SuggestionGlyph { y: 6px; sug: sug; lit: sug-row.selected; }
-
-                                Text {
+                            if sug-row.selected && root.body-fits-tab-hint : Rectangle {
+                                horizontal-stretch: 0;
+                                y: 7px;
+                                width: sug-tab-lbl.preferred-width + 12px;
+                                height: 18px;
+                                border-radius: 6px;
+                                background: Theme.card-hint-bg;
+                                sug-tab-lbl := Text {
                                     accessible-role: none;
-                                    horizontal-stretch: 1;
-                                    text: sug.label;
-                                    color: Theme.ink;
-                                    font-family: Theme.font-sans;
-                                    font-size: 11.5px;
-                                    font-weight: 500;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-
-                                Text {
-                                    accessible-role: none;
-                                    horizontal-stretch: 0;
-                                    text: sug.count > 0
-                                        ? (sug.category-label + " · " + sug.count)
-                                        : sug.category-label;
+                                    text: "Tab";
                                     color: Theme.ink-2;
                                     font-family: Theme.font-sans;
                                     font-size: 10px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
                                     vertical-alignment: center;
-                                }
-
-                                if sug-row.selected : Rectangle {
-                                    horizontal-stretch: 0;
-                                    y: 6px;
-                                    width: sug-tab-lbl.preferred-width + 7px;
-                                    height: 14px;
-                                    border-radius: 4px;
-                                    background: Theme.card-hint-bg;
-                                    sug-tab-lbl := Text {
-                                        accessible-role: none;
-                                        text: "Tab";
-                                        color: Theme.ink-2;
-                                        font-family: Theme.font-sans;
-                                        font-size: 9px;
-                                        font-weight: 600;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
                                 }
                             }
                         }

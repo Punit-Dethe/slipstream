@@ -189,6 +189,18 @@ export struct DeviceChipData {
     selected: bool,
 }
 
+// One place a dragged item can be sent to. The first is the one Quick Send itself stands for
+// (the device used last); the last one of several is "all".
+export struct SendTargetData {
+    id: string,
+    name: string,
+    // "mobile", "desktop", "all" or "more" (opens the list of them all).
+    kind: string,
+    // Small line under the name ("Offline").
+    note: string,
+    sendable: bool,
+}
+
 export struct SendStatusData {
     active: bool,
     state-label: string,

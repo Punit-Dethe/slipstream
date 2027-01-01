@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CELLS, INK, PAPER, STAR, draw, encodePng, icon, loadOutline, overlay, plate, square, star } from './logo.mjs';
+import { CELLS, INK, PAPER, STAR, bareStar, draw, encodePng, icon, loadOutline, overlay, plate, square, star } from './logo.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url)), root = path.join(here, '../..');
 const word = loadOutline(path.join(here, 'wordmark.svg'));
@@ -24,6 +24,8 @@ ${cells.map(({ x, y, color }) => `<rect x="${x}" y="${y}" width="1" height="1" f
 `);
 for (const size of [1024, 192, 64]) save(`${brand}slipstream-icon-${size}.png`, icon(size, 0, size > 500 ? 4 : 8));
 save('tools/shelf-playground/slipstream-icon.png', icon(64, 0, 8));
+// One pixel a square, without the paper: src/brand.rs of the desktop app enlarges it.
+save(`${brand}slipstream-star-12.png`, bareStar());
 // Apple's icons keep a margin around their shape.
 save(`${brand}slipstream-icon-macos-1024.png`, icon(1024, 100 / 1024));
 
@@ -133,7 +135,7 @@ save(`${res}drawable/ic_stat.xml`, single(24, 1));
       x += image.width + 22;
     };
     for (const size of sizes) put(frames.find(f => f.width === size));
-    put(named(300, 84, 24, 5));
+    put(named(84, 24, 5));
   });
   save(`${brand}slipstream-icon-contact-sheet.png`, sheet);
 }

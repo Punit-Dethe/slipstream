@@ -1,21 +1,29 @@
 //! Quick Send status lifetime on the real Slint event loop: a successful send shows "Sent to …"
-//! briefly and then clears itself (running the host hook), while an error stays until the user
+//! briefly and then clears itself, while an error stays until the user
 //! dismisses it. Closing the shelf mid-send keeps tracking it, and the host hears once about the
 //! success (for the "Sent to" notch).
 
 #![cfg(windows)]
 
-use std::{cell::{Cell, RefCell}, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use cloudwind_platform::ShelfWindowHandle;
 use cloudwind_shelf_core::{fake::{FakeCall, FakeShelfApi}, ItemId, Query, ShelfApi, ShelfError};
 use cloudwind_shelf_ui::{
     slint::{self, ComponentHandle, LogicalSize, Timer, TimerMode},
     windows::{select_notch_backend, NotchSurface},
-    ShelfController, ShelfWindow,
+    ShelfController, ShelfWindow, StartedSend,
 };
 
 const NOW: u64 = 1_800_000_000;
+
+fn pixel(result: cloudwind_shelf_core::Result<cloudwind_shelf_core::SendHandle>) -> StartedSend {
+    StartedSend {
+        device: cloudwind_shelf_core::DeviceId("pixel".into()),
+        alias: "Pixel 8".into(),
+        result,
+    }
+}
 
 fn run_for(ms: u64) {
     let quit = Timer::default();
@@ -45,11 +53,6 @@ fn success_clears_itself_and_errors_stay_until_dismissed() {
     surface.present(ctrl.window().window()).expect("present");
     ctrl.window().show().expect("show window");
 
-    let cleared = Rc::new(Cell::new(0));
-    {
-        let cleared = cleared.clone();
-        ctrl.on_send_cleared(move || cleared.set(cleared.get() + 1));
-    }
     let succeeded = Rc::new(RefCell::new(Vec::<String>::new()));
     {
         let succeeded = succeeded.clone();
@@ -69,7 +72,7 @@ fn success_clears_itself_and_errors_stay_until_dismissed() {
     let item: ItemId = api.store().list(&Query::All, 1, 0)[0].id.clone();
     for _ in 0..3 {
         let handle = api.send_to_device(&device.id, std::slice::from_ref(&item));
-        ctrl.track_send("Pixel 8".into(), handle);
+        ctrl.track_sends(vec![pixel(handle)]);
     }
     assert_eq!(
         ctrl.window().get_send_status().state_label.as_str(),
@@ -100,10 +103,8 @@ fn success_clears_itself_and_errors_stay_until_dismissed() {
         }
     }
     assert!(saw_sent, "the send must reach the Sent state");
-    assert_eq!(cleared.get(), 0, "the success stays visible for a moment");
     run_for(2000);
     assert!(!ctrl.window().get_send_status().active, "success clears itself");
-    assert_eq!(cleared.get(), 1, "the host hook runs once on auto-clear");
     assert_eq!(
         *succeeded.borrow(),
         vec!["Pixel 8".to_owned()],
@@ -113,10 +114,9 @@ fn success_clears_itself_and_errors_stay_until_dismissed() {
     ctrl.window().show().expect("show window");
 
     // 2. A send that fails: sticky until dismissed.
-    ctrl.track_send(
-        "Pixel 8".into(),
-        Err(ShelfError::Unsupported("Sending is unavailable".into())),
-    );
+    ctrl.track_sends(vec![pixel(Err(ShelfError::Unsupported(
+        "Sending is unavailable".into(),
+    )))]);
     let status = ctrl.window().get_send_status();
     assert!(status.active && status.is_error);
     assert_eq!(status.state_label.as_str(), "Couldn't send to Pixel 8");
@@ -124,11 +124,9 @@ fn success_clears_itself_and_errors_stay_until_dismissed() {
     assert!(!ctrl.send_auto_clear_pending());
     run_for(2200);
     assert!(ctrl.window().get_send_status().active, "errors do not clear themselves");
-    assert_eq!(cleared.get(), 1);
 
     ctrl.window().invoke_dismiss_send_status();
     assert!(!ctrl.window().get_send_status().active, "dismiss clears the error");
-    assert_eq!(cleared.get(), 2, "the host hook runs on dismiss too");
     assert_eq!(succeeded.borrow().len(), 1, "a failed send never reports success");
     assert!(!status.can_retry, "files dropped from another program can't be repeated");
 

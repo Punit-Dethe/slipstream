@@ -136,6 +136,24 @@ pub fn drop_target_at<'a>(
 
 /// Drop target id of the Quick Send box that appears while a shelf card is dragged.
 pub const CARD_SEND_TARGET: &str = "quick-send";
+/// Before a device id: that device, once Quick Send has opened into its devices.
+const SEND_TO: &str = "quick-send:";
+/// All of them at once.
+pub const SEND_TO_ALL: &str = "*";
+/// The ones that don't fit beside each other: pick one after the drop.
+pub const SEND_TO_MORE: &str = "?";
+
+pub fn send_target(device: &str) -> String {
+    format!("{SEND_TO}{device}")
+}
+
+/// The device a target names (`""` for Quick Send itself), `None` when it isn't a send target.
+pub fn send_target_device(target: &str) -> Option<&str> {
+    if target == CARD_SEND_TARGET {
+        return Some("");
+    }
+    target.strip_prefix(SEND_TO)
+}
 
 /// Where the in-shelf Quick Send box goes while a card is dragged: `true` for the start of the
 /// card row (left, or top in a column shelf), `false` for the end. It takes the side farther

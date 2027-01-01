@@ -37,7 +37,7 @@ use winit::platform::macos::{
 
 use super::{
     default_edge_gap_logical, drop_input, finish_hide, paste_stack_host::StackShelfStatus,
-    platform_edge, resolve_theme, send_drop, Command, SlintShelfUi, Visibility,
+    platform_edge, resolve_theme, send_drop, send_target_device, Command, SlintShelfUi, Visibility,
 };
 use crate::{
     runtime::Runtime,
@@ -1216,17 +1216,14 @@ impl Host {
         let Ok(controller) = self.controller() else {
             return;
         };
-        if target == "quick-send" {
-            if let Some(device) = controller.selected_device() {
-                let alias = controller.window().get_selected_device_alias().to_string();
-                controller.track_send(alias, send_drop(&self.api, payload, device));
-            } else {
-                controller
-                    .show_toast_kind(cloudwind_shelf_ui::ToastKind::Error, "Add a device to send");
-            }
+        if send_target_device(&target).is_some() {
+            controller.close_send_targets();
             controller.set_mode(ShelfMode::Normal);
+            let api = self.api.clone();
+            controller.send_dropped(&target, move |devices| send_drop(&api, payload, devices));
             return;
         }
+        controller.close_send_targets();
         controller.set_mode(ShelfMode::Normal);
         let api = self.api.clone();
         let spawned = std::thread::Builder::new()
@@ -1413,6 +1410,7 @@ impl DropSink for NativeDropTarget {
                 if controller.is_dragging() {
                     controller.card_drag_leave();
                 } else {
+                    controller.close_send_targets();
                     controller.set_mode(ShelfMode::Normal);
                     controller.window().set_hovered_drop_target("".into());
                 }

@@ -182,12 +182,6 @@ impl Host {
         self.drops.at.set(Some(at));
         let target = controller.drop_target_at(at.x, at.y);
         let was = ui.get_hovered_drop_target();
-        if target == "quick-send" {
-            // The drag has the pointer: let Slint find the device under it.
-            ui.window().dispatch_event(UiEvent::PointerMoved { position: at });
-        } else if was == "quick-send" {
-            ui.window().dispatch_event(UiEvent::PointerExited);
-        }
         if was != target.as_str() {
             ui.set_hovered_drop_target(target.into());
         }
@@ -196,6 +190,7 @@ impl Host {
     fn end_hover(&self, controller: &ShelfController) {
         if self.drops.at.take().is_some() {
             let ui = controller.window();
+            controller.close_send_targets();
             ui.set_hovered_drop_target("".into());
             ui.window().dispatch_event(UiEvent::PointerExited);
         }
@@ -232,15 +227,10 @@ impl Host {
             self.set_drop_mode(false);
             return;
         }
-        if target == "quick-send" {
-            if let Some(device) = controller.selected_device() {
-                let alias = controller.window().get_selected_device_alias().to_string();
-                controller.track_send(alias, send_drop(&self.api, incoming, device));
-            } else {
-                controller
-                    .show_toast_kind(cloudwind_shelf_ui::ToastKind::Error, "Add a device to send");
-            }
+        if send_target_device(&target).is_some() {
             self.set_drop_mode(false);
+            let api = self.api.clone();
+            controller.send_dropped(&target, move |devices| send_drop(&api, incoming, devices));
             return;
         }
         self.drops.saving.set(true);

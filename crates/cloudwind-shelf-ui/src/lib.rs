@@ -20,7 +20,7 @@ use cloudwind_platform::linux::drag_in_progress;
 #[cfg(target_os = "macos")]
 use cloudwind_platform::macos::drag_in_progress;
 use cloudwind_shelf_core::{
-    secrets::SecretKind, suggest_search_filters, CardSize, Category, CategoryId, Counts, DeviceId,
+    secrets::SecretKind, suggest_search_filters, CardSize, Category, CategoryId, Counts, Device, DeviceId,
     Item, ItemId, ItemStore, Kind, Lane, Payload, Result, SearchFacets, SearchSuggestion,
     SearchSuggestionAction, SearchToken, SendHandle, SendProgress, SendState, ShelfApi, ShelfEdge,
     ShelfSize, StorageHealth, StorageHealthKind, TransformKind, TypeFilter,
@@ -286,6 +286,13 @@ struct OpenShelfEvents {
 type SendNoticeHook = Rc<dyn Fn(StatusNotice, &str)>;
 type SendBatchHook = Rc<dyn Fn(NotchEvent)>;
 
+/// One send that just started, or didn't.
+pub struct StartedSend {
+    pub device: DeviceId,
+    pub alias: String,
+    pub result: Result<SendHandle>,
+}
+
 struct TrackedSend {
     handle: SendHandle,
     alias: String,
@@ -356,6 +363,18 @@ struct SendQueue {
     failure: Option<SendFailure>,
     waiting: bool,
     wait_polls: u32,
+    /// How many devices the whole queue, one drop on several of them, goes to. 0 otherwise.
+    spread: usize,
+    /// How many of them got it.
+    reached: u32,
+}
+
+impl SendQueue {
+    /// Who the queue goes to, in words, when that isn't one device.
+    fn devices_label(count: usize) -> String {
+        format!("{count} devices")
+    }
+
 }
 
 /// Duration of each half of the pill-row staggered swap (fade-out phase, then fade-in phase).
@@ -495,10 +514,15 @@ impl PillSwap {
 }
 
 /// A Quick Send drop of one or more concealed secrets waiting for drop-time OS authentication.
+/// Something dropped on "More", until its device is picked.
+enum PendingPick {
+    Cards(Vec<ItemId>),
+    Host(Box<dyn FnOnce(Vec<(DeviceId, String)>) -> Vec<StartedSend>>),
+}
+
 enum PendingSecretDrop {
     QuickSend {
-        device_id: DeviceId,
-        device_alias: String,
+        devices: Vec<(DeviceId, String)>,
         item_ids: Vec<ItemId>,
     },
 }
@@ -558,12 +582,16 @@ struct ControllerState {
     /// Absolute card range whose artwork is kept: the Slint slice plus [`ARTWORK_MARGIN`].
     artwork_range: std::ops::Range<usize>,
     selected_device: Option<DeviceId>,
+    /// What Quick Send opens into: the device used last, the others that can take a send, the rest.
+    drop_devices: Vec<Device>,
+    /// The drag is over Quick Send and its devices are out.
+    send_open: bool,
+    /// Ends the look at how a dropped card's send is going.
     send_queue: SendQueue,
     poll_timer: Timer,
     // Returns the shelf to its normal state shortly after a send succeeds.
     send_clear_timer: Timer,
     // Host hook run whenever the send status goes away (auto-clear or dismiss).
-    on_send_cleared: Option<Rc<dyn Fn()>>,
     // Host hook run once when a transfer finishes successfully, with the target's name.
     on_send_notice: Option<SendNoticeHook>,
     // Host hook receiving structured single and batch send notch events.
@@ -581,6 +609,7 @@ struct ControllerState {
     pending_secret_edit: Option<ItemId>,
     /// A category or Quick Send drop of locked concealed secret(s) awaiting drop-time OS auth.
     pending_secret_drop: Option<PendingSecretDrop>,
+    pending_pick: Option<PendingPick>,
     toast_timer: Timer,
     deferred_toast: Cell<Option<(ToastKind, String)>>,
     // Deleted item batches waiting out the Undo window (LIFO stack): hidden from the shelf,
@@ -775,8 +804,7 @@ impl ControllerState {
             facets,
             &self.categories,
             active_cat.as_ref(),
-            // In the collections row they leave room for the collections.
-            if window.get_vertical() { 6 } else { 4 },
+            5,
         );
         let open = !suggestions.is_empty();
         let now = self.now();
@@ -1826,17 +1854,128 @@ impl ControllerState {
             .fold(0, |mask, (index, _)| mask | 1 << index);
         let has_sendable = sendable_count > 0;
         let (chips, resolved, alias) = build_device_chips(&devices, self.selected_device.as_ref());
-        let awaits_checkin = devices
-            .iter()
-            .any(|d| resolved.as_ref() == Some(&d.id) && d.queues_offline && !d.online);
         self.selected_device = resolved;
 
         window.set_devices(ModelRc::new(VecModel::from(chips)));
         window.set_has_sendable_device(has_sendable);
         window.set_sendable_device_count(sendable_count.min(i32::MAX as usize) as i32);
         window.set_sendable_device_mask(sendable_mask);
-        window.set_selected_device_awaits_checkin(awaits_checkin);
         window.set_selected_device_alias(alias.into());
+
+        let before = std::mem::take(&mut self.drop_devices);
+        let mut targets: Vec<Device> = devices.into_iter().filter(|d| !d.is_group()).collect();
+        // While they are out they keep their places.
+        let held = self.send_open;
+        targets.sort_by_key(|d| {
+            let place = held.then(|| before.iter().position(|b| b.id == d.id)).flatten();
+            (
+                place.unwrap_or(usize::MAX),
+                !(d.can_send() && self.selected_device.as_ref() == Some(&d.id)),
+                !d.online,
+                !d.can_send(),
+            )
+        });
+        self.drop_devices = targets;
+        self.sync_send_targets(window);
+    }
+
+    fn sync_send_targets(&self, window: &ShelfWindow) {
+        if self.pending_pick.is_some() {
+            let mut rows = adapter::build_send_targets(&self.drop_devices, usize::MAX);
+            // Scrolled to last otherwise, out of sight.
+            if rows.last().is_some_and(|row| row.kind == "all") {
+                rows.rotate_right(1);
+            }
+            let model = window.get_send_pick_targets();
+            if !model.iter().eq(rows.iter().cloned()) {
+                window.set_send_pick_targets(ModelRc::new(VecModel::from(rows)));
+            }
+        }
+        let capacity = window.get_send_capacity().max(0) as usize;
+        let rows = adapter::build_send_targets(&self.drop_devices, capacity);
+        let model = window.get_send_targets();
+        if model.row_count() == rows.len() && model.row_count() > 0 {
+            for (i, row) in rows.into_iter().enumerate() {
+                if model.row_data(i).as_ref() != Some(&row) {
+                    model.set_row_data(i, row);
+                }
+            }
+        } else {
+            window.set_send_targets(ModelRc::new(VecModel::from(rows)));
+        }
+    }
+
+    /// The devices a send target stands for. Quick Send itself is the first one.
+    fn send_target_devices(&self, target: &str) -> Vec<(DeviceId, String)> {
+        let Some(device) = tab_drop::send_target_device(target) else {
+            return Vec::new();
+        };
+        self.drop_devices
+            .iter()
+            .filter(|d| d.can_send())
+            .filter(|d| device.is_empty() || device == tab_drop::SEND_TO_ALL || d.id.0 == device)
+            .take(if device.is_empty() { 1 } else { usize::MAX })
+            .map(|d| (d.id.clone(), d.alias.clone()))
+            .collect()
+    }
+
+    /// The devices are out while the drag is over them.
+    fn sync_send_spread(&self, window: &ShelfWindow) {
+        self.sync_send_targets(window);
+        self.card_send_motion.spread(self.send_open, self.reduced_motion);
+    }
+
+    /// Hold on to what was dropped on "More" and list every device.
+    fn pick_device(&mut self, window: &ShelfWindow, pick: PendingPick) {
+        self.pending_pick = Some(pick);
+        self.sync_devices(window);
+        window.set_send_picking(true);
+    }
+
+    fn cancel_pick(&mut self, window: &ShelfWindow) {
+        self.pending_pick = None;
+        window.set_send_picking(false);
+        window.set_send_pick_targets(ModelRc::default());
+    }
+
+    fn device_picked(state: &Rc<RefCell<Self>>, window: &ShelfWindow, target: &str) {
+        let pick = {
+            let mut st = state.borrow_mut();
+            let pick = st.pending_pick.take();
+            st.cancel_pick(window);
+            pick
+        };
+        match pick {
+            Some(PendingPick::Cards(ids)) => Self::drop_on_quick_send(state, window, ids, target),
+            Some(PendingPick::Host(send)) => {
+                let devices = state.borrow_mut().take_send_target(window, target);
+                let sends = send(devices).into_iter().map(|send| (send, None)).collect();
+                Self::track_sends(state, window, sends);
+            }
+            None => {}
+        }
+    }
+
+    /// The devices a drop on `target` goes to. A single one is where Quick Send goes from now on.
+    fn take_send_target(&mut self, window: &ShelfWindow, target: &str) -> Vec<(DeviceId, String)> {
+        self.sync_devices(window);
+        let devices = self.send_target_devices(target);
+        if let [(only, _)] = devices.as_slice() {
+            self.selected_device = Some(only.clone());
+            self.sync_devices(window);
+        }
+        devices
+    }
+
+    fn set_send_open(&mut self, window: &ShelfWindow, open: bool) {
+        if self.send_open != open {
+            self.send_open = open;
+            window.set_send_open(open);
+            self.sync_send_spread(window);
+        }
+        if !open {
+            window.set_send_hot_target(-1);
+        }
     }
 
     fn visible_timestamps_changed(&self, window: &ShelfWindow) -> bool {
@@ -3360,20 +3499,19 @@ impl ControllerState {
         state_rc: &Rc<RefCell<Self>>,
         window: &ShelfWindow,
         item_ids: Vec<ItemId>,
+        target: &str,
     ) {
-        let immediate = {
+        let sends = {
             let mut st = state_rc.borrow_mut();
-            st.sync_devices(window);
-            let devices = st.api.devices();
-            let Some(dev) = st
-                .selected_device
-                .as_ref()
-                .and_then(|id| devices.iter().find(|d| &d.id == id && d.can_send()))
-                .cloned()
-            else {
+            if tab_drop::send_target_device(target) == Some(tab_drop::SEND_TO_MORE) {
+                st.pick_device(window, PendingPick::Cards(item_ids));
+                return;
+            }
+            let devices = st.take_send_target(window, target);
+            if devices.is_empty() {
                 st.show_toast(window, "Add a device to send");
                 return;
-            };
+            }
             let store = st.api.store();
             let mut valid_ids = Vec::with_capacity(item_ids.len());
             let mut locked_ids = Vec::new();
@@ -3394,23 +3532,40 @@ impl ControllerState {
                     window,
                     locked_ids,
                     PendingSecretDrop::QuickSend {
-                        device_id: dev.id,
-                        device_alias: dev.alias,
+                        devices,
                         item_ids: valid_ids,
                     },
                 );
                 return;
             }
-            let res = st.api.send_unlocked_to_device(&dev.id, &valid_ids);
-            let sent = SentItems {
-                device: dev.id,
-                alias: dev.alias.clone(),
-                ids: valid_ids,
-                unlocked: true,
-            };
-            (dev.alias, res, sent)
+            st.send_unlocked_to(devices, &valid_ids)
         };
-        Self::track_send(state_rc, window, immediate.0, immediate.1, Some(immediate.2));
+        Self::track_sends(state_rc, window, sends);
+    }
+
+    fn send_unlocked_to(
+        &self,
+        devices: Vec<(DeviceId, String)>,
+        ids: &[ItemId],
+    ) -> Vec<(StartedSend, Option<SentItems>)> {
+        devices
+            .into_iter()
+            .map(|(device, alias)| {
+                let result = self.api.send_unlocked_to_device(&device, ids);
+                let sent = SentItems {
+                    device: device.clone(),
+                    alias: alias.clone(),
+                    ids: ids.to_vec(),
+                    unlocked: true,
+                };
+                let started = StartedSend {
+                    device,
+                    alias,
+                    result,
+                };
+                (started, Some(sent))
+            })
+            .collect()
     }
 
     /// Build the native OS drag payload for a card drag.
@@ -3576,6 +3731,11 @@ impl ControllerState {
             let start = pad + i as f32 * stride - scroll;
             window.set_card_send_at_start(tab_drop::send_zone_at_start(start, card_len, extent));
         }
+        {
+            let mut s = state_rc.borrow_mut();
+            s.set_send_open(window, false);
+            s.sync_send_spread(window);
+        }
         window.set_card_drop_tab("".into());
         window.set_card_dragging(true);
         card_send_motion.show(reduced);
@@ -3591,7 +3751,7 @@ impl ControllerState {
         item_ids: Vec<ItemId>,
         allow_unlocked_secrets: bool,
     ) {
-        let (target_alias, result, sent) = {
+        let (started, sent) = {
             let mut st = state_rc.borrow_mut();
             st.sync_devices(window);
             let Some(dev_id) = st.selected_device.clone() else {
@@ -3610,16 +3770,20 @@ impl ControllerState {
                 ids: item_ids,
                 unlocked: allow_unlocked_secrets || from_locked,
             };
-            (alias, st.send_again(&sent), sent)
+            (st.send_again(&sent), sent)
         };
-        Self::track_send(state_rc, window, target_alias, result, Some(sent));
+        Self::track_sends(state_rc, window, vec![(started, Some(sent))]);
     }
 
-    fn send_again(&self, sent: &SentItems) -> Result<SendHandle> {
-        if sent.unlocked {
-            self.api.send_unlocked_to_device(&sent.device, &sent.ids)
-        } else {
-            self.api.send_to_device(&sent.device, &sent.ids)
+    fn send_again(&self, sent: &SentItems) -> StartedSend {
+        StartedSend {
+            device: sent.device.clone(),
+            alias: sent.alias.clone(),
+            result: if sent.unlocked {
+                self.api.send_unlocked_to_device(&sent.device, &sent.ids)
+            } else {
+                self.api.send_to_device(&sent.device, &sent.ids)
+            },
         }
     }
 
@@ -3628,67 +3792,82 @@ impl ControllerState {
         let Some(failure) = state.borrow_mut().send_queue.failure.take() else {
             return;
         };
-        for sent in failure.retry {
-            let result = state.borrow().send_again(&sent);
-            Self::track_send(state, window, sent.alias.clone(), result, Some(sent));
-        }
+        let sends = failure
+            .retry
+            .into_iter()
+            .map(|sent| (state.borrow().send_again(&sent), Some(sent)))
+            .collect();
+        Self::track_sends(state, window, sends);
     }
 
-    fn track_send(
+    /// Follow sends that belong together: one, or the same items to several devices.
+    fn track_sends(
         state: &Rc<RefCell<Self>>,
         window: &ShelfWindow,
-        alias: String,
-        handle: Result<SendHandle>,
-        items: Option<SentItems>,
+        sends: Vec<(StartedSend, Option<SentItems>)>,
     ) {
+        if sends.is_empty() {
+            return;
+        }
         let mut st = state.borrow_mut();
         st.send_clear_timer.stop();
         let idle = st.send_queue.pending.is_empty();
+        let started = sends.iter().any(|(send, _)| send.result.is_ok());
         if idle {
             // A failure still on screen stays part of what "Retry" repeats.
             let failure = st.send_queue.failure.take();
             st.send_queue = SendQueue::default();
-            st.send_queue.failure = failure.filter(|_| handle.is_err());
+            st.send_queue.failure = failure.filter(|_| !started);
             st.send_queue.batch_id = Some(format!(
                 "send:{}",
                 NEXT_SEND_BATCH_ID.fetch_add(1, Ordering::Relaxed)
             ));
         }
-        let handle = match handle {
-            Ok(handle) => handle,
-            Err(err) => {
-                let status = build_send_status(
-                    &alias,
-                    &SendProgress {
+        let one_drop = sends.iter().enumerate().all(|(i, (send, items))| {
+            let ids = |items: &Option<SentItems>| items.as_ref().map(|sent| sent.ids.clone());
+            ids(items) == ids(&sends[0].1)
+                && !sends[..i].iter().any(|(before, _)| before.device == send.device)
+        });
+        st.send_queue.spread = if idle && one_drop && sends.len() > 1 { sends.len() } else { 0 };
+        for (send, items) in sends {
+            let StartedSend { alias, result, .. } = send;
+            let handle = match result {
+                Ok(handle) => handle,
+                Err(err) => {
+                    let progress = SendProgress {
                         state: SendState::Failed(err.user_message()),
                         bytes_sent: 0,
                         bytes_total: 0,
                         items_done: 0,
                         items_total: 0,
-                    },
-                );
-                let before = st.send_queue.failure.take();
-                let failure = SendFailure::new(before, status, items, false);
-                window.set_send_status(failure.status.clone());
-                st.send_queue.failure = Some(failure);
-                if let Some(hook) = &st.on_send_batch {
-                    hook(NotchEvent::Single {
-                        notice: StatusNotice::Failed,
-                        device: alias.clone(),
-                        item: None,
-                    });
-                } else if let Some(hook) = &st.on_send_notice {
-                    hook(StatusNotice::Failed, &alias);
+                    };
+                    let status = build_send_status(&alias, &progress);
+                    let before = st.send_queue.failure.take();
+                    let failure = SendFailure::new(before, status, items, false);
+                    window.set_send_status(failure.status.clone());
+                    st.send_queue.failure = Some(failure);
+                    if let Some(hook) = &st.on_send_batch {
+                        hook(NotchEvent::Single {
+                            notice: StatusNotice::Failed,
+                            device: alias,
+                            item: None,
+                        });
+                    } else if let Some(hook) = &st.on_send_notice {
+                        hook(StatusNotice::Failed, &alias);
+                    }
+                    continue;
                 }
-                return;
-            }
-        };
-        let queue = &mut st.send_queue;
-        queue.pending.push_back(TrackedSend {
-            handle,
-            alias,
-            items,
-        });
+            };
+            st.send_queue.pending.push_back(TrackedSend {
+                handle,
+                alias,
+                items,
+            });
+        }
+        if !started {
+            return;
+        }
+        let queue = &st.send_queue;
         if idle {
             drop(st);
             Self::poll_send(state, window);
@@ -3711,20 +3890,51 @@ impl ControllerState {
         }
     }
 
+    /// A drop on several devices: put the ones that are done or moving before those that wait for
+    /// their device.
+    fn poll_spread(&mut self) {
+        if self.send_queue.spread == 0 {
+            return;
+        }
+        let api = Arc::clone(&self.api);
+        let queue = &mut self.send_queue;
+        let pending = std::mem::take(&mut queue.pending);
+        let mut ranked: Vec<(u8, TrackedSend)> = pending
+            .into_iter()
+            .map(|send| {
+                let rank = match api.send_progress(&send.handle).state {
+                    SendState::Queued => 2,
+                    SendState::Sending => 1,
+                    _ => 0,
+                };
+                (rank, send)
+            })
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        queue.pending = ranked.into_iter().map(|(_, send)| send).collect();
+    }
+
     fn poll_send(state: &Rc<RefCell<Self>>, window: &ShelfWindow) {
         let mut st = state.borrow_mut();
+        st.poll_spread();
         let hook = st.on_send_notice.clone();
         let batch_hook = st.on_send_batch.clone();
         let api = st.api.clone();
         let queue = &mut st.send_queue;
+        // The same items go to each of these.
+        let spread = queue.spread as u32;
         while let Some(head) = queue.pending.front() {
             let progress = api.send_progress(&head.handle);
             let mut status = build_send_status(&head.alias, &progress);
             // Measure aggregate batch totals without polling non-head handles (avoids side effects).
             let extra_queued = (queue.pending.len() - 1) as u32;
             let pending_items = progress.items_total.max(1).saturating_add(extra_queued);
-            let total_items =
-                (queue.delivered + queue.failed + pending_items).max(queue.batch_total_items);
+            let total_items = if spread > 0 {
+                progress.items_total.max(1)
+            } else {
+                queue.delivered + queue.failed + pending_items
+            }
+            .max(queue.batch_total_items);
             queue.batch_total_items = total_items;
 
             if !progress.state.is_finished() {
@@ -3740,14 +3950,22 @@ impl ControllerState {
                             )
                         })
                         .clone();
-                    let done_items = queue.delivered + progress.items_done;
-                    let bytes_done = queue.completed_bytes.saturating_add(progress.bytes_sent);
-                    let bytes_total = queue.completed_bytes.saturating_add(progress.bytes_total);
-                    let target = queue
-                        .target
-                        .as_deref()
-                        .unwrap_or(head.alias.as_str())
-                        .to_owned();
+                    let (done_items, bytes_done, bytes_total, target) = if spread > 0 {
+                        (
+                            progress.items_done,
+                            progress.bytes_sent,
+                            progress.bytes_total,
+                            SendQueue::devices_label(spread as usize),
+                        )
+                    } else {
+                        let target = queue.target.as_deref().unwrap_or(head.alias.as_str());
+                        (
+                            queue.delivered + progress.items_done,
+                            queue.completed_bytes.saturating_add(progress.bytes_sent),
+                            queue.completed_bytes.saturating_add(progress.bytes_total),
+                            target.to_owned(),
+                        )
+                    };
                     if let Some(bh) = &batch_hook {
                         bh(NotchEvent::BatchProgress {
                             batch_id,
@@ -3779,14 +3997,18 @@ impl ControllerState {
                 let delay = if waiting {
                     queue.wait_polls = (queue.wait_polls + 1).min(4);
                     450 << (queue.wait_polls - 1)
-                } else if total_items > 1 && batch_hook.is_some() {
+                } else if spread > 0 || total_items > 1 && batch_hook.is_some() {
                     queue.wait_polls = 0;
                     250
                 } else {
                     queue.wait_polls = 0;
                     450
                 };
-                update_queue_label(&mut status, queue.completed, count);
+                if spread > 0 {
+                    status = build_send_status(&SendQueue::devices_label(spread as usize), &progress);
+                } else {
+                    update_queue_label(&mut status, queue.completed, count);
+                }
                 if let Some(failure) = &queue.failure {
                     status = failure.status.clone();
                 }
@@ -3822,6 +4044,7 @@ impl ControllerState {
             queue.failed += head_failed;
             queue.completed_bytes = queue.completed_bytes.saturating_add(progress.bytes_total);
             if head_done > 0 {
+                queue.reached += 1;
                 let target_slot = queue.target.get_or_insert_with(|| head.alias.clone());
                 if *target_slot != head.alias {
                     target_slot.clear();
@@ -3845,6 +4068,17 @@ impl ControllerState {
                 continue;
             }
 
+            if spread > 0 {
+                // One drop, whatever number of devices it went to.
+                queue.delivered = queue.delivered.div_ceil(queue.reached.max(1));
+                queue.failed = 0;
+                if queue.reached > 1 {
+                    queue.target = Some(SendQueue::devices_label(queue.reached as usize));
+                }
+                if let Some(failure) = &queue.failure {
+                    queue.target = Some(failure.status.target_alias.to_string());
+                }
+            }
             let target = queue
                 .target
                 .as_deref()
@@ -3854,7 +4088,7 @@ impl ControllerState {
                 .batch_id
                 .clone()
                 .unwrap_or_else(|| "send:0".to_owned());
-            let is_batch = queue.batch_total_items > 1;
+            let is_batch = queue.batch_total_items > 1 && (spread == 0 || queue.failure.is_none());
             if is_batch {
                 let total = queue.batch_total_items.max(queue.delivered + queue.failed);
                 let failed = queue.failed;
@@ -3931,7 +4165,7 @@ impl ControllerState {
     }
 
     fn clear_send_status(state: &Rc<RefCell<Self>>, window: &ShelfWindow) {
-        let hook = {
+        {
             let mut st = state.borrow_mut();
             st.send_queue.failure = None;
             if !st.send_queue.pending.is_empty() {
@@ -3941,19 +4175,16 @@ impl ControllerState {
             }
             st.send_clear_timer.stop();
             st.send_queue = SendQueue::default();
-            st.on_send_cleared.clone()
-        };
-        window.set_send_status(empty_send_status());
-        if let Some(hook) = hook {
-            hook();
+            st.sync_devices(window);
         }
+        window.set_send_status(empty_send_status());
     }
 }
 
-/// Lane order for Tab cycling: Favorites, Quick Send, then the `tabs` pills (All and the
+/// Order for Tab cycling, as on screen: Quick Send, Favorites, then the `tabs` pills (All and the
 /// collections), wrapping around.
 fn cycled_tab(active: &str, tabs: &[String], step: i32) -> String {
-    let order: Vec<&str> = ["favorites", "quick-send"]
+    let order: Vec<&str> = ["quick-send", "favorites"]
         .into_iter()
         .chain(tabs.iter().map(String::as_str))
         .collect();
@@ -4160,10 +4391,11 @@ impl ShelfController {
             rich_cache: rich_card::RichPreviewCache::new(),
             artwork_range: 0..0,
             selected_device: None,
+            drop_devices: Vec::new(),
+            send_open: false,
             send_queue: SendQueue::default(),
             poll_timer: Timer::default(),
             send_clear_timer: Timer::default(),
-            on_send_cleared: None,
             on_send_notice: None,
             on_send_batch: None,
             timestamp_timer: Timer::default(),
@@ -4174,6 +4406,7 @@ impl ShelfController {
             secret_in_flight: false,
             pending_secret_edit: None,
             pending_secret_drop: None,
+            pending_pick: None,
             toast_timer: Timer::default(),
             deferred_toast: Cell::default(),
             pending_delete: Vec::new(),
@@ -4396,7 +4629,9 @@ impl ShelfController {
             .apply(&self.window, 1 + state.categories.len(), 0);
         self.window.set_filter_pills(ModelRc::default());
         self.window.set_card_dragging(false);
+        state.set_send_open(&self.window, false);
         state.card_send_motion.snap_hidden();
+        state.cancel_pick(&self.window);
         // Free the preview's raster, text and canvas with the rest (wipes frontend plaintext
         // while keeping the backend's 60 s unlock timer authoritative across shelf hide/show).
         state.preview.finish_shelf_hide();
@@ -4433,6 +4668,7 @@ impl ShelfController {
         self.window.set_tabs(ModelRc::default());
         self.window.set_categories(ModelRc::default());
         self.window.set_devices(ModelRc::default());
+        self.window.set_send_targets(ModelRc::default());
         self.window.set_category_menu_open(false);
         self.window.set_pill_menu_open(false);
         self.window.set_show_about(false);
@@ -4465,7 +4701,8 @@ impl ShelfController {
 
     /// While one of our own cards is being dragged, the drop target under the window point
     /// (logical pixels): a droppable tab pill (Favorites or a category), or
-    /// [`tab_drop::CARD_SEND_TARGET`] for the in-shelf Quick Send box when a phone can take it.
+    /// [`tab_drop::CARD_SEND_TARGET`] for the in-shelf Quick Send box when a phone can take it, or
+    /// one of the devices it has opened into.
     pub fn card_drop_tab_at(&self, x: f32, y: f32) -> Option<String> {
         if self.dragged_item().is_none()
             || self.window.get_mode() != UiShelfMode::Normal
@@ -4475,7 +4712,7 @@ impl ShelfController {
         }
         let (row, pills) = self.tab_row_geometry();
         let favorites_row = self.favorites_row_geometry();
-        let over_send_box = self.window.invoke_card_send_target_at(x, y);
+        let send_target = self.send_target_at(x, y);
         let state = self.state.borrow();
         let categories: Vec<CategoryId> = state.categories.iter().map(|c| c.id.clone()).collect();
         let store = state.api.store();
@@ -4503,8 +4740,52 @@ impl ShelfController {
         }
         // Any dragged item — including locked concealed secrets — can target Quick Send while a
         // sendable paired device exists; authentication happens only after an intentional drop.
-        (over_send_box && self.window.get_has_sendable_device())
-            .then(|| tab_drop::CARD_SEND_TARGET.to_owned())
+        send_target
+    }
+
+    /// Quick Send or the device under (x, y). Moving onto it opens it into its devices when there
+    /// are several; moving off folds them back.
+    fn send_target_at(&self, x: f32, y: f32) -> Option<String> {
+        let w = &self.window;
+        let over = usize::try_from(w.invoke_send_target_at(x, y)).ok();
+        let mut state = self.state.borrow_mut();
+        let several = state.drop_devices.iter().filter(|d| d.can_send()).count() > 1;
+        state.set_send_open(w, over.is_some() && several);
+        let index = over?;
+        let target = if index == 0 {
+            (state.drop_devices.first()?.can_send()).then(|| tab_drop::CARD_SEND_TARGET.to_owned())
+        } else {
+            let target = w.get_send_targets().row_data(index)?;
+            target.sendable.then(|| target.id.to_string())
+        };
+        w.set_send_hot_target(target.as_ref().map_or(-1, |_| index as i32));
+        target
+    }
+
+    /// The drag is no longer over the shelf.
+    pub fn close_send_targets(&self) {
+        self.state.borrow_mut().set_send_open(&self.window, false);
+    }
+
+    /// Something from another app was dropped on the send target `target` (from
+    /// [`Self::drop_target_at`]): `send` it to the devices that stands for, now or once one of
+    /// them is picked. The shelf must be back in normal mode.
+    pub fn send_dropped(
+        &self,
+        target: &str,
+        send: impl FnOnce(Vec<(DeviceId, String)>) -> Vec<StartedSend> + 'static,
+    ) {
+        if tab_drop::send_target_device(target) == Some(tab_drop::SEND_TO_MORE) {
+            let pick = PendingPick::Host(Box::new(send));
+            self.state.borrow_mut().pick_device(&self.window, pick);
+            return;
+        }
+        let devices = self.state.borrow_mut().take_send_target(&self.window, target);
+        if devices.is_empty() {
+            self.show_toast_kind(ToastKind::Error, "Add a device to send");
+            return;
+        }
+        self.track_sends(send(devices));
     }
 
     /// Drag mode (something dragged in from another app): the drop target under the window
@@ -4522,7 +4803,11 @@ impl ShelfController {
                 state.categories.iter().map(|c| c.id.clone()).collect();
             tab_drop::import_target_at(&row, &pills, &categories, x, y).map(str::to_owned)
         };
-        pill.unwrap_or_else(|| self.window.invoke_drop_target_at(x, y).to_string())
+        let send = self.send_target_at(x, y);
+        if let Some(target) = pill.or(send) {
+            return target;
+        }
+        self.window.invoke_drop_target_at(x, y).to_string()
     }
 
     /// The tab row's window geometry and its droppable pills (Favorites, History and every
@@ -4591,13 +4876,17 @@ impl ShelfController {
     /// Track a card drag over the shelf window. Returns true when the highlighted pill changed
     /// (the caller repaints, since OLE owns the message loop during the drag).
     pub fn card_drag_over(&self, x: f32, y: f32) -> bool {
+        let was = (self.window.get_send_open(), self.window.get_send_hot_target());
         let target = self.card_drop_tab_at(x, y).unwrap_or_default();
         self.set_card_drop_tab(&target)
+            || was != (self.window.get_send_open(), self.window.get_send_hot_target())
     }
 
     /// The card drag left the shelf window or ended. Returns true when a highlight was cleared.
     pub fn card_drag_leave(&self) -> bool {
-        self.set_card_drop_tab("")
+        let was_open = self.window.get_send_open();
+        self.close_send_targets();
+        self.set_card_drop_tab("") || was_open
     }
 
     fn set_card_drop_tab(&self, target: &str) -> bool {
@@ -4636,6 +4925,7 @@ impl ShelfController {
                     state.drag_ids.clear();
                     (state.reduced_motion, Rc::clone(&state.card_send_motion))
                 };
+                self.close_send_targets();
                 self.window.set_card_drop_tab("".into());
                 self.window.set_card_dragging(false);
                 card_send_motion.hide(reduced);
@@ -4669,8 +4959,8 @@ impl ShelfController {
         if ids.is_empty() {
             return;
         }
-        if target == tab_drop::CARD_SEND_TARGET {
-            ControllerState::drop_on_quick_send(&self.state, &self.window, ids.to_vec());
+        if tab_drop::send_target_device(target).is_some() {
+            ControllerState::drop_on_quick_send(&self.state, &self.window, ids.to_vec(), target);
             return;
         }
         let actionable_ids: Vec<ItemId> = {
@@ -4756,16 +5046,16 @@ impl ShelfController {
         self.state.borrow().selected_device.clone()
     }
 
-    /// Display progress for a transfer started by a native drop.
-    pub fn track_send(&self, alias: String, result: Result<SendHandle>) {
-        ControllerState::track_send(&self.state, &self.window, alias, result, None);
+    pub fn select_device(&self, id: &DeviceId) {
+        let mut state = self.state.borrow_mut();
+        state.selected_device = Some(id.clone());
+        state.sync_devices(&self.window);
     }
 
-    /// Run `hook` whenever the send status goes away: a success clearing itself after
-    /// [`adapter::SEND_SUCCESS_LINGER`], or the user dismissing a finished/failed send. The host
-    /// uses it to leave drag mode once the Quick Send box is back to normal.
-    pub fn on_send_cleared(&self, hook: impl Fn() + 'static) {
-        self.state.borrow_mut().on_send_cleared = Some(Rc::new(hook));
+    /// Display progress for the transfers started by one native drop.
+    pub fn track_sends(&self, sends: Vec<StartedSend>) {
+        let sends = sends.into_iter().map(|send| (send, None)).collect();
+        ControllerState::track_sends(&self.state, &self.window, sends);
     }
 
     pub fn on_send_notice(&self, hook: impl Fn(StatusNotice, &str) + 'static) {
@@ -6276,31 +6566,22 @@ impl ShelfController {
                 ControllerState::sync_secret_tick_timer(&st, &w);
                 match pending {
                     Some(PendingSecretDrop::QuickSend {
-                        device_id,
-                        device_alias,
+                        mut devices,
                         item_ids,
                     }) => {
-                        let send_res = {
+                        let sends = {
                             let mut s = st.borrow_mut();
                             s.sync_devices(&w);
-                            let still_sendable = s
-                                .api
-                                .devices()
-                                .iter()
-                                .any(|d| d.id == device_id && d.can_send());
-                            if !still_sendable {
+                            devices.retain(|(id, _)| {
+                                s.drop_devices.iter().any(|d| d.id == *id && d.can_send())
+                            });
+                            if devices.is_empty() {
                                 s.show_error(&w, "This device is no longer connected to Perch");
                                 return;
                             }
-                            s.api.send_unlocked_to_device(&device_id, &item_ids)
+                            s.send_unlocked_to(devices, &item_ids)
                         };
-                        let sent = SentItems {
-                            device: device_id,
-                            alias: device_alias.clone(),
-                            ids: item_ids,
-                            unlocked: true,
-                        };
-                        ControllerState::track_send(&st, &w, device_alias, send_res, Some(sent));
+                        ControllerState::track_sends(&st, &w, sends);
                     }
                     None => {}
                 }
@@ -6426,6 +6707,9 @@ impl ShelfController {
                                 }
                                 let (reduced, card_send_motion) = {
                                     let mut s = state.borrow_mut();
+                                    if let Some(w) = weak.upgrade() {
+                                        s.set_send_open(&w, false);
+                                    }
                                     s.dragging = false;
                                     s.drag_item = None;
                                     s.drag_ids.clear();
@@ -6905,20 +7189,6 @@ impl ShelfController {
         {
             let st = Rc::clone(state);
             let weak = window.as_weak();
-            window.on_select_device(move |dev_id| {
-                if let Some(w) = weak.upgrade() {
-                    let mut s = st.borrow_mut();
-                    let id = DeviceId(dev_id.to_string());
-                    if s.selected_device.as_ref() != Some(&id) {
-                        s.selected_device = Some(id);
-                        s.sync_devices(&w);
-                    }
-                }
-            });
-        }
-        {
-            let st = Rc::clone(state);
-            let weak = window.as_weak();
             window.on_drop_on_history(move || {
                 if let Some(w) = weak.upgrade() {
                     let s = st.borrow();
@@ -6968,6 +7238,24 @@ impl ShelfController {
             window.on_retry_send(move || {
                 if let Some(w) = weak.upgrade() {
                     ControllerState::retry_send(&st, &w);
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_send_picked(move |target| {
+                if let Some(w) = weak.upgrade() {
+                    ControllerState::device_picked(&st, &w, &target);
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_send_pick_cancel(move || {
+                if let Some(w) = weak.upgrade() {
+                    st.borrow_mut().cancel_pick(&w);
                 }
             });
         }
@@ -8754,9 +9042,9 @@ mod tests {
     fn tab_cycles_lanes_and_search_names_a_collection() {
         let tabs = vec!["history".to_owned(), "grain".to_owned(), "insp".to_owned()];
         assert_eq!(cycled_tab("history", &tabs, 1), "grain");
-        assert_eq!(cycled_tab("insp", &tabs, 1), "favorites");
-        assert_eq!(cycled_tab("favorites", &tabs, -1), "insp");
-        assert_eq!(cycled_tab("quick-send", &tabs, 1), "history");
+        assert_eq!(cycled_tab("insp", &tabs, 1), "quick-send");
+        assert_eq!(cycled_tab("quick-send", &tabs, -1), "insp");
+        assert_eq!(cycled_tab("favorites", &tabs, 1), "history");
         assert_eq!(cycled_tab("gone", &tabs, 1), "history");
 
         let pills = [("history", "All"), ("grain", "Grain"), ("gr2", "Groceries")];

@@ -981,10 +981,10 @@ fn unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected() {
     //    - Approved auth dispatches to the SNAPSHOTTED device even if selected_device changes while
     //      the auth dialog is open, and grants the 60 s session.
     allow_auth.store(true, Ordering::SeqCst);
-    w.invoke_select_device(dev_a.0.as_str().into());
+    ctrl.select_device(&dev_a);
     ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), CARD_SEND_TARGET);
     assert!(w.get_secret_auth_in_flight());
-    w.invoke_select_device(dev_b.0.as_str().into());
+    ctrl.select_device(&dev_b);
     pump_until_auth_done(w);
     assert_eq!(auth_prompts.load(Ordering::SeqCst), 2);
     assert!(api.secret_unlocked(&secret.id));
@@ -1002,7 +1002,7 @@ fn unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected() {
     );
 
     //    - Within the 60 s grant, another Quick Send drop dispatches immediately with 0 new prompts.
-    w.invoke_select_device(dev_a.0.as_str().into());
+    ctrl.select_device(&dev_a);
     ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), CARD_SEND_TARGET);
     assert!(!w.get_secret_auth_in_flight());
     assert_eq!(auth_prompts.load(Ordering::SeqCst), 2);

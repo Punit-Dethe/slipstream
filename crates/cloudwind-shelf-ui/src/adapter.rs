@@ -21,8 +21,8 @@ use crate::{
     },
     placeholder::{is_svg_item, ThumbnailCache},
     CardData, CardKind, CategoryColorSwatch, CategoryOption, CodeLine, CodeSpan, DeviceChipData,
-    FilterChipData, LinkArtwork, SearchSuggestionData, SearchTokenData, SendStatusData,
-    TabChipData,
+    tab_drop, FilterChipData, LinkArtwork, SearchSuggestionData, SearchTokenData, SendStatusData,
+    SendTargetData, TabChipData,
 };
 
 /// Which tab is active in Normal mode. Quick Send is never mixed with other items: there is no
@@ -577,6 +577,56 @@ pub fn build_device_chips(
         .collect();
 
     (chips, resolved_selected, selected_alias)
+}
+
+/// The devices Quick Send opens into: `devices` in their order, and "All devices" last when several
+/// can take a send. `states` holds how a drop on all of them is going.
+pub fn build_send_targets(devices: &[Device], capacity: usize) -> Vec<SendTargetData> {
+    let extra = |id: &str, name: String, kind: &str| SendTargetData {
+        id: tab_drop::send_target(id).into(),
+        name: name.into(),
+        kind: kind.into(),
+        note: "".into(),
+        sendable: true,
+    };
+    let all = devices.iter().filter(|device| device.can_send()).count() > 1;
+    let fits = devices.len() + usize::from(all) <= capacity;
+    let shown = if fits {
+        devices.len()
+    } else {
+        // "More" and "All devices" take a place each.
+        capacity.saturating_sub(2).max(1)
+    };
+    let mut targets: Vec<SendTargetData> = devices
+        .iter()
+        .take(shown)
+        .map(|device| SendTargetData {
+            id: tab_drop::send_target(&device.id.0).into(),
+            name: device.alias.as_str().into(),
+            kind: match device.device_type {
+                DeviceType::Mobile => "mobile",
+                DeviceType::Desktop => "desktop",
+            }
+            .into(),
+            note: if device.online {
+                ""
+            } else if device.can_send() {
+                "Sends later"
+            } else {
+                "Offline"
+            }
+            .into(),
+            sendable: device.can_send(),
+        })
+        .collect();
+    if all && !fits {
+        let rest = devices.len() - shown;
+        targets.push(extra(tab_drop::SEND_TO_MORE, format!("{rest} more"), "more"));
+    }
+    if all && (fits || capacity > 2) {
+        targets.push(extra(tab_drop::SEND_TO_ALL, "All devices".into(), "all"));
+    }
+    targets
 }
 
 /// Longest device name shown in a send status before it is cut with `…` (Slint elides further

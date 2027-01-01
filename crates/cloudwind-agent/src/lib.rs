@@ -23,6 +23,8 @@ mod macos_paths;
 mod os_memory;
 #[cfg(feature = "shelf")]
 mod outbox;
+#[cfg(all(feature = "shelf", feature = "pretend-devices"))]
+mod pretend_devices;
 mod paired_devices;
 #[cfg(feature = "shelf")]
 mod peer;

@@ -3,6 +3,7 @@
 import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "desktop_theme.slint";
 import { Icon } from "icon.slint";
+import { Logo } from "logo.slint";
 import { ButtonFocus, FocusSpot, PageScroll } from "settings/controls.slint";
 import { TitleBarState, TitleDragArea } from "titlebar.slint";
 import { LibraryState, LibDrag, LibTab } from "library/types.slint";
@@ -255,28 +256,23 @@ export component Sidebar inherits Rectangle {
         }
 
         if !root.compact: HorizontalLayout {
-            height: 36px;
-            padding-left: 18px;
+            height: 44px;
+            padding-left: 14px;
             padding-right: 12px;
-            spacing: 9px;
+            spacing: 10px;
             VerticalLayout {
                 alignment: center;
-                Image {
-                    width: 20px;
-                    height: 20px;
-                    accessible-role: none;
-                    source: DesktopTheme.logo(self.width / 1phx);
-                    image-fit: contain;
-                }
+                // Whole pixels a square: 3, or 2 on the tile.
+                Logo { star: DesktopTheme.dark ? 24px : 36px; }
             }
             Text {
                 horizontal-stretch: 1;
                 text: "Perch";
                 color: DesktopTheme.ink;
                 font-family: Theme.font-sans;
-                font-size: 14.5px;
+                font-size: 20px;
                 font-weight: 650;
-                letter-spacing: -0.2px;
+                letter-spacing: -0.4px;
                 vertical-alignment: center;
             }
             VerticalLayout {
@@ -285,7 +281,7 @@ export component Sidebar inherits Rectangle {
             }
         }
         if root.compact: HorizontalLayout {
-            height: 36px;
+            height: 44px;
             alignment: center;
             VerticalLayout {
                 alignment: center;

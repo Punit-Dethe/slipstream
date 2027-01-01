@@ -1,0 +1,20 @@
+import { DesktopTheme } from "desktop_theme.slint";
+
+// The star. Its faded squares need a light background: dark pages show it on its paper.
+export component Logo inherits Rectangle {
+    in property <length> star: 36px;
+    width: DesktopTheme.dark ? round(root.star / 1px * 1.42) * 1px : root.star;
+    height: self.width;
+    border-radius: self.width * 0.27;
+    background: DesktopTheme.dark ? #f3f1ee : transparent;
+
+    Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.star;
+        height: root.star;
+        accessible-role: none;
+        source: DesktopTheme.logo(self.width / 1phx);
+        image-fit: contain;
+    }
+}

@@ -98,6 +98,11 @@ impl Device {
     pub fn can_send(&self) -> bool {
         self.online || self.queues_offline
     }
+
+    /// The entry that stands for every paired phone, not one device.
+    pub fn is_group(&self) -> bool {
+        self.id.0 == "all-phones"
+    }
 }
 
 /// Handle to one outgoing transfer started by [`ShelfApi::send_to_device`].

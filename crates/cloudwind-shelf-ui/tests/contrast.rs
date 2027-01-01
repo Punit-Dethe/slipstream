@@ -225,28 +225,58 @@ fn text_and_icons_stand_out_from_what_is_behind_them() {
             );
             check("drop hint, no fill", t.get_ink_detail(), &[panel], TEXT);
             check(
-                "Quick Send target",
+                "Quick Send name",
+                t.get_ink(),
+                &[panel, t.get_send_tile_bg()],
+                TEXT,
+            );
+            check(
+                "Quick Send note",
+                t.get_ink_detail(),
+                &[panel, t.get_send_tile_bg()],
+                TEXT,
+            );
+            check(
+                "Quick Send name, ready to drop",
+                t.get_send_tile_hot_ink(),
+                &[panel, t.get_send_tile_hot_bg()],
+                TEXT,
+            );
+            check(
+                "Quick Send note, ready to drop",
+                t.get_send_tile_hot_ink_2(),
+                &[panel, t.get_send_tile_hot_bg()],
+                TEXT,
+            );
+            check(
+                "suggestion",
+                t.get_ink(),
+                &[t.get_suggest_bg()],
+                TEXT,
+            );
+            check(
+                "suggestion, rest of the name",
                 t.get_ink_2(),
-                &[panel, t.get_quick_send_bg()],
+                &[t.get_suggest_bg()],
                 TEXT,
             );
             check(
-                "Quick Send, ready to drop",
-                t.get_quick_send_hot_ink(),
-                &[panel, t.get_quick_send_hot_bg()],
+                "suggestion, kind and count",
+                t.get_ink_detail(),
+                &[t.get_suggest_bg()],
                 TEXT,
             );
             check(
-                "Quick Send, no device",
+                "suggestion, selected",
+                t.get_ink(),
+                &[t.get_suggest_bg(), t.get_suggest_hover()],
+                TEXT,
+            );
+            check(
+                "suggestion, selected, the quiet parts",
                 t.get_ink_2(),
-                &[panel, t.get_card_surface_subtle()],
+                &[t.get_suggest_bg(), t.get_suggest_hover()],
                 TEXT,
-            );
-            check(
-                "Quick Send glyph",
-                t.get_quick_send_icon_fg(),
-                &[panel, t.get_quick_send_bg(), t.get_quick_send_icon_bg()],
-                MARK,
             );
             check("device icon", t.get_ink(), &[panel, t.get_chip_bg()], MARK);
             check(

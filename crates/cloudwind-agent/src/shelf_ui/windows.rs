@@ -54,7 +54,7 @@ use crate::{
 
 use super::{
     default_edge_gap_logical, drop_input, finish_hide, paste_stack_host::StackShelfStatus,
-    platform_edge, resolve_theme, send_drop, CaptureTargets, Command, SlintShelfUi, Visibility,
+    platform_edge, resolve_theme, send_drop, send_target_device, CaptureTargets, Command, SlintShelfUi, Visibility,
 };
 
 const ARRIVAL_IDLE: Duration = Duration::from_secs(5);
@@ -1170,18 +1170,6 @@ impl DesktopWindow {
             .controller
             .set_paste_stack(super::paste_stack_host::shared_stack());
 
-        // A Quick Send dropped in drag mode shows its result in the drag view; once the status
-        // clears (success after a moment, or a dismissed error) go back to the normal shelf.
-        window.controller.on_send_cleared(|| {
-            queue(|_| {
-                with_window(|window| {
-                    if window.ui().get_mode() == UiShelfMode::Drag && !window.drop_pending.get() {
-                        window.set_mode(ShelfMode::Normal);
-                    }
-                });
-            });
-        });
-
         // A send the user closed the shelf on still progresses/finishes: track it with the status notch.
         window.controller.on_send_batch(|event| {
             queue(move |host| host.send_batch_event(event));
@@ -2091,6 +2079,7 @@ impl DesktopWindow {
                 pill_menu_open: ui.get_pill_menu_open(),
                 category_menu_open: ui.get_category_menu_open(),
                 adding_category: ui.get_adding_category(),
+                send_picking: ui.get_send_picking(),
                 preview_active: preview.active,
                 selected_count: ui.get_selected_count(),
             }) {
@@ -2104,6 +2093,7 @@ impl DesktopWindow {
                     ui.set_adding_category(false);
                     ui.set_new_category_name("".into());
                 }
+                UnfocusedEscapeAction::CancelSendPick => ui.invoke_send_pick_cancel(),
                 UnfocusedEscapeAction::ClosePreview => ui.invoke_preview_close(),
                 UnfocusedEscapeAction::ClearSelection => ui.invoke_clear_selection_clicked(),
                 UnfocusedEscapeAction::HideShelf => self.hide(),
@@ -2145,10 +2135,6 @@ impl DesktopWindow {
             }
         }
         if drag && !self.drop_pending.get() {
-            // After a drop on Quick Send the drag view shows that send's progress. It stays
-            // while the pointer rests on the shelf; moving away closes it like any drag, and the
-            // send carries on in the background (the "Sent to" notch reports it).
-            let showing_send = input.mouse == 0 && self.ui().get_send_status().active;
             let in_strip = cursor.is_some_and(|point| {
                 with_host(|host| {
                     host.inputs.borrow().drag_zone_contains(Point {
@@ -2157,9 +2143,7 @@ impl DesktopWindow {
                     })
                 }) == Some(true)
             });
-            if showing_send && inside {
-                self.drag_exit.set(None);
-            } else if input.mouse != 0 && (inside || in_strip) {
+            if input.mouse != 0 && (inside || in_strip) {
                 self.drag_exit.set(None);
                 if let Some(point) = self.drag_position.get() {
                     let pos = self.logical_point(point);
@@ -2167,7 +2151,7 @@ impl DesktopWindow {
                     self.update_drop_hover(point);
                 }
             } else if let Some(left) = self.drag_exit.get() {
-                let grace = if input.mouse == 0 && !showing_send {
+                let grace = if input.mouse == 0 {
                     DROP_GRACE
                 } else {
                     DRAG_EXIT_GRACE
@@ -2220,19 +2204,7 @@ impl DesktopWindow {
         self.drag_position.set(Some(point));
         let pos = self.logical_point(point);
         let target = self.controller.drop_target_at(pos.x, pos.y);
-        let quick_send = target == "quick-send";
-        let was_quick_send = self.ui().get_hovered_drop_target() == "quick-send";
         self.ui().set_hovered_drop_target(target.into());
-        if quick_send {
-            // OLE owns the native move stream. Let Slint hit-test the peer chips.
-            self.ui()
-                .window()
-                .dispatch_event(WindowEvent::PointerMoved { position: pos });
-        } else if was_quick_send {
-            self.ui()
-                .window()
-                .dispatch_event(WindowEvent::PointerExited);
-        }
     }
 
     /// Our own card drag is over the shelf: highlight the tab pill under the pointer. OLE runs
@@ -2278,6 +2250,7 @@ impl DesktopWindow {
 
     fn clear_drop_hover(&self) {
         self.drag_position.set(None);
+        self.controller.close_send_targets();
         self.ui().set_hovered_drop_target("".into());
         self.ui()
             .window()
@@ -2291,14 +2264,11 @@ impl DesktopWindow {
         if target.is_empty() || !self.visibility.is_open() || self.drop_pending.get() {
             return;
         }
-        if target == "quick-send" {
-            let Some(device) = self.controller.selected_device() else {
-                self.show_drop_error("Add a device to send");
-                return;
-            };
-            let alias = self.ui().get_selected_device_alias().to_string();
-            let result = send_drop(&self.api, incoming, device);
-            self.controller.track_send(alias, result);
+        if send_target_device(&target).is_some() {
+            self.set_mode(ShelfMode::Normal);
+            let api = self.api.clone();
+            self.controller
+                .send_dropped(&target, move |devices| send_drop(&api, incoming, devices));
             return;
         }
         let category = (target != "history").then(|| CategoryId(target.to_string()));
@@ -2354,6 +2324,7 @@ struct UnfocusedEscapeState {
     pill_menu_open: bool,
     category_menu_open: bool,
     adding_category: bool,
+    send_picking: bool,
     preview_active: bool,
     selected_count: i32,
 }
@@ -2365,6 +2336,7 @@ enum UnfocusedEscapeAction {
     ClosePillMenu,
     CloseCategoryMenu,
     CancelAddCategory,
+    CancelSendPick,
     ClosePreview,
     ClearSelection,
     HideShelf,
@@ -2383,6 +2355,8 @@ fn resolve_unfocused_escape(state: UnfocusedEscapeState) -> UnfocusedEscapeActio
         UnfocusedEscapeAction::CloseCategoryMenu
     } else if state.adding_category {
         UnfocusedEscapeAction::CancelAddCategory
+    } else if state.send_picking {
+        UnfocusedEscapeAction::CancelSendPick
     } else if state.preview_active {
         UnfocusedEscapeAction::ClosePreview
     } else if !state.drag && state.selected_count > 1 {

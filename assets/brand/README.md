@@ -1,6 +1,7 @@
 # Logo
 
-The logo is the pixel star: 12 × 12 pixels, chosen by the owner on 2027-01-02. It is used in three ways:
+The logo is the pixel star: 12 × 12 pixels, chosen by the owner on 2027-01-02, with soft sky blue on its
+right. On a dark background it always lies on its paper: the faded squares turn muddy on black. It is used in three ways:
 
 - **The icon**: the star on its warm paper, in a rounded square. App icons, taskbar, tray.
 - **The banner**: the star to the left of the name, on paper. README and web pages.
@@ -19,6 +20,7 @@ node assets/brand/generate-icons.mjs
 | --- | --- |
 | `logo.mjs`, `generate-icons.mjs` | The star, its colours, and everything below |
 | `slipstream-star.svg` | The star alone, without paper |
+| `slipstream-star-12.png` | One pixel a square, paper taken out: the desktop app draws its logo from it |
 | `wordmark.svg` | The name in Instrument Sans SemiBold (SIL Open Font License 1.1), -3 % spacing, as outlines |
 | `slipstream-icon-{1024,192,64}.png` | Linux packages, desktop app, Shelf, macOS menu bar |
 | `slipstream-icon-macos-1024.png` | macOS app icon, with Apple's margin |

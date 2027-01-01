@@ -736,8 +736,10 @@ fn main() -> anyhow::Result<()> {
     render_window_to_png(&out_dir.join("15e_drag_mode_zone_hover.png"), false)?;
     // 15b. Hovering the square Quick Send box
     ctrl.window().set_hovered_drop_target("quick-send".into());
+    ctrl.window().set_send_hot_target(0);
     render_window_to_png(&out_dir.join("15b_drag_mode_quick_send_hover.png"), false)?;
     ctrl.window().set_hovered_drop_target("".into());
+    ctrl.window().set_send_hot_target(-1);
 
     // 15d. Drag mode with 10 collections: the tab row auto-scrolls near its edges during a
     // drag so every pill stays reachable; Quick Send stays put.
@@ -850,9 +852,84 @@ fn main() -> anyhow::Result<()> {
         ctrl.step_card_send(std::time::Duration::from_millis(120));
         render_window_to_png(&out_dir.join("15h_card_drag_send_right.png"), false)?;
         ctrl.set_reduced_motion(true);
-        w.set_card_drop_tab("quick-send".into());
+        w.set_send_hot_target(0);
         render_window_to_png(&out_dir.join("15i_card_drag_send_hover.png"), false)?;
-        w.set_card_drop_tab("".into());
+        w.set_send_hot_target(-1);
+        // 15k-15n. Several devices: closed, open over the first, over another one, and a drop on all.
+        {
+            use cloudwind_shelf_core::{Device, DeviceId, DeviceType};
+            let real = api.devices();
+            let device = |id: &str, name: &str, device_type, online| Device {
+                id: DeviceId(id.into()),
+                alias: name.into(),
+                device_type,
+                online,
+                queues_offline: online,
+            };
+            api.set_devices(vec![
+                device("mac", "MacBook", DeviceType::Desktop, true),
+                device("pixel", "Pixel 8", DeviceType::Mobile, true),
+                device("ipad", "iPad", DeviceType::Mobile, true),
+                device("work", "Work Laptop", DeviceType::Desktop, false),
+            ]);
+            ctrl.refresh();
+            ctrl.set_dragged_card_for_test(Some(&dragged));
+            render_window_to_png(&out_dir.join("15k_devices_closed.png"), false)?;
+            let y = w.get_tab_row_y() + w.get_tab_row_height() + 20.0 + w.get_card_height() / 2.0;
+            let find = |target: &str| {
+                (0..w.get_shelf_canvas_width() as i32)
+                    .rev()
+                    .find(|x| ctrl.card_drop_tab_at(*x as f32, y).as_deref() == Some(target))
+            };
+            find("quick-send");
+            render_window_to_png(&out_dir.join("15l_devices_open.png"), false)?;
+            let open = find("quick-send").and_then(|_| find("quick-send:pixel"));
+            assert!(open.is_some(), "the devices are out");
+            render_window_to_png(&out_dir.join("15m_devices_other.png"), false)?;
+            ctrl.set_theme(ThemeMode::Light);
+            render_window_to_png(&out_dir.join("15m2_devices_other_light.png"), false)?;
+            ctrl.set_theme(ThemeMode::Dark);
+            ctrl.set_dragged_card_for_test(None);
+            ctrl.drop_cards_on_target(std::slice::from_ref(&dragged), "quick-send:*");
+            render_window_to_png(&out_dir.join("15n_devices_all_sending.png"), false)?;
+            // Let it finish, so that it doesn't show in the next pictures.
+            for _ in 0..60 {
+                if !w.get_send_status().active {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                render_window_to_png(&out_dir.join("15n_devices_all_sent.png"), false)?;
+            }
+            // 15o-15q. Almost a full row, more than fit, and the list of them after the drop.
+            let names = [
+                "MacBook", "Pixel 8", "iPad", "Work Laptop", "Studio PC", "Galaxy Tab", "Mac mini",
+                "Living Room", "Old Phone", "ThinkPad", "Media PC",
+            ];
+            for (count, shot) in [(6, "15o_devices_full_row.png"), (11, "15p_devices_too_many.png")] {
+                api.set_devices(
+                    names[..count]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, name)| {
+                            let phone = matches!(i, 1 | 2 | 5 | 8);
+                            let kind = if phone { DeviceType::Mobile } else { DeviceType::Desktop };
+                            device(name, name, kind, i != 3)
+                        })
+                        .collect(),
+                );
+                ctrl.refresh();
+                ctrl.set_dragged_card_for_test(Some(&dragged));
+                find("quick-send");
+                find("quick-send:iPad");
+                render_window_to_png(&out_dir.join(shot), false)?;
+                ctrl.set_dragged_card_for_test(None);
+            }
+            ctrl.drop_cards_on_target(std::slice::from_ref(&dragged), "quick-send:?");
+            render_window_to_png(&out_dir.join("15q_devices_pick.png"), false)?;
+            w.invoke_send_pick_cancel();
+            api.set_devices(real);
+            ctrl.refresh();
+        }
         ctrl.set_dragged_card_for_test(None);
         w.invoke_clear_selection_clicked();
 
@@ -895,40 +972,6 @@ fn main() -> anyhow::Result<()> {
          left the network"
             .into(),
     );
-    ctrl.set_mode(ShelfMode::Drag);
-    ctrl.set_send_progress("Pixel 8", Some(&waiting));
-    render_window_to_png(&out_dir.join("17_send_waiting.png"), false)?;
-    ctrl.set_send_progress("Pixel 8", Some(&progress(SendState::Sending)));
-    render_window_to_png(&out_dir.join("17_send_in_progress.png"), false)?;
-    ctrl.set_send_progress("Pixel 8", Some(&progress(SendState::Done)));
-    render_window_to_png(&out_dir.join("17b_sent.png"), false)?;
-    ctrl.set_send_progress(long_name, Some(&progress(SendState::Done)));
-    render_window_to_png(&out_dir.join("17c_sent_long_name.png"), false)?;
-    ctrl.set_send_progress(long_name, Some(&progress(long_error.clone())));
-    render_window_to_png(&out_dir.join("17d_error_long.png"), false)?;
-    {
-        // Hover the box: the full error opens to the left.
-        use slint::{platform::WindowEvent, LogicalPosition};
-        let ui = ctrl.window();
-        let left = (ui.get_shelf_canvas_width() - ui.get_shelf_width()) / 2.0;
-        let mut hit = None;
-        'scan: for y in (0..400).step_by(4) {
-            for x in (0..1200).rev().step_by(4) {
-                let (lx, ly) = (left + x as f32, y as f32);
-                if ui.invoke_drop_target_at(lx, ly) == "quick-send" {
-                    hit = Some((lx - 50.0, ly + 50.0));
-                    break 'scan;
-                }
-            }
-        }
-        if let Some((x, y)) = hit {
-            ui.window().dispatch_event(WindowEvent::PointerMoved {
-                position: LogicalPosition::new(x, y),
-            });
-            render_window_to_png(&out_dir.join("17e_error_long_hover.png"), false)?;
-            ui.window().dispatch_event(WindowEvent::PointerExited);
-        }
-    }
     ctrl.set_mode(ShelfMode::Normal);
     ctrl.select_tab("history");
     ctrl.set_send_progress("Pixel 8", Some(&waiting));
@@ -1290,8 +1333,10 @@ fn main() -> anyhow::Result<()> {
         pos.window().set_hovered_drop_target(CAT_ASSETS.into());
         shot("35b_position_left_drag_collection.png", ShelfEdge::Left)?;
         pos.window().set_hovered_drop_target("quick-send".into());
+        pos.window().set_send_hot_target(0);
         shot("35c_position_left_drag_quick_send.png", ShelfEdge::Left)?;
         pos.window().set_hovered_drop_target("".into());
+        pos.window().set_send_hot_target(-1);
 
         // Drag mode at the bottom keeps the row layout.
         mount(&pos, ShelfEdge::Bottom, 1920.0, 1032.0);

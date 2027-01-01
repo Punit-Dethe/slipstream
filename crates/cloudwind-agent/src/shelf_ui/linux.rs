@@ -48,7 +48,7 @@ use super::linux_gnome_keys as gnome_keys;
 use super::linux_portal::{read_portal_color_scheme, Activation, Portal, PortalBinding};
 use super::{
     default_edge_gap_logical, drop_input, finish_hide, paste_stack_host::StackShelfStatus,
-    platform_edge, resolve_theme, send_drop, Command, SlintShelfUi, Visibility,
+    platform_edge, resolve_theme, send_drop, send_target_device, Command, SlintShelfUi, Visibility,
 };
 use crate::{
     runtime::Runtime,

@@ -563,7 +563,7 @@ fn per_phone_pairing_rename_and_revocation_across_all_lan_routes() {
     assert_eq!(shelf_devs.len(), 3);
     assert!(shelf_devs.iter().any(|d| d.id.0 == id_a));
     assert!(shelf_devs.iter().any(|d| d.id.0 == id_b));
-    assert!(shelf_devs.iter().any(|d| d.id.0 == ALL_PHONES_ID));
+    assert!(shelf_devs.iter().any(|d| d.id.0 == ALL_PHONES_ID && d.is_group()));
 
     // Check GET /lan/v1/hello returns PC name + X-Cloudwind-Pc-Name header and propagates phone name updates.
     let hello_resp = lan_client

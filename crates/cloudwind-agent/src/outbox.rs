@@ -60,6 +60,7 @@ const COALESCE_TRAILING: Duration = Duration::from_millis(150);
 /// Hard upper bound on burst coalescing so continuous streams still wake promptly.
 const COALESCE_MAX: Duration = Duration::from_millis(1000);
 
+#[derive(Clone)]
 pub(crate) enum Outgoing {
     File {
         path: PathBuf,

@@ -256,6 +256,8 @@ impl CardSendState {
 pub(crate) struct CardSendMotion {
     ui: Weak<ShelfWindow>,
     state: RefCell<CardSendState>,
+    /// How far the devices have come out of the box (`ShelfWindow::send-spread`).
+    spread: RefCell<CardSendState>,
     last_frame: Cell<Option<Instant>>,
     compositor_backed: Cell<bool>,
     fallback_timer: Timer,
@@ -266,6 +268,7 @@ impl CardSendMotion {
         let motion = Rc::new(Self {
             ui: ui.as_weak(),
             state: RefCell::new(CardSendState::default()),
+            spread: RefCell::new(CardSendState::default()),
             last_frame: Cell::new(None),
             compositor_backed: Cell::new(false),
             fallback_timer: Timer::default(),
@@ -285,6 +288,20 @@ impl CardSendMotion {
         self.set_target(true, reduced_motion);
     }
 
+    /// Open the box into its devices, or fold them back.
+    pub(crate) fn spread(self: &Rc<Self>, open: bool, reduced_motion: bool) {
+        self.spread.borrow_mut().set_target(open, reduced_motion);
+        self.publish();
+        self.run();
+    }
+
+    fn publish(&self) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_card_send_reveal(self.state.borrow().value);
+            ui.set_send_spread(self.spread.borrow().value);
+        }
+    }
+
     pub(crate) fn hide(self: &Rc<Self>, reduced_motion: bool) {
         self.set_target(false, reduced_motion);
     }
@@ -293,21 +310,18 @@ impl CardSendMotion {
         self.fallback_timer.stop();
         self.last_frame.set(None);
         self.state.borrow_mut().snap(0.0);
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_card_send_reveal(0.0);
-        }
+        self.spread.borrow_mut().snap(0.0);
+        self.publish();
     }
 
     fn set_target(self: &Rc<Self>, show: bool, reduced_motion: bool) {
-        let running = {
-            let mut st = self.state.borrow_mut();
-            let running = st.set_target(show, reduced_motion);
-            if let Some(ui) = self.ui.upgrade() {
-                ui.set_card_send_reveal(st.value);
-            }
-            running
-        };
-        if !running {
+        self.state.borrow_mut().set_target(show, reduced_motion);
+        self.publish();
+        self.run();
+    }
+
+    fn run(self: &Rc<Self>) {
+        if !self.moving() {
             self.fallback_timer.stop();
             self.last_frame.set(None);
             return;
@@ -336,7 +350,18 @@ impl CardSendMotion {
     // Read by the Windows platform's compositor frame loop.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn is_running(&self) -> bool {
-        self.state.borrow().running
+        self.moving()
+    }
+
+    fn moving(&self) -> bool {
+        self.state.borrow().running || self.spread.borrow().running
+    }
+
+    fn advance(&self, dt: f32) -> bool {
+        let box_settled = self.state.borrow_mut().advance(dt);
+        let spread_settled = self.spread.borrow_mut().advance(dt);
+        self.publish();
+        box_settled && spread_settled
     }
 
     pub(crate) fn advance_frame(&self, now: Instant) {
@@ -344,14 +369,7 @@ impl CardSendMotion {
             return;
         };
         let dt = now.saturating_duration_since(last).as_secs_f32();
-        let (value, settled) = {
-            let mut st = self.state.borrow_mut();
-            let settled = st.advance(dt);
-            (st.value, settled)
-        };
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_card_send_reveal(value);
-        }
+        let settled = self.advance(dt);
         if settled {
             self.last_frame.set(None);
             self.fallback_timer.stop();
@@ -364,15 +382,7 @@ impl CardSendMotion {
     pub(crate) fn step(&self, dt: Duration) -> bool {
         self.fallback_timer.stop();
         self.last_frame.set(None);
-        let (value, settled) = {
-            let mut st = self.state.borrow_mut();
-            let settled = st.advance(dt.as_secs_f32());
-            (st.value, settled)
-        };
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_card_send_reveal(value);
-        }
-        !settled
+        !self.advance(dt.as_secs_f32())
     }
 }
 
