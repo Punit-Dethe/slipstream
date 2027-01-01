@@ -59,7 +59,8 @@ final class HomeShelfTests: XCTestCase {
     }
 
     func testThereAreTwoColumnsOnEveryIPhone() {
-        for width: CGFloat in [375 - 32, 390 - 32, 402 - 32, 430 - 40, 440 - 40] { XCTAssertEqual(PlaceGrid.columns(in: width), 2, "\(width)") }
+        let widths: [CGFloat] = [343, 358, 370, 390, 400]
+        for width in widths { XCTAssertEqual(PlaceGrid.columns(in: width), 2, "\(width)") }
         XCTAssertEqual(PlaceGrid.columns(in: 200), 1)
         XCTAssertEqual(PlaceGrid.columns(in: 780), 5)
     }
