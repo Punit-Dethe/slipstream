@@ -9216,12 +9216,12 @@ limitations under the License.
 ### Apache License 2.0
 
 Used by:
-- [cloudwind-agent 0.2.2](https://crates.io/crates/cloudwind-agent)
-- [cloudwind-core 0.2.2](https://crates.io/crates/cloudwind-core)
-- [cloudwind-desktop 0.2.2](https://crates.io/crates/cloudwind-desktop)
-- [cloudwind-platform 0.2.2](https://crates.io/crates/cloudwind-platform)
-- [cloudwind-shelf-core 0.2.2](https://crates.io/crates/cloudwind-shelf-core)
-- [cloudwind-shelf-ui 0.2.2](https://crates.io/crates/cloudwind-shelf-ui)
+- [cloudwind-agent 0.2.3](https://crates.io/crates/cloudwind-agent)
+- [cloudwind-core 0.2.3](https://crates.io/crates/cloudwind-core)
+- [cloudwind-desktop 0.2.3](https://crates.io/crates/cloudwind-desktop)
+- [cloudwind-platform 0.2.3](https://crates.io/crates/cloudwind-platform)
+- [cloudwind-shelf-core 0.2.3](https://crates.io/crates/cloudwind-shelf-core)
+- [cloudwind-shelf-ui 0.2.3](https://crates.io/crates/cloudwind-shelf-ui)
 - [ab_glyph 0.2.32](https://github.com/alexheretic/ab-glyph)
 - [ab_glyph_rasterizer 0.1.10](https://github.com/alexheretic/ab-glyph)
 - [allocator-api2 0.2.22](https://github.com/zakarumych/allocator-api2)

@@ -72,8 +72,8 @@ android {
         applicationId = "dev.cloudwind.app"
         minSdk = 30 // MediaStore.createDeleteRequest (batch delete with one prompt) needs Android 11
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.2.2"
+        versionCode = 14
+        versionName = "0.2.3"
         // App strings are English-only; drop unused AndroidX / Play Services locale tables.
         resourceConfigurations += listOf("en")
 
