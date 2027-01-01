@@ -57,7 +57,7 @@ class HomePicturesTest {
         ShelfHomeScreen(pageState = LazyListState(if (end) 99 else 0), ui = ui, onOpenClips = {}, onOpenCollections = {}, onNewCollection = {}, onEditCollection = {}, onOpenSettings = {}, onSyncNow = {})
     }
 
-    private val whole = phone.copy(screenHeight = 3900)
+    private val whole = phone.copy(screenHeight = 4700)
 
     @Test fun home_light() = home(sample())
     @Test fun home_dark() = home(sample(), dark = true)
@@ -65,11 +65,11 @@ class HomePicturesTest {
     @Test fun home_whole_dark() = home(sample(), whole, dark = true)
     @Test fun home_empty() = home(empty)
     @Test fun home_one() = home(sample().let { it.copy(shelfItems = it.shelfItems.slice(1..1), shelfCategories = it.shelfCategories.take(1), fromPc = emptyList(), pendingFromPc = emptyList()) })
-    @Test fun home_offline_long() = home(crowded(), phone.copy(screenHeight = 5600))
+    @Test fun home_offline_long() = home(crowded(), phone.copy(screenHeight = 6000))
     @Test fun home_small() = home(sample(), small)
     @Test fun home_small_long() = home(crowded(), small)
     @Test fun home_large_text() = home(sample(), whole.copy(fontScale = 1.5f))
-    @Test fun home_largest_text_small() = home(sample(), small.copy(fontScale = 2f, screenHeight = 5200))
+    @Test fun home_largest_text_small() = home(sample(), small.copy(fontScale = 2f, screenHeight = 5600))
     @Test fun home_older_computer() = home(empty.copy(shelfUnsupported = true, pcName = "Studio PC"))
 
     @Test fun collections_none() = home(collections(0), whole)
@@ -84,6 +84,8 @@ class HomePicturesTest {
     /** Quick Send must leave the last row free. */
     @Test fun home_end() = home(collections(8), end = true)
     @Test fun home_end_without_types() = home(collections(8).copy(shelfItems = emptyList()), end = true)
+    @Test fun home_end_dark() = home(collections(8), dark = true, end = true)
+    @Test fun home_small_end_large_text() = home(collections(6), small.copy(fontScale = 2f), end = true)
     @Test fun home_small_end() = home(collections(6), small, end = true)
 
     private fun all(count: Int, config: DeviceConfig = phone, dark: Boolean = false) = picture(config, dark) {

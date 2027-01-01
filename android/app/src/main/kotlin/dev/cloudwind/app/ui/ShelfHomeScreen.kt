@@ -1,9 +1,9 @@
 package dev.cloudwind.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,8 +26,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -152,7 +150,7 @@ fun ShelfHomeScreen(
 
             if (TYPES.any { (shelf.byKind[it] ?: 0) > 0 }) item(key = "types") {
                 SectionTitle("Types", top = 20.dp)
-                TypeChips(shelf.byKind) { onOpenClips(ClipsFilter.Type(it)) }
+                TypeRows(shelf.byKind) { onOpenClips(ClipsFilter.Type(it)) }
             }
         }
 
@@ -361,35 +359,39 @@ private val TYPES = listOf(
     ShelfSync.KIND_TEXT, ShelfSync.KIND_LINK, ShelfSync.KIND_IMAGE, CLIP_VIDEO, ShelfSync.KIND_FILE, ShelfSync.KIND_COLOR, ShelfSync.KIND_CODE,
 )
 
+/** One under the other, in one group. A type without items stays, so that the list is always the same. */
 @Composable
-private fun TypeChips(counts: Map<String, Int>, onOpen: (String) -> Unit) {
+private fun TypeRows(counts: Map<String, Int>, onOpen: (String) -> Unit) {
     val col = CwTheme.colors
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Margin), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (kind in TYPES) {
-            val count = counts[kind] ?: continue
-            Box(
+    Column(Modifier.padding(horizontal = Margin).fillMaxWidth().clip(RoundedCornerShape(CardRadius)).background(col.bgCard)) {
+        TYPES.forEachIndexed { index, kind ->
+            val count = counts[kind] ?: 0
+            if (index > 0) Hairline(indent = 50.dp)
+            Row(
                 modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .springClickable { onOpen(kind) }
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clickable { onOpen(kind) }
                     .semantics(mergeDescendants = true) {
                         contentDescription = "${kindLabel(kind)}, ${itemCount(count)}"
                         role = Role.Button
-                    },
-                contentAlignment = Alignment.Center,
+                    }
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .clearAndSetSemantics { },
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier
-                        .heightIn(min = 38.dp)
-                        .clip(CircleShape)
-                        .background(col.bgCard)
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                        .clearAndSetSemantics { },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    KindIcon(kind, col.ink2, Modifier.size(16.dp))
-                    Text(kindLabel(kind), fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = col.ink1)
-                }
+                KindIcon(kind, col.ink2, Modifier.size(19.dp))
+                Text(
+                    text = kindLabel(kind),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = col.ink1,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 15.dp, end = 10.dp).weight(1f),
+                )
+                if (count > 0) Text("$count", fontSize = 15.sp, color = col.ink2, modifier = Modifier.padding(end = 8.dp))
+                ChevronIcon(col.ink3, Modifier.size(13.dp))
             }
         }
     }

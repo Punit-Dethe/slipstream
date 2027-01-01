@@ -222,7 +222,7 @@ concurrent writers).
 ### Android clipboard-first shelf sync (WP-A1 + WP-S2)
 
 - [ ] Open the paired Android app on home Wi-Fi → Home shows **Recent**, **Dropped to you**, **Collections** (All, Favorites and
-  the shared ones with colors and counts), **Types**, and the round connection button left of Settings.
+  the shared ones with colors and counts), **Types** (one row each, with its count), and the round connection button left of Settings.
 - [ ] Set a custom **Device Name** in **Settings** → confirm the PC shows the new phone name (`X-Cloudwind-Device-Name`).
 - [ ] Make collections until there are more than six → Home keeps eight tiles (All and Favorites count) and shows **View more** under them;
   it opens all of them, Back from a collection returns there, and **+** next to the title makes a new one on both pages,
