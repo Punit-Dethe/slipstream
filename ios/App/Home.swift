@@ -138,11 +138,11 @@ struct HomePage<SendMenu: View>: View {
                 Spacer(minLength: 8)
                 NewCollectionButton(action: newCollection)
             }
-            // The button is higher than a title, which would push the tiles away.
+            // The button is higher than a title, which would push the list away.
             .padding(.vertical, -8)
-            PlaceGrid(model: model, places: Array(places.prefix(Place.homeLimit)), open: open, newCollection: newCollection,
+            PlaceList(model: model, places: Array(places.prefix(Place.homeLimit)), open: open, newCollection: newCollection,
                       syncSettings: syncSettings)
-            if places.count > Place.homeLimit { viewMore }
+            if places.count > Place.homeLimit { viewMore.padding(.top, -9) }
         }
         .padding(.horizontal, margin)
     }
@@ -216,7 +216,22 @@ extension View {
     /// For a page opened from another one: its title stands in the bar, right of the way back. The bar stays the one of the
     /// system, so the swipe back and the spoken heading stay too.
     func titleBesideBack(_ title: String) -> some View {
-        navigationTitle(title).navigationBarTitleDisplayMode(.inline).toolbarRole(.editor)
+        navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            // Without it the name of the page before would stand between the arrow and the title.
+            .toolbarRole(.editor)
+            .toolbar {
+                // The system centres its own title. This one takes the whole width between the arrow and the buttons.
+                ToolbarItem(placement: .principal) {
+                    Text(title)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader)
+                }
+            }
     }
 }
 

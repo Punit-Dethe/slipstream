@@ -46,23 +46,17 @@ final class HomeShelfTests: XCTestCase {
         XCTAssertNil(home.counts.byCategory["closed"], "A locked collection does not say how much is in it")
     }
 
-    func testALockedTileNeverSaysHowMuchIsInIt() {
+    func testALockedCollectionNeverSaysHowMuchIsInIt() {
         let sample = shelf([category("open"), category("closed", locked: true)], [clip("fine", places: ["open"]), clip("early", places: ["closed"])])
         let counts = HomeShelf(sample).counts
         let closed = Place.all([category("open"), category("closed", locked: true)], counts: counts, unlocked: false)
         XCTAssertEqual(closed.map(\.name), ["All", "Favorites", "open", "closed"])
-        XCTAssertEqual(closed.map(\.detail).suffix(2), ["1 item", "Locked"])
+        XCTAssertEqual(closed.map(\.detail).suffix(2), ["1", "Locked"])
+        XCTAssertEqual(closed.map(\.spoken), ["All, 2 items", "Favorites, Empty", "open, 1 item", "closed, Locked"])
         // Not even from counts that still have it.
         let early = Place.all([category("closed", locked: true)], counts: sample.counts(), unlocked: true)
         XCTAssertNil(early[2].count)
         XCTAssertEqual(early[2].detail, "Unlocked")
-    }
-
-    func testThereAreTwoColumnsOnEveryIPhone() {
-        let widths: [CGFloat] = [343, 358, 370, 390, 400]
-        for width in widths { XCTAssertEqual(PlaceGrid.columns(in: width), 2, "\(width)") }
-        XCTAssertEqual(PlaceGrid.columns(in: 200), 1)
-        XCTAssertEqual(PlaceGrid.columns(in: 780), 5)
     }
 
     func testNoProtectedItemIsShown() {

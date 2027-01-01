@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// All, Favorites or a collection, as a tile.
+/// All, Favorites or a collection, as a row.
 struct Place: Identifiable, Equatable {
-    /// How many of them fit on the first page, All and Favorites included: four rows of two.
+    /// How many of them fit on the first page, All and Favorites included.
     static let homeLimit = 8
 
     var route: Route
@@ -16,10 +16,16 @@ struct Place: Identifiable, Equatable {
     var id: Route { route }
     var isLocked: Bool { count == nil }
 
-    /// What is under the name.
+    /// What is at the end of the row.
     var detail: String {
         guard let count else { return isUnlocked ? "Unlocked" : "Locked" }
-        return count == 0 ? "Empty" : count == 1 ? "1 item" : "\(count) items"
+        return count == 0 ? "Empty" : "\(count)"
+    }
+
+    /// The same in words, for a screen reader.
+    var spoken: String {
+        guard let count, count > 0 else { return "\(name), \(detail)" }
+        return "\(name), \(count == 1 ? "1 item" : "\(count) items")"
     }
 
     static func all(_ categories: [Category], counts: Shelf.Counts, unlocked: Bool) -> [Place] {
@@ -39,35 +45,40 @@ extension ShelfModel {
     var places: [Place] { Place.all(shelf.ordered, counts: home.counts, unlocked: opened != nil) }
 }
 
-/// The tiles, the same on the first page and on the page with all of them.
-struct PlaceGrid: View {
+/// One under the other, in one group, the same on the first page and on the page with all of them.
+struct PlaceList: View {
     @ObservedObject var model: ShelfModel
     var places: [Place]
     var open: (Route) -> Void
     var newCollection: () -> Void
     var syncSettings: (String) -> Void
 
-    @State private var width = UIScreen.main.bounds.width - 2 * Theme.pageMargin
-
-    /// Two next to each other on every iPhone, more on a wider screen.
-    nonisolated static func columns(in width: CGFloat) -> Int { max(1, Int((width + 10) / (135 + 10))) }
+    /// Without a collection of their own the list says how to get one.
+    private var offersNew: Bool {
+        !places.contains { place in
+            if case .category = place.route { true } else { false }
+        }
+    }
 
     var body: some View {
-        let columns = Self.columns(in: width)
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: columns), spacing: 10) {
+        LazyVStack(spacing: 0) {
             ForEach(places) { place in
-                Button { open(place.route) } label: { PlaceTile(place: place) }
-                    .buttonStyle(CardButtonStyle())
-                    .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.cardRadius, style: .continuous))
+                Button { open(place.route) } label: { PlaceRow(place: place, divider: place.id != places.first?.id) }
+                    .buttonStyle(RowButtonStyle())
                     .contextMenu { options(place) }
             }
-            // A place that would stay empty at the end offers a new one.
-            if places.count % columns != 0 {
-                Button(action: newCollection) { NewCollectionTile() }
-                    .buttonStyle(CardButtonStyle())
+            if offersNew {
+                Button(action: newCollection) {
+                    ListRow(name: "New Collection", divider: !places.isEmpty, leads: false) {
+                        Image(systemName: "plus").font(.system(size: 17, weight: .medium)).foregroundStyle(Theme.ink2)
+                    }
+                }
+                .buttonStyle(RowButtonStyle())
+                .accessibilityLabel("New Collection")
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .background(Theme.card)
+        .clipShape(.rect(cornerRadius: Theme.cardRadius, style: .continuous))
     }
 
     @ViewBuilder
@@ -89,87 +100,66 @@ struct PlaceGrid: View {
     }
 }
 
-/// Its icon, and under it its name and how much is in it.
-struct PlaceTile: View {
+/// Its icon, its name and how much is in it. A locked one only says that it is locked.
+private struct PlaceRow: View {
     var place: Place
+    var divider: Bool
 
     var body: some View {
-        TileFrame { grown in
+        ListRow(name: place.name, detail: place.detail, divider: divider) {
             if place.isLocked {
-                MetallicFileGlyph(symbol: place.isUnlocked ? "lock.open" : "lock", size: 34 * grown)
+                MetallicFileGlyph(symbol: place.isUnlocked ? "lock.open" : "lock", size: 24)
             } else if place.symbol == "folder.fill" {
-                CollectionFolder(tint: place.tint).frame(width: 38 * grown, height: 38 * grown)
+                CollectionFolder(tint: place.tint).frame(width: 27, height: 27)
             } else {
-                Image(systemName: place.symbol)
-                    .font(.system(size: 27 * grown, weight: .regular))
-                    .foregroundStyle(place.tint)
+                Image(systemName: place.symbol).font(.system(size: 17)).foregroundStyle(place.tint)
             }
-        } text: {
-            VStack(spacing: 1) {
-                Text(place.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
-                Text(place.detail).font(.caption).foregroundStyle(Theme.ink2)
-            }
-            .lineLimit(1)
         }
-        .background(Theme.card, in: .rect(cornerRadius: Theme.cardRadius, style: .continuous))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(place.name), \(place.detail)")
+        .accessibilityLabel(place.spoken)
     }
 }
 
-/// Fills the last place of the grid: a tile that is not there yet, so only its outline.
-private struct NewCollectionTile: View {
-    @Environment(\.colorScheme) private var colorScheme
+/// A row of a group: an icon, a name, how much is behind it, and that it leads there.
+private struct ListRow<Icon: View>: View {
+    var name: String
+    var detail: String?
+    var divider = false
+    var leads = true
+    @ViewBuilder var icon: () -> Icon
 
     var body: some View {
-        TileFrame { grown in
-            Image(systemName: "plus")
-                .font(.system(size: 21 * grown, weight: .medium))
-                .foregroundStyle(Theme.ink2)
-        } text: {
-            // As high as a name and a count, so that it stands on the line of the other names. Large text may use both lines.
-            ZStack(alignment: .top) {
-                VStack(spacing: 1) {
-                    Text(" ").font(.subheadline.weight(.semibold))
-                    Text(" ").font(.caption)
-                }
-                Text("New Collection")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.ink2)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
+        HStack(spacing: 0) {
+            icon().frame(width: 22, height: 22)
+            Text(name)
+                .foregroundStyle(Theme.ink)
+                .padding(.leading, 14)
+                .padding(.trailing, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let detail {
+                // The name gives way, not what is in it.
+                Text(detail).foregroundStyle(Theme.ink2).padding(.trailing, 8).layoutPriority(1)
             }
+            if leads { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.ink3) }
         }
-        .overlay {
-            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .strokeBorder(Theme.ink.opacity(colorScheme == .dark ? 0.15 : 0.1), lineWidth: 1)
+        .font(.body)
+        .lineLimit(1)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .frame(minHeight: 52)
+        .overlay(alignment: .top) {
+            if divider { Divider().padding(.leading, 52) }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("New Collection")
+        // Larger than this, nothing would be left of a name.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        .contentShape(.rect)
     }
 }
 
-/// What the tiles share: an icon above its text, together in the middle.
-private struct TileFrame<Icon: View, Label: View>: View {
-    @ViewBuilder var icon: (CGFloat) -> Icon
-    @ViewBuilder var text: () -> Label
-
-    @ScaledMetric(relativeTo: .subheadline) private var scale: CGFloat = 1
-    private var grown: CGFloat { min(scale, 1.35) }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Color.clear.overlay { icon(grown) }
-            text().layoutPriority(1)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-        .padding(.bottom, 18)
-        // As high as a dropped card.
-        .frame(height: 124 * grown)
-        .contentShape(.rect(cornerRadius: Theme.cardRadius, style: .continuous))
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+/// A row stays where it is and turns darker, as in the lists of the system.
+private struct RowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.background(Theme.ink.opacity(configuration.isPressed ? 0.08 : 0))
     }
 }
 
@@ -219,7 +209,7 @@ struct CollectionsPage: View {
 
     var body: some View {
         ScrollView {
-            PlaceGrid(model: model, places: model.places, open: open, newCollection: newCollection, syncSettings: syncSettings)
+            PlaceList(model: model, places: model.places, open: open, newCollection: newCollection, syncSettings: syncSettings)
                 .padding(.horizontal, Theme.pageMargin)
                 .padding(.vertical, 12)
         }
