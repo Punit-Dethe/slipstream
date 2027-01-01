@@ -600,7 +600,7 @@ struct ClipGrid: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.page.ignoresSafeArea())
-        .navigationTitle(navigationTitle)
+        .titleBesideBack(navigationTitle)
         .onAppear {
             if closed != nil { model.attempt { try await model.openLocked() } }
             if model.demo == "--screenshot-protected-item" { selection = model.shelf.items["protected-0"] }

@@ -1560,7 +1560,7 @@ final class ShelfModel: ObservableObject {
         let now = Int64(Date().timeIntervalSince1970)
         phoneName = "iPhone"
         if screen.hasPrefix("home-new") { return }
-        let crowded = screen.hasPrefix("home-long")
+        let crowded = screen.contains("-long")
         pairing = Pairing(fingerprint: String(repeating: "a", count: 64), port: 47615,
                           pcName: crowded ? "Workstation in the attic studio by the window" : "Studio PC", addresses: [])
         connectionState = crowded ? .offline : .connected

@@ -226,7 +226,7 @@ struct CollectionsPage: View {
         .defaultScrollAnchor(model.demo?.hasSuffix("-end") == true ? .bottom : nil)
         .background(Theme.page.ignoresSafeArea())
         .refreshable { model.syncNow() }
-        .navigationTitle("Collections")
+        .titleBesideBack("Collections")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { NewCollectionButton(action: newCollection) }
         }

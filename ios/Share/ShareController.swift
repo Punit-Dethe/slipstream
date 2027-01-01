@@ -75,7 +75,7 @@ private struct ShareScreen: View {
                                     send(computer: orderedReachable.first?.id)
                                 }
                             } label: {
-                                Label("Quick Send", systemImage: "paperplane")
+                                Label("Drop", systemImage: "paperplane")
                                     .fontWeight(.semibold)
                             }
                         }
@@ -135,13 +135,13 @@ private struct ShareScreen: View {
                 Button("Cancel", role: .cancel) { name = "" }
             }
             .alert("Item Too Large", isPresented: $tooLarge) {
-                Button("Quick Send Instead") {
+                Button("Drop Instead") {
                     if orderedReachable.count > 1 { choosingComputer = true }
                     else { send(computer: orderedReachable.first?.id) }
                 }
                 Button("Cancel", role: .cancel) {}
-            } message: { Text("Collections take files up to 50 MB. Quick Send takes larger files straight to your computer.") }
-            .confirmationDialog("Quick Send", isPresented: $choosingComputer, titleVisibility: .visible) {
+            } message: { Text("Collections take files up to 50 MB. Drop takes larger files straight to your computer.") }
+            .confirmationDialog("Drop", isPresented: $choosingComputer, titleVisibility: .visible) {
                 ForEach(orderedReachable) { computer in
                     Button(computer.name.v) { send(computer: computer.id) }
                 }

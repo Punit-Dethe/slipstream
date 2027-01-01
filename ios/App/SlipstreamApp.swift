@@ -112,7 +112,8 @@ struct ShelfHome: View {
         }
         .onAppear {
             switch model.demo {
-            case "--screenshot-category", "--screenshot-category-dark": path = [.category("ideas")]
+            case let screen? where screen.hasPrefix("--screenshot-category"): path = [.category("ideas")]
+            case "--screenshot-favorites": path = [.favorites]
             case "--screenshot-cards", "--screenshot-cards-dark": path = [.all]
             case "--screenshot-settings", "--screenshot-settings-dark": path = [.settings]
             case "--screenshot-inbox": path = [.inbox]
@@ -137,7 +138,7 @@ struct ShelfHome: View {
                 TextEditor(text: $note)
                     .scrollContentBackground(.hidden)
                     .padding(.horizontal, 14)
-                    .navigationTitle(destination == nil ? "Quick Send" : "Add Note")
+                    .navigationTitle(destination == nil ? "Drop" : "Add Note")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { composing = false } }
@@ -199,15 +200,15 @@ struct ShelfHome: View {
             Button("Cancel", role: .cancel) { categoryName = "" }
         }
         .alert("Item Too Large", isPresented: $tooLarge) {
-            Button("Quick Send Instead") {
+            Button("Drop Instead") {
                 if let pending = sendInput { chooseDestination(pending, category: nil) }
             }
             Button("Cancel", role: .cancel) {
                 sendInput?.release()
                 sendInput = nil
             }
-        } message: { Text("Collections take files up to 50 MB. Quick Send takes larger files straight to your computer.") }
-        .confirmationDialog("Quick Send", isPresented: $choosingComputer, titleVisibility: .visible) {
+        } message: { Text("Collections take files up to 50 MB. Drop takes larger files straight to your computer.") }
+        .confirmationDialog("Drop", isPresented: $choosingComputer, titleVisibility: .visible) {
             ForEach(model.computersForSending) { computer in
                 Button(computer.name.v) {
                     if let pending = sendInput { deliver(pending, category: nil, computer: computer.id) }

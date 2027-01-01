@@ -162,7 +162,7 @@ struct HomePage<SendMenu: View>: View {
 
     private var quickSend: some View {
         Menu(content: sendMenu) {
-            Label("Quick Send", systemImage: "paperplane.fill")
+            Label("Drop", systemImage: "paperplane.fill")
                 .font(.headline)
                 .imageScale(.medium)
                 .foregroundStyle(Theme.ink)
@@ -209,6 +209,14 @@ struct SectionTitle: View {
 
     private var label: some View {
         Text(title).font(.title2.weight(.bold)).foregroundStyle(Theme.ink).lineLimit(1)
+    }
+}
+
+extension View {
+    /// For a page opened from another one: its title stands in the bar, right of the way back. The bar stays the one of the
+    /// system, so the swipe back and the spoken heading stay too.
+    func titleBesideBack(_ title: String) -> some View {
+        navigationTitle(title).navigationBarTitleDisplayMode(.inline).toolbarRole(.editor)
     }
 }
 
@@ -366,6 +374,6 @@ struct InboxPage: View {
                 ProgressCard(progress: progress).padding(.horizontal, Theme.pageMargin).padding(.bottom, 8)
             }
         }
-        .navigationTitle(droppedToYou)
+        .titleBesideBack(droppedToYou)
     }
 }
