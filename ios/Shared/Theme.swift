@@ -47,6 +47,9 @@ enum Theme {
     static let star = dynamic(0xD98A00, 0xFFB31A)
 
     static let cardRadius: CGFloat = 18
+    /// Where the system starts a large title, so that the page below it starts there too: 20 on the wide iPhones and on
+    /// iPad, 16 on the others.
+    @MainActor static let pageMargin: CGFloat = min(UIScreen.main.bounds.width, UIScreen.main.bounds.height) >= 414 ? 20 : 16
 
     static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })

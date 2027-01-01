@@ -46,6 +46,18 @@ final class HomeShelfTests: XCTestCase {
         XCTAssertNil(home.counts.byCategory["closed"], "A locked collection does not say how much is in it")
     }
 
+    func testALockedTileNeverSaysHowMuchIsInIt() {
+        let sample = shelf([category("open"), category("closed", locked: true)], [clip("fine", places: ["open"]), clip("early", places: ["closed"])])
+        let counts = HomeShelf(sample).counts
+        let closed = Place.all([category("open"), category("closed", locked: true)], counts: counts, unlocked: false)
+        XCTAssertEqual(closed.map(\.name), ["All", "Favorites", "open", "closed"])
+        XCTAssertEqual(closed.map(\.detail).suffix(2), ["1 item", "Locked"])
+        // Not even from counts that still have it.
+        let early = Place.all([category("closed", locked: true)], counts: sample.counts(), unlocked: true)
+        XCTAssertNil(early[2].count)
+        XCTAssertEqual(early[2].detail, "Unlocked")
+    }
+
     func testNoProtectedItemIsShown() {
         let home = HomeShelf(shelf([category("open")], [
             clip("password", kind: LibraryContent.lockedKind, places: ["open"], secret: "password"),

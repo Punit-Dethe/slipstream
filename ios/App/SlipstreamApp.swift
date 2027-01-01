@@ -91,6 +91,9 @@ struct ShelfHome: View {
                     SettingsView(model: model, appearance: $appearance, scan: { scanning = true })
                 case .inbox:
                     InboxPage(model: model, show: { received = $0 })
+                case .collections:
+                    CollectionsPage(model: model, open: { path.append($0) }, newCollection: { newCategory = true },
+                                    syncSettings: { editingSync = SyncSheetTarget(id: $0) })
                 case .all:
                     ClipGrid(model: model, mode: .all)
                 case .favorites:
@@ -113,6 +116,7 @@ struct ShelfHome: View {
             case "--screenshot-cards", "--screenshot-cards-dark": path = [.all]
             case "--screenshot-settings", "--screenshot-settings-dark": path = [.settings]
             case "--screenshot-inbox": path = [.inbox]
+            case let screen? where screen.hasPrefix("--screenshot-collections"): path = [.collections]
             case "--screenshot-protected", "--screenshot-protected-item": path = [.category("ideas")]
             case "--screenshot-locked-closed", "--screenshot-locked-open": path = [.category("private")]
             case let screen? where screen.hasPrefix("--screenshot-item-"):
@@ -120,6 +124,7 @@ struct ShelfHome: View {
                 selection = model.shelf.items["demo-" + kind]
             default: break
             }
+            model.reportFirstFrame()
         }
         .sheet(isPresented: $scanning) {
             ScannerScreen { code in

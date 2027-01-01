@@ -1545,6 +1545,15 @@ final class ShelfModel: ObservableObject {
         } catch { message = error.localizedDescription }
     }
 
+    /// Tells the screenshot run that the page is on the screen. A busy simulator can take many seconds to get there.
+    func reportFirstFrame() {
+        #if DEBUG
+        guard demo != nil else { return }
+        let frames = FrameCounter { try? Data().write(to: FileManager.default.temporaryDirectory.appendingPathComponent("screen-is-up")) }
+        CADisplayLink(target: frames, selector: #selector(FrameCounter.tick(_:))).add(to: .main, forMode: .common)
+        #endif
+    }
+
     private func seedDemo() {
         #if DEBUG
         let screen = demo?.dropFirst("--screenshot-".count) ?? ""
@@ -1565,6 +1574,17 @@ final class ShelfModel: ObservableObject {
             Category(id: "studio", name: "Studio", color: "#40271E", order: 2, updated: 1),
             Category(id: "reading", name: "Reading", color: "#3A2E1B", order: 3, updated: 1)
         ]
+        // "home-7" has seven collections, and so on.
+        let wanted = screen.split(separator: "-").dropFirst().first.flatMap { Int($0) } ?? (screen.hasPrefix("collections") ? 30 : 0)
+        if wanted > 0 {
+            let names = ["Recipes for long winter evenings", "Garden", "Gift ideas", "Workshop", "Music"]
+            let colors = ["#1A2B45", "#3E1D24", "#1B3328", "#2B3321"]
+            for index in categories.count..<max(wanted, categories.count) {
+                categories.append(Category(id: "more-\(index)", name: index == 4 ? "Private" : names[index % 5], color: colors[index % 4],
+                                           order: index, updated: 1, locked: index == 4))
+            }
+            categories = Array(categories.prefix(wanted))
+        }
         if crowded {
             categories[0].name = "Everything we might still want to do with the old boathouse"
             for index in 0..<14 {
@@ -1670,3 +1690,20 @@ final class ShelfModel: ObservableObject {
         opened = items
     }
 }
+
+#if DEBUG
+/// Waits until the first frames have gone to the screen. The display link keeps it until then.
+private final class FrameCounter: NSObject {
+    private var frames = 0
+    private let done: () -> Void
+
+    init(done: @escaping () -> Void) { self.done = done }
+
+    @objc func tick(_ link: CADisplayLink) {
+        frames += 1
+        guard frames == 5 else { return }
+        link.invalidate()
+        done()
+    }
+}
+#endif

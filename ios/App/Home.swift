@@ -5,7 +5,7 @@ let droppedToYou = "Dropped to you"
 let droppedEmpty = "What you drop on this iPhone from your computers appears here."
 
 enum Route: Hashable {
-    case settings, inbox, all, favorites, category(String)
+    case settings, inbox, collections, all, favorites, category(String)
 }
 
 /// The first page: what came last, what was sent to this phone, and the collections.
@@ -19,11 +19,10 @@ struct HomePage<SendMenu: View>: View {
     var syncSettings: (String) -> Void
     @ViewBuilder var sendMenu: () -> SendMenu
 
-    @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .subheadline) private var scale: CGFloat = 1
     @State private var asked = Set<String>()
 
-    private let margin: CGFloat = 20
+    private let margin = Theme.pageMargin
     /// Cards grow with the text up to here.
     private var grown: CGFloat { min(scale, 1.5) }
     private var hasLibrary: Bool { model.pairing != nil || model.hasLocalLibrary }
@@ -112,19 +111,19 @@ struct HomePage<SendMenu: View>: View {
                                 asked.insert(item.id)
                                 model.approve(item)
                             }
-                            .frame(width: 108 * grown)
+                            .frame(width: 124 * grown)
                         }
                         ForEach(model.inbox.received) { entry in
                             Button { showReceived(entry) } label: { ClipCard(entry, in: model, size: .small) }
                                 .buttonStyle(CardButtonStyle())
-                                .frame(width: 108 * grown)
+                                .frame(width: 124 * grown)
                         }
                     }
                     .scrollTargetLayout()
                 }
                 .contentMargins(.horizontal, margin, for: .scrollContent)
                 .scrollTargetBehavior(.viewAligned)
-                .frame(height: 108 * grown)
+                .frame(height: 124 * grown)
             }
         }
     }
@@ -132,49 +131,32 @@ struct HomePage<SendMenu: View>: View {
     // MARK: - Collections
 
     private var collections: some View {
-        let home = model.home
-        let columns = [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 280 : 138 * grown), spacing: 10)]
+        let places = model.places
         return VStack(alignment: .leading, spacing: 13) {
-            SectionTitle("Collections")
-            LazyVGrid(columns: columns, spacing: 10) {
-                place(.all, name: "All", symbol: "square.grid.2x2.fill", tint: Theme.ink2, count: home.counts.all)
-                    .contextMenu {
-                        if model.hasLocalLibrary { syncButton(LibraryState.allUID) }
-                    }
-                place(.favorites, name: "Favorites", symbol: "star.fill", tint: Theme.star, count: home.counts.favorites)
-                ForEach(model.shelf.ordered) { category in
-                    place(.category(category.id), name: category.name,
-                          symbol: category.isExcludedFromAll ? "mic.fill" : "folder.fill",
-                          tint: collectionDisplayColor(category.color) ?? Theme.ink2,
-                          count: home.counts.byCategory[category.id] ?? 0,
-                          lock: !category.isLocked ? nil : model.opened == nil ? PlaceTile.Lock.closed : PlaceTile.Lock.open)
-                        .contextMenu {
-                            if category.isLocked && model.opened != nil {
-                                Button { model.lockNow() } label: { Label("Lock now", systemImage: "lock") }
-                            }
-                            if model.hasLocalLibrary { syncButton(category.id) }
-                        }
-                }
-                Button(action: newCollection) {
-                    PlaceTile(name: "New Collection", symbol: "plus", isNew: true)
-                }
-                .buttonStyle(CardButtonStyle())
+            HStack(spacing: 0) {
+                SectionTitle("Collections")
+                Spacer(minLength: 8)
+                NewCollectionButton(action: newCollection)
             }
+            // The button is higher than a title, which would push the tiles away.
+            .padding(.vertical, -8)
+            PlaceGrid(model: model, places: Array(places.prefix(Place.homeLimit)), open: open, syncSettings: syncSettings)
+            if places.count > Place.homeLimit { viewMore }
         }
         .padding(.horizontal, margin)
     }
 
-    private func place(_ route: Route, name: String, symbol: String, tint: Color, count: Int,
-                       lock: PlaceTile.Lock? = nil) -> some View {
-        Button { open(route) } label: {
-            PlaceTile(name: name, symbol: symbol, tint: tint, count: count, lock: lock)
+    private var viewMore: some View {
+        Button { open(.collections) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text("View More").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(Theme.ink3)
+            }
+            .frame(minHeight: 44)
+            .contentShape(.rect)
         }
-        .buttonStyle(CardButtonStyle())
-        .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.cardRadius, style: .continuous))
-    }
-
-    private func syncButton(_ id: String) -> some View {
-        Button { syncSettings(id) } label: { Label("Sync & Backup", systemImage: "arrow.triangle.2.circlepath") }
+        .buttonStyle(.plain)
+        .accessibilityLabel("View more collections")
     }
 
     private var quickSend: some View {
@@ -248,66 +230,6 @@ struct QuietNote: View {
         .padding(18)
         .background(Theme.card, in: .rect(cornerRadius: Theme.cardRadius, style: .continuous))
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// All, Favorites or a collection: its icon, its name and how much is in it.
-struct PlaceTile: View {
-    enum Lock { case closed, open }
-
-    var name: String
-    var symbol: String
-    var tint: Color = Theme.ink2
-    var count = 0
-    var lock: Lock?
-    var isNew = false
-
-    @ScaledMetric(relativeTo: .subheadline) private var scale: CGFloat = 1
-    private var grown: CGFloat { min(scale, 1.6) }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Group {
-                if let lock {
-                    MetallicFileGlyph(symbol: lock == .open ? "lock.open" : "lock", size: 24 * grown)
-                } else {
-                    Image(systemName: symbol)
-                        .font(.system(size: 18 * grown, weight: .regular))
-                        .foregroundStyle(tint)
-                }
-            }
-            .frame(width: 24 * grown)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.ink)
-                    .lineLimit(isCounted ? 1 : 2)
-                if isCounted {
-                    Text(amount).font(.caption).foregroundStyle(Theme.ink2).lineLimit(1)
-                }
-            }
-            .multilineTextAlignment(.leading)
-            .minimumScaleFactor(isCounted ? 1 : 0.9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.leading, 14)
-        .padding(.trailing, 8)
-        .frame(height: 62 * grown)
-        .background(Theme.card, in: .rect(cornerRadius: Theme.cardRadius, style: .continuous))
-        .contentShape(.rect(cornerRadius: Theme.cardRadius, style: .continuous))
-        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spoken)
-    }
-
-    /// A locked collection does not say how much is in it.
-    private var isCounted: Bool { lock == nil && !isNew }
-    private var amount: String { count == 0 ? "Empty" : count == 1 ? "1 item" : "\(count) items" }
-
-    private var spoken: String {
-        if isNew { return name }
-        if let lock { return "\(name), \(lock == .open ? "Unlocked" : "Locked")" }
-        return "\(name), \(amount)"
     }
 }
 
@@ -431,7 +353,7 @@ struct InboxPage: View {
                             .frame(height: 168 * min(scale, 1.5))
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, Theme.pageMargin)
                 .padding(.vertical, 12)
             }
         }
@@ -440,7 +362,7 @@ struct InboxPage: View {
         .refreshable { model.syncNow() }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let progress = model.progress {
-                ProgressCard(progress: progress).padding(.horizontal, 20).padding(.bottom, 8)
+                ProgressCard(progress: progress).padding(.horizontal, Theme.pageMargin).padding(.bottom, 8)
             }
         }
         .navigationTitle(droppedToYou)

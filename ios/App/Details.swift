@@ -702,7 +702,7 @@ struct ClipGrid: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, Theme.pageMargin)
                     .padding(.top, 12)
             }
             if clips.isEmpty {
@@ -716,7 +716,7 @@ struct ClipGrid: View {
                             .frame(height: 168 * min(cardScale, 1.5))
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, Theme.pageMargin)
                 .padding(.vertical, 12)
             }
         }

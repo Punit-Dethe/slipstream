@@ -20,16 +20,16 @@ struct ClipCard: View {
 
     private var isStory: Bool { size == .story }
     private var isDark: Bool { colorScheme == .dark }
-    private var inset: CGFloat { size == .small ? 11 : 13 }
+    private var inset: CGFloat { size == .small ? 12 : 13 }
     private var titleFont: Font {
         switch size {
         case .story: .footnote.weight(.semibold)
         case .grid: .subheadline.weight(.semibold)
-        case .small: .caption.weight(.semibold)
+        case .small: .footnote.weight(.semibold)
         }
     }
 
-    private var glyph: CGFloat { size == .small ? 28 : 38 }
+    private var glyph: CGFloat { size == .small ? 32 : 38 }
     /// Recent stays free of signs, but for the star.
     private var showsCloud: Bool { remote && !isStory }
 
@@ -117,7 +117,7 @@ struct ClipCard: View {
                         .font(.system(size: size == .small ? 11 : 13, weight: .semibold))
                         .foregroundStyle(.white)
                         .offset(x: 1)
-                        .frame(width: size == .small ? 28 : 35, height: size == .small ? 28 : 35)
+                        .frame(width: size == .small ? 30 : 35, height: size == .small ? 30 : 35)
                         .background(Color.black.opacity(0.62), in: Circle())
                 }
             }
@@ -184,7 +184,7 @@ struct ClipCard: View {
 
     private var codeCard: some View {
         let text = clip.text ?? clip.label
-        let font = size == .small ? codeSize * 0.87 : codeSize
+        let font = size == .small ? codeSize * 0.91 : codeSize
         return writing {
             GeometryReader { geo in
                 let line = UIFont.monospacedSystemFont(ofSize: font, weight: .regular).lineHeight + 4
@@ -206,7 +206,7 @@ struct ClipCard: View {
 
     private var richCard: some View {
         writing {
-            Text(parseRichHTML(clip.rich_html ?? "", fallback: clip.text ?? clip.label, baseSize: size == .small ? 12 : 14.5, isDark: isDark))
+            Text(parseRichHTML(clip.rich_html ?? "", fallback: clip.text ?? clip.label, baseSize: size == .small ? 13 : 14.5, isDark: isDark))
                 .foregroundStyle(Theme.ink)
                 .lineSpacing(1)
         }
@@ -227,7 +227,7 @@ struct ClipCard: View {
         let length = text.contains("\n") ? max(text.count, 90) : text.count
         switch size {
         case .story: return length <= 60 ? .subheadline.weight(.medium) : .subheadline
-        case .small: return length <= 60 ? .caption.weight(.medium) : .caption
+        case .small: return length <= 60 ? .footnote.weight(.medium) : .footnote
         case .grid: break
         }
         if length <= 26 { return .title3.weight(.semibold) }
@@ -351,8 +351,8 @@ struct PendingCard: View {
     var small = false
     var download: () -> Void
 
-    private var glyph: CGFloat { small ? 26 : 38 }
-    private var button: CGFloat { small ? 24 : 28 }
+    private var glyph: CGFloat { small ? 30 : 38 }
+    private var button: CGFloat { small ? 26 : 28 }
 
     var body: some View {
         Button(action: download) {
@@ -365,7 +365,7 @@ struct PendingCard: View {
                     }
                 }
                 Text(item.name ?? "File")
-                    .font(small ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
+                    .font(small ? .footnote.weight(.semibold) : .subheadline.weight(.semibold))
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -383,8 +383,8 @@ struct PendingCard: View {
                 }
                 .padding(.top, 3)
             }
-            .padding([.horizontal, .top], small ? 11 : 13)
-            .padding(.bottom, small ? 9 : 10)
+            .padding([.horizontal, .top], small ? 12 : 13)
+            .padding(.bottom, small ? 10 : 10)
             .background(Theme.card, in: .rect(cornerRadius: Theme.cardRadius, style: .continuous))
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         }
