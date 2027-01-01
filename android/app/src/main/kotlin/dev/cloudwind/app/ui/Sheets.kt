@@ -192,12 +192,13 @@ fun SignOutChoiceSheet(
     busy: Boolean,
     onKeepBackup: () -> Unit,
     onDeleteBackup: () -> Unit,
+    onDeleteBackupOnly: () -> Unit,
     onDismiss: () -> Unit,
 ) = BottomSheet(onDismiss) {
     val col = CwTheme.colors
     CenteredSheetHeader(
-        title = "Sign out of Google Drive?",
-        subtitle = email,
+        title = "Manage Google Drive backup",
+        subtitle = "$email\nItems stored on this phone stay here. Your other devices can back up their items again.",
     )
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SheetFullButton(
@@ -211,6 +212,13 @@ fun SignOutChoiceSheet(
             bg = col.redTint,
             fg = col.red,
             onClick = onDeleteBackup,
+        )
+        SheetFullButton(
+            text = "Delete Backup Only",
+            enabled = !busy,
+            bg = col.redTint,
+            fg = col.red,
+            onClick = onDeleteBackupOnly,
         )
         SheetFullButton(
             text = "Cancel",

@@ -22,6 +22,8 @@ import kotlinx.serialization.json.putJsonObject
 class FakeDrive(private val root: File) {
     class Stored(val id: String, val key: String, val mime: String, val name: String, val parents: List<String>, val file: File) {
         var sha256: String? = null
+        var ownedByMe = true
+        var trashed = false
         val size get() = file.length()
     }
 
@@ -109,9 +111,10 @@ class FakeDrive(private val root: File) {
         ByteArrayOutputStream().also(body).toByteArray().also { check(it.size.toLong() == length) { "length" } }
 
     private fun entry(file: Stored) = buildJsonObject {
+        put("ownedByMe", file.ownedByMe)
         put("id", file.id)
         putJsonObject("appProperties") { put("s", "slipstream-v1"); put("k", file.key) }
-        put("trashed", false)
+        put("trashed", file.trashed)
         put("mimeType", file.mime)
         put("size", file.size.toString())
         put("modifiedTime", "2026-12-21T00:00:00Z")

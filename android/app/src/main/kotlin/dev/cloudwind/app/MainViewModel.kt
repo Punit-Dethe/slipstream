@@ -3,7 +3,6 @@ package dev.cloudwind.app
 import dev.cloudwind.core.Explained
 import dev.cloudwind.core.explain
 import android.app.Application
-import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -314,18 +313,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Cloud backup ----
 
     suspend fun followCloud() = cloud.follow()
+    internal val savedGooglePrompt: String? get() = cloud.savedGooglePrompt
+    internal fun restoreGooglePrompt(saved: String?) = cloud.restoreGooglePrompt(saved)
 
-    /** [show] gets the screen of Google when the user has to choose or agree. */
-    fun signIn(switchAccount: Boolean = false, show: (PendingIntent) -> Unit) {
-        viewModelScope.launch { cloud.signIn(switchAccount)?.let(show) }
+    internal fun signIn(switchAccount: Boolean, show: (GooglePrompt) -> Unit) {
+        viewModelScope.launch { cloud.requestSignIn(switchAccount)?.let(show) }
     }
 
-    fun signInSelected(email: String, show: (PendingIntent) -> Unit) {
-        viewModelScope.launch { cloud.signInSelected(email)?.let(show) }
+    internal fun googleAccountChosen(email: String?, launchFailed: Boolean = false, show: (GooglePrompt) -> Unit = {}) {
+        viewModelScope.launch { cloud.accountChosen(email, launchFailed)?.let(show) }
     }
 
-    fun signInAnswered(data: Intent?) {
-        viewModelScope.launch { cloud.answer(data) }
+    fun signInAnswered(data: Intent?, launchFailed: Boolean = false) {
+        viewModelScope.launch { cloud.answer(data, launchFailed) }
     }
 
     fun signOut(deleteBackup: Boolean = false, onError: (String) -> Unit = {}) {
@@ -334,8 +334,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 cloud.signOut(deleteBackup)
             } catch (e: IOException) {
-                onError(CloudBackup.message(e))
+                onError(explain(e, cloud.state.value.status.ifBlank { CloudBackup.message(e) }))
             }
+        }
+    }
+
+    fun deleteCloudBackup(onError: (String) -> Unit) {
+        commitPendingDelete()
+        viewModelScope.launch {
+            try { cloud.deleteBackup(signOut = false) }
+            catch (e: IOException) { onError(explain(e, cloud.state.value.status.ifBlank { CloudBackup.message(e) })) }
+        }
+    }
+
+    fun resumeCloudBackup(onError: (String) -> Unit) {
+        viewModelScope.launch {
+            try { cloud.resumeBackup() }
+            catch (e: IOException) { onError(CloudBackup.message(e)) }
         }
     }
 
@@ -359,18 +374,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun restoreFromCopy(uri: Uri, onDone: (String) -> Unit = {}) {
         commitPendingDelete()
         viewModelScope.launch {
-            val msg = withContext(Dispatchers.IO) {
-                if (cloud.signedIn) return@withContext "Sign out first to restore from a copy"
-                try {
-                    val app = getApplication<Application>()
-                    val summary = app.contentResolver.openInputStream(uri)?.use { input ->
-                        ShelfCache.restoreBackupCopy(app, input)
-                    } ?: throw Explained("Couldn't open this file. Try picking it again.")
-                    refreshShelf(force = true, full = true)
-                    "Restored ${summary.items} clips and ${summary.collections} collections"
-                } catch (e: Exception) {
-                    explain(e, "This copy can't be read.")
+            val msg = try {
+                val app = getApplication<Application>()
+                val summary = cloud.restoreFromCopy {
+                    app.contentResolver.openInputStream(uri) ?: throw Explained("Couldn't open this file. Try picking it again.")
                 }
+                withContext(Dispatchers.IO) { refreshShelf(force = true, full = true) }
+                "Restored ${summary.items} clips and ${summary.collections} collections"
+            } catch (e: IOException) {
+                explain(e, "This copy can't be read.")
             }
             onDone(msg)
         }

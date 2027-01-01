@@ -241,7 +241,7 @@ object ShelfSchema {
     /** Forgets everything about the cloud, for another account or when signing out. */
     fun clearCloud(db: SqlDb) {
         for (table in CLOUD_CONTENTS) db.run("DELETE FROM $table")
-        db.run("UPDATE cloud_state SET account = '', writer = '', token = NULL, joined = '', since = 1, all_written_at = 0, all_batch_due = NULL")
+        db.run("UPDATE cloud_state SET account = '', writer = '', token = NULL, joined = '', pass = 0, since = 1, all_written_at = 0, all_batch_due = NULL")
     }
 
     private val CLOUD_CONTENTS = listOf(

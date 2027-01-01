@@ -613,6 +613,7 @@ class CloudEngineTest {
         a.sync()
         val status = a.files()
         assertEquals(1, status.overLimit)
+        assertTrue(status.driveFull)
         assertNull(cloud.blob(content.sha256))
         assertNotNull(a.library.original(content.sha256))
         a.device.time += 1000
@@ -1160,7 +1161,39 @@ class CloudEngineTest {
         drive.lagging = true
         phone.engine.deleteAllFromDrive()
         drive.lagging = false
-        assertTrue(drive.objects.isEmpty(), "Expected all Drive objects (including lagged state files) to be deleted, remaining: ${drive.keys}")
+        assertTrue(drive.keys.all { it == "@folder" }, "Expected all Drive objects (including lagged state files) to be deleted, remaining: ${drive.keys}")
+    }
+
+    @Test fun deletingDriveBackupKeepsTheFolderAndFilesOutsideTheBackupAndOtherDevicesRebuild() {
+        val deleting = phone(1)
+        val remaining = phone(2)
+        val col = remaining.library.createCollection("Work")
+        remaining.library.addText(col, "text", "owned by another device", "Phone")
+        val media = remaining.add(col, "photo.png", ByteArray(2048) { 8 }, "image/png")
+        val private = remaining.library.createCollection("Private", private = true)
+        remaining.library.addText(private, "text", "only here", "Phone")
+        remaining.sync()
+        remaining.files()
+        assertNotNull(cloud.blob(media.sha256))
+        assertTrue(CloudWire.THUMB + media.sha256 in cloud.keys)
+        deleting.sync()
+        cloud.seed("slipstream/v1/blob/trashed", byteArrayOf(1)).trashed = true
+        cloud.seed("slipstream/v1/blob/shared", byteArrayOf(1)).ownedByMe = false
+        cloud.seed("outside-backup", byteArrayOf(1))
+        deleting.engine.deleteAllFromDrive()
+        assertEquals(setOf("@folder", "slipstream/v1/blob/shared", "outside-backup"), cloud.keys.toSet())
+
+        remaining.device.time += CloudEngine.RELAY_MS
+        remaining.sync()
+        remaining.device.time += CloudEngine.RELAY_MS
+        remaining.sync()
+        assertEquals(0, remaining.files().waiting)
+        assertNotNull(cloud.blob(media.sha256))
+        assertTrue(CloudWire.THUMB + media.sha256 in cloud.keys)
+        assertEquals(listOf("only here", "owned by another device"), remaining.texts())
+        val restored = phone(3)
+        restored.sync()
+        assertEquals(listOf("owned by another device"), restored.texts())
     }
 
     @Test fun signOutKeepAndDeleteBackupWifiEditsThenSignInAgain() {
@@ -1180,7 +1213,7 @@ class CloudEngineTest {
             // Sign out both devices.
             if (deleteBackup) {
                 a.engine.deleteAllFromDrive()
-                assertTrue(drive.objects.isEmpty())
+                assertTrue(drive.keys.all { it == "@folder" })
             }
 
             // Continue over Wi-Fi only while signed out.

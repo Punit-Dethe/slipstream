@@ -21,7 +21,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import com.google.android.gms.common.AccountPicker
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -194,9 +193,15 @@ class MainActivity : ComponentActivity() {
         OpenedFiles.returned(this)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("googlePrompt", vm.savedGooglePrompt)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
+        vm.restoreGooglePrompt(savedInstanceState?.getString("googlePrompt"))
         val showBrandSplash = !coldSplashShown && isColdLauncherStart(savedInstanceState, intent)
         if (showBrandSplash) {
             coldSplashShown = true
@@ -305,32 +310,35 @@ fun Root(vm: MainViewModel, onRequestNotificationsIfNeeded: () -> Unit = {}) {
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.followCloud() }
     }
-    val google = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { vm.signInAnswered(it.data) }
-    val showGoogle: (android.app.PendingIntent) -> Unit = { screen ->
-        try {
-            google.launch(IntentSenderRequest.Builder(screen).build())
-        } catch (_: ActivityNotFoundException) {
-            vm.signInAnswered(null)
-        }
+    val google = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val failed = result.data?.action == ActivityResultContracts.StartIntentSenderForResult.ACTION_INTENT_SENDER_REQUEST
+        vm.signInAnswered(result.data.takeUnless { failed }, launchFailed = failed)
     }
-    val accountPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val email = if (result.resultCode == Activity.RESULT_OK) result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME) else null
-        if (!email.isNullOrBlank() && (email != ui.cloud.email || ui.cloud.signInAgain)) {
-            vm.signInSelected(email, showGoogle)
-        }
-    }
-    val launchSignIn: (Boolean) -> Unit = { switchAccount ->
-        if (chooseGoogleAccount(switchAccount, ui.cloud.email)) {
+    val consent: (GooglePrompt) -> Unit = { prompt ->
+        if (prompt is GooglePrompt.Consent) {
             try {
-                @Suppress("DEPRECATION")
-                accountPicker.launch(AccountPicker.newChooseAccountIntent(null, null, arrayOf("com.google"), true, null, null, null, null))
+                google.launch(IntentSenderRequest.Builder(prompt.intent).build())
             } catch (_: ActivityNotFoundException) {
-                vm.message("Couldn't open Google account chooser.")
+                vm.signInAnswered(null, launchFailed = true)
             }
-        } else vm.signIn(false, showGoogle)
+        }
     }
-    val signIn = { launchSignIn(false) }
-    val switchAccount = { launchSignIn(true) }
+    val chooser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val email = if (result.resultCode == Activity.RESULT_OK) result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME) else null
+        vm.googleAccountChosen(email, show = consent)
+    }
+    val showGoogle: (GooglePrompt) -> Unit = { prompt ->
+        when (prompt) {
+            GooglePrompt.Account -> try {
+                chooser.launch(googleAccountPicker())
+            } catch (_: ActivityNotFoundException) {
+                vm.googleAccountChosen(null, launchFailed = true)
+            }
+            is GooglePrompt.Consent -> consent(prompt)
+        }
+    }
+    val signIn = { vm.signIn(false, showGoogle) }
+    val switchAccount = { vm.signIn(true, showGoogle) }
     val hasLocalData = ui.shelfCategories.isNotEmpty() || ui.shelfItems.isNotEmpty()
     when {
         !ui.loaded -> Box(Modifier.fillMaxSize().background(CwTheme.colors.bgApp))
@@ -969,6 +977,8 @@ fun ClipboardFirstHost(
                     switchAccount = onSwitchAccount,
                     syncNow = vm::syncCloudNow,
                     signOut = { showSignOutChoice = true },
+                    retryDeletion = { vm.deleteCloudBackup { showToast(it) } },
+                    resumeBackup = { vm.resumeCloudBackup { showToast(it) } },
                     scan = { scan(ctx, vm) },
                     restoreFromCopy = {
                         try {
@@ -1359,6 +1369,10 @@ fun ClipboardFirstHost(
                 onDeleteBackup = {
                     showSignOutChoice = false
                     vm.signOut(deleteBackup = true) { err -> showToast(err) }
+                },
+                onDeleteBackupOnly = {
+                    showSignOutChoice = false
+                    vm.deleteCloudBackup { showToast(it) }
                 },
                 onDismiss = { showSignOutChoice = false },
             )

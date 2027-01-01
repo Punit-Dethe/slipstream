@@ -9,6 +9,7 @@ import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.ClearTokenRequest
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.AccountPicker
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.api.ApiException
@@ -27,9 +28,12 @@ import java.util.concurrent.TimeoutException
 internal class Grant(val token: String? = null, val ask: PendingIntent? = null)
 internal class GoogleNetworkException(cause: Throwable) : IOException(cause)
 
-/** Explicit sign-in and account switching need a choice; renewal keeps the current account. */
-internal fun chooseGoogleAccount(switchAccount: Boolean, signedInEmail: String?): Boolean =
-    switchAccount || signedInEmail == null
+internal fun googleAccountPicker(): Intent = AccountPicker.newChooseAccountIntent(
+    AccountPicker.AccountChooserOptions.Builder()
+        .setAllowableAccountsTypes(listOf("com.google"))
+        .setAlwaysShowAccountPicker(true)
+        .build(),
+)
 
 /** Access to the user's Google Drive. Tests have their own. All calls can take a while. */
 internal interface GoogleAccess {

@@ -29,6 +29,7 @@ interface CloudFiles {
  */
 data class CloudStatus(
     val waiting: Int = 0, val overLimit: Int = 0, val unreadable: Boolean = false, val wakeAt: Long? = null, val metered: Boolean = false,
+    val driveFull: Boolean = false,
 )
 
 /**
@@ -60,6 +61,7 @@ class CloudEngine(
     private val hubSent = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var settledAt = -1L
     @Volatile private var overLimit = 0
+    @Volatile private var driveFull = false
 
     init {
         dir.mkdirs()
@@ -82,6 +84,7 @@ class CloudEngine(
         retry.clear()
         settledAt = -1
         overLimit = 0
+        driveFull = false
         dir.listFiles()?.forEach { it.delete() }
     }
 
@@ -132,6 +135,7 @@ class CloudEngine(
             waiting = (db.first("SELECT count(*) FROM cloud_local l WHERE l.digest IS NOT NULL AND ${uncovered("l")}") { it.long(0) } ?: 0).toInt() +
                 (missing.size - overLimit).coerceAtLeast(0),
             overLimit = overLimit,
+            driveFull = driveFull,
             unreadable = db.exists("SELECT 1 FROM cloud_objects WHERE read = 2 AND bucket IS NOT NULL"),
             wakeAt = listOfNotNull(
                 db.first("SELECT min(due) FROM cloud_local") { it.text(0)?.toLong() },
@@ -855,6 +859,7 @@ class CloudEngine(
     fun sendFiles(unmetered: () -> Boolean, stop: () -> Boolean = DriveStore.NEVER): CloudStatus = synchronized(uploads) {
         val here = files.here()
         overLimit = 0
+        driveFull = false
         if (here.isEmpty()) {
             missingSince.clear()
             return status()
@@ -875,11 +880,18 @@ class CloudEngine(
             else at - (missingSince.putIfAbsent(row.sha256, at) ?: at) >= RELAY_MS
         }
         var room: Long? = null
+        var freeOnDrive = Long.MAX_VALUE
         val batch = ArrayList<() -> Unit>()
         fun send() {
             val results = together(batch.toList()) { it() }
             batch.clear()
-            for (error in results.mapNotNull { it.exceptionOrNull() }) if (error !is CloudException || error.reason in BLOCKING) throw error
+            for (error in results.mapNotNull { it.exceptionOrNull() }) {
+                if (error !is CloudException || error.reason in BLOCKING) throw error
+                if (error.reason == Reason.NO_SPACE) {
+                    overLimit++
+                    driveFull = true
+                }
+            }
         }
         for (row in rows) {
             check(stop)
@@ -899,9 +911,19 @@ class CloudEngine(
             if (!row.stored && row.size > FILE_LIMIT) { overLimit++; continue }
             if (!wantsFile && !(row.stored && wantsThumb)) continue
             if (wantsFile) {
-                val left = room ?: (minOf(TOTAL_LIMIT - (db.first("SELECT coalesce(sum(size), 0) FROM cloud_objects WHERE bucket IS NULL") { it.long(0) } ?: 0), drive.available() - RESERVE))
-                if (row.size + THUMB_LIMIT > left) { room = left; overLimit++; continue }
+                val left = room ?: run {
+                    freeOnDrive = drive.available() - RESERVE
+                    val used = db.first("SELECT coalesce(sum(size), 0) FROM cloud_objects WHERE bucket IS NULL") { it.long(0) } ?: 0
+                    minOf(TOTAL_LIMIT - used, freeOnDrive)
+                }
+                if (row.size + THUMB_LIMIT > left) {
+                    if (row.size + THUMB_LIMIT > freeOnDrive) driveFull = true
+                    room = left
+                    overLimit++
+                    continue
+                }
                 room = left - row.size - THUMB_LIMIT
+                freeOnDrive -= row.size + THUMB_LIMIT
             }
             if (row.size > DriveStore.SMALL_UPLOAD) send()
             batch += {
@@ -928,7 +950,6 @@ class CloudEngine(
             retries.remove(key)
         } catch (e: IOException) {
             val reason = (e as? CloudException)?.reason
-            if (reason == Reason.NO_SPACE) overLimit++
             if (reason != Reason.STOPPED) {
                 val wait = retries[key]?.second ?: 5_000
                 retries[key] = now() + wait to minOf(wait * 2, 300_000)
@@ -1017,41 +1038,39 @@ class CloudEngine(
     fun deleteAllFromDrive(stop: () -> Boolean = DriveStore.NEVER) = synchronized(passes) {
         synchronized(uploads) {
             val fileIds = LinkedHashSet<String>()
-            val folderIds = LinkedHashSet<String>()
-            fun collect(id: String?, key: String?, mime: String? = null) {
-                if (id.isNullOrEmpty()) return
-                if (key == "@folder" || mime == "application/vnd.google-apps.folder") folderIds += id
-                else fileIds += id
+            drive.list(stop = stop, deleting = true) { page ->
+                page.filter { DriveStore.isBackupObject(it.key, it.mime) }.mapTo(fileIds) { it.id }
             }
-            drive.list(stop = stop) { page -> page.forEach { collect(it.id, it.key, it.mime) } }
             // Also include locally known Drive IDs in case Drive's files.list index lags behind recent uploads.
-            db.query("SELECT id, key, mime FROM cloud_objects") { Triple(it.string(0), it.text(1), it.text(2)) }
-                .forEach { (id, key, mime) -> collect(id, key, mime) }
-            db.query("SELECT id, key FROM cloud_uploads") { it.string(0) to it.text(1) }
-                .forEach { (id, key) -> collect(id, key) }
+            val backedUp = db.query("SELECT id, key, mime FROM cloud_objects") { Triple(it.string(0), it.string(1), it.text(2)) }
+            val uploads = db.query("SELECT id, key FROM cloud_uploads") { it.string(0) to it.string(1) }
+            val unlisted = backedUp.filter { DriveStore.isBackupObject(it.second, it.third) }.mapTo(LinkedHashSet()) { it.first }
+            uploads.filter { DriveStore.isBackupObject(it.second, null) }.mapTo(unlisted) { it.first }
             db.query("SELECT file FROM cloud_hub WHERE file IS NOT NULL") { it.string(0) }
-                .forEach { fileIds += it }
+                .forEach { unlisted += it }
             db.query("SELECT file FROM cloud_introductions WHERE file IS NOT NULL") { it.string(0) }
-                .forEach { fileIds += it }
+                .forEach { unlisted += it }
             db.query("SELECT file FROM cloud_writes WHERE file IS NOT NULL") { it.string(0) }
-                .forEach { fileIds += it }
-            fileIds.removeAll(folderIds)
+                .forEach { unlisted += it }
+            unlisted.removeAll(fileIds)
             val fileResults = together(fileIds.toList()) { id ->
                 check(stop)
                 drive.delete(id)
             }
             fileResults.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
-            val folderResults = together(folderIds.toList()) { id ->
+            // The containing folder can also hold the user's own files and receives later backups.
+            val unlistedResults = together(unlisted.toList()) { id ->
                 check(stop)
-                drive.delete(id)
+                drive.deleteBackupObject(id)
             }
-            folderResults.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
+            unlistedResults.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
             db.transaction { ShelfSchema.clearCloud(db) }
             hubSent.clear()
             missingSince.clear()
             retry.clear()
             settledAt = -1
             overLimit = 0
+            driveFull = false
             dir.listFiles()?.forEach { it.delete() }
         }
     }

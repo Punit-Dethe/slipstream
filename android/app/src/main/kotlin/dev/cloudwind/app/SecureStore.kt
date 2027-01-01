@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import dev.cloudwind.core.Pairing
+import dev.cloudwind.core.groupAccountId
 import dev.cloudwind.core.lanAuthToken
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -86,6 +87,29 @@ class SecureStore(context: Context) {
         sp.edit().apply {
             putOptional("cloud_account", account?.let { "${it.first}\n${it.second}" })
             if (account != null) putEncrypted("last_cloud_account", "${account.first}\n${account.second}".toByteArray())
+            remove("cloud_paused")
+        }.commit()
+
+    internal fun pendingCloudDeletion(): Boolean? =
+        if (sp.contains("cloud_delete_sign_out")) sp.getBoolean("cloud_delete_sign_out", true) else null
+
+    internal fun pendingCloudDeletionAccount(): String? = sp.getString("cloud_delete_account", null)
+
+    internal fun beginCloudDeletion(signOut: Boolean): Boolean {
+        val account = loadCloud()?.first ?: return false
+        return sp.edit().putBoolean("cloud_delete_sign_out", signOut)
+            .putString("cloud_delete_account", groupAccountId(account)).commit()
+    }
+
+    internal fun cloudPaused(): Boolean = sp.getBoolean("cloud_paused", false)
+
+    internal fun resumeCloud(): Boolean = sp.edit().remove("cloud_paused").commit()
+
+    /** Commit the result with the credential change so a restart cannot mistake a completed deletion for a partial one. */
+    internal fun finishCloudDeletion(signOut: Boolean): Boolean =
+        sp.edit().remove("cloud_delete_sign_out").remove("cloud_delete_account").apply {
+            if (signOut) remove("cloud_account").remove("cloud_paused")
+            else putBoolean("cloud_paused", true)
         }.commit()
 
     /** The Google account this device last signed in to (kept across sign-out so a different account triggers a switch). */
@@ -127,9 +151,11 @@ class SecureStore(context: Context) {
     internal fun clearAfterRemoval(millis: Long, keepLastCloud: Boolean = true) {
         val removal = maxOf(lastRemoval(), millis)
         val preservedCloud = if (keepLastCloud) sp.getString("last_cloud_account", null) else null
+        val deleting = pendingCloudDeletionAccount().takeIf { keepLastCloud }
         sp.edit().clear().apply {
             if (removal > 0) putLong("own_removal", removal)
             if (preservedCloud != null) putString("last_cloud_account", preservedCloud)
+            if (deleting != null) putString("cloud_delete_account", deleting).putBoolean("cloud_delete_sign_out", true)
         }.commit()
     }
 

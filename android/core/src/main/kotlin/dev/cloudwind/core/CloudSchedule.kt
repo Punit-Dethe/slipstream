@@ -48,6 +48,19 @@ class CloudSchedule(private val clock: () -> Long) {
         pause = 0
     }
 
+    @Synchronized fun reset() {
+        asked = false
+        firstEdit = null
+        endedAt = null
+        watchUntil = 0
+        pause = 0
+        wakeAt = null
+        relayAt = null
+        hints.clear()
+        checking = emptyMap()
+        unsaved = false
+    }
+
     @Synchronized fun edited() {
         unsaved = true
         lastEdit = clock()
