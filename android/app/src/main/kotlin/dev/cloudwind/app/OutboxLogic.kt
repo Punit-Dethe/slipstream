@@ -16,6 +16,8 @@ import java.security.MessageDigest
 object ReceivedNaming {
     private const val FALLBACK = "Received file"
     private const val MAX_LEN = 120
+    /** Android takes 255 bytes in a name, and the shelf cache puts a 64 character hash in front. */
+    private const val MAX_BYTES = 180
 
     /** Change the text direction and can make an ending look like another one; same list as the PC and iPhone. */
     private val DIRECTION_CONTROLS = Regex("[\\u061C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]")
@@ -41,9 +43,13 @@ object ReceivedNaming {
             .trimEnd('.', ' ')
             .trim()
         val name = cleaned.ifEmpty { FALLBACK }
-        if (name.length <= MAX_LEN) return name
+        if (name.length <= MAX_LEN && name.toByteArray().size <= MAX_BYTES) return name
         val (stem, ext) = splitExt(name)
-        return stem.take(MAX_LEN - ext.length).trimEnd() + ext
+        var end = minOf(stem.length, MAX_LEN - ext.length)
+        while (end > 0 && (stem.take(end) + ext).toByteArray().size > MAX_BYTES) end--
+        // Never half of a character that takes two places.
+        if (end > 0 && stem[end - 1].isHighSurrogate()) end--
+        return stem.take(end).trimEnd() + ext
     }
 
     /** "photo.jpg" -> ("photo", ".jpg"); "archive" -> ("archive", ""). A leading dot or a long tail isn't an extension. */

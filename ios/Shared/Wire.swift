@@ -23,12 +23,15 @@ func safeName(_ raw: String?) -> String {
         .trimmingCharacters(in: .whitespacesAndNewlines)
         .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
     guard !cleaned.isEmpty else { return "Received file" }
-    guard cleaned.count > 120 else { return cleaned }
-    let ext = (cleaned as NSString).pathExtension
-    if (1...10).contains(ext.count) {
-        return String(cleaned.prefix(119 - ext.count)) + "." + ext
+    // A name holds 255 bytes, and one character can take several: limit both.
+    guard cleaned.count > 120 || cleaned.utf8.count > 180 else { return cleaned }
+    let last = (cleaned as NSString).pathExtension
+    let ext = (1...10).contains(last.count) && last.utf8.count <= 40 ? "." + last : ""
+    var stem = cleaned.dropLast(ext.count)
+    while !stem.isEmpty && (stem.count + ext.count > 120 || stem.utf8.count + ext.utf8.count > 180) {
+        stem.removeLast()
     }
-    return String(cleaned.prefix(120))
+    return (stem.isEmpty ? "Received file" : String(stem)) + ext
 }
 
 func webURL(_ text: String?) -> URL? {

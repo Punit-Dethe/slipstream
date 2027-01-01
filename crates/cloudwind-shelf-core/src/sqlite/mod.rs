@@ -2278,11 +2278,27 @@ fn clean_file_name(name: &str) -> String {
         "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
         "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     ];
-    if RESERVED.contains(&stem.as_str()) {
+    let mut name = if RESERVED.contains(&stem.as_str()) {
         format!("_{trimmed}")
     } else {
         trimmed.to_owned()
+    };
+    // Linux, macOS and Android take 255 bytes, Windows 255 characters: a name that came from there
+    // can be three times too long here. The room left is for what copies of it add.
+    const MAX_BYTES: usize = 200;
+    if name.len() > MAX_BYTES {
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() && ext.len() <= 16 => (stem, format!(".{ext}")),
+            _ => (name.as_str(), String::new()),
+        };
+        let mut cut = (MAX_BYTES - ext.len()).min(stem.len());
+        while !stem.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        name = format!("{}{ext}", &stem[..cut]);
+        name.truncate(name.trim_end_matches(['.', ' ']).len());
     }
+    name
 }
 
 fn remove_blob(path: &Path) {

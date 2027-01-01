@@ -18,6 +18,10 @@ final class ProtocolTests: XCTestCase {
     func testFileNamesDropDirectionControls() {
         XCTAssertEqual(safeName("invoice\u{202E}fdp.exe"), "invoicefdp.exe")
         XCTAssertEqual(safeName("\u{2066}a:b\u{200F}.txt"), "a_b.txt")
+        let long = safeName(String(repeating: "\u{5831}", count: 150) + ".pdf")
+        XCTAssertLessThanOrEqual(long.utf8.count, 180)
+        XCTAssertTrue(long.hasSuffix("\u{5831}.pdf"))
+        XCTAssertEqual(safeName(String(repeating: "x", count: 300) + ".pdf").count, 120)
     }
 
     func testLegacyBearerVector() throws {

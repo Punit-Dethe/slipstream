@@ -2891,3 +2891,15 @@ fn losing_an_uncheckpointed_delete_does_not_restore_a_row_without_its_file() {
     };
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
+
+/// Windows counts a name in characters, Linux, macOS and Android in bytes (255). A name that is fine
+/// where it was made must still be writable here.
+#[test]
+fn a_file_name_that_is_long_in_bytes_is_still_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open_in_state_dir(dir.path()).unwrap();
+    let name = format!("{}.pdf", "\u{5831}".repeat(120));
+    let path = store.write_owned_file(&name, b"x", false).unwrap();
+    let kept = path.file_name().unwrap().to_str().unwrap();
+    assert!(kept.len() <= 255 && kept.ends_with(".pdf"), "{kept}");
+}
