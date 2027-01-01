@@ -3,12 +3,13 @@ package dev.cloudwind.app
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
-import android.provider.Settings as AndroidSettings
 import android.content.Intent
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings as AndroidSettings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -19,7 +20,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -49,6 +49,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -78,6 +80,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -85,6 +88,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -102,32 +107,33 @@ import dev.cloudwind.app.ui.CheckSmallIcon
 import dev.cloudwind.app.ui.ClipDetailSheet
 import dev.cloudwind.app.ui.ClipsFilter
 import dev.cloudwind.app.ui.ClipsGridScreen
+import dev.cloudwind.app.ui.CloudActions
 import dev.cloudwind.app.ui.CloudwindDesignTheme
 import dev.cloudwind.app.ui.CollectionLock
 import dev.cloudwind.app.ui.CollectionLockRows
-import dev.cloudwind.app.ui.KEY_ON_ITS_WAY
-import dev.cloudwind.app.ui.LockCollectionSheet
-import dev.cloudwind.app.ui.NoScreenLockSheet
+import dev.cloudwind.app.ui.CollectionsScreen
+import dev.cloudwind.app.ui.CwTheme
 import dev.cloudwind.app.ui.DeviceSheet
 import dev.cloudwind.app.ui.HomePcSheet
-import dev.cloudwind.app.ui.CloudActions
-import dev.cloudwind.app.ui.CwTheme
-import dev.cloudwind.app.ui.InsetCard
+import dev.cloudwind.app.ui.KEY_ON_ITS_WAY
+import dev.cloudwind.app.ui.LockCollectionSheet
 import dev.cloudwind.app.ui.NOT_ENCRYPTED
-import dev.cloudwind.app.ui.PillPrimaryButton
+import dev.cloudwind.app.ui.NoScreenLockSheet
 import dev.cloudwind.app.ui.PillSecondaryButton
 import dev.cloudwind.app.ui.SendTargetSheet
 import dev.cloudwind.app.ui.SettingsScreen
 import dev.cloudwind.app.ui.SheetFullButton
 import dev.cloudwind.app.ui.ShelfHomeScreen
 import dev.cloudwind.app.ui.SignOutChoiceSheet
+import dev.cloudwind.app.ui.isDark
+import dev.cloudwind.app.ui.rememberAppearance
 import dev.cloudwind.app.ui.springClickable
 import dev.cloudwind.core.SharedLibrary
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -208,10 +214,21 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         setContent {
-            CloudwindTheme(dark = true, dynamic = false) {
-                Surface(Modifier.fillMaxSize(), color = CwTheme.colors.bgApp) {
+            val dark = rememberAppearance().isDark()
+            var splashVisible by remember { mutableStateOf(showBrandSplash) }
+            CloudwindTheme(dark = dark, dynamic = false) {
+                val page = CwTheme.colors.bgApp
+                // The opening is dark. The bars and the window change together with the page that comes after it.
+                LaunchedEffect(dark, splashVisible) {
+                    val light = !dark && !splashVisible
+                    WindowCompat.getInsetsController(window, window.decorView).run {
+                        isAppearanceLightStatusBars = light
+                        isAppearanceLightNavigationBars = light
+                    }
+                    if (!splashVisible) window.setBackgroundDrawable(ColorDrawable(page.toArgb()))
+                }
+                Surface(Modifier.fillMaxSize(), color = page) {
                     val ui by vm.state.collectAsState()
-                    var splashVisible by remember { mutableStateOf(showBrandSplash) }
                     Box(Modifier.fillMaxSize()) {
                         Root(vm, onRequestNotificationsIfNeeded = ::requestReceiveNotificationsIfNeeded)
                         if (splashVisible) {
@@ -229,7 +246,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun CloudwindTheme(
-    dark: Boolean = true,
+    dark: Boolean = false,
     @Suppress("UNUSED_PARAMETER") dynamic: Boolean = false,
     content: @Composable () -> Unit,
 ) {
@@ -391,7 +408,7 @@ fun PairingScreen(
         Spacer(Modifier.height(24.dp))
 
         // Minimalist QR viewfinder emblem
-        PairingQrEmblem(isDark = col.isDark, accent = col.blue)
+        PairingQrEmblem(isDark = col.isDark, accent = col.accent)
 
         Spacer(Modifier.height(28.dp))
 
@@ -456,8 +473,8 @@ fun PairingScreen(
         }
 
         // Primary thumb-zone Scan CTA (high-contrast white on dark, crisp ink on light)
-        val ctaBg = if (col.isDark) Color(0xFFF5F7FA) else Color(0xFF141518)
-        val ctaFg = if (col.isDark) Color(0xFF111317) else Color.White
+        val ctaBg = col.accent
+        val ctaFg = col.onAccent
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -561,7 +578,7 @@ fun PairingScreen(
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = col.blue,
+                        focusedBorderColor = col.accent,
                         unfocusedBorderColor = col.hairline,
                         focusedTextColor = col.ink1,
                         unfocusedTextColor = col.ink1,
@@ -683,7 +700,9 @@ data class HomeActions(
 
 private sealed interface MainRoute {
     data object Home : MainRoute
-    data class Clips(val filter: ClipsFilter) : MainRoute
+    data object Collections : MainRoute
+    /** [back] is the page it was opened from. */
+    data class Clips(val filter: ClipsFilter, val back: MainRoute = Home) : MainRoute
     data object Settings : MainRoute
 }
 
@@ -717,6 +736,9 @@ fun ClipboardFirstHost(
     val col = CwTheme.colors
 
     var route by remember { mutableStateOf<MainRoute>(MainRoute.Home) }
+    val homePage = rememberLazyListState()
+    val homeRecent = rememberLazyListState()
+    var collectionsPage by remember { mutableStateOf(LazyListState()) }
     var selectedClipId by remember { mutableStateOf<String?>(null) }
     var movingQuarantined by remember { mutableStateOf<QuarantinedShelfOp?>(null) }
     var editingCategory by remember { mutableStateOf<ShelfCategory?>(null) }
@@ -852,16 +874,22 @@ fun ClipboardFirstHost(
     val homeActions = rememberHomeActions(vm, onToast = ::showToast)
 
     BackHandler(enabled = route != MainRoute.Home || !ui.paired) {
-        if (route != MainRoute.Home) route = MainRoute.Home else onPair()
+        if (route != MainRoute.Home) route = (route as? MainRoute.Clips)?.back ?: MainRoute.Home else onPair()
+    }
+
+    fun openClips(filter: ClipsFilter, back: MainRoute) {
+        route = MainRoute.Clips(filter, back)
+        if (filter is ClipsFilter.Collection && ui.isLocked(filter.categoryId) && ui.hasLockKey) openLocked()
     }
 
     Box(Modifier.fillMaxSize().background(col.bgApp)) {
         when (val r = route) {
             MainRoute.Home -> ShelfHomeScreen(
                 ui = ui,
-                onOpenClips = { filter ->
-                    route = MainRoute.Clips(filter)
-                    if (filter is ClipsFilter.Collection && ui.isLocked(filter.categoryId) && ui.hasLockKey) openLocked()
+                onOpenClips = { openClips(it, back = MainRoute.Home) },
+                onOpenCollections = {
+                    collectionsPage = LazyListState()
+                    route = MainRoute.Collections
                 },
                 onNewCollection = { showNewCategory = true },
                 onEditCollection = { cat -> editingCategory = cat },
@@ -877,13 +905,29 @@ fun ClipboardFirstHost(
                     showToast("Removed unsynced item", done = true)
                 },
                 onSendFiles = { launchFilePicker(categoryId = null) },
+                onSelectClip = { item -> selectedClipId = item.id },
+                onRequestThumb = vm::requestThumb,
+                onLocalPicture = vm::localPicture,
+                fromPcActions = homeActions,
+                pageState = homePage,
+                recentState = homeRecent,
+            )
+
+            MainRoute.Collections -> CollectionsScreen(
+                ui = ui,
+                onBack = { route = MainRoute.Home },
+                onOpenClips = { openClips(it, back = MainRoute.Collections) },
+                onNewCollection = { showNewCategory = true },
+                onEditCollection = { cat -> editingCategory = cat },
+                onEditAll = { editingAll = true },
+                pageState = collectionsPage,
             )
 
             is MainRoute.Clips -> ClipsGridScreen(
                 ui = ui,
                 filter = r.filter,
                 homeActions = homeActions,
-                onBack = { route = MainRoute.Home },
+                onBack = { route = r.back },
                 onSelectClip = { item -> selectedClipId = item.id },
                 onRequestThumb = vm::requestThumb,
                 onSearchIds = vm::searchShelfIds,
@@ -919,6 +963,8 @@ fun ClipboardFirstHost(
                     },
                 ),
                 onOpenNotifications = homeActions.notificationSettings,
+                appearance = rememberAppearance(),
+                onSetAppearance = { Settings(ctx).appearance = it },
                 onSetInstantReceive = { enabled ->
                     vm.setInstantReceive(enabled)
                     showToast(if (enabled) "Instant Receive on" else "Instant Receive off", done = true)
@@ -1186,7 +1232,7 @@ fun ClipboardFirstHost(
                         },
                         onUnlock = {
                             editingCategory = null
-                            route = MainRoute.Clips(ClipsFilter.Collection(currentEdit.id))
+                            route = MainRoute.Clips(ClipsFilter.Collection(currentEdit.id), back = if (route == MainRoute.Collections) route else MainRoute.Home)
                             openLocked()
                         },
                         onLockNow = {
@@ -1424,9 +1470,10 @@ fun ClipboardFirstHost(
                         text = "Undo",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = col.blue,
+                        color = col.toastInk,
                         modifier = Modifier
                             .clip(CircleShape)
+                            .background(Color(0x2EFFFFFF))
                             .clickable {
                                 if (activeUndo == null) {
                                     toastText = null
@@ -1434,7 +1481,7 @@ fun ClipboardFirstHost(
                                 }
                                 shownUndoAction()
                             }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
                     )
                 }
             }

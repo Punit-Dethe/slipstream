@@ -442,7 +442,7 @@ internal fun FileCardGlyph(
 
 private object CodePalette {
     val defaultDark = Color(0xFFD0D5DE)
-    val keywordDark = Color(0xFFC5A4ED)
+    val keywordDark = Color(0xFFF0A3A0)
     val functionDark = Color(0xFF92BDF5)
     val typeDark = Color(0xFFE1C293)
     val literalDark = Color(0xFFE3A78B)
@@ -450,7 +450,7 @@ private object CodePalette {
     val commentDark = Color(0xFF7D8594)
 
     val defaultLight = Color(0xFF24292F)
-    val keywordLight = Color(0xFF8250DF)
+    val keywordLight = Color(0xFFCF222E)
     val functionLight = Color(0xFF0550AE)
     val typeLight = Color(0xFF953800)
     val literalLight = Color(0xFFB35920)
@@ -704,6 +704,7 @@ internal fun parseRichHtmlToAnnotatedString(
     isDark: Boolean,
     baseTextColor: Color,
     maxBlocks: Int = 8,
+    baseSize: Float = 13.5f,
 ): AnnotatedString? {
     val html = rawHtml?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val linkColor = if (isDark) Color(0xFF6CB4FF) else Color(0xFF0969DA)
@@ -842,7 +843,7 @@ internal fun parseRichHtmlToAnnotatedString(
                                     st.serif -> FontFamily.Serif
                                     else -> FontFamily.Default
                                 },
-                                fontSize = if (st.heading) 15.5.sp else 13.5.sp,
+                                fontSize = (if (st.heading) baseSize * 1.15f else baseSize).sp,
                             ),
                         )
                         append(collapsed)

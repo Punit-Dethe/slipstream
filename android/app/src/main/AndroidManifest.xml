@@ -74,7 +74,7 @@
             android:name=".QuickSendAlias"
             android:enabled="true"
             android:exported="true"
-            android:label="Quick Send"
+            android:label="Drop"
             android:targetActivity=".SendToPcActivity">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

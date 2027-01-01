@@ -152,7 +152,11 @@ class DeliveredIds(entries: Map<String, Long> = emptyMap()) {
     }
 }
 
-/** One row of the "From your PC" list. Files carry their Downloads content URI; text/links carry the text. */
+/** What the list of received things is called. Several computers can drop to one phone, so it never has the name of one. */
+const val DROPPED_TO_YOU = "Dropped to you"
+const val DROPPED_EMPTY = "What you drop on this phone from your computers appears here."
+
+/** One row of the "Dropped to you" list. Files carry their Downloads content URI; text/links carry the text. */
 data class ReceivedEntry(
     val id: String,
     val kind: String,

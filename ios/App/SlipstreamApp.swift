@@ -10,6 +10,8 @@ struct SlipstreamApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model: ShelfModel
     @State private var showSplash: Bool
+    @State private var openingLeaves = false
+    @State private var appearance = SharedConfig.appearance
 
     init() {
         #if DEBUG
@@ -21,19 +23,25 @@ struct SlipstreamApp: App {
         _showSplash = State(initialValue: demo == nil || demo == "--screenshot-splash")
     }
 
-    private var preferredScheme: ColorScheme {
+    /// The opening is dark whatever the app looks like, and so is the clock above it. The page below is ready in its own
+    /// colours before the opening leaves, so nothing flashes.
+    private var preferredScheme: ColorScheme? {
+        if showSplash && !openingLeaves { return .dark }
         #if DEBUG
-        if model.demo == "--screenshot-cards-light" { return .light }
+        if let demo = model.demo { return demo.hasSuffix("-dark") ? .dark : .light }
         #endif
-        return .dark
+        return appearance.scheme
     }
 
     var body: some Scene {
         WindowGroup {
             ZStack {
-                ShelfHome(model: model)
+                ShelfHome(model: model, appearance: Binding(get: { appearance }, set: {
+                    appearance = $0
+                    SharedConfig.appearance = $0
+                }))
                 if showSplash {
-                    BrandSplashOverlay(frozen: model.demo == "--screenshot-splash") {
+                    BrandSplashOverlay(frozen: model.demo == "--screenshot-splash", onLeaving: { openingLeaves = true }) {
                         showSplash = false
                     }
                 }
@@ -52,13 +60,11 @@ struct SlipstreamApp: App {
     }
 }
 
-private enum Route: Hashable {
-    case settings, inbox, all, favorites, category(String)
-}
-
 struct ShelfHome: View {
     @ObservedObject var model: ShelfModel
+    @Binding var appearance: Appearance
     @State private var path: [Route] = []
+    @State private var selection: Clip?
     @State private var scanning = false
     @State private var composing = false
     @State private var importer = false
@@ -76,207 +82,50 @@ struct ShelfHome: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            List {
-                if model.pairing == nil {
-                    Section {
-                        if model.pairingInProgress {
-                            ProgressView("Connecting…")
-                        } else {
-                            Button { scanning = true } label: {
-                                Label("Join Your Devices", systemImage: "qrcode.viewfinder")
-                                    .foregroundStyle(Color.blue)
-                            }
-                        }
-                    } footer: {
-                        Text("Open Add a device in Slipstream on your computer, then scan the QR code.")
-                    }
-                    if model.cloudState.email == nil {
-                        CloudBackupSection(model: model, onboarding: true)
-                    }
-                }
-                if model.pairing != nil || model.hasLocalLibrary {
-                    if model.pairing != nil {
-                        Section {
-                            Button {
-                                path.append(.settings)
-                            } label: {
-                                HStack {
-                                    Label(model.usesGroup ? "Your Devices" : model.pairing?.pcName ?? "Computer",
-                                          systemImage: "desktopcomputer")
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Text(model.connected ? "Online" : model.connectionState.label)
-                                        .font(.subheadline)
-                                        .foregroundStyle(model.connected ? BrandColor.green : Color.secondary)
-                                }
-                            }
-                            if model.queued > 0 {
-                                Label("Waiting to send", systemImage: "clock").foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    let counts = model.shelf.counts()
-                    let inboxCount = model.inbox.pending.count + model.inbox.received.count
-                    Section {
-                        NavigationLink(value: Route.all) {
-                            HStack {
-                                Label {
-                                    Text("All")
-                                } icon: {
-                                    Image(systemName: "square.grid.2x2")
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if model.hasLocalLibrary {
-                                }
-                                if counts.all > 0 {
-                                    Text("\(counts.all)")
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .contextMenu {
-                            if model.hasLocalLibrary {
-                                Button {
-                                    editingSync = SyncSheetTarget(id: LibraryState.allUID)
-                                } label: {
-                                    Label("Sync & Backup", systemImage: "arrow.triangle.2.circlepath")
-                                }
-                            }
-                        }
-                        NavigationLink(value: Route.favorites) {
-                            HStack {
-                                Label {
-                                    Text("Favorites")
-                                } icon: {
-                                    Image(systemName: "star")
-                                        .foregroundStyle(BrandColor.amber)
-                                }
-                                Spacer()
-                                if counts.favorites > 0 {
-                                    Text("\(counts.favorites)")
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        if model.pairing != nil {
-                            NavigationLink(value: Route.inbox) {
-                                HStack {
-                                    Label {
-                                        Text(model.usesGroup ? "From Your Devices" : model.pairing?.pcName.map { "From \($0)" } ?? "From Computer")
-                                            .lineLimit(1)
-                                    } icon: {
-                                        Image(systemName: "tray.and.arrow.down")
-                                            .foregroundStyle(BrandColor.blue)
-                                    }
-                                    Spacer()
-                                    if inboxCount > 0 {
-                                        Text("\(inboxCount)")
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Section("Collections") {
-                        ForEach(model.shelf.ordered) { category in
-                            let count = counts.byCategory[category.id] ?? 0
-                            NavigationLink(value: Route.category(category.id)) {
-                                HStack {
-                                    Label {
-                                        Text(category.name)
-                                    } icon: {
-                                        Image(systemName: category.isExcludedFromAll ? "mic.fill" : "folder.fill")
-                                            .foregroundStyle(collectionDisplayColor(category.color) ?? BrandColor.blue)
-                                    }
-                                    Spacer()
-                                    if category.isLocked {
-                                        LockBadge(open: model.opened != nil)
-                                    } else if count > 0 {
-                                        Text("\(count)")
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                            .contextMenu {
-                                if category.isLocked && model.opened != nil {
-                                    Button { model.lockNow() } label: { Label("Lock now", systemImage: "lock") }
-                                }
-                                if model.hasLocalLibrary {
-                                    Button {
-                                        editingSync = SyncSheetTarget(id: category.id)
-                                    } label: {
-                                        Label("Sync & Backup", systemImage: "arrow.triangle.2.circlepath")
-                                    }
-                                }
-                            }
-                        }
-                        Button { newCategory = true } label: {
-                            Label("New Collection", systemImage: "plus")
-                                .foregroundStyle(BrandColor.blue)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Slipstream")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { path.append(.settings) } label: { Image(systemName: "gearshape").accessibilityLabel("Settings") }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    if model.pairing != nil { sendMenu(category: nil) }
-                }
-            }
-            .refreshable { model.syncNow() }
+            HomePage(model: model, open: { path.append($0) }, scan: { scanning = true }, show: { selection = $0 },
+                     showReceived: { received = $0 }, newCollection: { newCategory = true },
+                     syncSettings: { editingSync = SyncSheetTarget(id: $0) }, sendMenu: { sendChoices(category: nil) })
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .settings:
-                    SettingsView(model: model, scan: { scanning = true })
+                    SettingsView(model: model, appearance: $appearance, scan: { scanning = true })
                 case .inbox:
-                    List {
-                        if model.inbox.pending.isEmpty && model.inbox.received.isEmpty {
-                            Text("Things you send from your computer appear here.").foregroundStyle(.secondary)
-                        }
-                        ForEach(model.inbox.pending) { pendingRow($0) }
-                        ForEach(model.inbox.received) { receivedRow($0) }
-                    }
-                    .navigationTitle(model.usesGroup ? "From Your Devices" : model.pairing?.pcName.map { "From \($0)" } ?? "From Computer")
+                    InboxPage(model: model, show: { received = $0 })
+                case .collections:
+                    CollectionsPage(model: model, open: { path.append($0) }, newCollection: { newCategory = true },
+                                    syncSettings: { editingSync = SyncSheetTarget(id: $0) })
                 case .all:
                     ClipGrid(model: model, mode: .all)
                 case .favorites:
                     ClipGrid(model: model, mode: .favorites)
                 case .category(let id):
                     ClipGrid(model: model, mode: .category(id))
-                        .toolbar { ToolbarItem(placement: .topBarTrailing) { sendMenu(category: id) } }
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                if let progress = model.progress {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(progress.title).font(.subheadline)
-                        if let fraction = progress.fraction { ProgressView(value: fraction) }
-                        else { ProgressView() }
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-                    .background(.regularMaterial)
-                    .id(progress.id)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Menu { sendChoices(category: id) } label: {
+                                    Image(systemName: "plus").accessibilityLabel("Add to Collection")
+                                }
+                            }
+                        }
                 }
             }
         }
         .onAppear {
             switch model.demo {
-            case "--screenshot-category": path = [.category("ideas")]
-            case "--screenshot-cards", "--screenshot-cards-light": path = [.all]
-            case "--screenshot-settings": path = [.settings]
+            case let screen? where screen.hasPrefix("--screenshot-category"): path = [.category("ideas")]
+            case "--screenshot-favorites": path = [.favorites]
+            case "--screenshot-cards", "--screenshot-cards-dark": path = [.all]
+            case "--screenshot-settings", "--screenshot-settings-dark": path = [.settings]
+            case "--screenshot-inbox": path = [.inbox]
+            case let screen? where screen.hasPrefix("--screenshot-collections"): path = [.collections]
             case "--screenshot-protected", "--screenshot-protected-item": path = [.category("ideas")]
             case "--screenshot-locked-closed", "--screenshot-locked-open": path = [.category("private")]
+            case let screen? where screen.hasPrefix("--screenshot-item-"):
+                let kind = screen.dropFirst("--screenshot-item-".count).split(separator: "-").first.map(String.init) ?? ""
+                selection = model.shelf.items["demo-" + kind]
             default: break
             }
+            model.reportFirstFrame()
         }
         .sheet(isPresented: $scanning) {
             ScannerScreen { code in
@@ -287,8 +136,9 @@ struct ShelfHome: View {
         .sheet(isPresented: $composing) {
             NavigationStack {
                 TextEditor(text: $note)
+                    .scrollContentBackground(.hidden)
                     .padding(.horizontal, 14)
-                    .navigationTitle(destination == nil ? "Quick Send" : "Add Note")
+                    .navigationTitle(destination == nil ? "Drop" : "Add Note")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { composing = false } }
@@ -302,6 +152,9 @@ struct ShelfHome: View {
                         }
                     }
             }
+        }
+        .sheet(item: $selection, onDismiss: { model.closeItem() }) { clip in
+            ItemDetail(model: model, clip: clip, place: clip.inAll == true ? .all : nil)
         }
         .sheet(item: $received) { entry in
             ItemDetail(model: model, received: entry)
@@ -347,15 +200,15 @@ struct ShelfHome: View {
             Button("Cancel", role: .cancel) { categoryName = "" }
         }
         .alert("Item Too Large", isPresented: $tooLarge) {
-            Button("Quick Send Instead") {
+            Button("Drop Instead") {
                 if let pending = sendInput { chooseDestination(pending, category: nil) }
             }
             Button("Cancel", role: .cancel) {
                 sendInput?.release()
                 sendInput = nil
             }
-        } message: { Text("Collections take files up to 50 MB. Quick Send takes larger files straight to your computer.") }
-        .confirmationDialog("Quick Send", isPresented: $choosingComputer, titleVisibility: .visible) {
+        } message: { Text("Collections take files up to 50 MB. Drop takes larger files straight to your computer.") }
+        .confirmationDialog("Drop", isPresented: $choosingComputer, titleVisibility: .visible) {
             ForEach(model.computersForSending) { computer in
                 Button(computer.name.v) {
                     if let pending = sendInput { deliver(pending, category: nil, computer: computer.id) }
@@ -371,18 +224,19 @@ struct ShelfHome: View {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.subheadline)
-                        .foregroundStyle(Color.green)
+                        .foregroundStyle(Theme.online)
                     Text(pending.message)
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
                     Button("Undo") { model.undoPendingDelete() }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color.blue)
+                        .font(.subheadline.weight(.bold))
+                        .padding(.leading, 6)
                 }
-                .padding(.horizontal, 15)
-                .padding(.vertical, 9)
-                .background(.ultraThickMaterial, in: Capsule())
-                .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                .foregroundStyle(Theme.ink)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .background(.regularMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.14), radius: 16, y: 5)
                 .padding(.top, 12)
                 .padding(.horizontal, 20)
                 .transition(.move(edge: .top).combined(with: .opacity))
@@ -391,33 +245,11 @@ struct ShelfHome: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.8), value: model.pendingDeletion?.id)
     }
 
-    private func sendMenu(category: String?) -> some View {
-        Menu {
-            Button { destination = category; photos = true } label: { Label("Photos and Videos", systemImage: "photo.on.rectangle") }
-            Button { destination = category; importer = true } label: { Label("Files", systemImage: "folder") }
-            Button { destination = category; composing = true } label: { Label("Note or Link", systemImage: "text.alignleft") }
-        } label: {
-            Image(systemName: category == nil ? "paperplane" : "plus")
-                .accessibilityLabel(category == nil ? "Quick Send" : "Add to Collection")
-        }
-    }
-
-    private func pendingRow(_ item: OutboxItem) -> some View {
-        Button { model.approve(item) } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Label(item.name ?? "File", systemImage: "arrow.down.circle")
-                    .lineLimit(1)
-                Text("Download · \(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private func receivedRow(_ entry: Received) -> some View {
-        Button { received = entry } label: {
-            Label(entry.label, systemImage: clipIcon(entry.item.kind, entry.item.mime))
-                .lineLimit(2)
-        }
+    @ViewBuilder
+    private func sendChoices(category: String?) -> some View {
+        Button { destination = category; photos = true } label: { Label("Photos and Videos", systemImage: "photo.on.rectangle") }
+        Button { destination = category; importer = true } label: { Label("Files", systemImage: "folder") }
+        Button { destination = category; composing = true } label: { Label("Note or Link", systemImage: "text.alignleft") }
     }
 
     private struct PendingShare {
@@ -505,41 +337,45 @@ struct AccountSwitchSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Text("Everything on this iPhone will be removed: All, every collection, including the ones kept only on this device, and their files. Then it gets what \(request.email) has.")
-                    if request.groupConflict { Text("Your other devices use a different Google account.") }
-                    if !request.devices.isEmpty {
-                        Text("This iPhone leaves your devices: \(ListFormatter.localizedString(byJoining: request.devices)).")
-                    }
-                    if request.unsynced > 0 {
-                        Text(request.unsynced == 1 ? "1 change hasn't reached another device yet."
-                             : "\(request.unsynced) changes haven't reached another device yet.")
-                            .foregroundStyle(Color.orange)
-                    }
-                }
-                Section {
-                    Toggle("Save a copy first", isOn: $saveCopy)
-                        .disabled(answered)
-                } footer: {
-                    Text("Saves All, every collection and their files as one file in the Files app. Settings can restore it.")
-                }
-                Section {
-                    Button(role: .destructive) {
-                        answered = true
-                        model.answerAccountSwitch(saveCopy: saveCopy)
-                    } label: {
-                        if answered {
-                            HStack(spacing: 10) {
-                                ProgressView()
-                                Text(saveCopy ? "Saving a copy…" : "Switching…").foregroundStyle(.secondary)
-                            }
-                        } else {
-                            Text("Remove Everything and Switch")
+                Group {
+                    Section {
+                        Text("Everything on this iPhone will be removed: All, every collection, including the ones kept only on this device, and their files. Then it gets what \(request.email) has.")
+                        if request.groupConflict { Text("Your other devices use a different Google account.") }
+                        if !request.devices.isEmpty {
+                            Text("This iPhone leaves your devices: \(ListFormatter.localizedString(byJoining: request.devices)).")
+                        }
+                        if request.unsynced > 0 {
+                            Text(request.unsynced == 1 ? "1 change hasn't reached another device yet."
+                                 : "\(request.unsynced) changes haven't reached another device yet.")
+                                .foregroundStyle(Theme.warning)
                         }
                     }
-                    .disabled(answered)
+                    Section {
+                        Toggle("Save a copy first", isOn: $saveCopy)
+                            .disabled(answered)
+                    } footer: {
+                        Text("Saves All, every collection and their files as one file in the Files app. Settings can restore it.")
+                    }
+                    Section {
+                        Button(role: .destructive) {
+                            answered = true
+                            model.answerAccountSwitch(saveCopy: saveCopy)
+                        } label: {
+                            if answered {
+                                HStack(spacing: 10) {
+                                    ProgressView()
+                                    Text(saveCopy ? "Saving a copy…" : "Switching…").foregroundStyle(.secondary)
+                                }
+                            } else {
+                                Text("Remove Everything and Switch")
+                            }
+                        }
+                        .disabled(answered)
+                    }
                 }
+                .listRowBackground(Theme.card)
             }
+            .themedList()
             .navigationTitle("Switch Google Account?")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -591,6 +427,7 @@ private struct CopyExporter: UIViewControllerRepresentable {
 struct SettingsView: View {
     @Environment(\.openURL) private var openURL
     @ObservedObject var model: ShelfModel
+    @Binding var appearance: Appearance
     var scan: () -> Void
     @State private var editing = false
     @State private var name = ""
@@ -602,123 +439,136 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("This iPhone") {
-                Button {
-                    name = model.phoneName
-                    editing = true
-                } label: {
-                    LabeledContent("Device Name") {
-                        HStack(spacing: 6) {
-                            Text(model.phoneName)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
+            Group {
+                Section("This iPhone") {
+                    Button {
+                        name = model.phoneName
+                        editing = true
+                    } label: {
+                        LabeledContent("Device Name") {
+                            HStack(spacing: 6) {
+                                Text(model.phoneName)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
                     }
                 }
-            }
-            Section("Your Devices") {
-                LabeledContent {
-                    Text(model.pairing?.deviceID.map { model.devices.setAside($0, own: $0) } == true
-                         ? "Uses another Google account" : "This iPhone")
-                        .foregroundStyle(.secondary)
-                } label: {
-                    Label {
-                        Text(model.phoneName)
-                            .lineLimit(1)
-                    } icon: {
-                        Image(systemName: "iphone")
-                            .foregroundStyle(.secondary)
+                Section("Appearance") {
+                    Picker("Appearance", selection: $appearance) {
+                        ForEach(Appearance.allCases) { Text($0.title).tag($0) }
                     }
+                    .pickerStyle(.segmented)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    .listRowBackground(Color.clear)
                 }
-                if let pairing = model.pairing {
-                    if model.usesGroup {
-                        ForEach(model.devices.wire.filter { $0.live && $0.id != pairing.deviceID }) { device in
-                            let conflict = model.devices.setAside(device.id, own: pairing.deviceID)
-                            let online = !conflict && model.deviceOnline(device.id)
+                Section("Your Devices") {
+                    LabeledContent {
+                        Text(model.pairing?.deviceID.map { model.devices.setAside($0, own: $0) } == true
+                             ? "Uses another Google account" : "This iPhone")
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        Label {
+                            Text(model.phoneName)
+                                .lineLimit(1)
+                        } icon: {
+                            Image(systemName: "iphone")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let pairing = model.pairing {
+                        if model.usesGroup {
+                            ForEach(model.devices.wire.filter { $0.live && $0.id != pairing.deviceID }) { device in
+                                let conflict = model.devices.setAside(device.id, own: pairing.deviceID)
+                                let online = !conflict && model.deviceOnline(device.id)
+                                LabeledContent {
+                                    Text(conflict ? "Uses another Google account" : (online ? "Online" : "Offline"))
+                                        .foregroundStyle(online ? Theme.online : Color.secondary)
+                                } label: {
+                                    Label {
+                                        Text(device.name.v)
+                                            .lineLimit(1)
+                                    } icon: {
+                                        Image(systemName: device.kind == "computer" ? "desktopcomputer" : "iphone")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .swipeActions {
+                                    Button("Remove", role: .destructive) { selectedDevice = device }
+                                }
+                                .contextMenu {
+                                    Button("Remove", role: .destructive) { selectedDevice = device }
+                                }
+                            }
+                        } else {
                             LabeledContent {
-                                Text(conflict ? "Uses another Google account" : (online ? "Online" : "Offline"))
-                                    .foregroundStyle(online ? Color.green : Color.secondary)
+                                Text(model.connected ? "Online" : model.connectionState.label)
+                                    .foregroundStyle(model.connected ? Theme.online : Color.secondary)
                             } label: {
                                 Label {
-                                    Text(device.name.v)
+                                    Text(pairing.pcName ?? "Computer")
                                         .lineLimit(1)
                                 } icon: {
-                                    Image(systemName: device.kind == "computer" ? "desktopcomputer" : "iphone")
+                                    Image(systemName: "desktopcomputer")
                                         .foregroundStyle(.secondary)
                                 }
                             }
-                            .swipeActions {
-                                Button("Remove", role: .destructive) { selectedDevice = device }
-                            }
-                            .contextMenu {
-                                Button("Remove", role: .destructive) { selectedDevice = device }
+                        }
+                        if let lastSync = model.lastSync {
+                            LabeledContent("Last Sync") {
+                                TimelineView(.periodic(from: .now, by: 30)) { context in
+                                    Text(relativeSyncTime(lastSync, now: context.date))
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
+                        Button { model.syncNow() } label: {
+                            Text("Sync Now").fontWeight(.medium)
+                        }
+                        if model.usesGroup {
+                            Button { scan() } label: {
+                                Text("Scan a Computer's Code").fontWeight(.medium)
+                            }
+                        }
+                        Button("Leave", role: .destructive) { removing = true }
                     } else {
-                        LabeledContent {
-                            Text(model.connected ? "Online" : model.connectionState.label)
-                                .foregroundStyle(model.connected ? Color.green : Color.secondary)
-                        } label: {
-                            Label {
-                                Text(pairing.pcName ?? "Computer")
-                                    .lineLimit(1)
-                            } icon: {
-                                Image(systemName: "desktopcomputer")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    if let lastSync = model.lastSync {
-                        LabeledContent("Last Sync") {
-                            TimelineView(.periodic(from: .now, by: 30)) { context in
-                                Text(relativeSyncTime(lastSync, now: context.date))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    Button { model.syncNow() } label: {
-                        Text("Sync Now").foregroundStyle(Color.blue)
-                    }
-                    if model.usesGroup {
                         Button { scan() } label: {
-                            Text("Scan a Computer's Code").foregroundStyle(Color.blue)
+                            Text("Scan a Computer's Code").fontWeight(.medium)
                         }
                     }
-                    Button("Leave", role: .destructive) { removing = true }
-                } else {
-                    Button { scan() } label: {
-                        Text("Scan a Computer's Code").foregroundStyle(Color.blue)
-                    }
                 }
-            }
-            CloudBackupSection(model: model)
-            Section {
-                Button {
-                    choosingCopy = true
-                } label: {
-                    if restoring {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("Restoring…").foregroundStyle(.secondary)
+                CloudBackupSection(model: model)
+                Section {
+                    Button {
+                        choosingCopy = true
+                    } label: {
+                        if restoring {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("Restoring…").foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text("Restore from a Copy")
+                                .fontWeight(.medium)
+                                .foregroundStyle(model.canRestoreCopy ? Theme.ink : Color.secondary)
                         }
-                    } else {
-                        Text("Restore from a Copy")
-                            .foregroundStyle(model.canRestoreCopy ? Color.blue : Color.secondary)
                     }
+                    .disabled(!model.canRestoreCopy || restoring)
+                } footer: {
+                    Text(model.canRestoreCopy
+                         ? "Replaces everything on this iPhone with a copy you saved."
+                         : "Replaces everything on this iPhone with a copy you saved. Sign out and leave your devices first.")
                 }
-                .disabled(!model.canRestoreCopy || restoring)
-            } footer: {
-                Text(model.canRestoreCopy
-                     ? "Replaces everything on this iPhone with a copy you saved."
-                     : "Replaces everything on this iPhone with a copy you saved. Sign out and leave your devices first.")
+                Section("About") {
+                    LabeledContent("Slipstream", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
+                }
             }
-            Section("About") {
-                LabeledContent("Slipstream", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
-            }
+            .listRowBackground(Theme.card)
         }
+        .themedList()
         .navigationTitle("Settings")
         .fileImporter(isPresented: $choosingCopy, allowedContentTypes: [.zip]) { result in
             guard let url = try? result.get(), url.startAccessingSecurityScopedResource() else { return }
@@ -773,7 +623,7 @@ struct SettingsView: View {
     }
 }
 
-private func relativeSyncTime(_ date: Date, now: Date) -> String {
+func relativeSyncTime(_ date: Date, now: Date) -> String {
     let diff = max(0, Int(now.timeIntervalSince(date)))
     if diff < 45 { return "Just now" }
     if diff < 3600 { return "\(max(1, diff / 60)) min ago" }
@@ -793,7 +643,6 @@ private func isCloudWarning(_ info: CloudBackup.ViewState) -> Bool {
 
 private struct CloudBackupSection: View {
     @ObservedObject var model: ShelfModel
-    var onboarding = false
     @State private var signingOut = false
 
     private var hasOtherDevices: Bool {
@@ -815,12 +664,12 @@ private struct CloudBackupSection: View {
                         if !shownStatus.isEmpty {
                             Text(shownStatus)
                                 .font(.footnote)
-                                .foregroundStyle(isCloudWarning(info) ? Color.orange : Color.secondary)
+                                .foregroundStyle(isCloudWarning(info) ? Theme.warning : Color.secondary)
                         }
                     }
                 } icon: {
                     Image(systemName: "icloud")
-                        .foregroundStyle(Color.blue)
+                        .foregroundStyle(.secondary)
                 }
                 if info.needsSignIn {
                     signInButton("Sign In Again", withIcon: false)
@@ -829,8 +678,8 @@ private struct CloudBackupSection: View {
                     Button {
                         model.syncCloudNow()
                     } label: {
-                        Text("Sync Now")
-                            .foregroundStyle(busy ? Color.blue.opacity(0.45) : Color.blue)
+                        Text("Sync Now").fontWeight(.medium)
+                            .foregroundStyle(busy ? Theme.ink3 : Theme.ink)
                     }
                     .disabled(busy)
                 }
@@ -841,16 +690,14 @@ private struct CloudBackupSection: View {
                 if !info.status.isEmpty {
                     Text(info.status)
                         .font(.footnote)
-                        .foregroundStyle(Color.orange)
+                        .foregroundStyle(Theme.warning)
                 }
             }
         } header: {
-            if !onboarding { Text("Cloud Backup") }
+            Text("Cloud Backup")
         } footer: {
             if model.cloudState.email == nil {
-                if onboarding {
-                    Text("Gets the collections you back up. Your files are stored in your Google Drive without additional encryption from Slipstream.")
-                } else if hasOtherDevices {
+                if hasOtherDevices {
                     Text("Sign in with the same Google account as your other devices to keep your collections in sync away from home. Each device signs in on its own. Your files are stored in your Google Drive without additional encryption from Slipstream.")
                 } else {
                     Text("Back up your collections and keep them in sync away from home. Your files are stored in your Google Drive without additional encryption from Slipstream.")
@@ -879,13 +726,9 @@ private struct CloudBackupSection: View {
                         .foregroundStyle(.secondary)
                 }
             } else if withIcon {
-                Label {
-                    Text(title).foregroundStyle(Color.blue)
-                } icon: {
-                    Image(systemName: "icloud").foregroundStyle(Color.blue)
-                }
+                Label(title, systemImage: "icloud").fontWeight(.medium)
             } else {
-                Text(title).foregroundStyle(Color.blue)
+                Text(title).fontWeight(.medium)
             }
         }
         .disabled(model.cloudState.signingIn)

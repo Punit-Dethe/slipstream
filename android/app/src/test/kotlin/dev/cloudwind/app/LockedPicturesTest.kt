@@ -67,7 +67,7 @@ class LockedPicturesTest {
     }
 
     private fun home(dark: Boolean, ui: UiState) = picture(dark) {
-        ShelfHomeScreen(ui = ui, onOpenClips = {}, onNewCollection = {}, onEditCollection = {}, onOpenSettings = {}, onSyncNow = {})
+        ShelfHomeScreen(ui = ui, onOpenClips = {}, onOpenCollections = {}, onNewCollection = {}, onEditCollection = {}, onOpenSettings = {}, onSyncNow = {})
     }
     @Test fun home_dark() = home(true, ui)
     @Test fun home_light() = home(false, ui)

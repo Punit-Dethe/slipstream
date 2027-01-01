@@ -15,11 +15,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,7 +26,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -46,39 +43,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.cloudwind.app.CLIP_PROTECTED
 import dev.cloudwind.app.CLIP_VIDEO
+import dev.cloudwind.app.DROPPED_TO_YOU
 import dev.cloudwind.app.HomeActions
-import dev.cloudwind.app.PendingShelfOp
 import dev.cloudwind.app.ShelfMirrorEngine
 import dev.cloudwind.app.UiState
 import dev.cloudwind.app.clipType
-import dev.cloudwind.app.formatBytes
-import dev.cloudwind.app.isRichTextClip
 import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
 
 /**
  * 2-column Clips Grid (All / Favorites / Collection / Type) with search, type filter chips,
- * and lazy thumbnail loading. Also renders the dedicated "From your PC" view.
+ * and lazy thumbnail loading. Also renders the dedicated "Dropped to you" view.
  */
 @Composable
 fun ClipsGridScreen(
@@ -131,7 +118,7 @@ fun ClipsGridScreen(
     val screenTitle = when (filter) {
         ClipsFilter.All -> "All"
         ClipsFilter.Favorites -> "Favorites"
-        ClipsFilter.FromPc -> if (ui.pcName.isNotBlank()) "From ${ui.pcName}" else "From your computer"
+        ClipsFilter.FromPc -> DROPPED_TO_YOU
         is ClipsFilter.Collection -> collection?.name ?: "Collection"
         is ClipsFilter.Type -> kindLabel(filter.kind)
     }
@@ -174,40 +161,7 @@ fun ClipsGridScreen(
                 .fillMaxSize()
                 .statusBarsPadding(),
         ) {
-        // ---- Top Navigation Row ----
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = "Back"
-                        role = Role.Button
-                    }
-                    .springClickable(onClick = onBack),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(col.pillBg)
-                        .border(0.5.dp, col.cardBorder, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    BackArrowIcon(col.ink1, Modifier.size(16.dp))
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
+        PageBar(screenTitle, onBack) {
                 if (filter == ClipsFilter.All && ui.sharedCollections && onEditAll != null) {
                     Box(
                         modifier = Modifier
@@ -271,34 +225,13 @@ fun ClipsGridScreen(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(if (searchOpen) col.blue else col.pillBg)
+                            .background(if (searchOpen) col.accent else col.pillBg)
                             .border(0.5.dp, col.cardBorder, CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        SearchIcon(if (searchOpen) Color.White else col.ink1, Modifier.size(16.dp))
+                        SearchIcon(if (searchOpen) col.onAccent else col.ink1, Modifier.size(16.dp))
                     }
                 }
-            }
-        }
-
-        // ---- Large Title ----
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = screenTitle,
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.9).sp,
-                color = col.ink1,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
         }
 
         AnimatedContent(
@@ -336,7 +269,7 @@ fun ClipsGridScreen(
                         onValueChange = { searchQuery = it },
                         singleLine = true,
                         textStyle = TextStyle(color = col.ink1, fontSize = 15.sp),
-                        cursorBrush = SolidColor(col.blue),
+                        cursorBrush = SolidColor(col.accent),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -456,7 +389,7 @@ fun ClipsGridScreen(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
+                columns = GridCells.Adaptive(150.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .navigationBarsPadding(),
@@ -466,8 +399,8 @@ fun ClipsGridScreen(
                     top = 4.dp,
                     bottom = if (isCategoryScreen) FabScrollClearance else 28.dp,
                 ),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(filtered, key = { it.id }) { item ->
                     if (item.has_thumb && !item.locked && item.id !in ui.shelfThumbPaths) {
@@ -507,8 +440,8 @@ private fun FilterPill(
     onClick: () -> Unit,
 ) {
     val col = CwTheme.colors
-    val bg = if (selected) col.blue else col.pillBg
-    val fg = if (selected) Color.White else col.ink1
+    val bg = if (selected) col.accent else col.pillBg
+    val fg = if (selected) col.onAccent else col.ink1
     Box(
         modifier = Modifier
             .heightIn(min = 48.dp)
@@ -521,7 +454,6 @@ private fun FilterPill(
                 .heightIn(min = 32.dp)
                 .clip(CircleShape)
                 .background(bg)
-                .then(if (!selected) Modifier.border(0.5.dp, col.cardBorder, CircleShape) else Modifier)
                 .padding(horizontal = 13.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -541,510 +473,6 @@ private fun FilterPill(
 }
 
 @Composable
-fun ClipGridCard(
-    item: ShelfItem,
-    thumbPath: String?,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    mediaUri: String? = null,
-    inCloud: Boolean = false,
-    picture: ByteArray? = null,
-) {
-    val col = CwTheme.colors
-    val shape = RoundedCornerShape(16.dp)
-    val isPending = PendingShelfOp.isPendingId(item.id)
-    val hasTopBadge = item.favorite || inCloud
-    val textTopPad = if (hasTopBadge) 36.dp else 12.dp
-    val bottomEndPad = if (isPending) 18.dp else 0.dp
-
-    val kind = item.clipType
-    val isCode = kind == ShelfSync.KIND_CODE
-    val isRich = item.isRichTextClip
-    val cardSurface = when {
-        isCode && col.isDark -> Color(0xFF15171B)
-        isCode -> Color(0xFFF8F9FB)
-        else -> col.bgCard
-    }
-    val linkThumb = if (kind == ShelfSync.KIND_LINK) rememberShelfThumb(path = thumbPath, data = picture) else null
-    val linkHasFavicon = linkThumb != null && isLinkFavicon(item.image_kind, linkThumb.width, linkThumb.height)
-    val linkHasPreview = linkThumb != null && !linkHasFavicon
-
-    val badgeOnDarkSurface = when (kind) {
-        ShelfSync.KIND_IMAGE, CLIP_VIDEO -> true
-        ShelfSync.KIND_LINK -> linkHasPreview
-        ShelfSync.KIND_COLOR -> {
-            val hex = (item.color ?: item.text ?: "#0A84FF").trim()
-            !useDarkTextOnCardColor(parseHexColor(hex, col.blue), col.bgCard)
-        }
-        else -> false
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(166.dp)
-            .clip(shape)
-            .background(cardSurface)
-            .border(0.5.dp, col.cardBorder, shape)
-            .springClickable(pressedScale = 0.97f, onClick = onClick),
-    ) {
-        when (kind) {
-            CLIP_PROTECTED -> ProtectedCard(item, pendingEndInset = isPending)
-
-            ShelfSync.KIND_COLOR -> {
-                val hex = (item.color ?: item.text ?: "#0A84FF").trim()
-                val swatch = parseHexColor(hex, col.blue)
-                val darkInk = useDarkTextOnCardColor(swatch, col.bgCard)
-                val primaryInk = if (darkInk) Color(0xFF111113) else Color.White
-                val secondaryInk = if (darkInk) Color(0xA6000000) else Color(0xD0FFFFFF)
-                val customTitle = item.custom_title?.takeIf { it.isNotBlank() }
-                val rgbLabel = remember(swatch) { formatRgbLabel(swatch) }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(swatch),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, end = 12.dp + bottomEndPad, top = textTopPad, bottom = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = if (customTitle != null) hex.uppercase() else rgbLabel,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFamily = if (customTitle != null) FontFamily.Monospace else FontFamily.Default,
-                            letterSpacing = 0.2.sp,
-                            color = secondaryInk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = customTitle ?: hex.uppercase(),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = if (customTitle != null) FontFamily.Default else FontFamily.Monospace,
-                            color = primaryInk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-
-            ShelfSync.KIND_IMAGE, CLIP_VIDEO -> {
-                val displayName = item.custom_title?.takeIf { it.isNotBlank() }
-                    ?: item.name?.takeIf { it.isNotBlank() }
-                    ?: kindLabel(kind)
-                val mediaTextShadow = with(LocalDensity.current) {
-                    Shadow(
-                        color = Color(0x99000000),
-                        offset = Offset(0f, 0.75.dp.toPx()),
-                        blurRadius = 3.5.dp.toPx(),
-                    )
-                }
-                Box(Modifier.fillMaxSize()) {
-                    ShelfThumbImage(
-                        path = thumbPath,
-                        mediaUri = mediaUri,
-                        data = picture,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                        placeholder = {
-                            if (kind == ShelfSync.KIND_IMAGE) {
-                                ArtworkThumbnail(
-                                    art = thumbArtForItem(item.name.orEmpty(), "", false, item.id.hashCode().toLong()),
-                                    modifier = Modifier.fillMaxSize(),
-                                    cornerRadius = 0.dp,
-                                )
-                            } else {
-                                Box(
-                                    Modifier
-                                        .fillMaxSize()
-                                        .background(if (col.isDark) Color(0xFF1D1F24) else Color(0xFFE9ECF2)),
-                                )
-                            }
-                        },
-                    )
-                    if (kind == CLIP_VIDEO) {
-                        VideoPlayBadge(Modifier.align(Alignment.Center))
-                    }
-                    Text(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, end = 12.dp + bottomEndPad, bottom = 12.dp),
-                        text = displayName,
-                        style = TextStyle(
-                            fontSize = 13.sp,
-                            lineHeight = 17.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color.White,
-                            shadow = mediaTextShadow,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            ShelfSync.KIND_LINK -> {
-                val url = item.url ?: item.text.orEmpty()
-                val host = ShelfMirrorEngine.extractHost(url) ?: url
-                val title = item.custom_title?.takeIf { it.isNotBlank() } ?: item.title?.takeIf { it.isNotBlank() }
-                val primary = title ?: host
-                if (linkThumb != null && !linkHasFavicon) {
-                    val mediaTextShadow = with(LocalDensity.current) {
-                        Shadow(
-                            color = Color(0x99000000),
-                            offset = Offset(0f, 0.75.dp.toPx()),
-                            blurRadius = 3.5.dp.toPx(),
-                        )
-                    }
-                    Box(Modifier.fillMaxSize()) {
-                        Image(
-                            bitmap = linkThumb,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        Text(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 12.dp + bottomEndPad, bottom = 12.dp),
-                            text = primary,
-                            style = TextStyle(
-                                fontSize = 13.sp,
-                                lineHeight = 17.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color.White,
-                                shadow = mediaTextShadow,
-                            ),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(12.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (linkThumb != null) {
-                                Image(
-                                    bitmap = linkThumb,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(RoundedCornerShape(8.dp)),
-                                )
-                            } else {
-                                WebsiteGlobeIcon(modifier = Modifier.size(40.dp))
-                            }
-                        }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(end = bottomEndPad),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Text(
-                                text = primary,
-                                fontSize = 13.5.sp,
-                                lineHeight = 17.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = col.ink1,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (title != null && host.isNotBlank() && !host.equals(title, ignoreCase = true)) {
-                                Text(
-                                    text = host,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    letterSpacing = 0.2.sp,
-                                    color = if (col.isDark) Color(0xFFB9BEC8) else col.ink2,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            ShelfSync.KIND_FILE -> {
-                val family = remember(item.name, item.mime) { classifyFileFamily(item.name, item.mime) }
-                val extBadge = remember(item.name, item.mime) { fileExtensionBadge(item.name, item.mime) }
-                val displayName = item.custom_title?.takeIf { it.isNotBlank() }
-                    ?: item.name?.takeIf { it.isNotBlank() }
-                    ?: "File"
-                val footerMeta = listOfNotNull(
-                    extBadge,
-                    item.size.takeIf { it > 0L }?.let(::formatBytes),
-                ).joinToString(" · ")
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        FileCardGlyph(
-                            family = family,
-                            modifier = Modifier.size(40.dp),
-                        )
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(end = bottomEndPad),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Text(
-                            text = displayName,
-                            fontSize = 13.5.sp,
-                            lineHeight = 17.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = col.ink1,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = footerMeta,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            letterSpacing = 0.2.sp,
-                            color = if (col.isDark) Color(0xFFB9BEC8) else col.ink2,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-
-            ShelfSync.KIND_CODE -> {
-                val rawCode = (item.text ?: item.title ?: item.name ?: "").trim()
-                val lang = remember(rawCode) { detectCodeLanguage(rawCode) }
-                val customTitle = item.custom_title?.takeIf { it.isNotBlank() }
-                val codeLineHeightDp = with(LocalDensity.current) { 16.sp.toDp() }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 12.dp, end = 12.dp, top = textTopPad, bottom = 12.dp),
-                ) {
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.BottomStart,
-                    ) {
-                        val fitLines = (maxHeight / codeLineHeightDp).toInt().coerceAtLeast(1)
-                        val highlighted = remember(rawCode, col.isDark, fitLines) {
-                            highlightCode(rawCode, isDark = col.isDark, maxLines = fitLines, maxLineChars = 96)
-                        }
-                        Text(
-                            modifier = Modifier.fillMaxWidth(),
-                            text = if (highlighted.isNotEmpty()) highlighted else AnnotatedString("(empty)"),
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = fitLines,
-                            softWrap = false,
-                            overflow = TextOverflow.Clip,
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(end = bottomEndPad),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        if (customTitle != null) {
-                            Text(
-                                text = customTitle,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = col.ink1,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            CodeTypeIcon(
-                                tint = if (col.isDark) Color(0xFFC5A4ED) else Color(0xFF8250DF),
-                                modifier = Modifier.size(11.dp),
-                            )
-                            Text(
-                                text = lang,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                letterSpacing = 0.2.sp,
-                                color = if (col.isDark) Color(0xFFB9BEC8) else col.ink2,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-
-            else -> {
-                val body = (item.text ?: item.title ?: item.name ?: "").trim()
-                val customTitle = item.custom_title?.takeIf { it.isNotBlank() }
-                if (isRich && customTitle == null) {
-                    val richStyled = remember(item.rich_html, col.isDark) {
-                        parseRichHtmlToAnnotatedString(item.rich_html, col.isDark, col.ink1, maxBlocks = 6)
-                    }
-                    val richLineHeightDp = with(LocalDensity.current) { 19.sp.toDp() }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(start = 12.dp, end = 12.dp, top = textTopPad, bottom = 12.dp),
-                    ) {
-                        BoxWithConstraints(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            contentAlignment = Alignment.BottomStart,
-                        ) {
-                            val fitLines = (maxHeight / richLineHeightDp).toInt().coerceAtLeast(1)
-                            if (richStyled != null) {
-                                Text(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    text = richStyled,
-                                    lineHeight = 19.sp,
-                                    maxLines = fitLines,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            } else {
-                                Text(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    text = body.ifEmpty { "(empty)" },
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 19.sp,
-                                    color = col.ink1,
-                                    maxLines = fitLines,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(end = bottomEndPad),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Text(
-                                text = "Aa",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Serif,
-                                color = if (col.isDark) Color(0xFF6CB4FF) else Color(0xFF0969DA),
-                            )
-                            Text(
-                                text = "Rich Text",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                letterSpacing = 0.2.sp,
-                                color = if (col.isDark) Color(0xFFB9BEC8) else col.ink2,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                } else {
-                    val bodyLineHeightDp = with(LocalDensity.current) { 18.5.sp.toDp() }
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(start = 12.dp, end = 12.dp, top = textTopPad, bottom = 12.dp),
-                        contentAlignment = Alignment.BottomStart,
-                    ) {
-                        val fitLines = (maxHeight / bodyLineHeightDp).toInt().coerceAtLeast(1)
-                        Text(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(end = bottomEndPad),
-                            text = customTitle ?: body.ifEmpty { "(empty)" },
-                            fontSize = 13.5.sp,
-                            lineHeight = 18.5.sp,
-                            fontWeight = if (customTitle != null) FontWeight.SemiBold else FontWeight.Normal,
-                            color = col.ink1,
-                            maxLines = fitLines,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-
-        if (isPending) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(10.dp)
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(col.amberSolid)
-                    .border(0.75.dp, Color(0x40000000), CircleShape)
-                    .semantics { contentDescription = "Waiting to sync" },
-            )
-        }
-
-        if (inCloud) {
-            InCloudMark(
-                modifier = Modifier.align(Alignment.TopStart).padding(9.dp),
-                onMedia = badgeOnDarkSurface,
-            )
-        }
-
-        // Top-right favorite star badge
-        if (item.favorite) {
-            val useDarkStarPlate = col.isDark || badgeOnDarkSurface || kind == ShelfSync.KIND_COLOR
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(9.dp)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(if (useDarkStarPlate) Color(0x8C000000) else Color(0x14000000)),
-                contentAlignment = Alignment.Center,
-            ) {
-                StarIcon(
-                    tint = if (useDarkStarPlate) Color(0xFFFFB31A) else Color(0xFFD99100),
-                    filled = true,
-                    modifier = Modifier.size(12.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun FromPcFullScreen(
     ui: UiState,
     a: HomeActions,
@@ -1056,47 +484,9 @@ private fun FromPcFullScreen(
             .fillMaxSize()
             .background(col.bgApp)
             .statusBarsPadding()
-            .padding(horizontal = 16.dp)
             .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = "Back"
-                        role = Role.Button
-                    }
-                    .springClickable(onClick = onBack),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(col.pillBg)
-                        .border(0.5.dp, col.cardBorder, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    BackArrowIcon(col.ink1, Modifier.size(16.dp))
-                }
-            }
-        }
-        Text(
-            text = if (ui.pcName.isNotBlank()) "From ${ui.pcName}" else "From your computer",
-            fontSize = 30.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.9).sp,
-            color = col.ink1,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        FromPcCard(ui = ui, a = a)
+        PageBar(DROPPED_TO_YOU, onBack)
+        Box(Modifier.padding(horizontal = Margin)) { FromPcCard(ui = ui, a = a) }
     }
 }

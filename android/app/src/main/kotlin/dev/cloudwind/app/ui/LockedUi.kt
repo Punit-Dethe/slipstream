@@ -121,61 +121,7 @@ internal fun LockedCollectionNotice(name: String, hasKey: Boolean, onUnlock: () 
     }
 }
 
-/** The card of a protected item: its title and what kind it is, and nothing of what is in it. */
-@Composable
-internal fun ProtectedCard(
-    item: ShelfItem,
-    unlocked: Boolean = false,
-    pendingEndInset: Boolean = false,
-) {
-    val col = CwTheme.colors
-    val title = item.custom_title?.takeIf { it.isNotBlank() }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(12.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (unlocked) {
-                SecretUnlockedIcon(Modifier.size(40.dp))
-            } else {
-                SecretLockIcon(Modifier.size(40.dp))
-            }
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(end = if (pendingEndInset) 18.dp else 0.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Text(
-                text = title ?: secretLabel(item),
-                fontSize = 13.5.sp,
-                lineHeight = 17.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = col.ink1,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = if (title != null) secretLabel(item) else "Protected",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.2.sp,
-                color = if (col.isDark) Color(0xFFB9BEC8) else col.ink2,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-/** The same in the sheet of the item. */
+/** What a protected item shows in its sheet: its title and what kind it is, and nothing of what is in it. */
 @Composable
 internal fun ProtectedHero(item: ShelfItem, onShow: (() -> Unit)?) {
     val col = CwTheme.colors

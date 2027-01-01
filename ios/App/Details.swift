@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 
 private func menuSwatchImage(_ hex: String) -> UIImage {
-    let color = collectionSwatchUIColor(hex) ?? UIColor(BrandColor.blue)
+    let color = collectionSwatchUIColor(hex) ?? UIColor.systemGray
     let size = CGSize(width: 14, height: 14)
     return UIGraphicsImageRenderer(size: size).image { ctx in
         color.setFill()
@@ -42,7 +42,7 @@ func swatch(_ value: String?) -> Color? {
 
 /// Matches desktop `use_dark_text_on_card` (`crates/cloudwind-shelf-ui/src/format.rs`):
 /// at relative luminance 0.19, `#111113` and white have nearly equal WCAG contrast.
-private func useDarkTextOnCardColor(_ value: String?, isDarkBackground: Bool) -> Bool {
+func useDarkTextOnCardColor(_ value: String?, isDarkBackground: Bool) -> Bool {
     guard let c = swatchRGBA(value) else { return false }
     let bg: (Double, Double, Double) = isDarkBackground ? (0x1C / 255, 0x1C / 255, 0x1E / 255) : (1, 1, 1)
     func linearize(_ fg: Double, _ bgC: Double) -> Double {
@@ -53,7 +53,7 @@ private func useDarkTextOnCardColor(_ value: String?, isDarkBackground: Bool) ->
     return lum > 0.19
 }
 
-private func hexRGBReadout(_ value: String?) -> String? {
+func hexRGBReadout(_ value: String?) -> String? {
     guard let c = swatchRGBA(value) else { return nil }
     let r = Int((c.r * 255).rounded())
     let g = Int((c.g * 255).rounded())
@@ -64,7 +64,7 @@ private func hexRGBReadout(_ value: String?) -> String? {
     return String(format: "rgba(%d, %d, %d, %.2f)", r, g, b, c.a)
 }
 
-private func isLinkFavicon(imageKind: String?, image: UIImage) -> Bool {
+func isLinkFavicon(imageKind: String?, image: UIImage) -> Bool {
     if imageKind?.lowercased() == "favicon" { return true }
     if imageKind?.lowercased() == "preview" { return false }
     let w = image.size.width * image.scale
@@ -88,14 +88,14 @@ func clipIcon(_ kind: String, _ mime: String?) -> String {
     }
 }
 
-private func isCodeClip(_ clip: Clip) -> Bool {
+func isCodeClip(_ clip: Clip) -> Bool {
     if clip.kind == "code" { return true }
     guard clip.kind == "text", clip.has_rich != true, (clip.rich_html ?? "").isEmpty,
           let text = clip.text, !text.isEmpty else { return false }
     return looksLikeCode(text)
 }
 
-private func isRichTextClip(_ clip: Clip) -> Bool {
+func isRichTextClip(_ clip: Clip) -> Bool {
     guard clip.kind == "text" else { return false }
     return clip.has_rich == true || !(clip.rich_html ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 }
@@ -108,17 +108,6 @@ private func rgb(_ hex: UInt32, _ alpha: Double = 1) -> Color {
 }
 
 private enum CardPalette {
-    static let fileTop = rgb(0x191A1D)
-    static let fileMid = rgb(0x16171A)
-    static let fileBottom = rgb(0x141518)
-    static let codeTop = rgb(0x14161A)
-    static let codeBottom = rgb(0x111317)
-    static let codeSurfaceDark = rgb(0x18191D)
-    static let codeSurfaceLight = rgb(0xF8F9FB)
-
-    static let border = Color.white.opacity(0.07)
-    static let borderLight = Color.black.opacity(0.08)
-
     static let metallicStopsDark = [rgb(0xD8DDE4), rgb(0xA0A8B4), rgb(0xC7CED8), rgb(0x9099A7)]
     static let metallicStopsLight = [rgb(0x6B7688), rgb(0x444E5E), rgb(0x667183), rgb(0x37404F)]
     static let globeStopsDark = [rgb(0xDCE1E8), rgb(0xBBC2CC), rgb(0x9AA3B0), rgb(0xC5CCD5), rgb(0x939BA8)]
@@ -195,7 +184,7 @@ private enum FileFamily {
     }
 }
 
-private struct MetallicFileGlyph: View {
+struct MetallicFileGlyph: View {
     var name: String? = nil
     var mime: String? = nil
     var symbol: String? = nil
@@ -286,13 +275,13 @@ private func fileExtensionBadge(name: String?, mime: String?) -> String? {
     return nil
 }
 
-private func fileFooter(name: String?, mime: String?, size: Int64) -> String {
+func fileFooter(name: String?, mime: String?, size: Int64) -> String {
     let ext = fileExtensionBadge(name: name, mime: mime)
     let bytes = size > 0 ? ByteCountFormatter.string(fromByteCount: size, countStyle: .file) : nil
     return [ext, bytes].compactMap { $0 }.joined(separator: " · ")
 }
 
-private func detectCodeLanguage(_ raw: String) -> String {
+func detectCodeLanguage(_ raw: String) -> String {
     let sample = String(raw.prefix(1200))
     let trimmed = sample.trimmingCharacters(in: .whitespacesAndNewlines)
     if (trimmed.hasPrefix("{") && trimmed.hasSuffix("}")) || (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")) {
@@ -338,7 +327,7 @@ private func dedentLines(_ raw: String, maxLines: Int) -> [String] {
     }
 }
 
-private func highlightCode(_ raw: String, maxLines: Int, isDark: Bool = true) -> AttributedString {
+func highlightCode(_ raw: String, maxLines: Int, isDark: Bool) -> AttributedString {
     let cDefault = isDark ? CardPalette.codeDefault : CardPalette.codeDefaultLight
     let cKeyword = isDark ? CardPalette.codeKeyword : CardPalette.codeKeywordLight
     let cFunction = isDark ? CardPalette.codeFunction : CardPalette.codeFunctionLight
@@ -431,7 +420,7 @@ private func decodeHTMLEntities(_ text: String) -> String {
         .replacingOccurrences(of: "&apos;", with: "'")
 }
 
-private func parseRichHTML(_ html: String, fallback: String, baseSize: CGFloat = 14, isDark: Bool = true) -> AttributedString {
+func parseRichHTML(_ html: String, fallback: String, baseSize: CGFloat = 14, isDark: Bool) -> AttributedString {
     let bounded = String(html.prefix(4096))
     let linkColor = isDark ? CardPalette.richLink : CardPalette.richLinkLight
     var result = AttributedString()
@@ -535,6 +524,8 @@ struct ClipGrid: View {
     @ObservedObject var model: ShelfModel
     var mode: ClipGridMode
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .subheadline) private var cardScale: CGFloat = 1
     @State private var selection: Clip?
     @State private var search = ""
     @State private var renaming = false
@@ -608,8 +599,8 @@ struct ClipGrid: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle(navigationTitle)
+        .background(Theme.page.ignoresSafeArea())
+        .titleBesideBack(navigationTitle)
         .onAppear {
             if closed != nil { model.attempt { try await model.openLocked() } }
             if model.demo == "--screenshot-protected-item" { selection = model.shelf.items["protected-0"] }
@@ -711,19 +702,22 @@ struct ClipGrid: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding([.horizontal, .top], 16)
+                    .padding(.horizontal, Theme.pageMargin)
+                    .padding(.top, 12)
             }
             if clips.isEmpty {
                 ContentUnavailableView(search.isEmpty ? "No Items" : "No Results", systemImage: emptyIcon)
                     .padding(.top, 70)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 12)], spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 280 : 155), spacing: 12)], spacing: 12) {
                     ForEach(clips) { clip in
-                        Button { selection = clip } label: { ClipTile(model: model, clip: clip) }
-                            .buttonStyle(.plain)
+                        Button { selection = clip } label: { ClipCard(clip, in: model) }
+                            .buttonStyle(CardButtonStyle())
+                            .frame(height: 168 * min(cardScale, 1.5))
                     }
                 }
-                .padding(16)
+                .padding(.horizontal, Theme.pageMargin)
+                .padding(.vertical, 12)
             }
         }
     }
@@ -750,7 +744,7 @@ struct CategorySyncSheet: View {
         NavigationStack {
             if exists {
                 Form {
-                    Section {
+                    Group {
                         Toggle("Sync with your devices", isOn: Binding(
                             get: { shared },
                             set: { model.setCategoryShared(categoryID, $0) }
@@ -765,7 +759,10 @@ struct CategorySyncSheet: View {
                         ))
                         .disabled(!shared)
                     }
+                    .tint(Color(uiColor: .systemGreen))
+                    .listRowBackground(Theme.card)
                 }
+                .themedList()
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -791,365 +788,6 @@ struct CategorySyncSheet: View {
     }
 }
 
-// MARK: - Clip Tile (Matched to Desktop Cards)
-
-private struct ClipTile: View {
-    @ObservedObject var model: ShelfModel
-    var clip: Clip
-    @State private var thumbnail: UIImage?
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var isDark: Bool { colorScheme == .dark }
-    private var displayedThumb: UIImage? { thumbnail ?? clip.picture.flatMap(UIImage.init) }
-    private var isVideo: Bool { clip.mime?.hasPrefix("video/") == true }
-    private var isVideoOrImage: Bool {
-        clip.kind == "image" || clip.mime?.hasPrefix("image/") == true || isVideo
-    }
-    private var isColorCard: Bool {
-        clip.kind == "color" && swatch(clip.color ?? clip.text) != nil
-    }
-    private var linkThumbIsFavicon: Bool {
-        guard clip.kind == "link", let img = displayedThumb else { return false }
-        return isLinkFavicon(imageKind: clip.image_kind, image: img)
-    }
-    private var linkHasPreview: Bool {
-        clip.kind == "link" && displayedThumb != nil && !linkThumbIsFavicon
-    }
-    private var isRemoteCloud: Bool { model.cloudFileIsRemote(clip) }
-    private var hasTopBadge: Bool { clip.favorite || isRemoteCloud }
-    private var textTopPad: CGFloat { hasTopBadge ? 34 : 12 }
-    private var cardSurface: Color { Color(uiColor: .secondarySystemGroupedBackground) }
-    private var codeSurface: Color { isDark ? CardPalette.codeSurfaceDark : CardPalette.codeSurfaceLight }
-    private var cardBorder: Color { isDark ? CardPalette.border : CardPalette.borderLight }
-
-    private var badgeOnDarkSurface: Bool {
-        if isVideoOrImage || linkHasPreview { return true }
-        if isColorCard {
-            return !useDarkTextOnCardColor(clip.color ?? clip.text, isDarkBackground: isDark)
-        }
-        return false
-    }
-
-    var body: some View {
-        Group {
-            if clip.isProtected && !clip.isOpened {
-                protectedTile
-            } else if isColorCard {
-                colorTile
-            } else if isVideoOrImage {
-                mediaTile
-            } else if clip.kind == "link" {
-                linkTile
-            } else if clip.kind == "file" {
-                fileTile
-            } else if isCodeClip(clip) {
-                codeTile
-            } else if isRichTextClip(clip) {
-                richTextTile
-            } else {
-                textTile
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 164)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(cardBorder, lineWidth: 0.8)
-        )
-        .overlay(alignment: .topLeading) {
-            if isRemoteCloud {
-                let darkPlate = isDark || badgeOnDarkSurface
-                Image(systemName: "icloud")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(darkPlate ? Color.white.opacity(0.92) : Color(red: 0x3C / 255, green: 0x44 / 255, blue: 0x52 / 255))
-                    .frame(width: 22, height: 22)
-                    .background(darkPlate ? Color.black.opacity(0.52) : Color.white.opacity(0.92), in: Circle())
-                    .overlay(
-                        Circle()
-                            .strokeBorder(darkPlate ? Color.clear : Color.black.opacity(0.14), lineWidth: 0.5)
-                    )
-                    .padding(9)
-                    .accessibilityLabel("In Google Drive")
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            if clip.favorite {
-                let darkPlate = isDark || badgeOnDarkSurface || isColorCard
-                Image(systemName: "star.fill")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(darkPlate ? Color(red: 1, green: 0xB3 / 255, blue: 0x1A / 255) : Color(red: 0xD9 / 255, green: 0x91 / 255, blue: 0))
-                    .frame(width: 22, height: 22)
-                    .background(darkPlate ? Color.black.opacity(0.55) : Color.black.opacity(0.08), in: Circle())
-                    .padding(9)
-                    .accessibilityLabel("Favorite")
-            }
-        }
-        .task(id: "\(clip.updated)-\(model.connected)-\(model.hasThumbnail(clip))") {
-            if let picture = clip.picture { thumbnail = UIImage(data: picture) }
-            guard model.hasThumbnail(clip),
-                  let url = try? await model.clipFile(clip, thumbnail: true) else { return }
-            thumbnail = UIImage(contentsOfFile: url.path)
-        }
-    }
-
-    /// Shared frame for icon-centred cards (protected items, files, and links without a preview image).
-    private func iconTile<Icon: View>(
-        title: String,
-        subtitle: String? = nil,
-        truncation: Text.TruncationMode = .tail,
-        @ViewBuilder icon: () -> Icon
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Color.clear
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay { icon() }
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .truncationMode(truncation)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .layoutPriority(1)
-        }
-        .padding(12)
-        .background(cardSurface)
-    }
-
-    /// Shared frame for full-bleed artwork (pictures, videos, link previews) with a tight-shadow caption.
-    private func fullBleedTile<Artwork: View>(
-        caption: String,
-        lines: Int = 1,
-        @ViewBuilder artwork: () -> Artwork
-    ) -> some View {
-        ZStack(alignment: .bottomLeading) {
-            Color.clear
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay { artwork() }
-                .clipped()
-
-            Text(caption)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.white)
-                .lineLimit(lines)
-                .shadow(color: Color.black.opacity(0.60), radius: 3.5, x: 0, y: 0.75)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 12)
-        }
-        .background(cardSurface)
-    }
-
-    private var protectedTile: some View {
-        iconTile(title: clip.label, subtitle: clip.custom_title == nil ? "Protected" : (clip.title ?? "Protected")) {
-            MetallicFileGlyph(symbol: "lock", size: 38)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Protected")
-    }
-
-    /// Flat solid colour swatch with auto-contrast text (no dark bottom scrim).
-    private var colorTile: some View {
-        let rawHex = (clip.color ?? clip.text ?? "#0A84FF").trimmingCharacters(in: .whitespacesAndNewlines)
-        let fill = swatch(rawHex) ?? BrandColor.blue
-        let darkInk = useDarkTextOnCardColor(rawHex, isDarkBackground: isDark)
-        let primaryInk = darkInk ? rgb(0x111113) : Color.white
-        let secondaryInk = darkInk ? Color.black.opacity(0.65) : Color.white.opacity(0.82)
-        let customTitle = clip.custom_title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-
-        return VStack(alignment: .leading, spacing: 2) {
-            Spacer(minLength: 0)
-            if let secondary = customTitle != nil ? rawHex.uppercased() : hexRGBReadout(rawHex) {
-                Text(secondary)
-                    .font(customTitle != nil ? Font.caption2.weight(.medium).monospaced() : Font.caption2.weight(.medium))
-                    .foregroundStyle(secondaryInk)
-                    .lineLimit(1)
-            }
-            Text(customTitle ?? rawHex.uppercased())
-                .font(customTitle != nil ? Font.subheadline.weight(.semibold) : Font.subheadline.weight(.semibold).monospaced())
-                .foregroundStyle(primaryInk)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 12)
-        .padding(.top, textTopPad)
-        .background(fill)
-    }
-
-    private var mediaTile: some View {
-        let displayName = clip.custom_title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? clip.name?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? clip.label
-        return fullBleedTile(caption: displayName) {
-            Group {
-                if let img = displayedThumb {
-                    Image(uiImage: img).resizable().scaledToFill()
-                } else {
-                    Rectangle()
-                        .fill(isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.05))
-                        .overlay {
-                            if !isVideo {
-                                Image(systemName: "photo")
-                                    .font(.system(size: 26, weight: .light))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                }
-            }
-            .overlay {
-                if isVideo {
-                    ZStack {
-                        Circle().fill(rgb(0x10151F, 0.56)).frame(width: 34, height: 34)
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .offset(x: 1)
-                    }
-                }
-            }
-        }
-    }
-
-    private var linkTile: some View {
-        let host = clip.link?.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
-            ?? clip.url ?? clip.text ?? ""
-        let explicitTitle = clip.custom_title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? clip.title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        let primary = explicitTitle ?? (host.isEmpty ? clip.label : host)
-        let sub = (explicitTitle != nil && !host.isEmpty && host.caseInsensitiveCompare(primary) != .orderedSame) ? host : nil
-
-        return Group {
-            if let img = displayedThumb, !linkThumbIsFavicon {
-                fullBleedTile(caption: primary, lines: 2) {
-                    Image(uiImage: img).resizable().scaledToFill()
-                }
-            } else {
-                iconTile(title: primary, subtitle: sub) {
-                    if let img = displayedThumb, linkThumbIsFavicon {
-                        Image(uiImage: img).resizable().scaledToFit()
-                            .frame(width: 38, height: 38).clipShape(.rect(cornerRadius: 8))
-                    } else {
-                        MetallicFileGlyph(symbol: "globe", size: 38)
-                    }
-                }
-            }
-        }
-    }
-
-    private var fileTile: some View {
-        iconTile(
-            title: clip.custom_title ?? clip.name ?? clip.label,
-            subtitle: fileFooter(name: clip.name ?? clip.label, mime: clip.mime, size: clip.size),
-            truncation: .middle
-        ) {
-            MetallicFileGlyph(name: clip.name ?? clip.label, mime: clip.mime, size: 38)
-        }
-    }
-
-    private var codeTile: some View {
-        let codeText = clip.text ?? clip.label
-        let lang = detectCodeLanguage(codeText)
-        let customTitle = clip.custom_title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        return VStack(alignment: .leading, spacing: 6) {
-            GeometryReader { geo in
-                let fitLines = max(1, Int(floor(geo.size.height / 17)))
-                Text(highlightCode(codeText, maxLines: fitLines, isDark: isDark))
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .lineSpacing(3)
-                    .lineLimit(fitLines)
-                    .multilineTextAlignment(.leading)
-                    .frame(width: geo.size.width, height: geo.size.height, alignment: .bottomLeading)
-                    .clipped()
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                if let customTitle {
-                    Text(customTitle)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-                HStack(spacing: 5) {
-                    Image(systemName: "chevron.left.forwardslash.chevron.right")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(isDark ? CardPalette.codeKeyword : CardPalette.codeKeywordLight)
-                    Text(lang)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .layoutPriority(1)
-        }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 12)
-        .padding(.top, textTopPad)
-        .background(codeSurface)
-    }
-
-    private var richTextTile: some View {
-        let rendered = parseRichHTML(clip.rich_html ?? "", fallback: clip.text ?? clip.label, baseSize: 13.5, isDark: isDark)
-        return VStack(alignment: .leading, spacing: 6) {
-            GeometryReader { geo in
-                let lineH = max(16, UIFontMetrics(forTextStyle: .subheadline).scaledValue(for: 19))
-                let fitLines = max(1, Int(floor(geo.size.height / lineH)))
-                Text(rendered)
-                    .lineLimit(fitLines)
-                    .truncationMode(.tail)
-                    .multilineTextAlignment(.leading)
-                    .frame(width: geo.size.width, height: geo.size.height, alignment: .bottomLeading)
-            }
-
-            HStack(spacing: 5) {
-                Text("Aa")
-                    .font(.system(size: 10, weight: .semibold, design: .serif))
-                    .foregroundStyle(isDark ? CardPalette.richLink : CardPalette.richLinkLight)
-                Text("Rich Text")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .layoutPriority(1)
-        }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 12)
-        .padding(.top, textTopPad)
-        .background(cardSurface)
-    }
-
-    private var textTile: some View {
-        let customTitle = clip.custom_title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        let bodyText = (clip.text ?? clip.label).trimmingCharacters(in: .whitespacesAndNewlines)
-        return GeometryReader { geo in
-            let lineH = max(16, ceil(UIFont.preferredFont(forTextStyle: .subheadline).lineHeight))
-            let fitLines = max(1, Int(floor(geo.size.height / lineH)))
-            Text(customTitle ?? (bodyText.isEmpty ? "(empty)" : bodyText))
-                .font(.subheadline.weight(customTitle != nil ? .semibold : .regular))
-                .foregroundStyle(.primary)
-                .lineLimit(fitLines)
-                .truncationMode(.tail)
-                .multilineTextAlignment(.leading)
-                .frame(width: geo.size.width, height: geo.size.height, alignment: .bottomLeading)
-        }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 12)
-        .padding(.top, textTopPad)
-        .background(cardSurface)
-    }
-}
-
-private extension String {
-    var nilIfEmpty: String? { isEmpty ? nil : self }
-}
-
 // MARK: - Refined Item Detail ("Open Menu")
 
 struct ItemDetail: View {
@@ -1160,6 +798,7 @@ struct ItemDetail: View {
     var place: ClipGridMode? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
     @State private var loadedURL: URL?
     @State private var thumbnail: UIImage?
     @State private var preview: URL?
@@ -1255,7 +894,7 @@ struct ItemDetail: View {
         if let source = current?.source, !source.isEmpty {
             parts.append(source)
         } else if received != nil {
-            parts.append(model.usesGroup ? "From Your Devices" : "From Computer")
+            parts.append(droppedToYou)
         }
         let epoch = current?.created ?? received?.item.created ?? 0
         if epoch > 0 {
@@ -1264,7 +903,7 @@ struct ItemDetail: View {
             formatter.unitsStyle = .short
             parts.append(formatter.localizedString(for: Date(timeIntervalSince1970: seconds), relativeTo: Date()))
         }
-        if fileSize > 0 && (isFileHero || isMedia) {
+        if fileSize > 0 && isMedia {
             parts.append(ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file))
         } else if let bodyText, !isColor && link == nil {
             let words = bodyText.split(whereSeparator: \.isWhitespace).count
@@ -1312,7 +951,7 @@ struct ItemDetail: View {
                 .padding(.top, 12)
                 .padding(.bottom, 24)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(Theme.page.ignoresSafeArea())
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if let current {
@@ -1347,8 +986,8 @@ struct ItemDetail: View {
                             HStack(spacing: 6) {
                                 Circle()
                                     .fill(currentCategory != nil
-                                          ? (collectionDisplayColor(currentCategory?.color) ?? BrandColor.blue)
-                                          : Color.secondary)
+                                          ? (collectionDisplayColor(currentCategory?.color) ?? Theme.ink2)
+                                          : Theme.ink3)
                                     .frame(width: 8, height: 8)
                                 Text(currentCategoriesLabel)
                                     .font(.subheadline.weight(.medium))
@@ -1359,7 +998,7 @@ struct ItemDetail: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                            .background(Theme.card, in: Capsule())
                         }
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
@@ -1367,7 +1006,7 @@ struct ItemDetail: View {
                             model.edit(path(current, "update"), ["favorite": !current.favorite])
                         } label: {
                             Image(systemName: current.favorite ? "star.fill" : "star")
-                                .foregroundStyle(current.favorite ? BrandColor.amber : Color.primary)
+                                .foregroundStyle(current.favorite ? Theme.star : Theme.ink)
                                 .accessibilityLabel(current.favorite ? "Unstar" : "Star")
                         }
                         Menu {
@@ -1409,7 +1048,7 @@ struct ItemDetail: View {
                     }
                 } else {
                     ToolbarItem(placement: .principal) {
-                        Text(model.usesGroup ? "From Your Devices" : "From Computer").font(.headline)
+                        Text(droppedToYou).font(.headline)
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done") { dismiss() }
@@ -1435,10 +1074,9 @@ struct ItemDetail: View {
                 saved = false
             }
             .task(id: current.map { "\($0.updated)-\(model.hasThumbnail($0))" }) {
-                if let picture = current?.picture { thumbnail = UIImage(data: picture) }
-                guard let current, model.hasThumbnail(current), isMedia,
-                      let url = try? await model.clipFile(current, thumbnail: true) else { return }
-                thumbnail = UIImage(contentsOfFile: url.path)
+                guard let current, isMedia || current.kind == "link",
+                      let picture = await model.picture(of: current, pixels: 1200) else { return }
+                thumbnail = picture.image
             }
             .onChange(of: current?.id) { _, id in
                 if clip != nil, id == nil { dismiss() }
@@ -1466,8 +1104,8 @@ struct ItemDetail: View {
     private var heroPreview: some View {
         if isSealed, let current {
             VStack(spacing: 16) {
-                MetallicFileGlyph(symbol: "lock", size: 46)
-                    .padding(.top, 12)
+                MetallicFileGlyph(symbol: "lock", size: 60)
+                    .padding(.top, 26)
                 VStack(spacing: 5) {
                     Text(current.label)
                         .font(.headline)
@@ -1481,74 +1119,59 @@ struct ItemDetail: View {
             }
             .padding(20)
             .frame(maxWidth: .infinity)
-            .background(
-                LinearGradient(
-                    colors: [CardPalette.fileTop, CardPalette.fileMid, CardPalette.fileBottom],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
-                in: .rect(cornerRadius: 18)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(CardPalette.border, lineWidth: 1)
-            )
+            .background(Theme.card, in: .rect(cornerRadius: 22, style: .continuous))
         } else if isColor, let color = swatch(current?.color), let hexCode = current?.color {
-            VStack(alignment: .leading, spacing: 14) {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+            VStack(alignment: .leading, spacing: 16) {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .fill(color)
-                    .frame(height: 140)
+                    .frame(height: 220)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .strokeBorder(Theme.ink.opacity(0.07), lineWidth: 0.5)
                     )
                 VStack(alignment: .leading, spacing: 4) {
                     Text(hexCode.uppercased())
-                        .font(.title3.weight(.semibold).monospaced())
+                        .font(.title2.weight(.semibold))
                         .selectable(!isOpened)
                     if let rgb = hexRGBReadout(hexCode) {
                         Text(rgb)
-                            .font(.subheadline.monospaced())
-                            .foregroundStyle(.secondary)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.ink2)
                             .selectable(!isOpened)
                     }
                 }
             }
-            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
         } else if isMedia {
             VStack(alignment: .leading, spacing: 12) {
                 if let file, isImage, let uiImage = UIImage(contentsOfFile: file.path) {
                     Image(uiImage: uiImage)
                         .resizable()
                         .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: 320)
-                        .clipShape(.rect(cornerRadius: 14))
+                        .clipShape(.rect(cornerRadius: 22, style: .continuous))
+                        .frame(maxWidth: .infinity, maxHeight: 460)
                 } else if let thumbnail {
-                    ZStack {
-                        Image(uiImage: thumbnail)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: 300)
-                            .clipShape(.rect(cornerRadius: 14))
-                        if isVideo {
-                            Image(systemName: "play.circle.fill")
-                                .font(.system(size: 48))
-                                .foregroundStyle(.white.opacity(0.92))
-                                .shadow(radius: 8)
+                    Image(uiImage: thumbnail)
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(.rect(cornerRadius: 22, style: .continuous))
+                        .overlay {
+                            if isVideo {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 21, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .offset(x: 2)
+                                    .frame(width: 58, height: 58)
+                                    .background(Color.black.opacity(0.62), in: Circle())
+                                    .accessibilityHidden(true)
+                            }
                         }
-                    }
+                        .frame(maxWidth: .infinity, maxHeight: 460)
                 } else {
-                    HStack {
-                        Spacer()
-                        Image(systemName: clipIcon(current?.kind ?? "file", mime))
-                            .font(.system(size: 42, weight: .light))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                    }
-                    .frame(height: 150)
-                    .background(Color.white.opacity(0.04), in: .rect(cornerRadius: 14))
+                    MetallicFileGlyph(symbol: clipIcon(current?.kind ?? "file", mime), size: 60)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 220)
+                    .background(Theme.card, in: .rect(cornerRadius: 22, style: .continuous))
                 }
                 if let fileName {
                     Text(fileName)
@@ -1557,13 +1180,11 @@ struct ItemDetail: View {
                         .truncationMode(.middle)
                 }
             }
-            .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
         } else if isFileHero {
             VStack(spacing: 16) {
-                MetallicFileGlyph(name: fileName, mime: mime, size: 46)
-                    .padding(.top, 12)
+                MetallicFileGlyph(name: fileName, mime: mime, size: 60)
+                    .padding(.top, 26)
                 VStack(spacing: 5) {
                     Text(fileName ?? "File")
                         .font(.headline)
@@ -1581,43 +1202,32 @@ struct ItemDetail: View {
             }
             .padding(20)
             .frame(maxWidth: .infinity)
-            .background(
-                LinearGradient(
-                    colors: [CardPalette.fileTop, CardPalette.fileMid, CardPalette.fileBottom],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
-                in: .rect(cornerRadius: 18)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(CardPalette.border, lineWidth: 1)
-            )
+            .background(Theme.card, in: .rect(cornerRadius: 22, style: .continuous))
         } else if let link {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "globe")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(CardPalette.richLink)
-                    Text(link.host ?? "Link")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(CardPalette.richLink)
-                        .lineLimit(1)
+            let title = (current?.custom_title ?? current?.title).flatMap { $0.isEmpty || $0 == link.absoluteString ? nil : $0 }
+            VStack(alignment: .leading, spacing: 0) {
+                if let thumbnail, !isLinkFavicon(imageKind: current?.image_kind, image: thumbnail) {
+                    Color.clear
+                        .frame(height: 190)
+                        .overlay { Image(uiImage: thumbnail).resizable().scaledToFill() }
+                        .clipped()
+                        .accessibilityHidden(true)
                 }
-                if let title = current?.custom_title ?? current?.title, !title.isEmpty, title != link.absoluteString {
-                    Text(title)
-                        .font(.headline)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title ?? link.host ?? "Link")
+                        .font(.title3.weight(.semibold))
                         .lineLimit(3)
+                    Text(link.absoluteString)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.ink2)
+                        .selectable(!isOpened)
+                        .lineLimit(expandedReading ? nil : 4)
                 }
-                Text(link.absoluteString)
-                    .font(.footnote.monospaced())
-                    .foregroundStyle(.secondary)
-                    .selectable(!isOpened)
-                    .lineLimit(expandedReading ? nil : 4)
+                .padding(18)
             }
-            .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
+            .background(Theme.card)
+            .clipShape(.rect(cornerRadius: 22, style: .continuous))
         } else if isCode, let bodyText {
             let lang = detectCodeLanguage(bodyText)
             VStack(alignment: .leading, spacing: 12) {
@@ -1625,25 +1235,24 @@ struct ItemDetail: View {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.left.forwardslash.chevron.right")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(CardPalette.codeFunction)
                         Text(lang)
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
                     }
+                    .foregroundStyle(Theme.ink2)
                     Spacer()
                     if isLongText || (current?.has_file == true && text == nil) {
                         Button(expandedReading ? "Collapse" : "Read") {
                             toggleReadMode()
                         }
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(CardPalette.codeFunction)
+                        .foregroundStyle(Theme.ink)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
                     }
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
-                    Text(highlightCode(bodyText, maxLines: expandedReading ? 400 : 16))
+                    Text(highlightCode(bodyText, maxLines: expandedReading ? 400 : 16, isDark: colorScheme == .dark))
                         .font(.system(size: 13, design: .monospaced))
                         .lineSpacing(4)
                         .selectable(!isOpened)
@@ -1651,18 +1260,7 @@ struct ItemDetail: View {
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                LinearGradient(
-                    colors: [CardPalette.codeTop, CardPalette.codeBottom],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
-                in: .rect(cornerRadius: 18)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(CardPalette.border, lineWidth: 1)
-            )
+            .background(Theme.card, in: .rect(cornerRadius: 22, style: .continuous))
         } else if let bodyText {
             VStack(alignment: .leading, spacing: 12) {
                 if let custom = current?.custom_title, !custom.isEmpty {
@@ -1670,13 +1268,13 @@ struct ItemDetail: View {
                         .font(.headline)
                 }
                 if isRichText, let html = current?.rich_html, !html.isEmpty {
-                    Text(parseRichHTML(html, fallback: bodyText, baseSize: 16))
+                    Text(parseRichHTML(html, fallback: bodyText, baseSize: 17, isDark: colorScheme == .dark))
                         .lineSpacing(4)
                         .lineLimit(expandedReading ? nil : 12)
                         .selectable(!isOpened)
                 } else {
                     Text(bodyText)
-                        .font(.body)
+                        .font(bodyText.count <= 60 ? .title2.weight(.semibold) : bodyText.count <= 200 ? .title3 : .body)
                         .lineSpacing(4)
                         .lineLimit(expandedReading ? nil : 12)
                         .selectable(!isOpened)
@@ -1687,25 +1285,14 @@ struct ItemDetail: View {
                     } label: {
                         Label(expandedReading ? "Show Less" : "Read Full", systemImage: expandedReading ? "chevron.up" : "doc.plaintext")
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(CardPalette.richLink)
+                            .foregroundStyle(Theme.ink)
                     }
                     .padding(.top, 2)
                 }
             }
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                LinearGradient(
-                    colors: [CardPalette.fileTop, CardPalette.fileMid, CardPalette.fileBottom],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
-                in: .rect(cornerRadius: 18)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(CardPalette.border, lineWidth: 1)
-            )
+            .background(Theme.card, in: .rect(cornerRadius: 22, style: .continuous))
         }
     }
 
@@ -1719,10 +1306,7 @@ struct ItemDetail: View {
         .padding(.horizontal, 20)
         .padding(.top, 12)
         .padding(.bottom, 14)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .top) {
-            Divider().opacity(0.4)
-        }
+        .background(.regularMaterial)
         .disabled(loading || asking)
     }
 
@@ -1731,46 +1315,30 @@ struct ItemDetail: View {
         if isSealed, let current {
             Button { run { try await model.show(current) } } label: {
                 Label("Unlock", systemImage: "lock.open")
-                    .font(.headline)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.white)
-            .foregroundStyle(.black)
+            .buttonStyle(InkButtonStyle())
         } else if let link {
             Button { openURL(link) } label: {
                 Label("Open Link", systemImage: "arrow.up.right")
-                    .font(.headline)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.white)
-            .foregroundStyle(.black)
+            .buttonStyle(InkButtonStyle())
         } else if hasUnloadedText {
             Button { toggleReadMode() } label: {
                 Label("Read Full", systemImage: "doc.plaintext")
-                    .font(.headline)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.white)
-            .foregroundStyle(.black)
+            .buttonStyle(InkButtonStyle())
         } else if isFileHero || isMedia {
             if file != nil || current?.has_file == true {
                 Button {
                     keep { url, _ in preview = url }
                 } label: {
                     Label("Open", systemImage: "eye")
-                        .font(.headline)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.white)
-                .foregroundStyle(.black)
+                .buttonStyle(InkButtonStyle())
             }
         } else if bodyText != nil || isColor {
             Button {
@@ -1783,13 +1351,9 @@ struct ItemDetail: View {
                     return "Copy"
                 }()
                 Label(title, systemImage: copiedFeedback ? "checkmark" : "doc.on.doc")
-                    .font(.headline)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.white)
-            .foregroundStyle(.black)
+            .buttonStyle(InkButtonStyle())
         }
     }
 
@@ -1806,7 +1370,7 @@ struct ItemDetail: View {
                         Label(copiedFeedback ? "Copied" : "Copy", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(QuietButtonStyle())
                 }
             } else if let link {
                 Button {
@@ -1816,13 +1380,13 @@ struct ItemDetail: View {
                     Label(copiedFeedback ? "Copied" : "Copy URL", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(QuietButtonStyle())
 
                 ShareLink(item: link) {
                     Label("Share", systemImage: "square.and.arrow.up")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(QuietButtonStyle())
             } else if isFileHero || isMedia {
                 if !saved, !isOpened, file != nil || current?.has_file == true {
                     Button {
@@ -1833,21 +1397,21 @@ struct ItemDetail: View {
                             .minimumScaleFactor(0.75)
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(QuietButtonStyle())
                 }
                 if let file {
                     ShareLink(item: file) {
                         Label("Share", systemImage: "square.and.arrow.up")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(QuietButtonStyle())
 
                     if isMedia {
                         Button { savePhotos(file) } label: {
                             Label("Photos", systemImage: "square.and.arrow.down")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(QuietButtonStyle())
                         .disabled(saving)
                     }
                 }
@@ -1859,16 +1423,15 @@ struct ItemDetail: View {
                         Label(expandedReading ? "Collapse" : "Read", systemImage: "doc.plaintext")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(QuietButtonStyle())
                 }
                 ShareLink(item: bodyText) {
                     Label("Share", systemImage: "square.and.arrow.up")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(QuietButtonStyle())
             }
         }
-        .font(.subheadline.weight(.medium))
     }
 
     // MARK: - Actions

@@ -404,12 +404,17 @@ object ShelfCache {
     }
 
     /** Whether opening the file needs no download. */
-    fun isHere(ctx: Context, item: ShelfItem): Boolean {
-        if (SavedFiles.find(ctx, SavedFiles.key(item)) != null) return true
+    fun isHere(ctx: Context, item: ShelfItem): Boolean = localFile(ctx, item) != null
+
+    /** The file of an item when it is on this phone. This never downloads. */
+    fun localFile(ctx: Context, item: ShelfItem): File? {
+        SavedFiles.find(ctx, SavedFiles.key(item))?.let { return File(it.path) }
         val hash = Outbox.normalizeSha256(item.sha256)
         val library = ShelfDb(ctx).library
-        if (hash == null || !library.active) return File(fileDir(ctx), "${safeKey(item.id)}-${ReceivedNaming.sanitize(item.name ?: item.id)}").length() > 0L
-        return library.original(hash)?.let { File(it.path).isFile } == true || cachedContent(ctx, hash) != null
+        if (hash == null || !library.active) {
+            return File(fileDir(ctx), "${safeKey(item.id)}-${ReceivedNaming.sanitize(item.name ?: item.id)}").takeIf { it.length() > 0L }
+        }
+        return library.original(hash)?.let { File(it.path) }?.takeIf { it.isFile } ?: cachedContent(ctx, hash)
     }
 
     /** Downloads a file the user asked for, if needed, and keeps it on the phone in Downloads/Slipstream. */

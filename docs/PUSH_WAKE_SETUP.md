@@ -147,7 +147,7 @@ no-fcm:    phone stays idle in background; transfers arrive when the app is open
   - `SlipstreamPushRegisterWorker` (internet-constrained) obtains the FCM token and signed relay ticket on pairing, app start, and `onNewToken`.
   - `SlipstreamPushSyncWorker` (local Wi-Fi/Ethernet-constrained, exponential backoff) delivers new, rotated, or withdrawn registrations to `PUT`/`DELETE /lan/v1/push` — retrying later via WorkManager when the PC is offline, never via a service.
   - While notifications are off, the registration is withdrawn from the PC so the phone isn't woken for invisible transfers. Android 13+ requests `POST_NOTIFICATIONS` once after pairing.
-- **When FCM is unavailable:** If the build has no `google-services.json`/relay URL or the phone lacks Google Play services, push wake stays off with no background fallback. Settings and the "From your PC" view inform the user to open Slipstream on home Wi-Fi to receive transfers.
+- **When FCM is unavailable:** If the build has no `google-services.json`/relay URL or the phone lacks Google Play services, push wake stays off with no background fallback. Settings and the "Dropped to you" view inform the user to open Slipstream on home Wi-Fi to receive transfers.
 
 ### PC side
 
@@ -193,7 +193,7 @@ Realistic load: a wake happens only when the PC sends something while the phone'
 3. **Wake from idle:**
    - Swipe the app away and turn the screen off.
    - From the PC shelf, send a text or file to the phone.
-   - Within about 3–6 seconds, `wrangler tail` shows `POST /v1/wake 200`, the phone shows transfer progress (for files) followed by the "From your PC" notification, and no running service or ongoing notification remains afterwards.
+   - Within about 3–6 seconds, `wrangler tail` shows `POST /v1/wake 200`, the phone shows transfer progress (for files) followed by the notification, and no running service or ongoing notification remains afterwards.
 4. **Deep Doze** (USB debugging):
    ```powershell
    adb shell dumpsys deviceidle force-idle

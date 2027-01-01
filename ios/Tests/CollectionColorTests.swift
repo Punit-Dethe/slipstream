@@ -29,6 +29,15 @@ final class CollectionColorTests: XCTestCase {
         }
     }
 
+    func testEveryPaletteColorIsDeepEnoughForAWhitePage() {
+        for hex in ["#1A2B45", "#3E1D24", "#1B3328", "#18353B", "#262F3D", "#282442", "#3D2433", "#40271E", "#3A2E1B", "#2B3321"] {
+            guard let (r, g, b) = parseCollectionHexRGB(hex) else { return XCTFail(hex) }
+            let (lr, lg, lb) = deepenCollectionRGB(r, g, b)
+            XCTAssertLessThan((max(lr, max(lg, lb)) + min(lr, min(lg, lb))) / 2, 0.47, hex)
+            XCTAssertGreaterThan(max(lr, max(lg, lb)), 0.4, "\(hex) is still a color")
+        }
+    }
+
     func testLeavesAlreadyBrightColorsUnchanged() {
         for hex in ["#0A84FF", "#30D158", "#FF9F0A", "#FF375F"] {
             XCTAssertEqual(liftedHex(hex), hex)

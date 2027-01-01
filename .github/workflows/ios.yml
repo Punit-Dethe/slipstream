@@ -98,12 +98,52 @@ jobs:
           xcrun simctl status_bar "$SIMULATOR" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
           app=ios/build/simulator/Build/Products/Debug-iphonesimulator/Slipstream.app
           xcrun simctl install "$SIMULATOR" "$app"
-          for screen in shelf category cards cards-light settings locked locked-closed locked-open protected protected-item splash; do
-            xcrun simctl terminate "$SIMULATOR" app.slipstream.ios || true
-            xcrun simctl launch "$SIMULATOR" app.slipstream.ios "--screenshot-$screen"
-            sleep 2
-            xcrun simctl io "$SIMULATOR" screenshot "ios/build/screenshots/$screen.png"
-          done
+          shoot() { # simulator, prefix of the file names, screens
+            local device="$1" prefix="$2"; shift 2
+            for screen in "$@"; do
+              # The app says when its page is drawn. A fixed wait caught a slow simulator before its first frame.
+              local up="$(xcrun simctl get_app_container "$device" app.slipstream.ios data)/tmp/screen-is-up"
+              xcrun simctl terminate "$device" app.slipstream.ios || true
+              rm -f "$up"
+              local started=$SECONDS
+              xcrun simctl launch "$device" app.slipstream.ios "--screenshot-$screen"
+              until [[ -f "$up" ]]; do
+                if (( SECONDS - started > 60 )); then echo "$prefix$screen never came up" >&2; exit 1; fi
+                sleep 0.2
+              done
+              echo "$prefix$screen was up after $((SECONDS - started)) s"
+              sleep 3
+              local file="ios/build/screenshots/$prefix$screen.png"
+              xcrun simctl io "$device" screenshot "$file"
+              # An empty screen makes a file of under 30 kB, every page one of 90 or more.
+              if (( $(stat -f %z "$file") < 50000 )); then
+                echo "::warning::$prefix$screen was empty, taking it again"
+                sleep 8
+                xcrun simctl io "$device" screenshot "$file"
+                (( $(stat -f %z "$file") >= 50000 ))
+              fi
+            done
+          }
+          shoot "$SIMULATOR" "" home home-end home-dark home-end-dark home-empty home-new home-one home-long home-long-end home-status home-recent home-recent-2 \
+            home-0-end home-1-end home-6-end home-7-end home-9-end-dark \
+            collections collections-dark collections-end collections-0 collections-9 \
+            cards cards-dark category category-dark category-long favorites inbox settings settings-dark \
+            item-photo item-video item-text item-note item-code item-link item-color item-file item-photo-dark item-code-dark \
+            locked locked-end locked-closed locked-open protected protected-item splash
+          xcrun simctl ui "$SIMULATOR" content_size accessibility-large
+          shoot "$SIMULATOR" "large-text-" home home-end home-6-end collections-9 cards category-long inbox settings item-text
+          xcrun simctl ui "$SIMULATOR" content_size large
+          # Two simulators at once are too much for the machine.
+          xcrun simctl shutdown "$SIMULATOR"
+          small=$(xcrun simctl create "Small iPhone" com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation || true)
+          if [[ -n "$small" ]]; then
+            xcrun simctl boot "$small"
+            xcrun simctl bootstatus "$small" -b
+            xcrun simctl status_bar "$small" override --time "9:41" --wifiBars 3 --batteryState discharging --batteryLevel 100
+            xcrun simctl install "$small" "$app"
+            shoot "$small" "small-" home home-recent home-end home-new home-long home-6-end home-7-end collections-9 cards category-long inbox item-text settings
+            xcrun simctl delete "$small" || true
+          fi
           ditto -c -k --keepParent "$app" ios/build/Slipstream-simulator.zip
 
       - name: Package unsigned arm64 device IPAs

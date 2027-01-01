@@ -5,6 +5,8 @@ import SwiftUI
 /// elapsed so it never flickers.
 struct BrandSplashOverlay: View {
     var frozen: Bool = false
+    /// Shortly before the end, while the picture still covers everything.
+    var onLeaving: () -> Void = {}
     var onFinished: () -> Void
 
     private static let wordmarkAspect: CGFloat = 477.7 / 93.8
@@ -33,7 +35,9 @@ struct BrandSplashOverlay: View {
         .accessibilityHidden(true)
         .task {
             guard !frozen else { return }
-            try? await Task.sleep(for: .milliseconds(500))
+            try? await Task.sleep(for: .milliseconds(400))
+            onLeaving()
+            try? await Task.sleep(for: .milliseconds(100))
             onFinished()
         }
     }

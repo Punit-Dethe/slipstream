@@ -2,20 +2,12 @@ package dev.cloudwind.app.ui
 
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
-import java.nio.ByteBuffer
 import android.net.Uri
-import android.util.Size as AndroidSize
 import android.util.LruCache
+import android.util.Size as AndroidSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
-import dev.cloudwind.app.CLIP_PROTECTED
-import dev.cloudwind.app.CLIP_VIDEO
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,11 +25,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.layout.size
+import dev.cloudwind.app.CLIP_PROTECTED
+import dev.cloudwind.app.CLIP_VIDEO
+import dev.cloudwind.core.ShelfItem
 import java.io.File
+import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -115,16 +109,26 @@ internal fun liftCollectionRgb(r: Double, g: Double, b: Double): Triple<Double, 
     )
 }
 
-fun collectionDisplayColor(color: Color): Color {
-    val (nr, ng, nb) = liftCollectionRgb(color.red.toDouble(), color.green.toDouble(), color.blue.toDouble())
+/** On a white page every collection color is set deeper, with the same hue. */
+internal fun deepenCollectionRgb(r: Double, g: Double, b: Double): Triple<Double, Double, Double> {
+    val lifted = liftCollectionRgb(r, g, b)
+    val l = (maxOf(lifted.first, lifted.second, lifted.third) + minOf(lifted.first, lifted.second, lifted.third)) / 2
+    if (l <= 0.46) return lifted
+    val k = 0.46 / l
+    return Triple(lifted.first * k, lifted.second * k, lifted.third * k)
+}
+
+fun collectionDisplayColor(color: Color, isDark: Boolean = true): Color {
+    val (nr, ng, nb) = if (isDark) liftCollectionRgb(color.red.toDouble(), color.green.toDouble(), color.blue.toDouble())
+    else deepenCollectionRgb(color.red.toDouble(), color.green.toDouble(), color.blue.toDouble())
     return Color(nr.toFloat(), ng.toFloat(), nb.toFloat(), color.alpha)
 }
 
-/** Parses a stored collection color and lifts dark values for folder icons and swatches. */
-fun collectionColor(raw: String?, fallback: Color): Color {
+/** Parses a stored collection color for folder icons and swatches on a dark or a light page. */
+fun collectionColor(raw: String?, fallback: Color, isDark: Boolean = true): Color {
     val parsed = parseHexColor(raw, Color.Unspecified)
     if (parsed == Color.Unspecified) return fallback
-    return collectionDisplayColor(parsed)
+    return collectionDisplayColor(parsed, isDark)
 }
 
 /** Safely parses `#RGB`, `#RRGGBB`, or `#AARRGGBB` hex colors without throwing. */
@@ -153,8 +157,6 @@ fun parseHexColor(raw: String?, fallback: Color): Color {
     }
 }
 
-fun contrastInkOn(bg: Color): Color = if (bg.luminance() > 0.55f) Color(0xFF111113) else Color.White
-
 fun relativeTimeAgo(timeMs: Long, nowMs: Long): String {
     if (timeMs <= 0L) return ""
     val diffSec = ((nowMs - timeMs) / 1000L).coerceAtLeast(0L)
@@ -173,15 +175,36 @@ fun formatClipDate(timeMs: Long): String {
     return fmt.format(Date(timeMs))
 }
 
-/** Bounded in-memory LRU cache for lazily fetched shelf clip thumbnails. */
+/** The pictures of the cards that were seen last, at most 24 MB of them. */
 private object ShelfDecodedThumbCache {
-    private val cache = LruCache<String, ImageBitmap>(60)
+    private val cache = object : LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
     fun get(path: String): ImageBitmap? = cache.get(path)
-    fun put(path: String, bmp: ImageBitmap) { cache.put(path, bmp) }
+    fun put(path: String, picture: ImageBitmap) { cache.put(path, picture) }
 }
 
 internal fun putShelfThumbInCacheForTest(key: String, bmp: ImageBitmap) {
     ShelfDecodedThumbCache.put(key, bmp)
+}
+
+/** A larger picture than the thumbnail, for the cards in Recent, when the file is on this phone anyway. */
+private const val LARGE_PIXELS = 640
+
+@Composable
+internal fun rememberLargePicture(item: ShelfItem, find: suspend (ShelfItem) -> File?): ImageBitmap? {
+    val key = "large:${item.id}:${item.updated}"
+    var picture by remember(key) { mutableStateOf(ShelfDecodedThumbCache.get(key)) }
+    LaunchedEffect(key) {
+        if (picture != null) return@LaunchedEffect
+        val file = find(item) ?: return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) { decodePicture(ImageDecoder.createSource(file), LARGE_PIXELS) }
+        if (loaded != null) {
+            ShelfDecodedThumbCache.put(key, loaded)
+            picture = loaded
+        }
+    }
+    return picture
 }
 
 @Composable
@@ -192,7 +215,10 @@ internal fun rememberShelfThumb(
 ): ImageBitmap? {
     if (data != null) {
         var picture by remember(data) { mutableStateOf<ImageBitmap?>(null) }
-        LaunchedEffect(data) { withContext(Dispatchers.Default) { decodePicture(data) }?.let { picture = it } }
+        LaunchedEffect(data) {
+            withContext(Dispatchers.Default) { decodePicture(ImageDecoder.createSource(ByteBuffer.wrap(data)), PICTURE_PIXELS) }
+                ?.let { picture = it }
+        }
         return picture
     }
     val context = LocalContext.current
@@ -222,36 +248,13 @@ internal fun rememberShelfThumb(
     return bmp
 }
 
-@Composable
-fun ShelfThumbImage(
-    path: String?,
-    modifier: Modifier = Modifier,
-    contentScale: ContentScale = ContentScale.Crop,
-    mediaUri: String? = null,
-    /** A picture from an encrypted item, which only exists in memory. */
-    data: ByteArray? = null,
-    placeholder: @Composable () -> Unit = {},
-) {
-    val loaded = rememberShelfThumb(path = path, mediaUri = mediaUri, data = data)
-    if (loaded != null) {
-        Image(
-            bitmap = loaded,
-            contentDescription = null,
-            contentScale = contentScale,
-            modifier = modifier,
-        )
-    } else {
-        placeholder()
-    }
-}
-
 /** Large enough for the sheet of an item. */
 private const val PICTURE_PIXELS = 1280
 
-private fun decodePicture(data: ByteArray): ImageBitmap? = try {
-    ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(data))) { decoder, info, _ ->
+private fun decodePicture(source: ImageDecoder.Source, pixels: Int): ImageBitmap? = try {
+    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        val scale = PICTURE_PIXELS.toFloat() / maxOf(info.size.width, info.size.height)
+        val scale = pixels.toFloat() / maxOf(info.size.width, info.size.height)
         if (scale < 1) decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
     }.asImageBitmap()
 } catch (_: java.io.IOException) {
@@ -500,17 +503,7 @@ private fun VideoTypeIcon(tint: Color, modifier: Modifier = Modifier.size(18.dp)
 }
 
 @Composable
-internal fun VideoPlayBadge(modifier: Modifier = Modifier) {
-    Box(
-        modifier
-            .size(34.dp)
-            .clip(CircleShape)
-            .background(Color(0x8810151F)),
-        contentAlignment = Alignment.Center,
-    ) {
-        VideoTypeIcon(Color.White, Modifier.size(16.dp))
-    }
-}
+internal fun VideoPlayBadge(modifier: Modifier = Modifier) = PlayBadge(58.dp, modifier)
 
 @Composable
 fun KindIcon(kind: String, tint: Color, modifier: Modifier = Modifier.size(18.dp)) {

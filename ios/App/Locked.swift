@@ -317,7 +317,7 @@ extension ShelfModel {
                   let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
             let window = UIWindow(windowScene: scene)
             window.windowLevel = .alert + 1
-            window.overrideUserInterfaceStyle = .dark
+            window.overrideUserInterfaceStyle = scene.windows.first { $0 !== window }?.traitCollection.userInterfaceStyle ?? .unspecified
             window.rootViewController = UIHostingController(rootView: ScreenCover())
             window.isHidden = false
             cover = window
@@ -338,7 +338,7 @@ private struct ScreenCover: View {
             .font(.system(size: 34, weight: .light))
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(Theme.page)
             .ignoresSafeArea()
             .accessibilityHidden(true)
     }
@@ -378,9 +378,7 @@ struct ClosedCollection: View {
         } actions: {
             if model.hasLockKey {
                 Button("Unlock") { model.attempt { try await model.openLocked() } }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.white)
-                    .foregroundStyle(.black)
+                    .buttonStyle(InkButtonStyle())
             }
         }
         .transition(.opacity)
