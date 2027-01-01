@@ -142,8 +142,8 @@ impl Library {
             move |l, res| {
                 match res {
                     Ok(0) => l.toast("Copied"),
-                    Ok(1) => l.toast("File ready. Paste it"),
-                    Ok(_) => l.toast("Files ready. Paste them"),
+                    Ok(1) => l.toast("Ready to paste"),
+                    Ok(_) => l.toast("Ready to paste"),
                     Err(e) => l.error_toast(error_text(&e)),
                 }
                 if !waiting.is_empty() {
@@ -263,7 +263,7 @@ impl Library {
     }
 
     pub(super) fn add_to(&self, ids: &[String], collection: &str, name: &str) {
-        self.post_all(ids, "category", json!({ "add": collection }), Some(format!("Added to {name}")));
+        self.post_all(ids, "category", json!({ "add": collection }), Some(if ids.len() > 1 { format!("{} added", ids.len()) } else { "Added".into() }));
     }
 
     pub(super) fn drop_on_tab(&self, id: &str, tab: &str) {
@@ -296,15 +296,15 @@ impl Library {
         let hidden = |item: &Summary| item.secret_concealed && !item.secret_unlocked;
         if items.iter().any(keeps) {
             self.error_toast(if ids.len() == 1 {
-                "Unstar this item before deleting it"
+                "Unstar to delete"
             } else {
-                "Starred items stay. Remove the star to delete them"
+                "Starred items stay"
             });
         } else if items.iter().any(hidden) {
             self.error_toast(if ids.len() == 1 {
-                "Show this item before deleting it"
+                "Show it to delete it"
             } else {
-                "Protected items stay. Show them to delete them"
+                "Protected items stay"
             });
         }
         let ids: Vec<String> = ids

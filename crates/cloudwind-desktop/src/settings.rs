@@ -760,11 +760,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                 weak.clone(),
                 api.clone(),
                 body,
-                if keep_out {
-                    "Collection captures kept out of All"
-                } else {
-                    "Collection captures shown in All"
-                },
+                "Saved",
             );
         });
     }

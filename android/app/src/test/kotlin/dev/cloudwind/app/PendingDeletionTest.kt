@@ -25,11 +25,11 @@ class PendingDeletionTest {
     @Test
     fun removeFromNonLastPlaceHidesOnlyFromThatPlace() {
         val clip = item("a", listOf("work"), inAll = true)
-        assertEquals("Removed from Work", deleteToastMessage(listOf(clip), "work", "Work"))
+        assertEquals("Removed", deleteToastMessage(listOf(clip), "work"))
         val (_, shown) = applyPendingDeletion(
             listOf(work),
             listOf(clip),
-            PendingDeletion.Items(listOf("a"), "work", "Removed from Work"),
+            PendingDeletion.Items(listOf("a"), "work", "Removed"),
         )
         assertEquals(1, shown.size)
         assertTrue(shown[0].inAll)
@@ -39,20 +39,20 @@ class PendingDeletionTest {
     @Test
     fun removeFromLastPlaceAndDeleteEverywhereHideItemCompletely() {
         val onlyWork = item("a", listOf("work"), inAll = false)
-        assertEquals("Clip deleted", deleteToastMessage(listOf(onlyWork), "work", "Work"))
+        assertEquals("Deleted", deleteToastMessage(listOf(onlyWork), "work"))
         val (_, shownLast) = applyPendingDeletion(
             listOf(work),
             listOf(onlyWork),
-            PendingDeletion.Items(listOf("a"), "work", "Clip deleted"),
+            PendingDeletion.Items(listOf("a"), "work", "Deleted"),
         )
         assertTrue(shownLast.isEmpty())
 
         val everywhere = item("b", listOf("work", "ideas"), inAll = true)
-        assertEquals("Clip deleted", deleteToastMessage(listOf(everywhere), null, null))
+        assertEquals("Deleted", deleteToastMessage(listOf(everywhere), null))
         val (_, shownAll) = applyPendingDeletion(
             listOf(work, ideas),
             listOf(everywhere),
-            PendingDeletion.Items(listOf("b"), null, "Clip deleted"),
+            PendingDeletion.Items(listOf("b"), null, "Deleted"),
         )
         assertTrue(shownAll.isEmpty())
     }
@@ -61,13 +61,13 @@ class PendingDeletionTest {
     fun multiSelectMessagesAndHidingWorkForBothPlaceAndEverywhere() {
         val a = item("a", listOf("work"), inAll = true)
         val b = item("b", listOf("work"), inAll = true)
-        assertEquals("Removed 2 clips from Work", deleteToastMessage(listOf(a, b), "work", "Work"))
-        assertEquals("2 clips deleted", deleteToastMessage(listOf(a, b), null, null))
+        assertEquals("2 removed", deleteToastMessage(listOf(a, b), "work"))
+        assertEquals("2 deleted", deleteToastMessage(listOf(a, b), null))
 
         val (_, afterAll) = applyPendingDeletion(
             listOf(work),
             listOf(a, b),
-            PendingDeletion.Items(listOf("a", "b"), SharedLibrary.ALL_UID, "Removed 2 clips from All"),
+            PendingDeletion.Items(listOf("a", "b"), SharedLibrary.ALL_UID, "2 removed"),
         )
         assertEquals(2, afterAll.size)
         assertTrue(afterAll.all { !it.inAll && it.isInCategory("work") })

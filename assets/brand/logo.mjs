@@ -1,33 +1,7 @@
-// The Slipstream gradient as a function: every icon and picture is drawn from it.
+// The pixel star and the tools that draw every icon and picture from it.
 // No dependencies: PNG reading and writing use node's zlib.
 import fs from 'node:fs';
 import zlib from 'node:zlib';
-
-export function decodePng(file) {
-  const b = fs.readFileSync(file);
-  let at = 8, width, height, channels;
-  const parts = [];
-  while (at < b.length) {
-    const size = b.readUInt32BE(at), type = b.toString('latin1', at + 4, at + 8), data = b.subarray(at + 8, at + 8 + size);
-    if (type === 'IHDR') {
-      width = data.readUInt32BE(0); height = data.readUInt32BE(4);
-      channels = { 2: 3, 6: 4 }[data[9]];
-      if (data[8] !== 8 || !channels || data[12]) throw new Error(`${file}: only 8-bit RGB or RGBA without interlacing`);
-    } else if (type === 'IDAT') parts.push(data);
-    at += size + 12;
-  }
-  const raw = zlib.inflateSync(Buffer.concat(parts)), row = width * channels, px = Buffer.alloc(row * height);
-  for (let y = 0; y < height; y++) {
-    const filter = raw[y * (row + 1)];
-    for (let i = 0; i < row; i++) {
-      const o = y * row + i, a = i >= channels ? px[o - channels] : 0, up = y ? px[o - row] : 0, c = y && i >= channels ? px[o - row - channels] : 0;
-      const p = a + up - c, pa = Math.abs(p - a), pb = Math.abs(p - up), pc = Math.abs(p - c);
-      const guess = [0, a, up, (a + up) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? up : c][filter];
-      px[o] = raw[y * (row + 1) + 1 + i] + guess;
-    }
-  }
-  return { width, height, channels, px };
-}
 
 const crcTable = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
 const crc = b => { let c = ~0; for (const x of b) c = crcTable[(c ^ x) & 255] ^ (c >>> 8); return ~c >>> 0; };
@@ -65,62 +39,64 @@ export function encodePng({ width, height, px }) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(out, { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
 }
 
-/** Pixels this close to the source's edge are dirt from the background remover. */
-const TRIM = 5;
+/** The paper the star lies on, and its ink. */
+export const PAPER = [0xf3, 0xf1, 0xee], INK = [0x0a, 0x0a, 0x0a];
 
-/**
- * Reads the source picture and returns
- * - edge(angle): the logo's radius in that direction, 1 = half of the canvas;
- * - color(u, v): [r, g, b] at a point, both -1..1. Outside the logo it is the
- *   colour of the nearest edge, so the gradient can also fill a square.
- */
-export function loadLogo(file) {
-  const { width: w, height: h, px, channels } = decodePng(file);
-  if (channels !== 4) throw new Error('the source needs a transparent background');
-  const alpha = (x, y) => x < 0 || y < 0 || x >= w || y >= h ? 0 : px[(y * w + x) * 4 + 3];
-  const between = (get, x, y) => {
-    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
-    return (get(x0, y0) * (1 - fx) + get(x0 + 1, y0) * fx) * (1 - fy) + (get(x0, y0 + 1) * (1 - fx) + get(x0 + 1, y0 + 1) * fx) * fy;
-  };
-  const span = (line, size) => { let a = 0, b = size - 1; while (line(a) < 128) a++; while (line(b) < 128) b--; return [a, b]; };
-  const [left, right] = span(x => alpha(x, h >> 1), w), [top, bottom] = span(y => alpha(w >> 1, y), h);
-  const cx = (left + right) / 2, cy = (top + bottom) / 2, rx = (right - left) / 2 - TRIM + 2, ry = (bottom - top) / 2 - TRIM + 2;
+/** The star: 12 x 12 pixels, exactly the owner's picture of 2027-01-02. Dots are paper. */
+export const STAR = `
+  ...... ...... ...... ...... ...... ...... ...... ...... ...... f79ccb fc699f f2e8e5
+  ...... ...... ...... ...... d1eac1 8fc766 d9d5c5 ...... f89ecb fd4b8e fb3a5d f4e0de
+  ...... ...... ...... ...... cfdcb8 c6a99f ecb5ce f4a9cf fc498c ff3559 f5bbbd ......
+  ...... ...... ...... ...... e6cfd3 f08cc4 fc77bb ff4689 ff2e53 f3acae ...... ......
+  dfedd3 73da4a a4c983 e0c4ca f5afd7 ff69ba fe4689 fe2d4c f59799 f2e1d9 f3e0cc f4e7d5
+  e1ebd4 9bc676 caa6a2 f389c3 0a0a0a ffffff fe2e4e 0a0a0a ffffff fb6c29 f89b26 f4c728
+  ...... ...... f2a4d0 ff69b7 fc4484 fd2d4c fd2e2d fa472a fa6d2c f99e35 f3c940 eaec59
+  f1dfe6 f594c9 ff65b5 fe4282 fb2c49 fe2e2d fb4928 fb702b f8a232 f1df89 f3f2e2 ......
+  f8b5da ff66b5 f95c93 f87287 fc302b fa644d f2d3c4 f3b45c f2ca28 e7ef2b dafb44 ......
+  f0e9ea f4c1d3 f2ece8 f9776f fc4928 f7a989 ...... ...... ecf0bb defa57 c6f962 ......
+  ...... ...... f4eee8 f95732 fb732e f1dfcb ...... ...... ...... ...... ...... ......
+  ...... ...... f2ccbb fc732e f3a946 ...... ...... ...... ...... ...... ...... ......
+`.trim().split('\n').map(row => row.trim().split(' ').map(c => c[0] === '.' ? null : [0, 2, 4].map(i => parseInt(c.slice(i, i + 2), 16))));
+export const CELLS = STAR.length;
 
-  // The outline, measured in every direction and made symmetric and smooth.
-  const N = 720, ray = [];
-  for (let i = 0; i < N; i++) {
-    const c = Math.cos(i * 2 * Math.PI / N), s = Math.sin(i * 2 * Math.PI / N);
-    let r = w * 0.75;
-    while (between(alpha, cx + c * r, cy + s * r) < 128) r -= 0.1;
-    ray.push(Math.hypot(c * (r - TRIM + 2) / rx, s * (r - TRIM + 2) / ry));
-  }
-  const angle = i => (i % N + N) % N;
-  const even = ray.map((_, i) => (ray[i] + ray[angle(N / 2 - i)] + ray[angle(-i)] + ray[angle(N / 2 + i)]) / 4);
-  const smooth = even.map((_, i) => { let sum = 0, all = 0; for (let k = -9; k <= 9; k++) { const g = Math.exp(-k * k / 32); sum += even[angle(i + k)] * g; all += g; } return sum / all; });
-  const edge = a => { const t = (a / (2 * Math.PI) * N % N + N) % N, i = Math.floor(t); return smooth[i] + (smooth[angle(i + 1)] - smooth[i]) * (t - i); };
+/** Whole pixels (halves in the smallest sizes) keep the star's squares sharp. */
+const cellFor = size => { const c = size / 14.8; return c >= 2.8 ? Math.round(c) : Math.max(1, Math.round(c * 2) / 2); };
 
-  // Colours: a light blur removes the noise of 8-bit colour, and stays inside the clean part.
-  const at = (u, v) => {
-    const r = Math.hypot(u, v), limit = edge(Math.atan2(v, u)) * (1 - 3 / rx);
-    const k = r > limit ? limit / r : 1, x = cx + u * k * rx, y = cy + v * k * ry;
-    return [0, 1, 2].map(c => between((x, y) => px[(y * w + x) * 4 + c], x, y));
+/** The colour of the star at a point, or null next to it. The star is centred in a square of `size`. */
+const starAt = (size, cell) => {
+  const from = (size - cell * CELLS) / 2;
+  return (x, y) => STAR[Math.floor((y - from) / cell)]?.[Math.floor((x - from) / cell)] ?? null;
+};
+
+/** The icon: the star on its paper tile. `margin` is a share of the canvas on every side. */
+export function icon(size, margin = 0, samples = 4) {
+  const half = size / 2, r = half * (1 - margin * 2), star = starAt(size, cellFor(r * 2));
+  return draw(size, size, (x, y) => {
+    const u = Math.abs(x - half) / r, v = Math.abs(y - half) / r;
+    return u ** 5 + v ** 5 <= 1 ? [...(star(x, y) ?? PAPER), 1] : [0, 0, 0, 0];
+  }, samples);
+}
+
+/** Paper to the edges, for systems that cut the shape themselves. `inside` limits it, in -1..1. */
+export function square(size, cell = cellFor(size), inside = () => true) {
+  const star = starAt(size, cell), half = size / 2;
+  return draw(size, size, (x, y) => inside((x - half) / half, (y - half) / half) ? [...(star(x, y) ?? PAPER), 1] : [0, 0, 0, 0], 4);
+}
+
+/** Only the star, for a paper background drawn by something else. */
+export function star(size) {
+  const at = starAt(size, size / CELLS);
+  return draw(size, size, (x, y) => { const c = at(x, y); return c ? [...c, 1] : [0, 0, 0, 0]; }, 1);
+}
+
+/** The star on a wide paper plate with room for the name at its right. */
+export function plate(width, height, radius, cell) {
+  const top = (height - cell * CELLS) / 2;
+  return (x, y) => {
+    const dx = Math.max(0, radius - Math.min(x, width - x)), dy = Math.max(0, radius - Math.min(y, height - y));
+    if (Math.hypot(dx, dy) > radius) return [0, 0, 0, 0];
+    return [...(STAR[Math.floor((y - top) / cell)]?.[Math.floor((x - top) / cell)] ?? PAPER), 1];
   };
-  const G = 512, grid = new Float32Array((G + 1) * (G + 1) * 3), pass = new Float32Array(grid.length), kernel = [1, 4, 6, 4, 1].map(x => x / 16);
-  for (let y = 0; y <= G; y++) for (let x = 0; x <= G; x++) grid.set(at(x / G * 2 - 1, y / G * 2 - 1), (y * (G + 1) + x) * 3);
-  const clamp = i => Math.max(0, Math.min(G, i));
-  for (let round = 0; round < 2; round++) for (const [dx, dy] of [[1, 0], [0, 1]]) {
-    for (let y = 0; y <= G; y++) for (let x = 0; x <= G; x++) for (let c = 0; c < 3; c++) {
-      let sum = 0;
-      for (let k = -2; k <= 2; k++) sum += grid[(clamp(y + dy * k) * (G + 1) + clamp(x + dx * k)) * 3 + c] * kernel[k + 2];
-      pass[(y * (G + 1) + x) * 3 + c] = sum;
-    }
-    grid.set(pass);
-  }
-  const color = (u, v) => {
-    const x = clamp((u + 1) / 2 * G), y = clamp((v + 1) / 2 * G), x0 = Math.min(G - 1, Math.floor(x)), y0 = Math.min(G - 1, Math.floor(y)), fx = x - x0, fy = y - y0, i = (y0 * (G + 1) + x0) * 3, j = i + (G + 1) * 3;
-    return [0, 1, 2].map(c => (grid[i + c] * (1 - fx) + grid[i + 3 + c] * fx) * (1 - fy) + (grid[j + c] * (1 - fx) + grid[j + 3 + c] * fx) * fy);
-  };
-  return { edge, color };
 }
 
 /** Draws `shade(x, y)` → [r, g, b, a 0..1] with `n`×`n` samples a pixel. */
@@ -137,115 +113,14 @@ export function draw(width, height, shade, n = 4) {
   return { width, height, px };
 }
 
-/** The logo itself. `margin` is a share of the canvas on every side. */
-export function icon(logo, size, margin = 0, samples = 4) {
-  const half = size / 2, r = half * (1 - margin * 2);
-  return draw(size, size, (x, y) => {
-    const u = (x - half) / r, v = (y - half) / r;
-    return Math.hypot(u, v) <= logo.edge(Math.atan2(v, u)) ? [...logo.color(u, v), 1] : [0, 0, 0, 0];
-  }, samples);
-}
-
-/**
- * The gradient filling a rounded rectangle, for places where the bare square would look odd.
- * The glow follows the outline, the middle stretches, and the night on top reaches further
- * down than in the logo, so that the white name is easy to read on it.
- */
-export function plate(logo, width, height, radius) {
-  const half = height / 2, night = 1.5;
-  const edgeOf = (dx, dy) => {
-    // Distance from the centre of an end to the outline, in a direction.
-    const c = Math.abs(dx), s = Math.abs(dy), flat = half - radius;
-    let r = Math.min(c ? half / c : Infinity, s ? half / s : Infinity);
-    if (c * r > flat && s * r > flat) {
-      const b = flat * (c + s);
-      r = b + Math.sqrt(Math.max(0, b * b - 2 * flat * flat + radius * radius));
-    }
-    return r;
-  };
-  return (x, y) => {
-    const dx = x < half ? x - half : x > width - half ? x - (width - half) : 0, dy = y - half, r = Math.hypot(dx, dy);
-    if (r > 0 && r > edgeOf(dx / r, dy / r) + 1e-6) return [0, 0, 0, 0];
-    if (r < 1e-6) return [...logo.color(0, Math.pow(0.5, night) * 2 - 1), 1];
-    const near = r / edgeOf(dx / r, dy / r), a = Math.atan2(dy, dx), out = near * logo.edge(a);
-    const u = Math.cos(a) * out, v = Math.sin(a) * out, dark = Math.pow((v + 1) / 2, night) * 2 - 1;
-    return [...logo.color(u, v + (dark - v) * (1 - near ** 4)), 1];
-  };
-}
-
-/**
- * Bottom-edge "Rising glow" strip for the phone cold-start splash: pure black at its top edge,
- * rising through night, deep blue, royal blue, sky blue, blush and warm orange to the bottom edge
- * with a gentle central swell, linear-light attenuation and ±1 triangular dithering against banding.
- */
-export function risingGlow(logo, width, height) {
-  const toLinear = v => {
-    const c = Math.max(0, Math.min(1, v / 255));
-    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-  };
-  const toSrgb = l => {
-    const c = Math.max(0, Math.min(1, l));
-    return (c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055) * 255;
-  };
-  const smoother = t => {
-    const x = Math.max(0, Math.min(1, t));
-    return x * x * x * (x * (6 * x - 15) + 10);
-  };
-  const clampByte = v => Math.max(0, Math.min(255, Math.round(v)));
-
-  const px = Buffer.alloc(width * height * 4);
-  let seed = 0x51195723;
-  const dither = () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    const a = seed / 4294967296;
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return a + seed / 4294967296 - 1;
-  };
-
-  for (let y = 0; y < height; y++) {
-    const depth = (y + 0.5) / height;
-    const smoothDepth = smoother(depth);
-    const v = -0.95 + Math.pow(depth, 0.92) * 1.95;
-    for (let x = 0; x < width; x++) {
-      const nx = ((x + 0.5) / width) * 2 - 1;
-      const swell = 0.88 + 0.12 * Math.exp(-0.5 * (nx / 0.82) * (nx / 0.82));
-      const e = Math.max(0, Math.min(1, Math.pow(smoothDepth, 1.45) * swell)) * 0.92;
-      const o = (y * width + x) * 4;
-      if (e <= 1e-5) {
-        px[o] = 0; px[o + 1] = 0; px[o + 2] = 0; px[o + 3] = 255;
-        continue;
-      }
-      const [r, g, b] = logo.color(nx * 0.55, v);
-      let lr = toLinear(r), lg = toLinear(g), lb = toLinear(b);
-      if (e < 0.75) {
-        const gamma = 1 + 0.14 * (1 - e / 0.75) * 1.4;
-        lr = Math.pow(lr, gamma);
-        lg = Math.pow(lg, gamma);
-        lb = Math.pow(lb, gamma);
-      }
-      const sr = toSrgb(lr * e), sg = toSrgb(lg * e), sb = toSrgb(lb * e);
-      if (sr <= 0.04 && sg <= 0.04 && sb <= 0.04) {
-        px[o] = 0; px[o + 1] = 0; px[o + 2] = 0; px[o + 3] = 255;
-      } else {
-        const d = dither();
-        px[o] = clampByte(sr + d);
-        px[o + 1] = clampByte(sg + d);
-        px[o + 2] = clampByte(sb + d);
-        px[o + 3] = 255;
-      }
-    }
-  }
-  return { width, height, px };
-}
-
 /** The outlines of an SVG file with one path of M, L, Q and Z. */
 export function loadOutline(file) {
   const svg = fs.readFileSync(file, 'utf8'), [, , width, height] = svg.match(/viewBox="([^"]+)"/)[1].split(' ').map(Number);
   return { d: svg.match(/ d="([^"]+)"/)[1], width, height };
 }
 
-/** Draws outlines in white over an image, scaled and moved. */
-export function overlay(image, outline, scale, left, top, samples = 8) {
+/** Draws outlines in one colour over an image, scaled and moved. */
+export function overlay(image, outline, scale, left, top, color, samples = 8) {
   const lines = [];
   let start, at;
   for (const [, letter, numbers] of outline.d.matchAll(/([MLQZ])([^MLQZ]*)/g)) {
@@ -271,8 +146,9 @@ export function overlay(image, outline, scale, left, top, samples = 8) {
       for (let x = Math.floor(from); x < to; x++) cover[Math.floor(y) * image.width + x] += (Math.min(to, x + 1) - Math.max(from, x)) / samples;
     }
   }
+  const ink = [...color, 255];
   cover.forEach((c, i) => {
-    if (c > 0) for (let k = 0; k < 4; k++) image.px[i * 4 + k] = Math.round(image.px[i * 4 + k] + (255 - image.px[i * 4 + k]) * Math.min(1, c));
+    if (c > 0) for (let k = 0; k < 4; k++) image.px[i * 4 + k] = Math.round(image.px[i * 4 + k] + (ink[k] - image.px[i * 4 + k]) * Math.min(1, c));
   });
   return image;
 }

@@ -2,7 +2,7 @@
 // disabling the hit target immediately when the operation expires.
 
 import { Theme } from "theme.slint";
-import { AlertIcon, CheckIcon, TrashIcon } from "icons.slint";
+import { AlertIcon, CheckIcon } from "icons.slint";
 
 export component ShelfToast inherits Rectangle {
     in property <string> text;
@@ -17,29 +17,20 @@ export component ShelfToast inherits Rectangle {
 
     private property <bool> action-only: root.has-action && root.limit-width < 106px;
     private property <bool> compact-action: root.has-action && root.limit-width <= 170px;
-    private property <bool> has-icon: !root.compact-action && root.kind != "info" && root.limit-width >= 84px;
+    private property <bool> has-icon: !root.compact-action && (root.kind == "success" || root.kind == "error") && root.limit-width >= 84px;
     private property <bool> has-action: root.action != "";
+    private property <bool> quiet: root.kind != "error";
 
     width: min(row.preferred-width, max(0px, root.limit-width));
     height: 22px;
-    border-radius: 11px;
-    background: Theme.toast-bg;
-    border-width: 1px;
-    border-color: root.kind == "error" ? Theme.toast-error.with-alpha(0.35) : Theme.toast-border;
 
     row := HorizontalLayout {
-        padding-left: root.action-only ? 3px : root.compact-action ? 9px : root.has-icon ? 8px : 11px;
-        padding-right: root.has-action ? 2px : 11px;
-        spacing: root.compact-action ? 4px : 6px;
+        padding-left: 2px;
+        padding-right: root.has-action ? 0px : 4px;
+        spacing: root.has-action ? 8px : 5px;
         alignment: center;
 
         if root.has-icon && root.kind == "success" : CheckIcon {
-            y: (22px - self.height) / 2;
-            width: 11px;
-            height: 11px;
-            icon-color: Theme.toast-icon;
-        }
-        if root.has-icon && root.kind == "deleted" : TrashIcon {
             y: (22px - self.height) / 2;
             width: 11px;
             height: 11px;
@@ -59,7 +50,7 @@ export component ShelfToast inherits Rectangle {
             horizontal-stretch: 1;
             min-width: 0px;
             text: root.text;
-            color: Theme.toast-ink;
+            color: root.quiet ? Theme.toast-quiet : Theme.toast-error;
             font-family: Theme.font-sans;
             font-size: 11px;
             font-weight: 500;
@@ -67,19 +58,12 @@ export component ShelfToast inherits Rectangle {
             overflow: elide;
         }
 
-        if root.has-action && !root.action-only : Rectangle {
-            width: 1px;
-            height: 11px;
-            y: 5.5px;
-            background: Theme.toast-divider;
-        }
-
         if root.has-action : Rectangle {
-            y: 2px;
-            width: action-label.preferred-width + 14px;
-            height: 18px;
-            border-radius: 9px;
-            background: action-ta.pressed ? Theme.toast-action-pressed : action-ta.has-hover ? Theme.toast-action-hover : transparent;
+            y: 1px;
+            width: action-label.preferred-width + 18px;
+            height: 20px;
+            border-radius: 6px;
+            background: action-ta.pressed ? Theme.toast-action-pressed : action-ta.has-hover ? Theme.toast-action-hover : Theme.toast-action-bg;
             accessible-role: button;
             accessible-label: root.action;
             accessible-description: root.text;
@@ -96,7 +80,7 @@ export component ShelfToast inherits Rectangle {
             if root.key-focus : Rectangle {
                 width: 100%;
                 height: 100%;
-                border-radius: self.height / 2;
+                border-radius: 6px;
                 border-width: 2px;
                 border-color: Theme.card-focus-border;
             }

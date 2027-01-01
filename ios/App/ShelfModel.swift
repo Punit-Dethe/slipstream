@@ -602,15 +602,14 @@ final class ShelfModel: ObservableObject {
         }
         commitPendingDelete()
         let effectivePlace = hasLocalLibrary ? place : nil
-        let placeName = effectivePlace.map { $0 == LibraryState.allUID ? "All" : rawShelf.categories[$0]?.name ?? "collection" }
-        let text = PendingDeletion.toastMessage(clips: eligible, place: effectivePlace, placeName: placeName, in: rawShelf)
+        let text = PendingDeletion.toastMessage(clips: eligible, place: effectivePlace, in: rawShelf)
         stagePendingDeletion(PendingDeletion(target: .items(ids: eligible.map(\.id), place: effectivePlace), message: text))
     }
 
     /// Schedules deleting a category with a 4.2 s Undo window before committing to library, sync, or disk.
     func scheduleDeleteCategory(_ category: Category) {
         commitPendingDelete()
-        stagePendingDeletion(PendingDeletion(target: .category(id: category.id, name: category.name), message: "Deleted \(category.name)"))
+        stagePendingDeletion(PendingDeletion(target: .category(id: category.id, name: category.name), message: "Deleted"))
     }
 
     private func stagePendingDeletion(_ pending: PendingDeletion) {

@@ -698,8 +698,9 @@ class ScreenshotTest {
                                 .graphicsLayer(scaleX = 1.5f, scaleY = 1.5f),
                         )
                     } else {
+                        Box(Modifier.fillMaxSize().background(androidx.compose.ui.res.colorResource(R.color.brand_paper)))
                         Image(
-                            painter = painterResource(R.mipmap.ic_launcher_background),
+                            painter = painterResource(R.drawable.ic_launcher_foreground),
                             contentDescription = label,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -919,12 +920,11 @@ class ScreenshotTest {
     @Test
     fun brand_splash_screen() {
         paparazzi.snapshot {
-            val context = androidx.compose.ui.platform.LocalContext.current
-            val opts = android.graphics.BitmapFactory.Options().apply { inScaled = false }
-            val glow = android.graphics.BitmapFactory.decodeResource(context.resources, R.drawable.splash_glow, opts)
-                .asImageBitmap()
-            CloudwindTheme(dark = true, dynamic = false) {
-                dev.cloudwind.app.ui.BrandSplashLayer(glow = glow)
+            Box(
+                Modifier.fillMaxSize().background(androidx.compose.ui.res.colorResource(R.color.splash_background)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(painterResource(R.drawable.splash_star), contentDescription = null)
             }
         }
     }

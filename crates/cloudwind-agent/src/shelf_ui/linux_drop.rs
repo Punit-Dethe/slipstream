@@ -261,7 +261,7 @@ impl Host {
                         match result {
                             Ok(_) => {
                                 controller.select_tab(&target);
-                                controller.show_toast("Saved to Shelf");
+                                controller.show_toast("Saved");
                             }
                             Err(error) => controller.show_toast_kind(
                                 cloudwind_shelf_ui::ToastKind::Error,

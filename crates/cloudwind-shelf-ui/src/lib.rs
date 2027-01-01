@@ -112,7 +112,7 @@ impl From<ThemeMode> for ShelfTheme {
 pub enum ToastKind {
     /// Neutral information ("Pair your phone to send").
     Info,
-    /// Something happened somewhere the user can't see ("Moved to Prompts", "Saved to History").
+    /// Something worked. One word is enough: the user just asked for it.
     Success,
     /// Something failed; stays a little longer.
     Error,
@@ -132,9 +132,35 @@ impl ToastKind {
 
     fn duration(self) -> Duration {
         match self {
-            Self::Info | Self::Success => Duration::from_millis(2200),
+            Self::Success => Duration::from_millis(1400),
+            Self::Info => Duration::from_millis(2200),
             Self::Error => Duration::from_millis(4000),
             Self::Deleted => UNDO_WINDOW,
+        }
+    }
+}
+
+/// What a finished action says: one word, or the number in front of it for several items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Done {
+    Added,
+    Saved,
+    Removed,
+    Deleted,
+}
+
+impl Done {
+    fn text(self, count: usize) -> String {
+        let (one, many) = match self {
+            Self::Added => ("Added", "added"),
+            Self::Saved => ("Saved", "saved"),
+            Self::Removed => ("Removed", "removed"),
+            Self::Deleted => ("Deleted", "deleted"),
+        };
+        if count > 1 {
+            format!("{count} {many}")
+        } else {
+            one.to_owned()
         }
     }
 }
@@ -2605,27 +2631,17 @@ impl ControllerState {
         history_only: bool,
         category_only: bool,
     ) -> String {
-        if history_only {
-            match (total, skipped_starred) {
-                (1, false) => "Removed from All · kept in its collection".to_owned(),
-                (n, false) => format!("Removed {n} from All · kept in collections"),
-                (1, true) => "Removed from All · starred kept".to_owned(),
-                (n, true) => format!("Removed {n} from All · starred kept"),
-            }
-        } else if category_only {
-            match (total, skipped_starred) {
-                (1, false) => "Removed from the collection".to_owned(),
-                (n, false) => format!("Removed {n} from the collection"),
-                (1, true) => "Removed from the collection · starred kept".to_owned(),
-                (n, true) => format!("Removed {n} from the collection · starred kept"),
-            }
+        // "Removed" leaves the item somewhere else, "Deleted" does not.
+        let done = if history_only || category_only {
+            Done::Removed
         } else {
-            match (total, skipped_starred) {
-                (1, false) => "Deleted".to_owned(),
-                (n, false) => format!("{n} deleted"),
-                (1, true) => "Deleted · starred kept".to_owned(),
-                (n, true) => format!("{n} deleted · starred kept"),
-            }
+            Done::Deleted
+        };
+        let message = done.text(total);
+        if skipped_starred {
+            format!("{message} · starred kept")
+        } else {
+            message
         }
     }
 
@@ -2749,7 +2765,7 @@ impl ControllerState {
                     st.show_toast(window, msg);
                 }
             } else if elsewhere_count > 0 {
-                st.show_toast(window, "This is in several collections. Open one of them to delete it");
+                st.show_toast(window, "Open a collection to delete this");
             } else {
                 st.show_error(window, "Couldn't remove these items. Try again");
             }
@@ -3202,9 +3218,8 @@ impl ControllerState {
         }
         match (done, failed) {
             (_, Some(err)) => self.show_error(window, format!("Couldn't protect this. {}", err.user_message())),
-            (1, None) => self.toast(window, ToastKind::Success, "Protected"),
-            (0, None) => {}
-            (n, None) => self.toast(window, ToastKind::Success, format!("Protected {n} items")),
+            // The card itself shows that it is protected now.
+            (_, None) => {}
         }
     }
 
@@ -3280,7 +3295,7 @@ impl ControllerState {
                     match state.api.promote(item) {
                         Ok(()) => {
                             state.reload_all(window);
-                            state.toast(window, ToastKind::Success, "Saved to All");
+                            state.toast(window, ToastKind::Success, Done::Saved.text(1));
                             any_applied = true;
                         }
                         Err(err) => state.show_error(window, format!("Couldn't save this. {}", err.user_message())),
@@ -4680,7 +4695,7 @@ impl ShelfController {
                 match state.api.promote(item) {
                     Ok(()) => {
                         state.reload_all(&self.window);
-                        state.toast(&self.window, ToastKind::Success, "Saved to All");
+                        state.toast(&self.window, ToastKind::Success, Done::Saved.text(1));
                     }
                     Err(err) => {
                         state.show_error(&self.window, format!("Couldn't save this. {}", err.user_message()))
@@ -5239,9 +5254,9 @@ impl ShelfController {
                             s.show_toast(
                                 &w,
                                 if next_shared {
-                                    "Shared with your devices"
+                                    "Sync on"
                                 } else {
-                                    "Only on this device"
+                                    "Sync off"
                                 },
                             );
                         }
@@ -5303,7 +5318,7 @@ impl ShelfController {
                     match s.api.delete_category(&cid) {
                         Ok(()) => {
                             s.reload_all(&w);
-                            s.show_toast(&w, "Collection deleted. Its items are still in All");
+                            s.show_toast(&w, "Collection deleted");
                         }
                         Err(err) => {
                             s.show_error(&w, format!("Couldn't delete this collection. {}", err.user_message()));
@@ -5491,7 +5506,7 @@ impl ShelfController {
                     if let Some(item) = s.api.store().get(&item_id) {
                         if item.payload.is_pending() {
                             s.request_files(&w, std::slice::from_ref(&item_id));
-                            s.show_toast(&w, "Getting this file from your other devices");
+                            s.show_toast(&w, "Downloading");
                             return;
                         }
                         if item.secret_concealed {
@@ -5814,7 +5829,6 @@ impl ShelfController {
                     let preview = Rc::clone(&s.preview);
                     preview.forget_secret(&item_id);
                     s.reload_all(&w);
-                    s.toast(&w, ToastKind::Success, "Unprotected");
                     let restore = (preview.target_id().as_ref() == Some(&item_id))
                         .then(|| s.full_item_for_preview(&item_id))
                         .flatten();
@@ -5945,29 +5959,18 @@ impl ShelfController {
                         return;
                     }
                     let cid = CategoryId(category_id.to_string());
-                    let cat_name = s
-                        .categories
-                        .iter()
-                        .find(|c| c.id == cid)
-                        .map(|c| c.name.clone())
-                        .unwrap_or_else(|| "the collection".to_owned());
                     let ids = s.menu_ids_for(&ItemId(item_id.to_string()));
                     let saving = ids.iter().any(|id| {
                         s.api.store().get(id).is_some_and(|item| {
                             item.lane == Lane::QuickSend && item.expires_at.is_some()
                         })
                     });
-                    let verb = if saving { "Saved" } else { "Added" };
+                    let done = if saving { Done::Saved } else { Done::Added };
                     let result = ids.iter().try_for_each(|id| s.api.add_category(id, &cid));
                     match result {
                         Ok(()) => {
                             s.reload_all(&w);
-                            let what = if ids.len() > 1 {
-                                format!("{verb} {} items to {cat_name}", ids.len())
-                            } else {
-                                format!("{verb} to {cat_name}")
-                            };
-                            s.toast(&w, ToastKind::Success, what);
+                            s.toast(&w, ToastKind::Success, done.text(ids.len()));
                         }
                         Err(err) => {
                             let action = if saving { "save" } else { "add" };
@@ -6001,12 +6004,7 @@ impl ShelfController {
                         match result {
                             Ok(()) => {
                                 s.reload_all(&w);
-                                let what = if ids.len() > 1 {
-                                    format!("Added {} items to All", ids.len())
-                                } else {
-                                    "Added to All".to_owned()
-                                };
-                                s.toast(&w, ToastKind::Success, what);
+                                s.toast(&w, ToastKind::Success, Done::Added.text(ids.len()));
                             }
                             Err(err) => {
                                 s.show_error(&w, format!("Couldn't add this to All. {}", err.user_message()));
@@ -6015,12 +6013,6 @@ impl ShelfController {
                         return;
                     }
                     let cid = CategoryId(category_id.to_string());
-                    let cat_name = s
-                        .categories
-                        .iter()
-                        .find(|c| c.id == cid)
-                        .map(|c| c.name.clone())
-                        .unwrap_or_else(|| "the collection".to_owned());
                     // Single item already in `cid`: toggle membership off without touching other categories.
                     let removing = ids.len() == 1
                         && s.api
@@ -6031,7 +6023,7 @@ impl ShelfController {
                         match s.api.delete_from_place(&ids[0], Some(cid.as_str())) {
                             Ok(()) => {
                                 s.reload_all(&w);
-                                s.toast(&w, ToastKind::Success, format!("Removed from {cat_name}"));
+                                s.toast(&w, ToastKind::Success, Done::Removed.text(1));
                             }
                             Err(err) => {
                                 s.show_error(&w, format!("Couldn't remove this from the collection. {}", err.user_message()));
@@ -6044,17 +6036,12 @@ impl ShelfController {
                             item.lane == Lane::QuickSend && item.expires_at.is_some()
                         })
                     });
-                    let verb = if saving { "Saved" } else { "Added" };
+                    let done = if saving { Done::Saved } else { Done::Added };
                     let result = ids.iter().try_for_each(|id| s.api.add_category(id, &cid));
                     match result {
                         Ok(()) => {
                             s.reload_all(&w);
-                            let what = if ids.len() > 1 {
-                                format!("{verb} {} items to {cat_name}", ids.len())
-                            } else {
-                                format!("{verb} to {cat_name}")
-                            };
-                            s.toast(&w, ToastKind::Success, what);
+                            s.toast(&w, ToastKind::Success, done.text(ids.len()));
                         }
                         Err(err) => {
                             let action = if saving { "save" } else { "add" };
@@ -6233,7 +6220,7 @@ impl ShelfController {
                 w.invoke_secret_auth_finished(true);
                 if error.is_empty() {
                     // The OS dialog consumed the original gesture. The next drag uses this grant.
-                    s.toast(&w, ToastKind::Info, "Unlocked. Drag the file again.");
+                    s.toast(&w, ToastKind::Info, "Unlocked. Drag again");
                 } else {
                     s.show_error(&w, error.to_string());
                 }
@@ -6909,24 +6896,17 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let s = st.borrow();
                     w.set_mode(UiShelfMode::Normal);
-                    s.toast(&w, ToastKind::Success, "Saved to All");
+                    s.toast(&w, ToastKind::Success, Done::Saved.text(1));
                 }
             });
         }
         {
             let st = Rc::clone(state);
             let weak = window.as_weak();
-            window.on_drop_on_category(move |cid| {
+            window.on_drop_on_category(move |_| {
                 if let Some(w) = weak.upgrade() {
-                    let s = st.borrow();
-                    let name = s
-                        .categories
-                        .iter()
-                        .find(|c| c.id.as_str() == cid.as_str())
-                        .map(|c| c.name.clone())
-                        .unwrap_or_else(|| "the collection".to_owned());
                     w.set_mode(UiShelfMode::Normal);
-                    s.toast(&w, ToastKind::Success, format!("Saved to {name}"));
+                    st.borrow().toast(&w, ToastKind::Success, Done::Saved.text(1));
                 }
             });
         }
@@ -7130,7 +7110,7 @@ impl ShelfController {
                             match s.api.create_text_clip(body.to_string(), title_opt, cat) {
                                 Ok(_) => {
                                     s.reload_all(&w);
-                                    s.toast(&w, ToastKind::Success, "Clip saved");
+                                    s.toast(&w, ToastKind::Success, Done::Saved.text(1));
                                     Ok(None)
                                 }
                                 Err(err) => {
@@ -7155,14 +7135,7 @@ impl ShelfController {
                             {
                                 Ok(updated) => {
                                     s.reload_all(&w);
-                                    let msg = if body_changed && is_secret {
-                                        "Secret updated"
-                                    } else if body_changed {
-                                        "Clip updated"
-                                    } else {
-                                        "Title updated"
-                                    };
-                                    s.toast(&w, ToastKind::Success, msg);
+                                    s.toast(&w, ToastKind::Success, Done::Saved.text(1));
                                     let restore = if return_to_view
                                         && preview::classify(&updated).is_some()
                                     {
@@ -7215,28 +7188,17 @@ impl ShelfController {
                     if ids.len() > 1 {
                         // Right-click on a multi-selection: queue all of it (in on-screen order).
                         let mut s = st.borrow_mut();
-                        let added = s.enqueue_for_stack(&ids);
+                        s.enqueue_for_stack(&ids);
                         s.sync_paste_stack_ui(&w);
-                        if added > 0 {
-                            s.toast(&w, ToastKind::Info, format!("Added {added} to paste stack"));
-                        }
                         return;
                     }
                     let mut s = st.borrow_mut();
-                    let added = {
-                        let mut stack = s.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
-                        stack.toggle(item_id)
-                    };
+                    // The number on the card shows it.
+                    s.paste_stack
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .toggle(item_id);
                     s.sync_paste_stack_ui(&w);
-                    if let Some(pos) = added {
-                        s.toast(
-                            &w,
-                            ToastKind::Info,
-                            format!("Added to paste stack (#{pos})"),
-                        );
-                    } else {
-                        s.toast(&w, ToastKind::Info, "Removed from paste stack");
-                    }
                 }
             });
         }

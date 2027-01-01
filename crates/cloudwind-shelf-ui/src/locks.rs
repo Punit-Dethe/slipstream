@@ -182,7 +182,7 @@ impl ControllerState {
         });
     }
 
-    fn lock_finished(&mut self, w: &ShelfWindow, action: &str, id: &str, error: &str) {
+    fn lock_finished(&mut self, w: &ShelfWindow, action: &str, error: &str) {
         self.secret_in_flight = false;
         w.set_secret_auth_in_flight(false);
         w.invoke_secret_auth_finished(true);
@@ -194,13 +194,12 @@ impl ControllerState {
         if !error.is_empty() {
             return self.show_error(w, error);
         }
-        let name = self.collection_name(id);
         self.invalidate_search_facets();
         self.reload_all(w);
         match action {
-            "lock" => self.toast(w, ToastKind::Success, format!("{name} is locked")),
-            "remove" => self.toast(w, ToastKind::Success, format!("{name} is no longer locked")),
-            "delete" => self.toast(w, ToastKind::Success, format!("{name} was deleted")),
+            "lock" => self.toast(w, ToastKind::Success, "Locked"),
+            "remove" => self.toast(w, ToastKind::Success, "Lock removed"),
+            "delete" => self.toast(w, ToastKind::Success, "Collection deleted"),
             _ => {}
         }
     }
@@ -218,8 +217,8 @@ pub(super) fn wire(window: &ShelfWindow, state: &Rc<RefCell<ControllerState>>) {
     let on = with.clone();
     window.on_lock_action(move |id, action| on(&|s, w| s.lock_action(w, &action, &id)));
     let (on, weak) = (with.clone(), window.as_weak());
-    window.on_lock_finished(move |action, id, error| {
-        on(&|s, w| s.lock_finished(w, &action, &id, &error));
+    window.on_lock_finished(move |action, _, error| {
+        on(&|s, w| s.lock_finished(w, &action, &error));
         // Scrolling asks the controller for cards, so it must be free again.
         if let (Some(w), "open", "") = (weak.upgrade(), action.as_str(), error.as_str()) {
             w.invoke_reset_scroll();

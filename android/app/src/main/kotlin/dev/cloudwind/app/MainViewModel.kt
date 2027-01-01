@@ -152,18 +152,13 @@ internal sealed interface PendingDeletion {
     val message: String
     data class Items(val ids: List<String>, val place: String?, override val message: String) : PendingDeletion
     data class Category(val id: String, val name: String) : PendingDeletion {
-        override val message: String get() = "Deleted $name"
+        override val message: String get() = "Deleted"
     }
 }
 
-internal fun deleteToastMessage(items: List<ShelfItem>, place: String?, placeName: String?): String = when {
-    items.size <= 1 -> {
-        val item = items.firstOrNull()
-        if (place == null || item == null || item.placesCount <= 1) "Clip deleted"
-        else "Removed from ${placeName ?: "collection"}"
-    }
-    place == null || items.all { it.placesCount <= 1 } -> "${items.size} clips deleted"
-    else -> "Removed ${items.size} clips from ${placeName ?: "collection"}"
+internal fun deleteToastMessage(items: List<ShelfItem>, place: String?): String {
+    val done = if (place == null || items.all { it.placesCount <= 1 }) "Deleted" else "Removed"
+    return if (items.size <= 1) done else "${items.size} ${done.lowercase()}"
 }
 
 internal fun applyPendingDeletion(
@@ -1139,14 +1134,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return false
         }
         val effectivePlace = place.takeIf { _state.value.sharedCollections }
-        val placeName = when (effectivePlace) {
-            null -> null
-            dev.cloudwind.core.SharedLibrary.ALL_UID -> "All"
-            else -> rawCategories.firstOrNull { it.id == effectivePlace }?.name
-                ?: _state.value.shelfCategories.firstOrNull { it.id == effectivePlace }?.name
-                ?: "collection"
-        }
-        val msg = deleteToastMessage(eligible, effectivePlace, placeName)
+        val msg = deleteToastMessage(eligible, effectivePlace)
         stagePendingDeletion(PendingDeletion.Items(eligible.map { it.id }, effectivePlace, msg))
         return true
     }

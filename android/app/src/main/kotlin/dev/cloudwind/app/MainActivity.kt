@@ -99,7 +99,6 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import dev.cloudwind.app.ui.AccountSwitchSheet
 import dev.cloudwind.app.ui.AllSwitchesSheet
 import dev.cloudwind.app.ui.BackupOffChoiceSheet
-import dev.cloudwind.app.ui.BrandSplashOverlay
 import dev.cloudwind.app.ui.CategoryEditorSheet
 import dev.cloudwind.app.ui.CategoryFileTooLargeSheet
 import dev.cloudwind.app.ui.CategoryPickerSheet
@@ -139,20 +138,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal fun isColdLauncherStart(savedInstanceState: Bundle?, intent: Intent?): Boolean {
-    if (savedInstanceState != null || intent == null) return false
-    if (intent.action != Intent.ACTION_MAIN) return false
-    if (!intent.hasCategory(Intent.CATEGORY_LAUNCHER)) return false
-    if (intent.data != null) return false
-    if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return false
-    return true
-}
-
 class MainActivity : ComponentActivity() {
-    companion object {
-        private var coldSplashShown = false
-    }
-
     private val vm: MainViewModel by viewModels()
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -195,49 +181,27 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
-        val showBrandSplash = !coldSplashShown && isColdLauncherStart(savedInstanceState, intent)
-        if (showBrandSplash) {
-            coldSplashShown = true
-            // Let the first Compose frame take over immediately with the full-screen gradient.
-            splash.setOnExitAnimationListener { it.remove() }
-        } else {
-            // Keep the dark launch splash up for the ~20-40ms initial DB/pairing check so
-            // the Pairing screen never flashes before Home appears.
-            val launchStart = SystemClock.elapsedRealtime()
-            splash.setKeepOnScreenCondition {
-                !vm.state.value.loaded && (SystemClock.elapsedRealtime() - launchStart) <= 1500L
-            }
-            splash.setOnExitAnimationListener { it.remove() }
+        // The icon stays for the short first read, so the pairing screen never flashes before the home screen.
+        val launchStart = SystemClock.elapsedRealtime()
+        splash.setKeepOnScreenCondition {
+            !vm.state.value.loaded && (SystemClock.elapsedRealtime() - launchStart) <= 1500L
         }
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-        )
+        splash.setOnExitAnimationListener { it.remove() }
+        val bars = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         setContent {
             val dark = rememberAppearance().isDark()
-            var splashVisible by remember { mutableStateOf(showBrandSplash) }
             CloudwindTheme(dark = dark, dynamic = false) {
                 val page = CwTheme.colors.bgApp
-                // The opening is dark. The bars and the window change together with the page that comes after it.
-                LaunchedEffect(dark, splashVisible) {
-                    val light = !dark && !splashVisible
+                LaunchedEffect(dark) {
                     WindowCompat.getInsetsController(window, window.decorView).run {
-                        isAppearanceLightStatusBars = light
-                        isAppearanceLightNavigationBars = light
+                        isAppearanceLightStatusBars = !dark
+                        isAppearanceLightNavigationBars = !dark
                     }
-                    if (!splashVisible) window.setBackgroundDrawable(ColorDrawable(page.toArgb()))
+                    window.setBackgroundDrawable(ColorDrawable(page.toArgb()))
                 }
                 Surface(Modifier.fillMaxSize(), color = page) {
-                    val ui by vm.state.collectAsState()
-                    Box(Modifier.fillMaxSize()) {
-                        Root(vm, onRequestNotificationsIfNeeded = ::requestReceiveNotificationsIfNeeded)
-                        if (splashVisible) {
-                            BrandSplashOverlay(
-                                loaded = ui.loaded,
-                                onFinished = { splashVisible = false },
-                            )
-                        }
-                    }
+                    Root(vm, onRequestNotificationsIfNeeded = ::requestReceiveNotificationsIfNeeded)
                 }
             }
         }
@@ -773,7 +737,7 @@ fun ClipboardFirstHost(
         toastDone = done || onUndo != null
         toastTimer?.cancel()
         toastTimer = scope.launch {
-            delay(if (onUndo != null) 4200 else 2300L + (msg.length - 40).coerceIn(0, 100) * 50)
+            delay(if (onUndo != null) 4200 else (if (done) 1600L else 2300L) + (msg.length - 40).coerceIn(0, 100) * 50)
             toastText = null
             toastUndo = null
         }
@@ -902,7 +866,7 @@ fun ClipboardFirstHost(
                 },
                 onDeleteQuarantined = { q ->
                     vm.deleteQuarantined(q.opId)
-                    showToast("Removed unsynced item", done = true)
+                    showToast("Removed", done = true)
                 },
                 onSendFiles = { launchFilePicker(categoryId = null) },
                 onSelectClip = { item -> selectedClipId = item.id },
@@ -943,7 +907,7 @@ fun ClipboardFirstHost(
                 onBack = { route = MainRoute.Home },
                 onSetDeviceName = { name ->
                     vm.setDeviceName(name)
-                    showToast("Device name updated", done = true)
+                    showToast("Saved", done = true)
                 },
                 onSyncNow = ::syncNow,
                 onOpenHomePc = { if (ui.paired) homePcSheetOpen = true else onPair() },
@@ -989,7 +953,7 @@ fun ClipboardFirstHost(
                 if (!ui.isLocked(id)) return false
                 if (!ui.hasLockKey) showToast(KEY_ON_ITS_WAY) else {
                     vm.addItemToCategory(selectedClip, id)
-                    showToast("Moved to ${ui.shelfCategories.first { it.id == id }.name}", done = true)
+                    showToast("Moved", done = true)
                     if (!inLocked) selectedClipId = null
                 }
                 return true
@@ -1004,7 +968,7 @@ fun ClipboardFirstHost(
                 val name = if (id == SharedLibrary.ALL_UID) "All" else ui.shelfCategories.firstOrNull { it.id == id }?.name ?: "collection"
                 vm.moveOutOfLocked(selectedClip, id) {
                     selectedClipId = null
-                    showToast("Moved to $name", done = true)
+                    showToast("Moved", done = true)
                 }
             }
             val activePlace = when (val cur = route) {
@@ -1039,25 +1003,20 @@ fun ClipboardFirstHost(
                 onMoveCategory = { newCatId ->
                     if (intoLocked(newCatId)) return@ClipDetailSheet
                     vm.moveItemCategory(selectedClip, newCatId)
-                    val targetName = ui.shelfCategories.firstOrNull { it.id == newCatId }?.name ?: "collection"
-                    showToast("Moved to $targetName", done = true)
+                    showToast("Moved", done = true)
                 },
                 onAddCategory = { addCatId ->
                     if (intoLocked(addCatId)) return@ClipDetailSheet
                     if (inLocked) return@ClipDetailSheet outOfLocked(addCatId)
                     vm.addItemToCategory(selectedClip, addCatId)
-                    val targetName = if (addCatId == SharedLibrary.ALL_UID) "All"
-                    else ui.shelfCategories.firstOrNull { it.id == addCatId }?.name ?: "collection"
-                    showToast("Added to $targetName", done = true)
+                    showToast("Added", done = true)
                 },
                 onRemoveCategory = { removeCatId ->
                     val isLast = if (ui.sharedCollections) selectedClip.placesCount <= 1 else selectedClip.effectiveCategories.size <= 1
                     if (!isLast) {
-                        val targetName = if (removeCatId == SharedLibrary.ALL_UID) "All"
-                        else ui.shelfCategories.firstOrNull { it.id == removeCatId }?.name ?: "collection"
                         vm.removeItemFromCategory(selectedClip, removeCatId)
                         showToast(
-                            "Removed from $targetName",
+                            "Removed",
                             done = true,
                             onUndo = if (ui.sharedCollections) { { vm.restoreItem(selectedClip.id, listOf(removeCatId)) } } else null,
                         )
@@ -1085,19 +1044,19 @@ fun ClipboardFirstHost(
                             if (selectedClip.secret == null && selectedClip.isFileClip) {
                                 when (val file = vm.saveLockedFile(selectedClip)) {
                                     is KeptFile.Failed -> showToast(file.message)
-                                    is KeptFile.Ready -> showToast("Saved in Downloads › Slipstream", done = true)
+                                    is KeptFile.Ready -> showToast("Saved to Downloads", done = true)
                                 }
                             } else {
                                 val text = resolvedText ?: vm.readLocked(selectedClip)?.text ?: return@launch
                                 FromPcIntents.copySecret(ctx, text)
-                                showToast("Copied to clipboard", done = true)
+                                showToast("Copied", done = true)
                             }
                             return@launch
                         }
                         when (selectedClip.kind) {
                             ShelfSync.KIND_FILE, ShelfSync.KIND_IMAGE -> {
                                 keptFile(selectedClip)?.let {
-                                    showToast(if (it.saved) "Saved in Downloads › Slipstream" else "Couldn't save the file to Downloads. Check the free space on this phone.", done = it.saved)
+                                    showToast(if (it.saved) "Saved to Downloads" else "Couldn't save the file to Downloads. Check the free space on this phone.", done = it.saved)
                                 }
                             }
                             else -> {
@@ -1108,7 +1067,7 @@ fun ClipboardFirstHost(
                                     ?: ""
                                 if (text.isNotEmpty()) {
                                     FromPcIntents.copy(ctx, text)
-                                    showToast("Copied to clipboard", done = true)
+                                    showToast("Copied", done = true)
                                 }
                             }
                         }
@@ -1203,12 +1162,12 @@ fun ClipboardFirstHost(
                 onSave = { name, hex, switches ->
                     if (currentEdit == null) {
                         vm.createCategory(name, hex, switches)
-                        showToast("Created $name", done = true)
+                        showToast("Created", done = true)
                     } else if (ui.sharedCollections && currentEdit.cloud && !switches.cloud && ui.anyDeviceSignedIn) {
                         pendingBackupOff = PendingBackupOff.Collection(currentEdit.id, name, hex, switches)
                     } else {
                         vm.updateCategory(currentEdit.id, name, hex, switches.takeIf { ui.sharedCollections })
-                        showToast("Updated $name", done = true)
+                        showToast("Saved", done = true)
                     }
                     showNewCategory = false
                     editingCategory = null
@@ -1243,7 +1202,7 @@ fun ClipboardFirstHost(
                             editingCategory = null
                             if (!ui.hasLockKey) showToast(KEY_ON_ITS_WAY) else scope.launch {
                                 if (vm.state.value.lockedOpen || unlocked("Confirm it's you to remove this lock")) {
-                                    vm.removeCategoryLock(currentEdit.id) { showToast("${currentEdit.name} is no longer locked", done = true) }
+                                    vm.removeCategoryLock(currentEdit.id) { showToast("Lock removed", done = true) }
                                 }
                             }
                         },
@@ -1262,7 +1221,7 @@ fun ClipboardFirstHost(
                     if (!Unlock.hasScreenLock(ctx)) noScreenLock = true else scope.launch {
                         // Asked once at the start, so that nobody locks what this phone can't unlock.
                         if (vm.state.value.hasLockKey || unlocked("Confirm it's you to lock a collection")) {
-                            vm.lockCategory(locking.id) { showToast("${locking.name} is locked", done = true) }
+                            vm.lockCategory(locking.id) { showToast("Locked", done = true) }
                         }
                     }
                 },
@@ -1290,7 +1249,7 @@ fun ClipboardFirstHost(
                         pendingBackupOff = PendingBackupOff.All(next)
                     } else {
                         vm.updateAllSwitches(next.shared, next.cloud)
-                        showToast("Updated All settings", done = true)
+                        showToast("Saved", done = true)
                     }
                 },
             )
@@ -1306,11 +1265,11 @@ fun ClipboardFirstHost(
                     when (backupOff) {
                         is PendingBackupOff.Collection -> {
                             vm.updateCategory(backupOff.id, backupOff.name, backupOff.color, backupOff.switches, removeFromDrive = false)
-                            showToast("Updated ${backupOff.name}", done = true)
+                            showToast("Saved", done = true)
                         }
                         is PendingBackupOff.All -> {
                             vm.updateAllSwitches(backupOff.switches.shared, backupOff.switches.cloud, removeFromDrive = false)
-                            showToast("Updated All settings", done = true)
+                            showToast("Saved", done = true)
                         }
                     }
                 },
@@ -1360,7 +1319,7 @@ fun ClipboardFirstHost(
                 onPick = { cat ->
                     movingQuarantined = null
                     vm.moveQuarantinedToCategory(movingOp.opId, cat.id)
-                    showToast("Moved to ${cat.name}", done = true)
+                    showToast("Moved", done = true)
                 },
                 onCreateNew = {
                     movingQuarantined = null
@@ -1391,7 +1350,7 @@ fun ClipboardFirstHost(
                         showToast("Leaving your devices…")
                     } else {
                         vm.removeDevice(device.id)
-                        showToast("Removed ${device.name}", done = true)
+                        showToast("Removed", done = true)
                     }
                 },
             )

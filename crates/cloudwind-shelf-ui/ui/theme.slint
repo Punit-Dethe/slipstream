@@ -60,7 +60,7 @@ export global CardMetrics {
     out property <length> meta-size: max(8px, (size == 0 ? 10px : size == 2 ? 11px : 10px) + self.text-size-delta);
     out property <length> footer-h: round(max(size == 0 ? 14px : 15px, self.meta-size + 4px) / 1px) * 1px;
     out property <length> footer-bottom: self.pad;
-    out property <length> icon: size == 0 ? 14px : size == 2 ? 16px : 15px;
+    out property <length> icon: size == 0 ? 11px : size == 2 ? 13px : 12px;
     out property <length> hint-size: round(max(8px, (size == 0 ? 9px : 10px) + self.text-size-delta * 0.5) / 1px) * 1px;
     // Centered metallic card icons (exact Figma 36px on Large) and compact hover glass buttons.
     out property <length> glyph: size == 0 ? 66px : size == 2 ? 80px : 73px;
@@ -534,15 +534,17 @@ export global Theme {
     out property <color> slint-badge-accent: #2379f4;
     out property <color> slint-badge-ink: #151d21;
 
-    // Toasts: a small lifted pill at the top of the notch, never over the cards.
+    // Toasts: a quiet word in the top row, never over the cards.
     out property <color> toast-bg: is-light ? #ffffff : #232326;
     out property <color> toast-border: is-light ? #0000001c : #ffffff17;
     out property <color> toast-ink: is-light ? #141418 : #f2f2f7;
     out property <color> toast-icon: is-light ? #484852 : #ebebf5a6;
     out property <color> toast-error: is-light ? #c81e1e : #ff7a6e;
-    out property <color> toast-action: is-light ? #0066dc : #6cb4ff;
-    out property <color> toast-action-hover: is-light ? #0066dc14 : #ffffff14;
-    out property <color> toast-action-pressed: is-light ? #0066dc1c : #ffffff24;
+    out property <color> toast-quiet: is-light ? #484852 : #c9c9d0;
+    out property <color> toast-action: is-light ? #141418 : #f2f2f7;
+    out property <color> toast-action-bg: is-light ? #0000000d : #ffffff12;
+    out property <color> toast-action-hover: is-light ? #00000017 : #ffffff1f;
+    out property <color> toast-action-pressed: is-light ? #00000021 : #ffffff2b;
     out property <color> toast-divider: is-light ? #0000001a : #ffffff1f;
     out property <color> toast-shadow: is-light ? #00000028 : #00000099;
 }

@@ -1,13 +1,12 @@
-// Draws every logo file of all apps from slipstream-logo-source.png and slipstream-wordmark.svg.
+// Draws every logo file of all apps from the star in logo.mjs and wordmark.svg.
 // Run from anywhere: node assets/brand/generate-icons.mjs
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { draw, encodePng, icon, loadLogo, loadOutline, overlay, plate, risingGlow } from './logo.mjs';
+import { CELLS, INK, PAPER, STAR, draw, encodePng, icon, loadOutline, overlay, plate, square, star } from './logo.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url)), root = path.join(here, '../..');
-const logo = loadLogo(path.join(here, 'slipstream-logo-source.png'));
-const word = loadOutline(path.join(here, 'slipstream-wordmark.svg'));
+const word = loadOutline(path.join(here, 'wordmark.svg'));
 const save = (file, data) => {
   const to = path.join(root, file);
   fs.mkdirSync(path.dirname(to), { recursive: true });
@@ -15,14 +14,20 @@ const save = (file, data) => {
   console.log(file);
 };
 const brand = 'assets/brand/', res = 'android/app/src/main/res/';
+const rgb = color => '#' + color.map(v => v.toString(16).padStart(2, '0')).join('').toUpperCase();
+const cells = STAR.flatMap((row, y) => row.flatMap((color, x) => color ? [{ x, y, color }] : []));
 
 // ---- Shared pictures, Windows, macOS and Linux
-for (const size of [1024, 192, 64]) save(`${brand}slipstream-icon-${size}.png`, icon(logo, size, 0, size > 500 ? 4 : 8));
-save('tools/shelf-playground/slipstream-icon.png', icon(logo, 64, 0, 8));
+save(`${brand}slipstream-star.svg`, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${CELLS} ${CELLS}" shape-rendering="crispEdges">
+${cells.map(({ x, y, color }) => `<rect x="${x}" y="${y}" width="1" height="1" fill="${rgb(color)}"/>`).join('\n')}
+</svg>
+`);
+for (const size of [1024, 192, 64]) save(`${brand}slipstream-icon-${size}.png`, icon(size, 0, size > 500 ? 4 : 8));
+save('tools/shelf-playground/slipstream-icon.png', icon(64, 0, 8));
 // Apple's icons keep a margin around their shape.
-save(`${brand}slipstream-icon-macos-1024.png`, icon(logo, 1024, 100 / 1024));
+save(`${brand}slipstream-icon-macos-1024.png`, icon(1024, 100 / 1024));
 
-const frames = [16, 20, 24, 32, 40, 48, 64, 256].map(size => icon(logo, size, 0, 8));
+const frames = [16, 20, 24, 32, 40, 48, 64, 256].map(size => icon(size, 0, 8));
 save(`${brand}slipstream.ico`, ico(frames));
 
 function ico(images) {
@@ -54,101 +59,65 @@ function bitmap(image) {
   return Buffer.concat([head, body, mask]);
 }
 
-// ---- The gradient with the name on it
-const named = (width, height, radius, wordWidth) => {
-  const scale = wordWidth / word.width, image = draw(width, height, plate(logo, width, height, radius));
-  return overlay(image, word, scale, (width - wordWidth) / 2, height * 0.45 - word.height * 0.42 * scale);
+// ---- The star with the name at its right
+const named = (height, radius, cell) => {
+  const top = (height - cell * CELLS) / 2, left = top + cell * (CELLS + 2), scale = cell * 6.6 / word.height;
+  const width = 2 * Math.round((left + word.width * scale + top * 1.35) / 2);
+  return overlay(draw(width, height, plate(width, height, radius, cell)), word, scale, left, (height - word.height * scale) / 2, INK);
 };
-save(`${brand}slipstream-banner.png`, named(1280, 480, 160, 880));
+save(`${brand}slipstream-banner.png`, named(360, 96, 18));
 
-// ---- iPhone: the system cuts the corners, so the picture fills its square
-const fill = (size, reach = 1) => draw(size, size, (x, y) => [...logo.color((x / size * 2 - 1) * reach, (y / size * 2 - 1) * reach), 1], 2);
-save('ios/Assets.xcassets/AppIcon.appiconset/AppIcon.png', fill(1024));
+// ---- iPhone: the system cuts the corners, so the paper fills its square
+save('ios/Assets.xcassets/AppIcon.appiconset/AppIcon.png', square(1024, 66));
+{
+  const set = 'ios/Assets.xcassets/SplashStar.imageset/', images = [1, 2, 3].map(n => ({ filename: `SplashStar@${n}x.png`, idiom: 'universal', scale: `${n}x` }));
+  images.forEach(({ filename }, i) => save(set + filename, star(96 * (i + 1))));
+  save(`${set}Contents.json`, JSON.stringify({ images, info: { author: 'xcode', version: 1 } }, null, 2) + '\n');
+}
 
 // ---- Android
 const xml = '<?xml version="1.0" encoding="utf-8"?>\n<!-- Written by assets/brand/generate-icons.mjs -->\n';
-const vector = (size, view, body) => `${xml}<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
+const vector = (size, body) => `${xml}<vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="${size}dp"
     android:height="${size}dp"
-    android:viewportWidth="${view}"
-    android:viewportHeight="${view}">
+    android:viewportWidth="${size}"
+    android:viewportHeight="${size}">
 ${body}</vector>
 `;
-const hex = (color, alpha = 1) => '#' + [alpha * 255, ...color].map(v => Math.round(v).toString(16).padStart(2, '0')).join('').toUpperCase();
-const shape = (d, from, to, stops, extra = '') => `    <path android:pathData="${d}"${extra}>
-        <aapt:attr name="android:fillColor">
-            <gradient android:type="linear" android:startX="0" android:startY="${from}" android:endX="0" android:endY="${to}">
-${stops.map(([at, color]) => `                <item android:offset="${at}" android:color="${color}" />`).join('\n')}
-            </gradient>
-        </aapt:attr>
-    </path>
-`;
 const n = v => +v.toFixed(2);
+/** A square that reaches a little under its right and lower neighbours, so no hairline shows between them. */
+const box = (size, cell, x, y, wide = 1) => {
+  const from = (size - cell * CELLS) / 2, lap = cell * 0.02;
+  return `M${n(from + x * cell)},${n(from + y * cell)}h${n(cell * wide + lap)}v${n(cell + lap)}h-${n(cell * wide + lap)}z`;
+};
+const colored = (size, cell) => vector(size, cells.map(({ x, y, color }) => `    <path android:fillColor="${rgb(color)}" android:pathData="${box(size, cell, x, y)}" />\n`).join(''));
 
-// Launchers show the middle 72 of 108 dp and may slide the rest into view.
-save(`${res}mipmap-xxxhdpi/ic_launcher_background.png`, fill(432, 1.5));
-save(`${res}mipmap-anydpi-v26/ic_launcher.xml`, adaptive());
-save(`${res}mipmap-anydpi-v26/ic_launcher_round.xml`, adaptive());
-function adaptive() {
-  return `${xml}<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@mipmap/ic_launcher_background" />
-    <foreground android:drawable="@android:color/transparent" />
+// Launchers show the middle 72 of 108 dp. The start screen shows the star alone.
+save(`${res}drawable/ic_launcher_foreground.xml`, colored(108, 4));
+save(`${res}drawable/splash_star.xml`, colored(288, 8));
+save(`${res}values/brand_colors.xml`, `${xml}<resources>
+    <color name="brand_paper">${rgb(PAPER)}</color>
+</resources>
+`);
+for (const name of ['ic_launcher', 'ic_launcher_round']) save(`${res}mipmap-anydpi-v26/${name}.xml`, `${xml}<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/brand_paper" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
     <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
 </adaptive-icon>
-`;
-}
+`);
 for (const [density, size] of [['mdpi', 48], ['hdpi', 72], ['xhdpi', 96], ['xxhdpi', 144], ['xxxhdpi', 192]]) {
-  save(`${res}mipmap-${density}/ic_launcher.png`, icon(logo, size, 0.03, 8));
-  const half = size / 2;
-  save(`${res}mipmap-${density}/ic_launcher_round.png`, draw(size, size, (x, y) => {
-    const u = (x - half) / half / 0.96, v = (y - half) / half / 0.96;
-    return Math.hypot(u, v) <= 1 ? [...logo.color(u, v), 1] : [0, 0, 0, 0];
-  }, 8));
+  save(`${res}mipmap-${density}/ic_launcher.png`, icon(size, 0.03, 8));
+  save(`${res}mipmap-${density}/ic_launcher_round.png`, square(size, size / 18, (u, v) => Math.hypot(u, v) <= 0.96));
 }
-save(`${res}drawable-nodpi/slipstream_logo.png`, icon(logo, 128, 0, 8));
+save(`${res}drawable-nodpi/slipstream_logo.png`, icon(128, 0, 8));
 
-// Where Android allows one colour only, the gradient becomes one of transparency.
-const outline = (middle, half) => {
-  const points = Array.from({ length: 48 }, (_, i) => { const a = i / 48 * 2 * Math.PI, r = logo.edge(a) * half; return `${n(middle + Math.cos(a) * r)},${n(middle + Math.sin(a) * r)}`; });
-  return `M${points.join('L')}Z`;
-};
-const fade = low => [[0, low], [0.3, low + 0.06], [0.52, 0.62], [0.72, 0.9], [1, 1]].map(([at, alpha]) => [at, hex([255, 255, 255], alpha)]);
-save(`${res}drawable/ic_launcher_monochrome.xml`, vector(108, 108, shape(outline(54, 23), 31, 77, fade(0.22))));
-save(`${res}drawable/ic_stat.xml`, vector(24, 24, shape(outline(12, 10), 2, 22, fade(0.28))));
-
-// Phone splash "Rising glow" strip (360x360, only the bottom glow height, pure black at top,
-// ±1 triangular dithering against banding) + crisp white wordmark for Android and iPhone.
-{
-  const glowPng = encodePng(risingGlow(logo, 360, 360));
-  save(`${res}drawable-nodpi/splash_glow.png`, glowPng);
-
-  const wordXml = `${xml}<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="240dp"
-    android:height="${n(240 * word.height / word.width)}dp"
-    android:viewportWidth="${word.width}"
-    android:viewportHeight="${word.height}">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="${word.d}" />
-</vector>
-`;
-  save(`${res}drawable/splash_wordmark.xml`, wordXml);
-
-  const wmW = 720, wmH = Math.ceil(wmW * word.height / word.width);
-  const wmImg = { width: wmW, height: wmH, px: Buffer.alloc(wmW * wmH * 4) };
-  overlay(wmImg, word, wmW / word.width, 0, 0, 8);
-  const wmPng = encodePng(wmImg);
-
-  const imageset = filename => JSON.stringify({
-    images: [{ filename, idiom: 'universal' }],
-    info: { author: 'xcode', version: 1 },
-  }, null, 2) + '\n';
-  save('ios/Assets.xcassets/SplashGlow.imageset/SplashGlow.png', glowPng);
-  save('ios/Assets.xcassets/SplashGlow.imageset/Contents.json', imageset('SplashGlow.png'));
-  save('ios/Assets.xcassets/SplashWordmark.imageset/SplashWordmark.png', wmPng);
-  save('ios/Assets.xcassets/SplashWordmark.imageset/Contents.json', imageset('SplashWordmark.png'));
-}
+// Where Android allows one colour only, pixels turn into noise: the same star in one smooth shape, with its eyes open.
+const SMOOTH = 'M 19.6 1.9 c 1.5 0.4 2.2 1.9 1.6 3.3 l -2 4.1 c -0.2 0.5 0 0.9 0.5 1 l 1.7 0.3 c 1.4 0.3 2.2 1.5 2 2.8 -0.2 1.3 -1.3 2.2 -2.7 2.2 h -0.3 c -0.5 0 -0.7 0.5 -0.5 0.9 l 0.5 1 c 0.6 1.3 0.1 2.7 -1.1 3.3 -1 0.5 -2.1 0.3 -2.9 -0.5 l -2.2 -2.1 c -0.5 -0.5 -1.2 -0.3 -1.5 0.3 l -1.4 2.7 c -0.7 1.3 -2.2 1.8 -3.5 1.1 -1.2 -0.6 -1.7 -2 -1.2 -3.3 l 0.6 -1.5 c 0.2 -0.5 -0.2 -1 -0.8 -0.9 l -2.3 0.3 c -1.4 0.2 -2.7 -0.7 -2.9 -2.1 -0.2 -1.3 0.6 -2.5 1.9 -2.9 l 1.3 -0.4 c 0.5 -0.2 0.6 -0.7 0.2 -1.1 l -1 -0.9 c -1 -0.9 -1.2 -2.3 -0.4 -3.3 0.8 -1.1 2.2 -1.3 3.3 -0.5 l 1 0.7 c 0.4 0.3 0.9 0.1 1 -0.4 l 0.1 -0.5 C 8.9 4.2 10 3.2 11.3 3.4 c 1 0.1 1.8 0.9 2 1.9 0.1 0.5 0.7 0.7 1.1 0.3 l 2.5 -2.8 c 0.7 -0.8 1.7 -1.1 2.7 -0.9 z M 9.3 9.9 a 1.15 1.15 0 0 0 -1.15 1.15 v 1.3 a 1.15 1.15 0 0 0 2.3 0 v -1.3 A 1.15 1.15 0 0 0 9.3 9.9 z m 4.9 0 a 1.15 1.15 0 0 0 -1.15 1.15 v 1.3 a 1.15 1.15 0 0 0 2.3 0 v -1.3 A 1.15 1.15 0 0 0 14.2 9.9 z';
+const single = (size, scale) => vector(size, `    <group android:scaleX="${scale}" android:scaleY="${scale}" android:translateX="${size / 2 - 12 * scale}" android:translateY="${size / 2 - 12 * scale}">
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="${SMOOTH}" />
+    </group>\n`);
+save(`${res}drawable/ic_launcher_monochrome.xml`, single(108, 2));
+save(`${res}drawable/ic_stat.xml`, single(24, 1));
 
 // ---- One look at everything
 {
@@ -164,7 +133,7 @@ save(`${res}drawable/ic_stat.xml`, vector(24, 24, shape(outline(12, 10), 2, 22, 
       x += image.width + 22;
     };
     for (const size of sizes) put(frames.find(f => f.width === size));
-    put(named(210, 78, 26, 144));
+    put(named(300, 84, 24, 5));
   });
   save(`${brand}slipstream-icon-contact-sheet.png`, sheet);
 }

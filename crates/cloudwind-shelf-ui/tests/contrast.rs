@@ -293,20 +293,27 @@ fn text_and_icons_stand_out_from_what_is_behind_them() {
 
             // Toast.
             let toast = t.get_toast_bg();
-            check("toast", t.get_toast_ink(), &[toast], TEXT);
-            check("toast icon", t.get_toast_icon(), &[toast], MARK);
-            check("toast error", t.get_toast_error(), &[toast], TEXT);
-            check("toast action", t.get_toast_action(), &[toast], TEXT);
+            check("pill", t.get_toast_ink(), &[toast], TEXT);
+            check("pill error", t.get_toast_error(), &[toast], TEXT);
+            check("toast", t.get_toast_quiet(), &[panel], TEXT);
+            check("toast icon", t.get_toast_icon(), &[panel], MARK);
+            check("toast error", t.get_toast_error(), &[panel], TEXT);
+            check(
+                "toast action",
+                t.get_toast_action(),
+                &[panel, t.get_toast_action_bg()],
+                TEXT,
+            );
             check(
                 "toast action, hovered",
                 t.get_toast_action(),
-                &[toast, t.get_toast_action_hover()],
+                &[panel, t.get_toast_action_hover()],
                 TEXT,
             );
             check(
                 "toast action, pressed",
                 t.get_toast_action(),
-                &[toast, t.get_toast_action_pressed()],
+                &[panel, t.get_toast_action_pressed()],
                 TEXT,
             );
 

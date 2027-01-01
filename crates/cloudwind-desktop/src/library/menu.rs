@@ -417,7 +417,7 @@ impl Library {
             "unlock" => self.unlock_collection(tab),
             "remove-lock" => self.change_collection(tab, "remove-lock", json!({}), done("Lock removed")),
             "delete-collection" => {
-                self.change_collection(tab, "delete", json!({}), done("Collection deleted. Its items are still in All"));
+                self.change_collection(tab, "delete", json!({}), done("Collection deleted"));
             }
             _ => {}
         }

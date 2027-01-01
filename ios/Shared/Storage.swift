@@ -239,17 +239,10 @@ struct PendingDeletion: Equatable {
         self.message = message
     }
 
-    static func toastMessage(clips: [Clip], place: String?, placeName: String?, in shelf: Shelf) -> String {
-        if clips.count <= 1 {
-            guard let clip = clips.first, let place, shelf.places(of: clip).count > 1 else {
-                return "Clip deleted"
-            }
-            return "Removed from \(placeName ?? "collection")"
-        }
-        if let place, clips.contains(where: { shelf.places(of: $0).count > 1 }) {
-            return "Removed \(clips.count) clips from \(placeName ?? "collection")"
-        }
-        return "\(clips.count) clips deleted"
+    static func toastMessage(clips: [Clip], place: String?, in shelf: Shelf) -> String {
+        let removed = place != nil && clips.contains { shelf.places(of: $0).count > 1 }
+        if clips.count <= 1 { return removed ? "Removed" : "Deleted" }
+        return "\(clips.count) \(removed ? "removed" : "deleted")"
     }
 }
 

@@ -23,10 +23,10 @@ struct SlipstreamApp: App {
         _showSplash = State(initialValue: demo == nil || demo == "--screenshot-splash")
     }
 
-    /// The opening is dark whatever the app looks like, and so is the clock above it. The page below is ready in its own
+    /// The opening is light whatever the app looks like, and the clock above it dark. The page below is ready in its own
     /// colours before the opening leaves, so nothing flashes.
     private var preferredScheme: ColorScheme? {
-        if showSplash && !openingLeaves { return .dark }
+        if showSplash && !openingLeaves { return .light }
         #if DEBUG
         if let demo = model.demo { return demo.hasSuffix("-dark") ? .dark : .light }
         #endif

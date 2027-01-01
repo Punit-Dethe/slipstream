@@ -2320,7 +2320,7 @@ impl DesktopWindow {
                                 window.controller.select_tab(
                                     category.as_ref().map_or("history", CategoryId::as_str),
                                 );
-                                window.controller.show_toast("Saved to Shelf");
+                                window.controller.show_toast("Saved");
                             }
                             Err(err) => window.show_drop_error(cloudwind_shelf_core::plain_message(&err)),
                         }

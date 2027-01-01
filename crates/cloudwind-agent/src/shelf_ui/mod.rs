@@ -375,7 +375,7 @@ fn capture_toast(feedback: &crate::shelf_runtime::CaptureFeedback) -> Option<Str
     match &feedback.result {
         CaptureResult::Saved { .. } => None,
         CaptureResult::Nothing => Some("Nothing to capture".into()),
-        CaptureResult::Private => Some("Private content not saved".into()),
+        CaptureResult::Private => Some("Private, not saved".into()),
         CaptureResult::Failed(message) => Some(message.clone()),
     }
 }
