@@ -24,7 +24,7 @@ slint::include_modules!();
 const SCALE: f32 = 2.0;
 
 /// `SIZE=400x440`, `EDGE=left`, `LOOK=light`; `STEP=3` goes there at 4 s instead of the walk,
-/// `STEP=code` to the QR code.
+/// `STEP=code` to the QR code, `STEP=scan` to the devices, at 6 s to the code and at 8 s back.
 fn setting(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
@@ -107,6 +107,7 @@ fn main() -> anyhow::Result<()> {
     let mut step = setting("STEP");
     let walk = if step.is_some() { &[] } else { WALK };
     let walk_is_empty = walk.is_empty();
+    let mut scans = false;
 
     let show = Rc::new(RefCell::new(Show {
         star: Pixels::new(&pixels::star(), false),
@@ -197,12 +198,9 @@ fn main() -> anyhow::Result<()> {
                 c.set_add_mode("enter".into());
             }
             if step == "code" {
-                ui.global::<ComputersState>().set_add_mode("show".into());
-                let devices = ui.global::<DevicesState>();
-                devices.set_pair_available(true);
-                devices.set_pair_display_code("K7PM 4XQ2".into());
-                devices.set_pair_qr(slint::Image::from_rgb8(qr()));
+                scan(&ui, true);
             }
+            scans = step == "scan";
             ui.global::<WelcomeState>().set_step(step.parse().unwrap_or(4));
         }
         if let Some(&(_, x, y, click)) = walk.next_if(|step| step.0 <= now) {
@@ -243,6 +241,9 @@ fn main() -> anyhow::Result<()> {
             paint(&models[1], &show.phone, now);
         }
         let passes = |at: f32| now >= at && now - 1.0 / fps < at;
+        if scans && (passes(6.0) || passes(8.0)) {
+            scan(&ui, now < 7.0);
+        }
         if passes(CONNECTS) && !walk_is_empty {
             ui.global::<SettingsState>().set_cloud_email("Your devices find each other".into());
             ui.global::<SettingsState>().set_cloud_account("signed_in".into());
@@ -262,6 +263,15 @@ fn main() -> anyhow::Result<()> {
     }
     println!("{written} frames of {width}x{height}");
     Ok(())
+}
+
+/// The QR code comes, or goes.
+fn scan(ui: &MainWindow, on: bool) {
+    ui.global::<ComputersState>().set_add_mode(if on { "show" } else { "" }.into());
+    let devices = ui.global::<DevicesState>();
+    devices.set_pair_display_code("K7PM 4XQ2".into());
+    devices.set_pair_qr(if on { slint::Image::from_rgb8(qr()) } else { Default::default() });
+    devices.set_pair_available(on);
 }
 
 /// Squares that look like a QR code.

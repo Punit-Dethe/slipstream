@@ -62,22 +62,52 @@ component Words inherits Text {
 // Comes up softly when it appears.
 component Rise inherits Rectangle {
     in property <duration> wait;
+    // For a change inside of a step.
+    in property <bool> brief;
     property <bool> here;
     // A moment after the page has drawn it at its start, or there is nothing to animate from.
     Timer {
-        interval: Theme.reduced-motion ? 1ms : root.wait + 16ms;
+        interval: Theme.reduced-motion ? 1ms : root.brief ? 16ms : root.wait + 16ms;
         running: !root.here;
         triggered => { root.here = true; }
     }
     opacity: root.here ? 1 : 0;
-    animate opacity { duration: Theme.reduced-motion ? 0ms : 300ms; easing: ease-out; }
+    animate opacity { duration: Theme.reduced-motion ? 0ms : root.brief ? 190ms : 300ms; easing: ease-out; }
     content := VerticalLayout {
-        y: root.here ? 0px : 9px;
+        y: root.here ? 0px : root.brief ? 6px : 9px;
         width: 100%;
-        animate y { duration: Move.calm; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        animate y { duration: root.brief && !Theme.reduced-motion ? 260ms : Move.calm; easing: cubic-bezier(0.16, 1, 0.3, 1); }
         @children
     }
     height: content.preferred-height;
+}
+
+component StepWords inherits Rise {
+    in property <string> title;
+    in property <string> line;
+    width: 100%;
+    y: 0px;
+    VerticalLayout {
+        spacing: 4px;
+        Words {
+            accessible-role: text;
+            text: root.title;
+            font-family: DesktopTheme.font-display;
+            font-size: 27px;
+            font-weight: 650;
+            letter-spacing: -0.6px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        Words {
+            accessible-role: text;
+            text: root.line;
+            color: DesktopTheme.ink-2;
+            font-size: 14.5px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
 }
 
 component Ring inherits Rectangle {
@@ -375,7 +405,7 @@ export component WelcomePage inherits Rectangle {
     background: DesktopTheme.pane-bg;
     property <int> step: WelcomeState.step;
     property <bool> cheered;
-    changed step => { root.cheered = false; }
+    changed step => { root.brief = false; root.cheered = false; }
     property <string> edge: SettingsState.shelf-position;
     // Nothing is shown or chosen before the real values are known.
     property <bool> loaded: SettingsState.settings-loaded;
@@ -387,6 +417,19 @@ export component WelcomePage inherits Rectangle {
 
     // Typing the code of another computer.
     property <bool> typing: root.step == 4 && ComputersState.add-mode == "enter";
+    // True after the first of these inside of the step: from then on it changes quickly.
+    property <bool> brief;
+    changed code => { root.brief = root.step == 4; }
+    changed typing => { root.brief = root.step == 4; }
+
+    // The picture and the QR code share one place: one is gone before the other is there.
+    property <image> last-qr;
+    property <bool> qr-there: DevicesState.pair-available && !DevicesState.pair-replacing;
+    changed qr-there => { if root.qr-there { root.last-qr = DevicesState.pair-qr; } }
+    property <float> scan: root.code ? 1 : 0;
+    animate scan { duration: Theme.reduced-motion ? 0ms : 240ms; }
+    property <float> art-shown: clamp(1 - root.scan * 2, 0, 1);
+    property <float> scan-shown: clamp(root.scan * 2 - 1, 0, 1);
     property <string> title: root.code ? "Scan with your phone" : !root.typing ? ""
         : ComputersState.step == "done" ? "Connected"
         : ComputersState.pair-confirm ? "Is this " + ComputersState.pair-name + "?"
@@ -415,7 +458,7 @@ export component WelcomePage inherits Rectangle {
     // ---- What the pixels show ----
     property <length> hello-y: root.lying ? root.height * 0.5 : root.height * 0.31;
     property <length> star: root.lying ? min(176px, root.height * 0.5) : min(180px, root.height * 0.29);
-    property <int> kind: root.step != 4 ? 0 : root.code ? 4 : 1;
+    property <int> kind: root.step != 4 ? 0 : 1;
     property <length> laptop-w: root.lying ? 138px : min(root.art-height * 1.06, root.width * 0.52);
     property <length> laptop-h: root.laptop-w * 0.64;
     property <length> w: root.step == 0 ? root.star : root.step == 4 ? root.laptop-w
@@ -436,7 +479,7 @@ export component WelcomePage inherits Rectangle {
     property <length> laptop-x: root.middle - root.laptop-w * 0.79;
     property <length> phone-x: round((root.laptop-x + root.laptop-w * 1.19) / 1px) * 1px;
     property <length> phone-y: round((root.art-y + (root.art-height - root.phone-h) / 2 + 8px) / 1px) * 1px;
-    property <int> phone: root.step != 4 || root.code ? 4 : root.company ? 1 : 3;
+    property <int> phone: root.step != 4 ? 4 : root.company ? 1 : 3;
     property <string> phone-spot: root.phone + " " + root.phone-x / 1px + " " + root.phone-y / 1px + " " + round(root.phone-h / 1px);
     function tell-phone() {
         WelcomeState.place-phone(root.phone, root.phone-x, root.phone-y, round(root.phone-w / 1px) * 1px, round(root.phone-h / 1px) * 1px);
@@ -444,7 +487,7 @@ export component WelcomePage inherits Rectangle {
     changed phone-spot => { root.tell-phone(); }
     init => { root.tell(); root.tell-phone(); }
 
-    property <bool> glass: root.step == 4 && !root.code;
+    property <bool> glass: root.step == 4;
 
     function go(by: int) {
         if by < 0 && root.step == 4 && ComputersState.add-mode != "" {
@@ -481,11 +524,12 @@ export component WelcomePage inherits Rectangle {
         width: WelcomeState.glass-width;
         height: WelcomeState.glass-height;
         background: #0c0c0d;
-        opacity: root.glass-shown;
+        // Behind pixels that fade it would shine through.
+        opacity: root.art-shown < 1 ? 0 : root.glass-shown;
     }
-    property <float> phone-shown: root.step == 4 && !root.code ? 1 : 0;
+    property <float> phone-shown: root.step == 4 ? 1 : 0;
     animate phone-shown { duration: Theme.reduced-motion ? 0ms : root.step == 4 ? 320ms : 140ms; delay: root.step == 4 && !Theme.reduced-motion ? 480ms : 0ms; }
-    if root.phone-shown > 0: Rectangle {
+    if root.phone-shown > 0 && root.art-shown == 1: Rectangle {
         x: root.phone-x;
         y: root.phone-y;
         width: root.phone-w;
@@ -494,15 +538,23 @@ export component WelcomePage inherits Rectangle {
         opacity: root.phone-shown;
     }
 
-    for p in WelcomeState.pixels: Rectangle { x: p.x; y: p.y; width: p.w; height: p.h; background: p.color; }
-    for p in WelcomeState.twins: Rectangle { x: p.x; y: p.y; width: p.w; height: p.h; background: p.color; }
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        opacity: root.art-shown;
+        visible: root.art-shown > 0;
+        for p in WelcomeState.pixels: Rectangle { x: p.x; y: p.y; width: p.w; height: p.h; background: p.color; }
+        for p in WelcomeState.twins: Rectangle { x: p.x; y: p.y; width: p.w; height: p.h; background: p.color; }
+    }
 
-    if root.glass-shown > 0: Rectangle {
+    if root.glass-shown > 0 && root.art-shown > 0: Rectangle {
         x: WelcomeState.glass-x;
         y: WelcomeState.glass-y;
         width: WelcomeState.glass-width;
         height: WelcomeState.glass-height;
-        opacity: root.glass-shown;
+        opacity: root.glass-shown * root.art-shown;
         // The edge of the screen covers the corners of the pixels.
         Rectangle {
             x: -5px;
@@ -523,12 +575,12 @@ export component WelcomePage inherits Rectangle {
             background: #d2d2d7;
         }
     }
-    if root.phone-shown > 0: Rectangle {
+    if root.phone-shown > 0 && root.art-shown > 0: Rectangle {
         x: root.phone-x - 5px;
         y: root.phone-y - 5px;
         width: root.phone-w + 10px;
         height: root.phone-h + 10px;
-        opacity: root.phone-shown;
+        opacity: root.phone-shown * root.art-shown;
         for side[i] in [0.2, 0.34, 0.27]: Rectangle {
             x: i < 2 ? -1.5px : parent.width - 1px;
             y: parent.height * side;
@@ -558,10 +610,12 @@ export component WelcomePage inherits Rectangle {
 
     // ---- The QR code ----
     property <length> square: min(root.art-height, root.art-width, 210px);
-    if root.code: Rise {
+    if root.scan-shown > 0 || root.code: Rectangle {
         x: root.art-x;
-        y: root.art-y;
+        y: root.art-y + 7px * (1 - root.scan-shown);
         width: root.art-width;
+        height: root.art-height;
+        opacity: root.scan-shown;
         VerticalLayout {
             alignment: center;
             height: root.art-height;
@@ -574,22 +628,28 @@ export component WelcomePage inherits Rectangle {
                     background: #ffffff;
                     border-width: 1px;
                     border-color: #e6e6e9;
-                    if DevicesState.pair-available && !DevicesState.pair-replacing: Image {
+                    // The last one stays while it fades out.
+                    if !root.code || root.qr-there: Image {
                         width: parent.width - 20px;
                         height: parent.height - 20px;
                         accessible-label: "QR code to scan with Perch on your phone";
-                        source: DevicesState.pair-qr;
+                        source: root.code ? DevicesState.pair-qr : root.last-qr;
                         image-fit: contain;
                         image-rendering: pixelated;
                     }
-                    if !DevicesState.pair-available || DevicesState.pair-replacing: Words {
-                        accessible-role: text;
+                    // Usually the code is there at once, without a word about it.
+                    if root.code && !root.qr-there: Rise {
+                        wait: 400ms;
+                        x: 20px;
                         width: parent.width - 40px;
-                        text: DevicesState.pair-error != "" ? DevicesState.pair-error : "Getting a code…";
-                        color: DesktopTheme.ink-2;
-                        font-size: 13px;
-                        wrap: word-wrap;
-                        horizontal-alignment: center;
+                        Words {
+                            accessible-role: text;
+                            text: DevicesState.pair-error != "" ? DevicesState.pair-error : "Getting a code…";
+                            color: DesktopTheme.ink-2;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
                     }
                 }
             }
@@ -637,31 +697,16 @@ export component WelcomePage inherits Rectangle {
         y: root.words-y;
         width: root.column;
         height: 62px;
-        if i > 0 && root.step == i: Rise {
-            width: root.column;
-            y: 0px;
-            VerticalLayout {
-                spacing: 4px;
-                Words {
-                    accessible-role: text;
-                    text: root.title != "" ? root.title : words.title;
-                    font-family: DesktopTheme.font-display;
-                    font-size: 27px;
-                    font-weight: 650;
-                    letter-spacing: -0.6px;
-                    horizontal-alignment: center;
-                    overflow: elide;
-                }
-                Words {
-                    accessible-role: text;
-                    text: root.title != "" ? root.line : words.line;
-                    color: DesktopTheme.ink-2;
-                    font-size: 14.5px;
-                    horizontal-alignment: center;
-                    overflow: elide;
-                }
-            }
-        }
+        // What is done inside of a step has words of its own, which come up in their place.
+        if i > 0 && root.step == i && !root.code && !root.typing: StepWords { brief: root.brief; title: words.title; line: words.line; }
+    }
+    if root.code || root.typing: Rectangle {
+        x: root.left;
+        y: root.words-y;
+        width: root.column;
+        height: 62px;
+        if root.code: StepWords { brief: true; title: root.title; line: root.line; }
+        if root.typing: StepWords { brief: true; title: root.title; line: root.line; }
     }
 
     if root.step > 0: PageScroll {
@@ -767,6 +812,7 @@ export component WelcomePage inherits Rectangle {
             }
             if root.step == 4 && ComputersState.add-mode == "": Rise {
                 wait: 70ms;
+                brief: root.brief;
                 VerticalLayout {
                     spacing: 10px;
                     Way {
@@ -798,7 +844,7 @@ export component WelcomePage inherits Rectangle {
                 }
             }
             if root.code: Rise {
-                wait: 70ms;
+                brief: true;
                 VerticalLayout {
                     spacing: 14px;
                     Words {
@@ -818,7 +864,7 @@ export component WelcomePage inherits Rectangle {
                 }
             }
             if root.typing: Rise {
-                wait: 70ms;
+                brief: true;
                 VerticalLayout {
                     spacing: 12px;
                     property <bool> ask: !ComputersState.pair-confirm && !ComputersState.pair-busy;
