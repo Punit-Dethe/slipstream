@@ -25,11 +25,15 @@ fn wishes(setup: bool) -> (Size, Size, f32) {
 /// What the open shelf takes of a side, with some air between it and the window.
 pub const SHELF: f32 = 284.0;
 const AIR: f32 = 16.0;
+/// Our own title bar lies where the one of Windows would be, so a window gets this much taller
+/// than it was asked to be.
+const TITLE: u32 = if cfg!(windows) { 31 } else { 0 };
 
 /// The window of the setup, and whether the shelf can stay open beside it at every edge. Upright
 /// where there is room, and lying down on a low screen. Where a program cannot place its window it
 /// opens in the middle, so both sides have to stay free.
-fn setup_fitting(work: Size, placed: bool) -> (Size, Size, bool) {
+fn setup_fitting(work: Size, placed: bool, title: u32) -> (Size, Size, bool) {
+    let work = Size { height: work.height.saturating_sub(title).max(1), ..work };
     let strip = (SHELF + AIR) as u32;
     let upright = (Size { width: 440, height: 600 }, Size { width: 380, height: 460 });
     let lying = (Size { width: 660, height: 400 }, Size { width: 600, height: 340 });
@@ -49,7 +53,7 @@ fn setup_fitting(work: Size, placed: bool) -> (Size, Size, bool) {
 /// The size on a screen with `work` left beside the taskbar, and the smallest it may get there.
 fn fitting(setup: bool, work: Size) -> (Size, Size) {
     if setup {
-        let (size, least, beside) = setup_fitting(work, can_be_placed());
+        let (size, least, beside) = setup_fitting(work, can_be_placed(), TITLE);
         BESIDE.set(beside);
         return (size, least);
     }
@@ -412,7 +416,7 @@ mod tests {
     #[test]
     fn the_setup_leaves_the_open_shelf_its_edge() {
         let fits = |width, height, placed| {
-            let (size, least, beside) = setup_fitting(Size { width, height }, placed);
+            let (size, least, beside) = setup_fitting(Size { width, height }, placed, 0);
             assert!(size.width <= width && size.height <= height && least.width <= size.width && least.height <= size.height);
             (size.width, size.height, beside)
         };
@@ -427,8 +431,9 @@ mod tests {
         // 1280x720 at 200 %.
         assert_eq!(fits(640, 312, true), (640, 312, false));
         for (width, height) in [(1920, 1032), (1536, 816), (1366, 720), (1280, 672), (2560, 1392)] {
-            let (w, h, _) = fits(width, height, true);
-            let (size, work) = ((w as i32, h as i32), (100, 40, width as i32, height as i32));
+            let (size, _, beside) = setup_fitting(Size { width, height }, true, 31);
+            assert!(beside);
+            let (size, work) = ((size.width as i32, size.height as i32 + 31), (100, 40, width as i32, height as i32));
             let middle = (100 + (width as i32 - size.0) / 2, 40 + (height as i32 - size.1) / 2);
             for edge in ["top", "bottom", "left", "right"] {
                 let (x, y) = clear_of(edge, 300, middle, size, work);
