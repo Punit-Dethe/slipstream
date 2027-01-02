@@ -173,8 +173,8 @@ fn lock_open_and_close() {
     ui.set_search_query("router".into());
     ui.invoke_search_changed("router".into());
     assert_eq!(ui.get_total_card_count(), 0);
-    ui.invoke_tab_selected("Keys".into());
     api.allow.store(false, SeqCst);
+    ui.invoke_tab_selected("Keys".into());
     shelf.answer();
     api.asked.store(0, SeqCst);
     assert_eq!(ui.get_empty_title(), "Keys is locked");
