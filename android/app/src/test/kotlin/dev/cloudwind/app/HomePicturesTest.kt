@@ -171,7 +171,7 @@ class HomePicturesTest {
     @Test fun settings_light() = settings(Appearance.LIGHT)
     @Test fun settings_dark() = settings(Appearance.DARK)
     @Test fun settings_large_text() = settings(Appearance.LIGHT, small.copy(fontScale = 1.5f, screenHeight = 3400))
-    private fun settings(appearance: Appearance, config: DeviceConfig = phone.copy(screenHeight = 3000)) = picture(config, appearance == Appearance.DARK) {
+    private fun settings(appearance: Appearance, config: DeviceConfig = phone.copy(screenHeight = 3900)) = picture(config, appearance == Appearance.DARK) {
         SettingsScreen(
             ui = sample().copy(
                 devices = listOf(

@@ -125,6 +125,7 @@ import dev.cloudwind.app.ui.SettingsScreen
 import dev.cloudwind.app.ui.SheetFullButton
 import dev.cloudwind.app.ui.ShelfHomeScreen
 import dev.cloudwind.app.ui.SignOutChoiceSheet
+import dev.cloudwind.app.ui.UpdateHost
 import dev.cloudwind.app.ui.isDark
 import dev.cloudwind.app.ui.rememberAppearance
 import dev.cloudwind.app.ui.springClickable
@@ -263,6 +264,7 @@ fun Root(vm: MainViewModel, onRequestNotificationsIfNeeded: () -> Unit = {}) {
                 while (true) {
                     delay(60_000)
                     vm.tickClock()
+                    vm.updates.lookIfDue()
                 }
             }
         }
@@ -928,6 +930,15 @@ fun ClipboardFirstHost(
 
             MainRoute.Settings -> SettingsScreen(
                 ui = ui,
+                updates = vm.updates.state.collectAsState().value,
+                onOpenUpdate = vm.updates::open,
+                onLookForUpdate = {
+                    scope.launch {
+                        vm.updates.look()?.let { showToast(it) }
+                        if (vm.updates.state.value.newer != null) vm.updates.open()
+                    }
+                },
+                onSetAutomaticUpdates = vm.updates::setAutomatic,
                 onBack = { route = MainRoute.Home },
                 onSetDeviceName = { name ->
                     vm.setDeviceName(name)
@@ -963,6 +974,11 @@ fun ClipboardFirstHost(
             )
 
         }
+
+        UpdateHost(
+            vm.updates,
+            free = route == MainRoute.Home && toastText == null && !homePage.isScrollInProgress && !homeRecent.isScrollInProgress,
+        )
 
         // ---- Clip Detail Bottom Sheet ----
         val selectedClip = selectedClipId?.let(ui::clip)

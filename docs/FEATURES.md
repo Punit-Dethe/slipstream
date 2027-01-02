@@ -178,6 +178,7 @@ The phone home screen shows Recent, Dropped to you and collections; Android also
 - **Auto-expiring Quick Send arrivals:** Items received from your phone appear in the **Quick Send** tab with an expiry countdown (`1h`–`7d`, default `24h`). Click **Save** (or drag onto **All** / any collection) to keep permanently.
 - **Android push wake (no always-on background service):** Sending from your PC sends a tiny stateless wake signal through Firebase Cloud Messaging to wake a closed Android app immediately into a short-lived transfer service, then exits — giving instant delivery without background battery drain. Only a wake ping passes through the relay; your files and clips always travel directly over your home Wi-Fi.
 - **iPhone (iOS 17+):** Native SwiftUI companion app with QR pairing, two-way Wi-Fi transfer, collections shared with all your devices, and a Share-sheet extension (sideloaded via Sideloadly; standalone IPA included if your free Apple ID can't sign the Share extension).
+- **Updates:** While the phone app is open it looks for a new version once a day and shows once what is new ([how](UPDATES.md)). Android downloads and installs it after you press **Update**; the iPhone opens the download page. **Settings → Updates** has the newest version, **Look now** and a switch to turn looking off.
 
 ---
 

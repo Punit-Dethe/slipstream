@@ -256,6 +256,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingDeleteJob: Job? = null
     private var pendingUndoSeq = 0L
     private val cloud by lazy { CloudBackup.of(app) }
+    val updates = Updates(app, viewModelScope)
 
     /**
      * PC status lives in [Settings] and changes from workers / LAN sessions; react to those writes
