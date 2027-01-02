@@ -32,7 +32,7 @@ slint::include_modules!();
 
 const SCALE: f32 = 2.0;
 /// Where "Largest file" sits in the mixed-devices scene.
-const MENU_Y: f32 = 1216.0;
+const MENU_Y: f32 = 945.0;
 
 thread_local! {
     static CURRENT_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
@@ -332,7 +332,7 @@ fn phone_device(name: &str, status: &str, tone: &str, detail: &str, legacy: bool
 fn menu_shot(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     use slint::platform::{Key, PointerEventButton, WindowEvent};
     let state = window.global::<ComputersState>();
-    window.global::<SyncState>().set_sync_open(true);
+    window.global::<SyncState>().set_sync_panel("more".into());
     let chosen = Rc::new(std::cell::Cell::new(0));
     state.on_set_max_file({
         let chosen = chosen.clone();
@@ -352,7 +352,7 @@ fn menu_shot(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     press(Key::DownArrow);
     render_window_to_png(window, 1180.0, 1240.0, &out.join("33_menu_open.png"))?;
     press(Key::Return);
-    window.global::<SyncState>().set_sync_open(false);
+    window.global::<SyncState>().set_sync_panel("".into());
     println!("menu chose {} MB (expected 1024)", chosen.get());
     Ok(())
 }
@@ -456,19 +456,19 @@ fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     settings.set_cloud_free("12.6 GB".into());
     s.set_selected_device_id("Pixel 9 Pro".into());
     shot("22a_devices_page.png", 1000.0)?;
-    sync.set_sync_open(true);
+    sync.set_sync_panel("what".into());
     shot("22b_devices_sync.png", 1400.0)?;
-    sync.set_sync_open(false);
-    sync.set_drive_open(true);
+    sync.set_sync_panel("".into());
+    sync.set_drive_panel("more".into());
     shot("22b_devices_drive.png", 1400.0)?;
-    sync.set_sync_open(true);
+    sync.set_sync_panel("what".into());
     sync.set_asking("cat:work".into());
-    sync.set_drive_open(true);
+    sync.set_drive_panel("what".into());
     sync.set_clipboard_open(true);
     shot("22c_devices_everything_open.png", 1900.0)?;
     sync.set_asking("".into());
-    sync.set_sync_open(false);
-    sync.set_drive_open(false);
+    sync.set_sync_panel("".into());
+    sync.set_drive_panel("".into());
     sync.set_clipboard_open(false);
     settings.set_cloud_account("signed_out".into());
     settings.set_cloud_activity("".into());
@@ -925,7 +925,7 @@ fn main() -> anyhow::Result<()> {
 fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     window.set_page("send".into());
     let s = window.global::<SettingsState>();
-    window.global::<SyncState>().set_drive_open(true);
+    window.global::<SyncState>().set_drive_panel("more".into());
     s.set_cloud_file_gb("2".into());
     s.set_cloud_total_gb("10".into());
     s.set_cloud_reserve_gb("1".into());

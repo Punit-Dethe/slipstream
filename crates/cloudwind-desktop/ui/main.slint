@@ -141,7 +141,7 @@ export component MainWindow inherits Window {
                 open(page) => {
                     if page == "send" { root.open-send-tab(false); }
                     else if page == "backup" {
-                        SyncState.drive-open = true;
+                        SyncState.drive-panel = "more";
                         FocusSpot.wanted = "cloud-toggle";
                         root.open-send-tab(false);
                     }

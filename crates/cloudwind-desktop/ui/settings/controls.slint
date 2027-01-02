@@ -410,6 +410,113 @@ export component FoldRow inherits Rectangle {
     }
 }
 
+// One of the buttons of a PanelRow. Pressed in while what it opens is below.
+export component PanelButton inherits Rectangle {
+    in property <string> label;
+    in property <string> about;
+    in property <bool> open;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 7px;
+    opacity: root.enabled ? 1 : 0.4;
+    background: root.open ? DesktopTheme.accent
+        : ta.pressed ? DesktopTheme.btn-pressed : ta.has-hover && root.enabled ? DesktopTheme.btn-hover : DesktopTheme.btn-bg;
+    animate background { duration: Theme.reduced-motion ? 0ms : 90ms; }
+    accessible-role: button;
+    accessible-label: root.label + ", " + root.about;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    accessible-action-expand => { if root.enabled { root.clicked(); } }
+    if focus.ring: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: 10px;
+        border-width: 2px;
+        border-color: DesktopTheme.focus;
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            accessible-role: none;
+            text: root.label;
+            color: root.open ? DesktopTheme.on-accent : DesktopTheme.ink;
+            font-family: Theme.font-sans;
+            font-size: 12.5px;
+            font-weight: 550;
+            vertical-alignment: center;
+        }
+    }
+    focus := ButtonFocus { enabled: root.enabled; activate => { root.clicked(); } }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { focus.click-focus(); root.clicked(); }
+    }
+}
+
+// A row with two buttons that each open their own part below, and its switch.
+export component PanelRow inherits HorizontalLayout {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> note;
+    in property <string> tone;
+    // The names of the buttons, and which one is open: "what", "more" or nothing.
+    in property <string> what;
+    in property <string> more;
+    in property <bool> can-choose: true;
+    in-out property <string> panel;
+
+    padding-left: 18px;
+    padding-right: 18px;
+    padding-top: 14px;
+    padding-bottom: 14px;
+    spacing: 14px;
+    min-height: 64px;
+
+    function press(which: string) { root.panel = root.panel == which ? "" : which; }
+
+    VerticalLayout {
+        alignment: center;
+        Icon { width: 20px; height: 20px; name: root.icon; ink: DesktopTheme.ink; }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        alignment: center;
+        spacing: 3px;
+        Text {
+            text: root.title;
+            overflow: elide;
+            min-width: 0px;
+            color: DesktopTheme.ink;
+            font-family: Theme.font-sans;
+            font-size: 14px;
+            font-weight: 600;
+        }
+        if root.note != "" && root.tone == "": RowDetail { min-width: 0px; text: root.note; }
+        if root.note != "" && root.tone != "": StatusText { text: root.note; tone: root.tone; wraps: true; }
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            spacing: 6px;
+            PanelButton { label: root.what; about: root.title; open: root.panel == "what" && root.can-choose; enabled: root.can-choose; clicked => { root.press("what"); } }
+            PanelButton { label: root.more; about: root.title; open: root.panel == "more"; clicked => { root.press("more"); } }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+}
+
 export component ToggleSwitch inherits Rectangle {
     // What it switches, for screen readers.
     in property <string> label;
