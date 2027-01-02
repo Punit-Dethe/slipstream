@@ -516,7 +516,7 @@ impl Library {
                     let _ = id;
                     l.load_overview();
                 }
-                Ok(id) => l.add_to(&items, &id, &name),
+                Ok(id) => l.add_to(&items, &id),
                 Err(e) => l.error_toast(error_text(&e)),
             },
         );

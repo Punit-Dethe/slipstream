@@ -1,11 +1,6 @@
 // The Shelf at the edge of a screen, drawn the way it is set up below the picture.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 
-component Line inherits Rectangle {
-    height: 5px;
-    border-radius: 2.5px;
-}
-
 // Rounds the corner between the Shelf and the edge of the screen. `corner` is where the filled
 // corner is: 0 top left, 1 top right, 2 bottom right, 3 bottom left.
 component Flare inherits Path {

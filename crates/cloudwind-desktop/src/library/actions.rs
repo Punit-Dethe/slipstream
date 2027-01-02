@@ -262,7 +262,7 @@ impl Library {
         }
     }
 
-    pub(super) fn add_to(&self, ids: &[String], collection: &str, name: &str) {
+    pub(super) fn add_to(&self, ids: &[String], collection: &str) {
         self.post_all(ids, "category", json!({ "add": collection }), Some(if ids.len() > 1 { format!("{} added", ids.len()) } else { "Added".into() }));
     }
 
@@ -272,9 +272,9 @@ impl Library {
             "history" => self.act("keep", &ids),
             "favorites" => self.act("star", &ids),
             _ => {
-                let collection = self.st.borrow().collection(tab).map(|c| (c.id.clone(), c.name.clone()));
-                if let Some((collection, name)) = collection {
-                    self.add_to(&ids, &collection, &name);
+                let collection = self.st.borrow().collection(tab).map(|c| c.id.clone());
+                if let Some(collection) = collection {
+                    self.add_to(&ids, &collection);
                 }
             }
         }
