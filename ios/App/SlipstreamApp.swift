@@ -79,6 +79,7 @@ struct ShelfHome: View {
     @State private var received: Received?
     @State private var choosingComputer = false
     @State private var editingSync: SyncSheetTarget?
+    @StateObject private var updates = Updates()
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -88,7 +89,7 @@ struct ShelfHome: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .settings:
-                    SettingsView(model: model, appearance: $appearance, scan: { scanning = true })
+                    SettingsView(model: model, updates: updates, appearance: $appearance, scan: { scanning = true })
                 case .inbox:
                     InboxPage(model: model, show: { received = $0 })
                 case .collections:
@@ -115,7 +116,12 @@ struct ShelfHome: View {
             case let screen? where screen.hasPrefix("--screenshot-category"): path = [.category("ideas")]
             case "--screenshot-favorites": path = [.favorites]
             case "--screenshot-cards", "--screenshot-cards-dark": path = [.all]
-            case "--screenshot-settings", "--screenshot-settings-dark": path = [.settings]
+            case let screen? where screen.hasPrefix("--screenshot-settings"):
+                updates.pretendForPictures()
+                path = [.settings]
+            case "--screenshot-update", "--screenshot-update-dark":
+                updates.pretendForPictures()
+                updates.open = true
             case "--screenshot-inbox": path = [.inbox]
             case let screen? where screen.hasPrefix("--screenshot-collections"): path = [.collections]
             case "--screenshot-protected", "--screenshot-protected-item": path = [.category("ideas")]
@@ -127,6 +133,7 @@ struct ShelfHome: View {
             }
             model.reportFirstFrame()
         }
+        .modifier(UpdateHost(updates: updates, atHome: path.isEmpty && model.message == nil, demo: model.demo))
         .sheet(isPresented: $scanning) {
             ScannerScreen { code in
                 scanning = false
@@ -427,6 +434,7 @@ private struct CopyExporter: UIViewControllerRepresentable {
 struct SettingsView: View {
     @Environment(\.openURL) private var openURL
     @ObservedObject var model: ShelfModel
+    var updates: Updates
     @Binding var appearance: Appearance
     var scan: () -> Void
     @State private var editing = false
@@ -562,12 +570,14 @@ struct SettingsView: View {
                          ? "Replaces everything on this iPhone with a copy you saved."
                          : "Replaces everything on this iPhone with a copy you saved. Sign out and leave your devices first.")
                 }
+                UpdateSection(updates: updates)
                 Section("About") {
                     LabeledContent("Perch", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
                 }
             }
             .listRowBackground(Theme.card)
         }
+        .defaultScrollAnchor(model.demo?.contains("-end") == true ? .bottom : nil)
         .themedList()
         .navigationTitle("Settings")
         .fileImporter(isPresented: $choosingCopy, allowedContentTypes: [.zip]) { result in

@@ -44,6 +44,7 @@ import dev.cloudwind.app.BuildConfig
 import dev.cloudwind.app.DeviceRow
 import dev.cloudwind.app.PushWakeStatus
 import dev.cloudwind.app.UiState
+import dev.cloudwind.app.UpdateState
 import dev.cloudwind.core.ConnectionState
 
 internal fun pushWakeSettingsFootnote(status: PushWakeStatus, problem: String? = null): String = when (status) {
@@ -67,6 +68,7 @@ internal fun pushWakeSettingsFootnote(status: PushWakeStatus, problem: String? =
  *  - Your devices (or the one paired PC) & sync trigger
  *  - Notifications
  *  - Appearance (Light, Dark or Automatic)
+ *  - Updates
  *  - About
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -83,6 +85,10 @@ fun SettingsScreen(
     cloud: CloudActions = CloudActions(),
     appearance: Appearance = Appearance.LIGHT,
     onSetAppearance: (Appearance) -> Unit = {},
+    updates: UpdateState = UpdateState(),
+    onOpenUpdate: () -> Unit = {},
+    onLookForUpdate: () -> Unit = {},
+    onSetAutomaticUpdates: (Boolean) -> Unit = {},
 ) {
     val col = CwTheme.colors
     var editingName by remember { mutableStateOf(false) }
@@ -270,6 +276,8 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            UpdateSection(updates, onOpenUpdate, onLookForUpdate, onSetAutomaticUpdates)
 
             // ---- About ----
             Column(
