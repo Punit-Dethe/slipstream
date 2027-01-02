@@ -21,6 +21,8 @@ targets:
       - App
       - Shared
       - path: Assets.xcassets
+      - path: ../assets/brand/slipstream-star-12.png
+        buildPhase: resources
     dependencies:
       - target: SlipstreamShare
         embed: true
@@ -69,6 +71,12 @@ targets:
       - path: ../docs/fixtures/add_device.json
         buildPhase: resources
       - path: ../docs/fixtures/locked_collections.json
+        buildPhase: resources
+      - path: ../docs/fixtures/update/update.json
+        buildPhase: resources
+      - path: ../docs/fixtures/update/update.json.sig
+        buildPhase: resources
+      - path: ../docs/fixtures/update/public-key.txt
         buildPhase: resources
     dependencies:
       - target: Slipstream

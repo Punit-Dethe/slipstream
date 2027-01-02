@@ -127,11 +127,11 @@ jobs:
           shoot "$SIMULATOR" "" home home-end home-dark home-end-dark home-empty home-new home-one home-long home-long-end home-status home-recent home-recent-2 \
             home-0-end home-1-end home-6-end home-7-end home-9-end-dark \
             collections collections-dark collections-end collections-0 collections-9 \
-            cards cards-dark category category-dark category-long favorites inbox settings settings-dark \
+            cards cards-dark category category-dark category-long favorites inbox settings settings-dark settings-end settings-end-dark update update-dark \
             item-photo item-video item-text item-note item-code item-link item-color item-file item-photo-dark item-code-dark \
             locked locked-end locked-closed locked-open protected protected-item splash
           xcrun simctl ui "$SIMULATOR" content_size accessibility-large
-          shoot "$SIMULATOR" "large-text-" home home-end home-6-end collections-9 cards category-long inbox settings item-text
+          shoot "$SIMULATOR" "large-text-" home home-end home-6-end collections-9 cards category-long inbox settings item-text update
           xcrun simctl ui "$SIMULATOR" content_size large
           # Two simulators at once are too much for the machine.
           xcrun simctl shutdown "$SIMULATOR"
@@ -141,7 +141,7 @@ jobs:
             xcrun simctl bootstatus "$small" -b
             xcrun simctl status_bar "$small" override --time "9:41" --wifiBars 3 --batteryState discharging --batteryLevel 100
             xcrun simctl install "$small" "$app"
-            shoot "$small" "small-" home home-recent home-end home-new home-long home-6-end home-7-end collections-9 cards category-long inbox item-text settings
+            shoot "$small" "small-" home home-recent home-end home-new home-long home-6-end home-7-end collections-9 cards category-long inbox item-text settings update
             xcrun simctl delete "$small" || true
           fi
           ditto -c -k --keepParent "$app" ios/build/Slipstream-simulator.zip
