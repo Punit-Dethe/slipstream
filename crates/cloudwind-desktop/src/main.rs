@@ -7,7 +7,7 @@ mod api;
 mod brand;
 mod computers;
 mod devices;
-mod flock;
+mod pixels;
 mod library;
 mod notifications;
 mod prefs;

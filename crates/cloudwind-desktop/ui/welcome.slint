@@ -1,309 +1,252 @@
-// The first setup: a few choices in a small upright window, with the star as company. Every step
-// shows what is set already, so going on is enough. The squares of the star are moved by
-// src/welcome.rs; a `Stage` tells it where they belong.
+// The first setup, in a small upright window. The pixels of the star light up and go out until
+// the star is left; then it becomes the wallpaper of a little screen that shows every choice at
+// once. src/pixels.rs moves the pixels, this page says what they show and where.
 import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "desktop_theme.slint";
 import { Icon } from "icon.slint";
 import { CustomTitleBar } from "titlebar.slint";
 import { NotificationState, NotificationToast } from "notification.slint";
-import { ShelfPicture } from "pages/shelf_picture.slint";
 import { AppleSteppedSlider, SettingsState } from "pages/settings.slint";
 import { ComputersState, EnterDeviceCodeCard } from "pages/computers.slint";
-import { DevicesState, PairingQrCard } from "pages/devices.slint";
-import {
-    ButtonFocus,
-    FocusSpot,
-    Hairline,
-    PageScroll,
-    PillButton,
-    SettingRow,
-    SurfaceCard,
-    ToggleSwitch,
-} from "settings/controls.slint";
+import { DevicesState } from "pages/devices.slint";
+import { ButtonFocus, FocusSpot, PageScroll, ToggleSwitch } from "settings/controls.slint";
 
 export struct Pixel { x: length, y: length, w: length, h: length, color: color }
 
 export global WelcomeState {
     in property <[Pixel]> pixels;
-    // The star has arrived, so the words may come.
+    // Those on the phone.
+    in property <[Pixel]> twins;
+    // The little screen around the pixels, without its edge.
+    in property <length> glass-x;
+    in property <length> glass-y;
+    in property <length> glass-width;
+    in property <length> glass-height;
+    // The star is there, so the words may come.
     in property <bool> landed;
     // The shortcut that opens the shelf, key by key.
     in property <[string]> keys;
-    // 0 hello, 1 edge, 2 look, 3 what it keeps, 4 devices, 5 ready
+    // 0 hello, 1 place, 2 look, 3 what it keeps, 4 devices, 5 ready
     in-out property <int> step;
 
-    // The star stands at x (from the middle of the window) and y from now on. What is around it:
-    // 0 nothing, 1 cards, 2 no cards, 3 a computer and a phone.
-    callback place(length, length, length, int);
-    callback skip-flight();
+    // 0 the star, 1 a screen, 3 a dimmed screen, 4 nothing, nearer with the shelf at the 2 top,
+    // 5 bottom, 6 left, 7 right; and its x, y, width, height.
+    callback place(int, length, length, length, length);
+    callback place-phone(int, length, length, length, length);
+    callback skip-show();
+    // A wave of light from there.
+    callback ripple(length, length);
     callback poke();
     callback cheer();
-    callback pointer(bool);
+    callback look(bool);
     callback stepped(int);
     // Ends the setup: with the library, or with nothing open.
     callback finish(bool);
 }
 
-component Stage inherits Rectangle {
-    // Where the star stands in here, and how large one of its squares is.
-    in property <length> foot-x: root.width / 2;
-    in property <length> foot-y: root.height;
-    in property <length> cell;
-    in property <int> scene;
-    in property <length> window-width;
-    property <length> at-x: root.absolute-position.x + root.foot-x - root.window-width / 2;
-    property <length> at-y: root.absolute-position.y + root.foot-y;
-    property <string> spot: round(root.at-x / 1px) + " " + round(root.at-y / 1px) + " " + root.cell / 1px + " " + root.scene;
-    function tell() {
-        WelcomeState.place(round(root.at-x / 1px) * 1px, round(root.at-y / 1px) * 1px, root.cell, root.scene);
-    }
-    init => { root.tell(); }
-    changed spot => { root.tell(); }
-
-    // The star itself can be poked.
-    TouchArea {
-        x: root.foot-x - self.width / 2;
-        y: root.foot-y - self.height;
-        width: root.cell * 12;
-        height: root.cell * 12;
-        mouse-cursor: pointer;
-        clicked => { WelcomeState.poke(); }
-    }
+global Move {
+    out property <duration> quick: Theme.reduced-motion ? 0ms : 160ms;
+    out property <duration> calm: Theme.reduced-motion ? 0ms : 420ms;
+    out property <duration> zoom: Theme.reduced-motion ? 0ms : 620ms;
 }
 
-component Title inherits Text {
+component Words inherits Text {
     color: DesktopTheme.ink;
-    font-family: DesktopTheme.font-display;
-    font-size: 25px;
-    font-weight: 650;
-    letter-spacing: -0.4px;
-    wrap: word-wrap;
-    accessible-role: text;
-}
-
-component Line inherits Text {
-    color: DesktopTheme.ink-2;
     font-family: Theme.font-sans;
-    font-size: 13.5px;
-    wrap: word-wrap;
+    font-size: 14px;
+    accessible-role: none;
 }
 
-// Words that come up softly once `shown`.
+// Comes up softly when it appears.
 component Rise inherits Rectangle {
-    in property <bool> shown;
     in property <duration> wait;
-    opacity: root.shown ? 1 : 0;
-    animate opacity { duration: Theme.reduced-motion ? 0ms : 320ms; delay: root.wait; easing: ease-out; }
+    property <bool> here;
+    // A moment after the page has drawn it at its start, or there is nothing to animate from.
+    Timer {
+        interval: Theme.reduced-motion ? 1ms : root.wait + 16ms;
+        running: !root.here;
+        triggered => { root.here = true; }
+    }
+    opacity: root.here ? 1 : 0;
+    animate opacity { duration: Theme.reduced-motion ? 0ms : 300ms; easing: ease-out; }
     content := VerticalLayout {
-        y: root.shown ? 0px : 10px;
-        animate y { duration: Theme.reduced-motion ? 0ms : 420ms; delay: root.wait; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        y: root.here ? 0px : 9px;
+        width: 100%;
+        animate y { duration: Move.calm; easing: cubic-bezier(0.16, 1, 0.3, 1); }
         @children
     }
-    preferred-height: content.preferred-height;
-    min-height: content.min-height;
-    vertical-stretch: 0;
+    height: content.preferred-height;
 }
 
-// A choice with a small picture of what it does.
-component Tile inherits Rectangle {
-    in property <string> label;
-    in property <bool> active;
-    in property <length> picture-height: 46px;
-    out property <bool> hovered: ta.has-hover;
-    callback clicked();
-
-    horizontal-stretch: 1;
-    min-width: 72px;
-    height: root.picture-height + 34px;
-    border-radius: 13px;
-    background: root.active || ta.has-hover ? DesktopTheme.card-bg : DesktopTheme.card-bg.with-alpha(0.55);
-    border-width: root.active ? 2px : 1px;
-    border-color: root.active ? DesktopTheme.ink : ta.has-hover ? DesktopTheme.toggle-off : DesktopTheme.card-border;
-    animate background, border-color { duration: Theme.reduced-motion ? 0ms : 140ms; }
-    accessible-role: radio-button;
-    accessible-label: root.label;
-    accessible-checkable: true;
-    accessible-checked: root.active;
-    accessible-action-default => { root.clicked(); }
-
-    if focus.ring: Rectangle {
+component Ring inherits Rectangle {
+    in property <length> around: 13px;
+    Rectangle {
         x: -3px;
         y: -3px;
-        width: root.width + 6px;
-        height: root.height + 6px;
-        border-radius: 16px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: root.around + 3px;
         border-width: 2px;
         border-color: DesktopTheme.focus;
     }
-    Rectangle {
-        x: 0px;
-        y: 8px;
-        width: 100%;
-        height: root.picture-height;
-        @children
-    }
-    Text {
-        accessible-role: none;
-        y: parent.height - 25px;
-        width: 100%;
-        text: root.label;
-        color: root.active ? DesktopTheme.ink : DesktopTheme.ink-2;
-        font-family: Theme.font-sans;
-        font-size: 12.5px;
-        font-weight: root.active ? 600 : 500;
-        horizontal-alignment: center;
-    }
-    focus := ButtonFocus { activate => { root.clicked(); } }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { focus.click-focus(); root.clicked(); }
-    }
 }
 
-// A tiny screen with the shelf where the choice puts it.
-component TinyScreen inherits Rectangle {
-    in property <string> edge: "top";
-    in property <bool> floating;
-    in property <bool> eager;
-    property <bool> upright: root.edge == "left" || root.edge == "right";
-    property <length> off: root.floating ? 4px : 0px;
-    property <length> long: (root.upright ? 22px : 34px) + (root.eager ? 6px : 0px);
-    animate long { duration: Theme.reduced-motion ? 0ms : 180ms; easing: ease-out; }
+component Button inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    // "strong" | "soft" | "bare"
+    in property <string> kind: "strong";
+    in property <string> focus-id;
+    callback clicked();
+    height: 46px;
+    border-radius: 13px;
+    property <bool> strong: root.kind == "strong";
+    background: root.strong
+        ? (ta.pressed ? DesktopTheme.accent-pressed : ta.has-hover ? DesktopTheme.accent-hover : DesktopTheme.accent)
+        : root.kind == "bare" ? transparent
+        : (ta.pressed ? DesktopTheme.btn-hover : ta.has-hover ? #ebebee : #f2f2f4);
+    animate background { duration: Move.quick; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    if focus.ring: Ring { }
+    if root.icon == "": Words {
+        width: 100%;
+        height: 100%;
+        text: root.label;
+        color: root.strong ? DesktopTheme.on-accent : root.kind == "bare" && !ta.has-hover ? DesktopTheme.ink-2 : DesktopTheme.ink;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.icon != "": Icon { width: 18px; height: 18px; name: root.icon; ink: DesktopTheme.ink; }
+    focus := ButtonFocus { focus-id: root.focus-id; activate => { root.clicked(); } }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { focus.click-focus(); root.clicked(); } }
+}
 
-    width: 60px;
-    height: 40px;
-    border-radius: 6px;
-    background: #cfdbe2;
-    clip: true;
+struct Choice { label: string, off: bool }
+
+// A few words of which one is chosen; the white field glides to it.
+component Slide inherits Rectangle {
+    in property <string> name;
+    in property <[Choice]> options;
+    in property <int> chosen;
+    callback pick(int);
+    property <length> cell: (root.width - 6px) / max(1, root.options.length);
+    height: 42px;
+    border-radius: 13px;
+    background: #f0f0f2;
+    accessible-role: radio-group;
+    accessible-label: root.name;
+
     Rectangle {
-        width: root.upright ? 12px : root.long;
-        height: root.upright ? root.long : 12px;
-        x: root.edge == "left" ? root.off : root.edge == "right" ? parent.width - self.width - root.off : (parent.width - self.width) / 2;
-        y: root.edge == "top" ? root.off : root.edge == "bottom" ? parent.height - self.height - root.off : (parent.height - self.height) / 2;
-        background: DesktopTheme.ink;
-        border-radius: 3.5px;
-        // Docked: the corners at the edge of the screen are square.
-        if !root.floating: Rectangle {
-            x: root.edge == "right" ? parent.width - self.width : 0px;
-            y: root.edge == "bottom" ? parent.height - self.height : 0px;
-            width: root.upright ? 4px : parent.width;
-            height: root.upright ? parent.height : 4px;
-            background: DesktopTheme.ink;
+        x: 3px + root.chosen * root.cell;
+        y: 3px;
+        width: root.cell;
+        height: parent.height - 6px;
+        border-radius: 10px;
+        background: #ffffff;
+        drop-shadow-blur: 5px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #0000001f;
+        animate x { duration: Theme.reduced-motion ? 0ms : 260ms; easing: cubic-bezier(0.3, 1.1, 0.4, 1); }
+    }
+    for option[i] in root.options: Rectangle {
+        x: 3px + i * root.cell;
+        y: 3px;
+        width: root.cell;
+        height: parent.height - 6px;
+        opacity: option.off ? 0.35 : 1;
+        accessible-role: radio-button;
+        accessible-label: option.label;
+        accessible-enabled: !option.off;
+        accessible-checkable: true;
+        accessible-checked: root.chosen == i;
+        accessible-action-default => { if !option.off { root.pick(i); } }
+        if focus.ring: Ring { around: 10px; }
+        Words {
+            width: 100%;
+            height: 100%;
+            text: option.label;
+            color: root.chosen == i || ta.has-hover ? DesktopTheme.ink : DesktopTheme.ink-2;
+            animate color { duration: Move.quick; }
+            font-size: 13.5px;
+            font-weight: root.chosen == i ? 600 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        focus := ButtonFocus { enabled: !option.off; activate => { root.pick(i); } }
+        ta := TouchArea {
+            enabled: !option.off;
+            mouse-cursor: pointer;
+            clicked => { focus.click-focus(); root.pick(i); }
         }
     }
 }
 
-// The light, the dark or the changing shelf.
-component TinyShelf inherits Rectangle {
-    in property <string> look;
-    width: 74px;
-    height: 40px;
-    border-radius: 9px;
-    clip: true;
-    background: root.look == "light" ? #ffffff : #0c0c0d;
+component SwitchRow inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <bool> on;
+    in property <bool> line: true;
+    callback switched(bool);
+    height: 50px;
     Rectangle {
-        visible: root.look == "system";
-        x: parent.width / 2;
-        width: parent.width / 2;
-        height: 100%;
-        background: #ffffff;
-    }
-    for i in 3: Rectangle {
-        property <bool> light: root.look == "light" || (root.look == "system" && i == 2);
-        x: 7px + i * 21px;
-        y: 10px;
-        width: 18px;
-        height: 20px;
-        border-radius: 4px;
-        background: self.light ? #dedee3 : #3a3a3f;
-    }
-    // Keeps the white one apart from the white tile.
-    Rectangle {
-        width: 100%;
-        height: 100%;
-        border-radius: 9px;
-        border-width: 1px;
-        border-color: DesktopTheme.recessed-border;
+        Words {
+            x: 0px;
+            width: parent.width - 54px;
+            height: 100%;
+            text: root.label;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        ToggleSwitch {
+            x: parent.width - self.width;
+            label: root.label;
+            checked <=> root.on;
+            toggled(on) => { root.switched(on); }
+        }
+        if root.line: Rectangle { y: parent.height - 1px; height: 1px; background: #efeff1; }
     }
 }
 
-// A way to bring other devices.
-component WayRow inherits Rectangle {
+component Way inherits Rectangle {
     in property <string> title;
-    in property <string> detail;
+    in property <string> note;
     in property <string> icon;
     in property <bool> done;
     in property <bool> enabled: true;
     in property <string> focus-id;
     callback clicked();
-
-    height: 68px;
-    border-radius: 14px;
-    background: DesktopTheme.card-bg;
-    border-width: 1px;
-    border-color: ta.has-hover && root.enabled ? DesktopTheme.toggle-off : DesktopTheme.card-border;
-    animate border-color { duration: Theme.reduced-motion ? 0ms : 140ms; }
+    height: 62px;
+    border-radius: 15px;
+    background: ta.pressed ? DesktopTheme.btn-bg : ta.has-hover && root.enabled ? #eeeef0 : #f5f5f6;
+    animate background { duration: Move.quick; }
     accessible-role: button;
     accessible-label: root.title;
-    accessible-description: root.detail;
+    accessible-description: root.note;
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
-
-    if focus.ring: Rectangle {
-        x: -3px;
-        y: -3px;
-        width: root.width + 6px;
-        height: root.height + 6px;
-        border-radius: 17px;
-        border-width: 2px;
-        border-color: DesktopTheme.focus;
+    if focus.ring: Ring { around: 15px; }
+    Icon { x: 19px; width: 21px; height: 21px; name: root.icon; ink: DesktopTheme.ink; }
+    VerticalLayout {
+        x: 56px;
+        width: parent.width - 104px;
+        height: 100%;
+        alignment: center;
+        spacing: 1px;
+        Words { text: root.title; font-weight: 600; overflow: elide; }
+        if root.note != "": Words { text: root.note; color: DesktopTheme.ink-2; font-size: 12.5px; overflow: elide; }
     }
-    HorizontalLayout {
-        padding-left: 18px;
-        padding-right: 18px;
-        spacing: 12px;
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 2px;
-            Text {
-                accessible-role: none;
-                text: root.title;
-                color: DesktopTheme.ink;
-                font-family: Theme.font-sans;
-                font-size: 14px;
-                font-weight: 600;
-                overflow: elide;
-            }
-            Text {
-                accessible-role: none;
-                text: root.detail;
-                color: DesktopTheme.ink-2;
-                font-family: Theme.font-sans;
-                font-size: 12.5px;
-                overflow: elide;
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            if root.enabled || root.done: Rectangle {
-                width: 20px;
-                height: 20px;
-                border-radius: 10px;
-                background: root.done ? DesktopTheme.green : transparent;
-                Path {
-                    x: (parent.width - self.width) / 2 + (root.done || !ta.has-hover ? 0px : 2px);
-                    animate x { duration: Theme.reduced-motion ? 0ms : 140ms; easing: ease-out; }
-                    width: 10px;
-                    height: 10px;
-                    viewbox-width: 10;
-                    viewbox-height: 10;
-                    commands: root.done ? "M 1.5 5.3 L 4 7.7 L 8.5 2.6" : "M 3 1 L 7 5 L 3 9";
-                    stroke: root.done ? #ffffff : DesktopTheme.ink-2;
-                    stroke-width: 1.6px;
-                }
-            }
-        }
+    if root.done || root.enabled: Icon {
+        x: parent.width - 37px + (ta.has-hover && !root.done ? 2px : 0px);
+        animate x { duration: Move.quick; easing: ease-out; }
+        width: 17px;
+        height: 17px;
+        name: root.done ? "check" : "right";
+        ink: root.done ? DesktopTheme.green : DesktopTheme.ink-3;
     }
     focus := ButtonFocus { focus-id: root.focus-id; enabled: root.enabled; activate => { root.clicked(); } }
     ta := TouchArea {
@@ -315,26 +258,140 @@ component WayRow inherits Rectangle {
 
 component Key inherits Rectangle {
     in property <string> name;
-    height: 46px;
-    min-width: 46px;
-    border-radius: 11px;
-    background: DesktopTheme.card-bg;
+    height: 48px;
+    width: max(48px, text.preferred-width + 30px);
+    border-radius: 12px;
+    background: #ffffff;
     border-width: 1px;
-    border-color: DesktopTheme.recessed-border;
+    border-color: #dcdce0;
     drop-shadow-offset-y: 2px;
-    drop-shadow-blur: 0px;
-    drop-shadow-color: DesktopTheme.recessed-border;
-    HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        alignment: center;
-        Text {
-            text: root.name;
-            color: DesktopTheme.ink;
-            font-family: Theme.font-sans;
-            font-size: 15px;
-            font-weight: 600;
-            vertical-alignment: center;
+    drop-shadow-blur: 3px;
+    drop-shadow-color: #0000001c;
+    text := Words {
+        height: 100%;
+        text: root.name;
+        font-size: 15px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
+// ---- The shelf on the little screen ----
+
+component ShelfCard inherits Rectangle {
+    in property <int> kind;
+    in property <float> zoom;
+    in property <bool> light;
+    in property <bool> covered;
+    in property <bool> near;
+    property <color> ink: root.light ? #1b1b1f : #f3f3f5;
+    property <length> u: root.zoom * 1px;
+    border-radius: 5px * root.zoom;
+    background: root.kind == 1 ? @linear-gradient(155deg, #ffb37a 0%, #f2577a 55%, #7d4bb5 100%)
+        : root.light ? #ffffff : #232428;
+    if root.kind != 1 && !root.near: Rectangle {
+        Rectangle { x: 6 * root.u; y: 7 * root.u; width: root.kind == 2 ? 20 * root.u : 32 * root.u; height: 3 * root.u; border-radius: 1.5 * root.u; background: root.ink; opacity: 0.8; }
+        Rectangle { x: 6 * root.u; y: 14 * root.u; width: 24 * root.u; height: 3 * root.u; border-radius: 1.5 * root.u; background: root.ink; opacity: 0.35; }
+    }
+    if root.kind != 1 && root.near: Text {
+        accessible-role: none;
+        x: 6 * root.u;
+        y: 5 * root.u;
+        width: parent.width - 11 * root.u;
+        height: parent.height - 9 * root.u;
+        text: root.kind == 0 ? "Lunch at one, near the station"
+            : root.kind == 2 ? (root.covered ? "••••••" : "plum-42")
+            : "Gate B12, boards at 18:40";
+        color: root.ink;
+        font-family: root.kind == 2 ? Theme.font-mono : Theme.font-sans;
+        font-size: root.kind == 2 && root.covered ? 9px * root.zoom : 6.6px * root.zoom;
+        font-weight: 500;
+        wrap: root.kind == 2 ? no-wrap : word-wrap;
+        overflow: elide;
+    }
+}
+
+component LittleShelf inherits Rectangle {
+    in property <string> wanted;
+    in property <bool> floating;
+    // 0 to 100
+    in property <float> breadth;
+    in property <bool> light;
+    in property <bool> near;
+    in property <bool> keeps: true;
+    in property <bool> covers: true;
+
+    property <float> zoom: (root.near ? 1.75 : 1) * clamp(root.height / 230px, 0.45, 1);
+    animate zoom { duration: Move.zoom; easing: cubic-bezier(0.65, 0, 0.35, 1); }
+    // It leaves one side before it comes in at another.
+    property <string> edge;
+    property <bool> away;
+    init => { self.edge = self.wanted; }
+    changed wanted => { self.away = true; }
+    Timer {
+        interval: Theme.reduced-motion ? 1ms : 190ms;
+        running: root.away;
+        triggered => { root.edge = root.wanted; root.away = false; }
+    }
+    property <float> out: root.away ? 1 : 0;
+    animate out { duration: Theme.reduced-motion ? 0ms : root.away ? 180ms : 340ms; easing: root.away ? cubic-bezier(0.5, 0, 0.9, 0.5) : cubic-bezier(0.16, 1, 0.3, 1); }
+    property <bool> upright: root.edge == "left" || root.edge == "right";
+    property <length> card-w: 46px * root.zoom;
+    property <length> card-h: 36px * root.zoom;
+    property <length> gap: 5px * root.zoom;
+    property <length> pad: 6px * root.zoom;
+    property <length> head: 12px * root.zoom;
+    property <length> lift: root.floating ? 9px : 0px;
+    animate lift { duration: Theme.reduced-motion ? 0ms : 300ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    property <length> round: 11px * root.zoom;
+    property <float> share: root.near ? 0.88 : root.upright ? 0.56 + root.breadth / 100 * 0.34 : 0.42 + root.breadth / 100 * 0.48;
+    animate share { duration: root.near ? Move.zoom : Theme.reduced-motion ? 0ms : 180ms; easing: cubic-bezier(0.65, 0, 0.35, 1); }
+    clip: true;
+
+    body := Rectangle {
+        property <length> depth: root.pad * 2 + root.head + (root.upright ? 0px : root.card-h);
+        width: root.upright ? root.card-w + 2 * root.pad : root.width * root.share;
+        height: root.upright ? root.height * root.share : root.card-h + root.head + 2 * root.pad;
+        property <length> gone: root.out * ((root.upright ? self.width : self.height) + root.lift);
+        x: root.edge == "left" ? root.lift - self.gone : root.edge == "right" ? root.width - self.width - root.lift + self.gone : (root.width - self.width) / 2;
+        y: root.edge == "top" ? root.lift - self.gone : root.edge == "bottom" ? root.height - self.height - root.lift + self.gone : (root.height - self.height) / 2;
+        background: root.light ? #f1f1f4 : #0b0b0c;
+        animate background { duration: Move.calm; }
+        border-top-left-radius: !root.floating && (root.edge == "top" || root.edge == "left") ? 0px : root.round;
+        border-top-right-radius: !root.floating && (root.edge == "top" || root.edge == "right") ? 0px : root.round;
+        border-bottom-left-radius: !root.floating && (root.edge == "bottom" || root.edge == "left") ? 0px : root.round;
+        border-bottom-right-radius: !root.floating && (root.edge == "bottom" || root.edge == "right") ? 0px : root.round;
+
+        Rectangle {
+            x: root.pad;
+            y: root.pad;
+            width: parent.width - 2 * root.pad;
+            height: parent.height - 2 * root.pad;
+            clip: true;
+            for w[i] in root.upright ? [18, 20] : [18, 26, 22]: Rectangle {
+                x: (i == 0 ? 0 : i == 1 ? 22 : 52) * 1px * root.zoom;
+                y: 0px;
+                width: w * 1px * root.zoom;
+                height: 7px * root.zoom;
+                border-radius: self.height / 2;
+                background: i == 0 ? (root.light ? #1b1b1f : #d6d7dc) : (root.light ? #dcdce2 : #2b2c31);
+                animate background { duration: Move.calm; }
+            }
+            for kind[i] in [0, 1, 2, 3, 1, 0, 3, 2, 0, 1, 3, 0]: ShelfCard {
+                kind: kind;
+                zoom: root.zoom;
+                light: root.light;
+                near: root.near;
+                covered: root.covers;
+                property <length> lower: root.keeps ? 0px : 10px;
+                animate lower { duration: Move.calm; delay: i * 45ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+                x: root.upright ? 0px : i * (root.card-w + root.gap);
+                y: root.head + (root.upright ? i * (root.card-h + root.gap) : 0px) + self.lower;
+                width: root.card-w;
+                height: root.card-h;
+                opacity: root.keeps ? 1 : 0;
+                animate opacity { duration: Theme.reduced-motion ? 0ms : 240ms; delay: i * 45ms; }
+            }
         }
     }
 }
@@ -342,96 +399,299 @@ component Key inherits Rectangle {
 export component WelcomePage inherits Rectangle {
     background: DesktopTheme.pane-bg;
     property <int> step: WelcomeState.step;
-    property <length> column: min(412px, root.width - 48px);
-    property <bool> joined: ComputersState.connected-count > 0 || ComputersState.devices.length > 0;
-    property <bool> signed-in: SettingsState.cloud-account == "signed_in";
+    property <bool> cheered;
+    changed step => { root.cheered = false; }
+    property <length> column: min(372px, root.width - 56px);
+    property <length> left: (root.width - root.column) / 2;
     property <string> edge: SettingsState.shelf-position;
+    // Nothing is shown or chosen before the real values are known.
+    property <bool> loaded: SettingsState.settings-loaded;
+    property <bool> joined: ComputersState.devices.length > 0;
+    property <bool> signed-in: SettingsState.cloud-account == "signed_in";
+    property <bool> company: root.joined || root.signed-in;
+    // The QR code takes the place of the picture.
+    property <bool> code: root.step == 4 && ComputersState.add-mode == "show";
+
+    // The picture, the words below it, and the controls.
+    property <length> art-y: 50px;
+    property <length> art-height: clamp(root.height - 458px, 104px, 240px);
+    property <length> words-y: root.art-y + root.art-height + 30px;
+    property <length> controls-y: root.words-y + 78px;
+    property <length> foot-y: root.height - 24px - 46px;
+
+    // ---- What the pixels show ----
+    property <length> star: min(188px, root.height * 0.27, root.height - 345px);
+    property <length> show: min(root.width * 0.74, root.height * 0.5);
+    property <int> kind: root.step == 0 || root.step == 5 ? 0 : root.step < 3 ? 1
+        : root.step == 3 ? (root.edge == "bottom" ? 5 : root.edge == "left" ? 6 : root.edge == "right" ? 7 : 2) : root.code ? 4 : 1;
+    property <length> laptop-w: root.art-height * 0.9;
+    property <length> laptop-h: root.laptop-w * 0.64;
+    property <length> w: root.step == 0 ? (WelcomeState.landed ? root.star : root.show)
+        : root.step == 5 ? min(168px, root.art-height * 0.78)
+        : root.step == 4 ? root.laptop-w : root.column - 10px;
+    property <length> h: root.kind == 0 ? root.w : root.step == 4 ? root.laptop-h : root.art-height - 10px;
+    property <length> x0: root.step == 4 ? root.width / 2 - root.laptop-w * 0.78 : (root.width - root.w) / 2;
+    property <length> y0: root.step == 0 ? (WelcomeState.landed ? root.height * 0.32 : root.height * 0.47) - root.h / 2
+        : root.art-y + (root.art-height - root.h) / 2;
+    property <string> spot: root.kind + " " + round(root.x0 / 1px) + " " + round(root.y0 / 1px) + " " + round(root.w / 1px) + " " + round(root.h / 1px);
+    function tell() {
+        WelcomeState.place(root.kind, round(root.x0 / 1px) * 1px, round(root.y0 / 1px) * 1px, round(root.w / 1px) * 1px, round(root.h / 1px) * 1px);
+    }
+    changed spot => { root.tell(); }
+
+    property <length> phone-h: root.art-height * 0.66;
+    property <length> phone-w: root.phone-h * 0.48;
+    property <length> phone-x: round((root.width / 2 + root.laptop-w * 0.44) / 1px) * 1px;
+    property <length> phone-y: round((root.art-y + (root.art-height - root.phone-h) / 2 + 12px) / 1px) * 1px;
+    property <int> phone: root.step != 4 || root.code ? 4 : root.company ? 1 : 3;
+    property <string> phone-spot: root.phone + " " + root.phone-x / 1px + " " + root.phone-y / 1px + " " + round(root.phone-h / 1px);
+    function tell-phone() {
+        WelcomeState.place-phone(root.phone, root.phone-x, root.phone-y, round(root.phone-w / 1px) * 1px, round(root.phone-h / 1px) * 1px);
+    }
+    changed phone-spot => { root.tell-phone(); }
+    init => { root.tell(); root.tell-phone(); }
+
+    property <bool> glass: root.step > 0 && root.step < 5 && !root.code;
 
     function go(by: int) {
-        if root.step == 4 && ComputersState.add-mode != "" { ComputersState.close-add(); }
-        WelcomeState.step = clamp(root.step + by, 0, 5);
-        // Nothing to place where there is no shelf.
-        if !SettingsState.shelf-available && (WelcomeState.step == 1 || WelcomeState.step == 2) {
-            WelcomeState.step = by > 0 ? 3 : 0;
+        if by < 0 && root.step == 4 && ComputersState.add-mode != "" {
+            FocusSpot.wanted = "pair-done";
+            ComputersState.close-add();
+            return;
         }
+        if ComputersState.add-mode != "" { ComputersState.close-add(); }
+        // Nothing to place where there is no shelf.
+        WelcomeState.step = !SettingsState.shelf-available && root.step + by > 0 && root.step + by < 3
+            ? (by > 0 ? 3 : 0) : clamp(root.step + by, 0, 5);
         WelcomeState.stepped(WelcomeState.step);
     }
 
-    // The eyes of the star go with the pointer.
-    TouchArea {
-        property <bool> right: self.mouse-x > root.width / 2;
-        changed right => { WelcomeState.pointer(self.right); }
-        clicked => { if !WelcomeState.landed { WelcomeState.skip-flight(); } }
+    function pick-edge(edge: string) {
+        SettingsState.set-shelf-position(edge);
+        if edge == "left" || edge == "right" { WelcomeState.look(edge == "right"); }
+        WelcomeState.ripple(
+            edge == "left" ? root.x0 : edge == "right" ? root.x0 + root.w : root.x0 + root.w / 2,
+            edge == "top" ? root.y0 : edge == "bottom" ? root.y0 + root.h : root.y0 + root.h / 2);
     }
 
-    CustomTitleBar { x: 0px; y: 0px; width: 100%; }
+    // The star looks after the pointer.
+    TouchArea {
+        property <bool> right: self.mouse-x > root.width / 2;
+        changed right => { WelcomeState.look(self.right); }
+        clicked => { if !WelcomeState.landed { WelcomeState.skip-show(); } }
+    }
+    if !WelcomeState.landed: FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => { WelcomeState.skip-show(); accept }
+    }
 
-    // Hello
-    if root.step == 0: Rectangle {
-        y: 36px;
-        height: root.height - 36px;
-        property <length> perch: max(212px, self.height * 0.5);
+    // ---- The little screen, and the phone ----
+    property <float> glass-shown: root.glass ? 1 : 0;
+    animate glass-shown { duration: Theme.reduced-motion ? 0ms : root.glass ? 260ms : 140ms; delay: root.glass && !Theme.reduced-motion ? 460ms : 0ms; }
+    if root.glass-shown > 0: Rectangle {
+        x: WelcomeState.glass-x;
+        y: WelcomeState.glass-y;
+        width: WelcomeState.glass-width;
+        height: WelcomeState.glass-height;
+        background: #0c0c0d;
+        opacity: root.glass-shown;
+    }
+    property <float> phone-shown: root.step == 4 && !root.code ? 1 : 0;
+    animate phone-shown { duration: Theme.reduced-motion ? 0ms : root.step == 4 ? 320ms : 140ms; delay: root.step == 4 && !Theme.reduced-motion ? 480ms : 0ms; }
+    if root.phone-shown > 0: Rectangle {
+        x: root.phone-x;
+        y: root.phone-y;
+        width: root.phone-w;
+        height: root.phone-h;
+        background: #ffffff;
+        opacity: root.phone-shown;
+    }
 
-        Stage {
-            y: parent.perch - self.height;
-            height: 190px;
-            window-width: root.width;
-            cell: root.height < 600px ? 12px : 15px;
+    for p in WelcomeState.pixels: Rectangle { x: p.x; y: p.y; width: p.w; height: p.h; background: p.color; }
+    for p in WelcomeState.twins: Rectangle { x: p.x; y: p.y; width: p.w; height: p.h; background: p.color; }
+
+    if root.glass-shown > 0: Rectangle {
+        x: WelcomeState.glass-x;
+        y: WelcomeState.glass-y;
+        width: WelcomeState.glass-width;
+        height: WelcomeState.glass-height;
+        opacity: root.glass-shown;
+        if root.step < 4 && root.loaded: LittleShelf {
+            width: 100%;
+            height: 100%;
+            wanted: root.edge;
+            floating: SettingsState.shelf-style == "floating";
+            breadth: SettingsState.shelf-breadth;
+            light: SettingsState.shelf-appearance != "dark";
+            near: root.step == 3;
+            keeps: root.step != 3 || SettingsState.clipboard-capture;
+            covers: SettingsState.detect-secrets;
         }
-        // What it lands on: a shelf.
+        // The edge of the screen covers the corners of the pixels.
         Rectangle {
-            property <bool> out;
-            init => { self.out = true; }
-            y: parent.perch;
-            width: self.out ? 232px : 60px;
-            height: 15px;
-            border-radius: 7.5px;
-            background: #0a0a0a;
-            animate width { duration: Theme.reduced-motion ? 0ms : 900ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+            x: -5px;
+            y: -5px;
+            width: parent.width + 10px;
+            height: parent.height + 10px;
+            border-width: 5px;
+            border-color: #0c0c0d;
+            border-radius: 15px;
         }
+        Rectangle {
+            x: -0.09 * parent.width;
+            y: parent.height + 5px;
+            width: parent.width * 1.18;
+            height: max(5px, parent.width * 0.036);
+            border-bottom-left-radius: 7px;
+            border-bottom-right-radius: 7px;
+            background: #d2d2d7;
+            opacity: root.step == 4 ? 1 : 0;
+            animate opacity { duration: Move.calm; delay: root.step == 4 ? 300ms : 0ms; }
+        }
+    }
+    if root.phone-shown > 0: Rectangle {
+        x: root.phone-x - 5px;
+        y: root.phone-y - 5px;
+        width: root.phone-w + 10px;
+        height: root.phone-h + 10px;
+        border-width: 5px;
+        border-color: #0c0c0d;
+        border-radius: 15px;
+        opacity: root.phone-shown;
+    }
+
+    // Each side of the screen can be clicked itself.
+    if root.step == 1: Rectangle {
+        x: root.x0;
+        y: root.y0;
+        width: root.w;
+        height: root.h;
+        TouchArea {
+            property <length> dx: min(self.mouse-x, self.width - self.mouse-x);
+            property <length> dy: min(self.mouse-y, self.height - self.mouse-y);
+            mouse-cursor: pointer;
+            clicked => {
+                if self.dx < self.dy {
+                    if self.mouse-x < self.width / 2 { if SettingsState.shelf-allow-left { root.pick-edge("left"); } }
+                    else if SettingsState.shelf-allow-right { root.pick-edge("right"); }
+                } else {
+                    if self.mouse-y < self.height / 2 { if SettingsState.shelf-allow-top { root.pick-edge("top"); } }
+                    else if SettingsState.shelf-allow-bottom { root.pick-edge("bottom"); }
+                }
+            }
+        }
+    }
+    if root.step == 0 || root.step == 5: TouchArea {
+        x: root.x0;
+        y: root.y0;
+        width: root.w;
+        height: root.h;
+        mouse-cursor: pointer;
+        clicked => { if WelcomeState.landed { WelcomeState.poke(); } else { WelcomeState.skip-show(); } }
+    }
+
+    // ---- The QR code ----
+    if root.code: Rise {
+        x: root.left;
+        y: root.art-y;
+        width: root.column;
         VerticalLayout {
-            x: (parent.width - self.width) / 2;
-            y: parent.perch + 46px;
-            width: root.column;
-            spacing: 22px;
-            alignment: start;
-            Rise {
-                shown: WelcomeState.landed;
-                VerticalLayout {
-                    spacing: 6px;
-                    Title { text: "Perch"; font-size: 40px; letter-spacing: -1px; horizontal-alignment: center; }
-                    Line {
-                        text: "Everything you copy, at the edge of your screen.";
-                        font-size: 15px;
+            alignment: center;
+            height: root.art-height;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: root.art-height;
+                    height: root.art-height;
+                    border-radius: 18px;
+                    background: #ffffff;
+                    border-width: 1px;
+                    border-color: #e6e6e9;
+                    if DevicesState.pair-available && !DevicesState.pair-replacing: Image {
+                        width: parent.width - 20px;
+                        height: parent.height - 20px;
+                        accessible-label: "QR code to scan with Perch on your phone";
+                        source: DevicesState.pair-qr;
+                        image-fit: contain;
+                        image-rendering: pixelated;
+                    }
+                    if !DevicesState.pair-available || DevicesState.pair-replacing: Words {
+                        accessible-role: text;
+                        width: parent.width - 40px;
+                        text: DevicesState.pair-error != "" ? DevicesState.pair-error : "Getting a code…";
+                        color: DesktopTheme.ink-2;
+                        font-size: 13px;
+                        wrap: word-wrap;
                         horizontal-alignment: center;
                     }
                 }
             }
-            Rise {
-                shown: WelcomeState.landed;
-                wait: 140ms;
-                if WelcomeState.landed: VerticalLayout {
-                    spacing: 6px;
-                    HorizontalLayout {
-                        alignment: center;
-                        PillButton {
-                            focus-id: "welcome-start";
-                            label: "Set it up";
-                            variant: "primary";
-                            btn-height: 42px;
-                            hpad: 34px;
-                            clicked => { FocusSpot.wanted = "welcome-next"; root.go(1); }
-                        }
-                    }
-                    HorizontalLayout {
-                        alignment: center;
-                        PillButton {
-                            label: "Skip";
-                            variant: "ghost";
-                            btn-height: 34px;
-                            clicked => { WelcomeState.finish(false); }
-                        }
-                    }
+        }
+    }
+
+    // ---- Hello ----
+    if root.step == 0 && WelcomeState.landed: Rise {
+        x: root.left;
+        y: root.height * 0.32 + root.star / 2 + 34px;
+        width: root.column;
+        wait: 520ms;
+        VerticalLayout {
+            spacing: 7px;
+            Words {
+                accessible-role: text;
+                text: "Perch";
+                font-family: DesktopTheme.font-display;
+                font-size: 44px;
+                font-weight: 650;
+                letter-spacing: -1.4px;
+                horizontal-alignment: center;
+            }
+            Words {
+                accessible-role: text;
+                text: "Everything you copy, always at hand.";
+                color: DesktopTheme.ink-2;
+                font-size: 15.5px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    // ---- The words and controls of a step ----
+    for words[i] in [
+        { title: "", line: "" },
+        { title: "Where should it live?", line: "It waits at the edge of your screen." },
+        { title: "Make it yours", line: "You can change it any time." },
+        { title: "What should it do?", line: "What you copy stays on your computer." },
+        { title: "Bring your devices", line: "Copy here, paste there." },
+        { title: "You're all set", line: "Open it from anywhere." },
+    ]: Rectangle {
+        x: root.left;
+        y: root.words-y;
+        width: root.column;
+        height: 62px;
+        if i > 0 && root.step == i: Rise {
+            width: root.column;
+            y: 0px;
+            VerticalLayout {
+                spacing: 4px;
+                Words {
+                    accessible-role: text;
+                    text: root.code ? "Scan with your phone" : words.title;
+                    font-family: DesktopTheme.font-display;
+                    font-size: 27px;
+                    font-weight: 650;
+                    letter-spacing: -0.6px;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+                Words {
+                    accessible-role: text;
+                    text: root.code ? "Or type this on your other computer." : words.line;
+                    color: DesktopTheme.ink-2;
+                    font-size: 14.5px;
+                    horizontal-alignment: center;
+                    overflow: elide;
                 }
             }
         }
@@ -439,116 +699,72 @@ export component WelcomePage inherits Rectangle {
 
     if root.step > 0: PageScroll {
         x: 0px;
-        y: 36px;
+        y: root.controls-y;
         width: root.width;
-        height: root.height - 36px - 76px;
+        height: max(40px, root.foot-y - root.controls-y - 8px);
         content-width: self.width;
-        content-height: max(self.height, body.preferred-height);
-        body := VerticalLayout {
+        content-height: max(self.height, controls.preferred-height);
+        controls := VerticalLayout {
             x: 0px;
             width: root.width;
-            padding-left: (root.width - root.column) / 2;
-            padding-right: self.padding-left;
-            padding-bottom: 12px;
+            padding-left: root.left;
+            padding-right: root.left;
+            padding-top: 5px;
+            padding-bottom: 5px;
             alignment: start;
 
-            // Where it is and how it looks, on the same picture.
-            if root.step == 1 || root.step == 2: VerticalLayout {
-                spacing: 18px;
-                padding-top: 16px;
+            if root.step == 1 && root.loaded: Rise {
+                wait: 70ms;
                 VerticalLayout {
-                    spacing: 4px;
-                    // Room for the star on the edge of the picture.
-                    padding-right: 60px;
-                    Title { text: root.step == 1 ? "Where should it sit?" : "How should it look?"; }
-                    Line {
-                        text: root.step == 1 ? "Pick the edge that is free on your screen."
-                            : "Change it any time in Settings.";
+                    spacing: 12px;
+                    Slide {
+                        name: "Side of the screen";
+                        options: [
+                            { label: "Top", off: !SettingsState.shelf-allow-top },
+                            { label: "Bottom", off: !SettingsState.shelf-allow-bottom },
+                            { label: "Left", off: !SettingsState.shelf-allow-left },
+                            { label: "Right", off: !SettingsState.shelf-allow-right },
+                        ];
+                        chosen: root.edge == "top" ? 0 : root.edge == "bottom" ? 1 : root.edge == "left" ? 2 : 3;
+                        pick(i) => { root.pick-edge(i == 0 ? "top" : i == 1 ? "bottom" : i == 2 ? "left" : "right"); }
+                    }
+                    Slide {
+                        name: "Style";
+                        options: [{ label: "Docked" }, { label: "Floating" }];
+                        chosen: SettingsState.shelf-style == "floating" ? 1 : 0;
+                        pick(i) => { SettingsState.set-shelf-style(i == 1 ? "floating" : "docked"); }
                     }
                 }
-                Rectangle {
-                    height: picture.height;
-                    picture := ShelfPicture {
-                        width: 100%;
-                        position: root.edge;
-                        floating: SettingsState.shelf-style == "floating";
-                        breadth: SettingsState.shelf-breadth;
-                        card-size: SettingsState.card-size;
-                        light: SettingsState.shelf-appearance == "light" || SettingsState.shelf-appearance == "system";
-                        background-tone: SettingsState.shelf-bg-tone;
-                        card-tone: SettingsState.card-tone;
-                        text-size: SettingsState.card-text-size-delta;
-                        text-weight: SettingsState.card-text-weight;
-                        pictures: SettingsState.show-previews;
-                    }
-                    // On top of the shelf, or on the screen when the shelf hangs from its top.
-                    Stage {
-                        window-width: root.width;
-                        cell: 3px;
-                        foot-x: root.edge == "top" ? self.width - 44px : picture.shelf-x + picture.shelf-width / 2;
-                        foot-y: root.edge == "top" ? 0px : picture.shelf-y;
-                    }
-                }
-                if root.step == 1: HorizontalLayout {
-                    spacing: 8px;
-                    accessible-role: radio-group;
-                    accessible-label: "Side of the screen";
-                    for side in [
-                        { id: "top", label: "Top", allowed: SettingsState.shelf-allow-top },
-                        { id: "bottom", label: "Bottom", allowed: SettingsState.shelf-allow-bottom },
-                        { id: "left", label: "Left", allowed: SettingsState.shelf-allow-left },
-                        { id: "right", label: "Right", allowed: SettingsState.shelf-allow-right },
-                    ]: HorizontalLayout {
-                        horizontal-stretch: side.allowed ? 1 : 0;
-                        if side.allowed: edge-tile := Tile {
-                            label: side.label;
-                            active: root.edge == side.id;
-                            clicked => { SettingsState.set-shelf-position(side.id); }
-                            TinyScreen { edge: side.id; eager: edge-tile.hovered; floating: SettingsState.shelf-style == "floating"; }
+            }
+            if root.step == 2 && root.loaded: Rise {
+                wait: 70ms;
+                VerticalLayout {
+                    spacing: 16px;
+                    Slide {
+                        name: "Look";
+                        options: [{ label: "Light" }, { label: "Dark" }, { label: "Automatic" }];
+                        chosen: SettingsState.shelf-appearance == "light" ? 0 : SettingsState.shelf-appearance == "dark" ? 1 : 2;
+                        pick(i) => {
+                            SettingsState.set-shelf-appearance(i == 0 ? "light" : i == 1 ? "dark" : "system");
+                            WelcomeState.ripple(root.x0 + root.w / 2, root.y0 + root.h / 2);
                         }
                     }
-                }
-                if root.step == 1: HorizontalLayout {
-                    spacing: 8px;
-                    accessible-role: radio-group;
-                    accessible-label: "Style";
-                    for floating in [false, true]: style-tile := Tile {
-                        label: floating ? "Floating" : "Docked";
-                        active: (SettingsState.shelf-style == "floating") == floating;
-                        clicked => { SettingsState.set-shelf-style(floating ? "floating" : "docked"); }
-                        TinyScreen { edge: root.edge; eager: style-tile.hovered; floating: floating; }
-                    }
-                }
-                if root.step == 2: HorizontalLayout {
-                    spacing: 8px;
-                    accessible-role: radio-group;
-                    accessible-label: "Look";
-                    for look in [
-                        { id: "light", label: "Light" },
-                        { id: "dark", label: "Dark" },
-                        { id: "system", label: "Like my computer" },
-                    ]: Tile {
-                        label: look.label;
-                        active: SettingsState.shelf-appearance == look.id;
-                        clicked => { SettingsState.set-shelf-appearance(look.id); }
-                        TinyShelf { look: look.id; }
-                    }
-                }
-                if root.step == 2: SurfaceCard {
-                    SettingRow {
-                        title: root.edge == "left" || root.edge == "right" ? "Height" : "Width";
+                    Rectangle {
+                        height: 30px;
+                        property <bool> tall: root.edge == "left" || root.edge == "right";
+                        Words { x: 2px; height: 26px; text: parent.tall ? "Height" : "Width"; font-weight: 500; vertical-alignment: center; }
                         AppleSteppedSlider {
-                            width: 230px;
-                            label: root.edge == "left" || root.edge == "right" ? "Shelf height" : "Shelf width";
+                            x: 76px;
+                            y: 3px;
+                            width: parent.width - 76px;
+                            label: parent.tall ? "Height" : "Width";
                             value-text: SettingsState.shelf-breadth + "%";
                             min-val: 0;
                             max-val: 96;
                             step: 8;
                             default-val: 48;
                             has-default: true;
-                            center-fill: true;
-                            ticks: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-                            tick-count: 13;
+                            ticks: [];
                             value: round(SettingsState.shelf-breadth * 0.96 / 8.0) * 8;
                             changed-value(v) => { SettingsState.shelf-breadth = round(v * 100.0 / 96.0); }
                             committed(v) => { SettingsState.set-shelf-breadth(round(v * 100.0 / 96.0)); }
@@ -556,232 +772,154 @@ export component WelcomePage inherits Rectangle {
                     }
                 }
             }
-
-            if root.step == 3: VerticalLayout {
-                spacing: 20px;
-                padding-top: 16px;
+            if root.step == 3 && root.loaded: Rise {
+                wait: 70ms;
                 VerticalLayout {
-                    spacing: 4px;
-                    Title { text: "What should it do?"; }
-                    Line { text: "It all stays on this computer until you say otherwise."; }
-                }
-                Rectangle {
-                    height: 178px;
-                    Stage {
-                        height: 112px;
-                        y: 0px;
-                        window-width: root.width;
-                        cell: 8px;
-                        scene: SettingsState.clipboard-capture ? 1 : 2;
+                    property <bool> shelf: SettingsState.shelf-available;
+                    property <bool> edge-row: SettingsState.supports-hover && self.shelf;
+                    if shelf: SwitchRow {
+                        label: "Keep what I copy";
+                        on <=> SettingsState.clipboard-capture;
+                        switched(on) => { SettingsState.set-clipboard-capture(on); }
                     }
-                    Rectangle {
-                        y: 112px;
-                        width: 220px;
-                        height: 64px;
-                        border-radius: 14px;
-                        background: #0a0a0a;
+                    if shelf: SwitchRow {
+                        label: "Cover passwords and keys";
+                        on <=> SettingsState.detect-secrets;
+                        switched(on) => { SettingsState.set-detect-secrets(on); }
                     }
-                }
-                SurfaceCard {
-                    VerticalLayout {
-                        SettingRow {
-                            title: "Keep what I copy";
-                            subtitle: "Find it again later";
-                            ToggleSwitch {
-                                label: "Keep what I copy";
-                                checked <=> SettingsState.clipboard-capture;
-                                toggled(on) => { SettingsState.set-clipboard-capture(on); }
-                            }
-                        }
-                        Hairline { }
-                        SettingRow {
-                            title: "Hide passwords and keys";
-                            subtitle: "Covered until you ask for them";
-                            ToggleSwitch {
-                                label: "Hide passwords and keys";
-                                checked <=> SettingsState.detect-secrets;
-                                toggled(on) => { SettingsState.set-detect-secrets(on); WelcomeState.poke(); }
-                            }
-                        }
-                        if SettingsState.supports-hover && SettingsState.shelf-available: Hairline { }
-                        if SettingsState.supports-hover && SettingsState.shelf-available: SettingRow {
-                            title: "Open at the edge";
-                            subtitle: "Rest the pointer there for a moment";
-                            ToggleSwitch {
-                                label: "Open at the edge";
-                                checked <=> SettingsState.hover-open-enabled;
-                                toggled(on) => { SettingsState.set-hover-open-enabled(on); }
-                            }
-                        }
-                        Hairline { }
-                        SettingRow {
-                            title: "Start with my computer";
-                            ToggleSwitch {
-                                label: "Start with my computer";
-                                checked <=> SettingsState.start-on-login;
-                                toggled(on) => { SettingsState.set-start-on-login(on); }
-                            }
-                        }
+                    if edge-row: SwitchRow {
+                        label: "Open when I touch the edge";
+                        on <=> SettingsState.hover-open-enabled;
+                        switched(on) => { SettingsState.set-hover-open-enabled(on); }
+                    }
+                    SwitchRow {
+                        label: "Start with my computer";
+                        line: false;
+                        on <=> SettingsState.start-on-login;
+                        switched(on) => { SettingsState.set-start-on-login(on); }
                     }
                 }
             }
-
-            if root.step == 4: VerticalLayout {
-                spacing: 20px;
-                padding-top: 16px;
+            if root.step == 4 && ComputersState.add-mode == "": Rise {
+                wait: 70ms;
                 VerticalLayout {
-                    spacing: 4px;
-                    Title { text: "Bring your other devices"; }
-                    Line { text: "Copy here, paste there. You can also do this later."; }
-                }
-                Stage {
-                    height: 128px;
-                    window-width: root.width;
-                    // The computer and the phone are not equally far from the star.
-                    foot-x: self.width / 2 + 10px;
-                    foot-y: self.height - 6px;
-                    cell: 7px;
-                    scene: 3;
-                }
-                if ComputersState.add-mode == "": VerticalLayout {
                     spacing: 10px;
-                    WayRow {
+                    Way {
                         focus-id: "pair-done";
+                        icon: "devices";
                         title: root.joined ? "Connect another device" : "Connect a device";
-                        detail: root.joined ? (ComputersState.devices.length == 1 ? ComputersState.devices[0].name + " is with you" : ComputersState.devices.length + " devices are with you")
-                            : "A phone or computer, with a code. No account";
+                        note: ComputersState.devices.length == 1 ? ComputersState.devices[0].name + " is connected"
+                            : root.joined ? ComputersState.devices.length + " devices" : "With a code, no account";
                         done: root.joined;
                         clicked => { ComputersState.open-add(); }
                     }
-                    if SettingsState.cloud-account != "not_available": WayRow {
-                        title: root.signed-in ? "Signed in with Google" : "Sign in with Google";
-                        detail: root.signed-in ? SettingsState.cloud-email
-                            : SettingsState.cloud-account == "waiting_for_browser" ? "Go on in your browser…"
-                            : "Devices with the same account find each other";
-                        done: root.signed-in;
-                        enabled: !root.signed-in && !SettingsState.cloud-busy && SettingsState.cloud-account != "waiting_for_browser";
-                        clicked => { SettingsState.cloud-action("sign_in"); }
-                    }
-                    if SettingsState.cloud-message != "" && !root.signed-in: Line {
-                        text: SettingsState.cloud-message;
-                        font-size: 12.5px;
-                    }
-                }
-                if ComputersState.add-mode == "show": VerticalLayout {
-                    spacing: 6px;
-                    PairingQrCard { done => { FocusSpot.wanted = "pair-done"; ComputersState.close-add(); } }
-                    HorizontalLayout {
-                        alignment: center;
-                        PillButton {
-                            label: "Type a code instead";
-                            variant: "ghost";
-                            clicked => { ComputersState.open-code(); }
+                    if SettingsState.cloud-account != "not_available": Way {
+                        property <bool> waiting: SettingsState.cloud-account == "waiting_for_browser";
+                        property <bool> another: SettingsState.cloud-switching;
+                        icon: "cloud";
+                        title: self.another ? "This is another account" : root.signed-in ? "Signed in with Google"
+                            : self.waiting ? "Finish in your browser" : SettingsState.cloud-account == "sign_in_again" ? "Sign in again" : "Sign in with Google";
+                        note: self.another ? "See what changes before you switch" : root.signed-in ? SettingsState.cloud-email
+                            : self.waiting ? "Click to cancel"
+                            : SettingsState.cloud-message != "" ? SettingsState.cloud-message
+                            : "Your devices find each other";
+                        done: root.signed-in && !self.another;
+                        enabled: (!root.signed-in || self.another) && !SettingsState.cloud-busy;
+                        clicked => {
+                            if self.another { SettingsState.cloud-review-switch(); }
+                            else { SettingsState.cloud-action(self.waiting ? "cancel" : "sign_in"); }
                         }
                     }
                 }
-                if ComputersState.add-mode == "enter": EnterDeviceCodeCard { offer-google: false; }
             }
-
-            if root.step == 5: VerticalLayout {
-                padding-top: 24px;
-                spacing: 34px;
-                Rectangle {
-                    height: 215px;
-                    Stage {
-                        height: 200px;
-                        y: 0px;
-                        window-width: root.width;
-                        cell: 12px;
-                    }
-                    Rectangle { y: 200px; width: 196px; height: 15px; border-radius: 7.5px; background: #0a0a0a; }
-                }
+            if root.code: Rise {
+                wait: 70ms;
                 VerticalLayout {
-                    spacing: 6px;
-                    Title { text: "It's ready"; font-size: 32px; letter-spacing: -0.7px; horizontal-alignment: center; }
-                    Line {
-                        text: WelcomeState.keys.length > 0 ? "Try it now. This works from anywhere:" : "Copy something and have a look.";
+                    spacing: 14px;
+                    Words {
+                        accessible-role: text;
+                        text: DevicesState.pair-available && !DevicesState.pair-replacing ? DevicesState.pair-display-code : " ";
+                        font-family: Theme.font-mono;
+                        font-size: 30px;
+                        font-weight: 600;
+                        letter-spacing: 3px;
+                        horizontal-alignment: center;
+                    }
+                    Button {
+                        kind: "soft";
+                        label: "I have a code";
+                        clicked => { ComputersState.open-code(); }
+                    }
+                }
+            }
+            if root.step == 4 && ComputersState.add-mode == "enter": EnterDeviceCodeCard { offer-google: false; }
+            if root.step == 5: Rise {
+                wait: 120ms;
+                VerticalLayout {
+                    spacing: 20px;
+                    if WelcomeState.keys.length > 0: HorizontalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        accessible-role: text;
+                        accessible-label: SettingsState.hotkey-label;
+                        for key in WelcomeState.keys: Key { name: key; }
+                    }
+                    if SettingsState.supports-hover && SettingsState.hover-open-enabled && SettingsState.shelf-available: Words {
+                        accessible-role: text;
+                        text: "Or touch the " + root.edge + " edge of your screen";
+                        color: DesktopTheme.ink-2;
                         horizontal-alignment: center;
                     }
                 }
-                if WelcomeState.keys.length > 0: HorizontalLayout {
-                    alignment: center;
-                    spacing: 8px;
-                    accessible-role: text;
-                    accessible-label: SettingsState.hotkey-label;
-                    for key in WelcomeState.keys: Key { name: key; }
-                }
-                if SettingsState.supports-hover && SettingsState.hover-open-enabled && SettingsState.shelf-available: Line {
-                    text: "Or rest the pointer at the " + root.edge + " edge of the screen.";
-                    horizontal-alignment: center;
-                }
-                Timer {
-                    interval: 950ms;
-                    running: true;
-                    triggered => { self.running = false; WelcomeState.cheer(); }
-                }
             }
         }
     }
+    Timer {
+        property <bool> ready: root.step == 5;
+        interval: 800ms;
+        running: self.ready && !root.cheered;
+        triggered => { root.cheered = true; WelcomeState.cheer(); }
+    }
+    changed company => { if root.step == 4 && root.company { WelcomeState.ripple(root.x0, root.y0 + root.h / 2); } }
 
-    property <bool> company: root.joined || root.signed-in;
-    changed company => { if root.step == 4 && root.company { WelcomeState.cheer(); } }
-
-    if root.step > 0: Rectangle {
-        y: root.height - self.height;
-        height: 76px;
-        PillButton {
-            x: (root.width - root.column) / 2 - 8px;
-            y: 18px;
-            label: "Back";
-            variant: "ghost";
-            btn-height: 38px;
-            clicked => { root.go(-1); }
+    // ---- Going on ----
+    if root.step > 0 || WelcomeState.landed: Rise {
+        x: root.left;
+        y: root.step == 0 ? root.foot-y - 48px : root.foot-y;
+        width: root.column;
+        wait: root.step == 0 ? 700ms : 0ms;
+        if root.step == 0: VerticalLayout {
+            spacing: 4px;
+            Button { focus-id: "welcome-start"; label: "Set it up"; clicked => { FocusSpot.wanted = "welcome-next"; root.go(1); } }
+            Button { kind: "bare"; label: "Skip"; height: 44px; clicked => { WelcomeState.finish(false); } }
         }
-        HorizontalLayout {
-            x: (parent.width - self.width) / 2;
-            y: 33px;
-            height: 8px;
-            spacing: 5px;
-            accessible-role: text;
-            accessible-label: "Step " + root.step + " of 5";
-            for hue[i] in [#f680be, #fe3e54, #fb8034, #f0a06a, #68b8e8]: Rectangle {
-                width: root.step == i + 1 ? 20px : 8px;
-                background: i < root.step ? hue : DesktopTheme.recessed-border;
-                animate width, background { duration: Theme.reduced-motion ? 0ms : 240ms; easing: ease-out; }
-            }
-        }
-        HorizontalLayout {
-            x: parent.width - (root.width - root.column) / 2 - self.width;
-            y: 18px;
-            height: 38px;
-            spacing: 8px;
-            if root.step == 5: PillButton {
-                label: "Open Perch";
-                btn-height: 38px;
-                clicked => { WelcomeState.finish(true); }
-            }
-            PillButton {
+        if root.step > 0: HorizontalLayout {
+            spacing: 10px;
+            if root.step < 5: Button { kind: "soft"; icon: "left"; label: "Back"; width: 46px; clicked => { root.go(-1); } }
+            if root.step == 5: Button { kind: "soft"; label: "Open Perch"; clicked => { WelcomeState.finish(true); } }
+            Button {
                 focus-id: "welcome-next";
-                label: root.step == 5 ? "Done" : root.step == 4 && !root.company ? "Later" : "Continue";
-                variant: "primary";
-                btn-height: 38px;
-                hpad: 20px;
-                clicked => {
-                    if root.step == 5 { WelcomeState.finish(false); }
-                    else { root.go(1); }
-                }
+                label: root.step == 5 ? "Done" : root.step == 4 && !root.company ? "Not now" : "Continue";
+                clicked => { if root.step == 5 { WelcomeState.finish(false); } else { root.go(1); } }
             }
         }
     }
 
-    // The squares, over everything.
-    for p in WelcomeState.pixels: Rectangle {
-        x: p.x;
-        y: p.y;
-        width: p.w;
-        height: p.h;
-        background: p.color;
+    CustomTitleBar { x: 0px; y: 0px; width: 100%; }
+    if root.step > 0: HorizontalLayout {
+        width: 55px;
+        x: (parent.width - self.width) / 2;
+        y: 16px;
+        height: 7px;
+        spacing: 5px;
+        accessible-role: text;
+        accessible-label: "Step " + root.step + " of 5";
+        for hue[i] in [#ff69b7, #fe2d4c, #fb702b, #f8a232, #5fb4e6]: Rectangle {
+            width: 7px;
+            background: i < root.step ? hue : #e3e3e7;
+            animate background { duration: Move.calm; }
+        }
     }
 
-    if NotificationState.error: NotificationToast { pane-width: root.width; pane-height: root.height - 64px; }
+    if NotificationState.error: NotificationToast { pane-width: root.width; pane-height: root.height - 76px; }
 }

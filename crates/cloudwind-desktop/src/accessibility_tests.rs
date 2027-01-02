@@ -23,7 +23,7 @@ pub(crate) use self::a11y::{chord, key};
 use self::a11y::{problems, tree, Node};
 use crate::{
     ActivityView, ComputersState, LibSyncRow, LibraryState, SyncState, DesktopTheme, DeviceView, DevicesState, MainWindow,
-    OutgoingItemView, SendState, SettingsState, ShortcutRowView,
+    OutgoingItemView, SendState, SettingsState, ShortcutRowView, WelcomeState,
 };
 
 /// The helpers are shared with the Shelf's tests, which reach Slint through their own crate.
@@ -352,33 +352,88 @@ fn the_smallest_window_scrolls_to_the_focus() {
             for _ in 0..70 {
                 key(&ui, Key::Tab);
                 settle(&ui);
-                let Some(node) = focused(&ui) else {
-                    panic!("{page}: focus lost");
-                };
-                let area = node.item.geometry();
-                let place = || node.item.map_to_window(area.origin);
-                let seen = || {
-                    let at = place();
-                    at.y >= 0.0
-                        && at.x >= 0.0
-                        && at.y + area.height() <= size.height + 0.5
-                        && at.x + area.width() <= size.width + 0.5
-                        && node.item.is_visible()
-                };
-                // The page can still be on its way there.
-                let start = std::time::Instant::now();
-                while !seen() && start.elapsed().as_secs() < 2 {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                    settle(&ui);
-                }
-                assert!(
-                    seen(),
-                    "{page} {size:?}: {} is out of sight at {:?} {area:?}",
-                    name(&node),
-                    place()
-                );
+                in_sight(&ui, page, size);
             }
         }
+    }
+}
+
+/// The control with the focus is inside the window.
+fn in_sight(ui: &MainWindow, page: &str, size: LogicalSize) {
+    let Some(node) = focused(ui) else {
+        panic!("{page}: focus lost");
+    };
+    let area = node.item.geometry();
+    let place = || node.item.map_to_window(area.origin);
+    let seen = || {
+        let at = place();
+        at.y >= 0.0
+            && at.x >= 0.0
+            && at.y + area.height() <= size.height + 0.5
+            && at.x + area.width() <= size.width + 0.5
+            && node.item.is_visible()
+    };
+    // The page can still be on its way there.
+    let start = std::time::Instant::now();
+    while !seen() && start.elapsed().as_secs() < 2 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        settle(ui);
+    }
+    assert!(seen(), "{page} {size:?}: {} is out of sight at {:?} {area:?}", name(&node), place());
+}
+
+#[test]
+fn the_setup_works_with_keys_in_any_size() {
+    for size in [LogicalSize::new(460.0, 700.0), LogicalSize::new(400.0, 440.0)] {
+        let ui = app(size);
+        ui.set_least_width(400.0);
+        ui.set_least_height(440.0);
+        ui.window().set_size(size);
+        ui.global::<ComputersState>().set_devices(list(vec![]));
+        ui.global::<SettingsState>().set_cloud_account("signed_out".into());
+        ui.set_page("welcome".into());
+        let w = ui.global::<WelcomeState>();
+        let skipped = Rc::new(Cell::new(0));
+        let count = skipped.clone();
+        w.on_skip_show(move || count.set(count.get() + 1));
+        settle(&ui);
+        key(&ui, Key::Return);
+        assert_eq!(skipped.get(), 1, "a key ends the light show");
+        w.set_landed(true);
+
+        for step in 0..=5 {
+            let page = format!("step {step} of the setup");
+            assert_eq!(w.get_step(), step);
+            audit(&ui, &page);
+            for _ in 0..12 {
+                key(&ui, Key::Tab);
+                settle(&ui);
+                in_sight(&ui, &page, size);
+            }
+            if step == 4 {
+                let c = ui.global::<ComputersState>();
+                for (mode, says) in [("show", "the code in the setup"), ("enter", "entering a code in the setup")] {
+                    c.set_step("code".into());
+                    c.set_add_mode(mode.into());
+                    audit(&ui, says);
+                    tab_to(&ui, "Button Back");
+                    key(&ui, Key::Return);
+                    settle(&ui);
+                    assert_eq!((c.get_add_mode().as_str(), w.get_step()), ("", 4), "back closes only {says}");
+                }
+            }
+            if step < 5 {
+                tab_to(&ui, ["Button Set it up", "Button Continue", "Button Continue", "Button Continue", "Button Not now"][step as usize]);
+                key(&ui, Key::Return);
+                settle(&ui);
+            }
+        }
+        let ended = Rc::new(Cell::new(None));
+        let how = ended.clone();
+        w.on_finish(move |library| how.set(Some(library)));
+        tab_to(&ui, "Button Done");
+        key(&ui, Key::Return);
+        assert_eq!(ended.get(), Some(false));
     }
 }
 
