@@ -334,6 +334,7 @@ fn setup(auth: Option<FakeLogin>) -> (tempfile::TempDir, Arc<Runtime>, Arc<Servi
     (dir, rt, service)
 }
 
+#[track_caller]
 fn wait_for(mut condition: impl FnMut() -> bool) {
     // Only a failing test waits this long; a busy machine needs the room.
     let until = Instant::now() + Duration::from_secs(30);
@@ -1268,7 +1269,12 @@ fn switching_saves_a_copy_wipes_this_computer_and_joins_the_new_account() {
         Some("fake-account")
     );
     assert!(service.snapshot().switch.is_none());
-    wait_for(|| service.snapshot().activity == Activity::UpToDate);
+    // A pass may want to look again a second later, and this clock only moves by hand.
+    let up_to_date = || {
+        auth.store.advance(1);
+        service.snapshot().activity == Activity::UpToDate
+    };
+    wait_for(up_to_date);
     // Files reach the new account as well, not only text.
     add_file(&service, "photo.bin", b"pixels");
     service.action(Action::SyncNow).unwrap();
@@ -1279,7 +1285,7 @@ fn switching_saves_a_copy_wipes_this_computer_and_joins_the_new_account() {
             .iter()
             .any(|key| key.starts_with(crate::cloud::wire::BLOB))
     });
-    wait_for(|| service.snapshot().activity == Activity::UpToDate);
+    wait_for(up_to_date);
     assert!(
         !auth.store.keys().iter().any(|key| key.contains("old")),
         "nothing about the old account reached the new Drive"
