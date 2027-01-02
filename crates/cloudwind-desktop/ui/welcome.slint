@@ -7,7 +7,7 @@ import { Icon } from "icon.slint";
 import { CustomTitleBar } from "titlebar.slint";
 import { NotificationState, NotificationToast } from "notification.slint";
 import { AppleSteppedSlider, SettingsState } from "pages/settings.slint";
-import { ComputersState, EnterDeviceCodeCard } from "pages/computers.slint";
+import { ComputersState } from "pages/computers.slint";
 import { DevicesState } from "pages/devices.slint";
 import { ButtonFocus, FocusSpot, PageScroll, ToggleSwitch } from "settings/controls.slint";
 
@@ -256,6 +256,56 @@ component Way inherits Rectangle {
     }
 }
 
+component Field inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> mono;
+    in property <bool> enabled: true;
+    in-out property <string> text;
+    callback edited(string);
+    callback accepted(string);
+    height: 58px;
+    border-radius: 13px;
+    background: #f5f5f6;
+    border-width: input.has-focus ? 2px : 0px;
+    border-color: DesktopTheme.ink;
+    opacity: root.enabled ? 1 : 0.55;
+    if root.text == "": Words {
+        width: 100%;
+        height: 100%;
+        text: root.hint;
+        color: #b4b4ba;
+        font-family: input.font-family;
+        font-size: input.font-size;
+        font-weight: input.font-weight;
+        letter-spacing: input.letter-spacing;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    input := TextInput {
+        x: 16px;
+        width: parent.width - 32px;
+        height: 100%;
+        text <=> root.text;
+        enabled: root.enabled;
+        accessible-label: root.label;
+        color: DesktopTheme.ink;
+        font-family: root.mono ? Theme.font-mono : Theme.font-sans;
+        font-size: root.mono ? 26px : 17px;
+        font-weight: 600;
+        letter-spacing: root.mono ? 3px : 0px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        single-line: true;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+        init => { self.focus(); }
+        changed has-focus => {
+            if self.has-focus { FocusSpot.show(root.absolute-position.x, root.absolute-position.y, root.height); }
+        }
+    }
+}
+
 component Key inherits Rectangle {
     in property <string> name;
     height: 48px;
@@ -411,6 +461,18 @@ export component WelcomePage inherits Rectangle {
     property <bool> company: root.joined || root.signed-in;
     // The QR code takes the place of the picture.
     property <bool> code: root.step == 4 && ComputersState.add-mode == "show";
+
+    // Typing the code of another computer.
+    property <bool> typing: root.step == 4 && ComputersState.add-mode == "enter";
+    property <string> title: root.code ? "Scan with your phone" : !root.typing ? ""
+        : ComputersState.step == "done" ? "Connected"
+        : ComputersState.pair-confirm ? "Is this " + ComputersState.pair-name + "?"
+        : ComputersState.step == "address" ? "Type its address" : "Type the code";
+    property <string> line: root.code ? "Or type this on your other computer." : !root.typing ? ""
+        : ComputersState.step == "done" ? ComputersState.pair-result
+        : ComputersState.pair-confirm ? ComputersState.pair-also-joining
+        : ComputersState.step == "address" ? "The code alone did not find it."
+        : "Your other computer shows it under Add a device.";
 
     // The picture, the words below it, and the controls.
     property <length> art-y: 50px;
@@ -677,7 +739,7 @@ export component WelcomePage inherits Rectangle {
                 spacing: 4px;
                 Words {
                     accessible-role: text;
-                    text: root.code ? "Scan with your phone" : words.title;
+                    text: root.title != "" ? root.title : words.title;
                     font-family: DesktopTheme.font-display;
                     font-size: 27px;
                     font-weight: 650;
@@ -687,7 +749,7 @@ export component WelcomePage inherits Rectangle {
                 }
                 Words {
                     accessible-role: text;
-                    text: root.code ? "Or type this on your other computer." : words.line;
+                    text: root.title != "" ? root.line : words.line;
                     color: DesktopTheme.ink-2;
                     font-size: 14.5px;
                     horizontal-alignment: center;
@@ -698,6 +760,7 @@ export component WelcomePage inherits Rectangle {
     }
 
     if root.step > 0: PageScroll {
+        margin: 44px;
         x: 0px;
         y: root.controls-y;
         width: root.width;
@@ -852,7 +915,45 @@ export component WelcomePage inherits Rectangle {
                     }
                 }
             }
-            if root.step == 4 && ComputersState.add-mode == "enter": EnterDeviceCodeCard { offer-google: false; }
+            if root.typing: Rise {
+                wait: 70ms;
+                VerticalLayout {
+                    spacing: 12px;
+                    property <bool> ask: !ComputersState.pair-confirm && !ComputersState.pair-busy;
+                    if ComputersState.step == "code" && !ComputersState.pair-confirm: Field {
+                        label: "Device code";
+                        hint: "XXXX-XXXX";
+                        mono: true;
+                        enabled: ask;
+                        text <=> ComputersState.pair-code;
+                        edited(code) => { ComputersState.code-edited(code); }
+                    }
+                    if ComputersState.step == "address" && !ComputersState.pair-confirm: Field {
+                        label: "Computer address";
+                        hint: "192.168.1.20";
+                        enabled: ask;
+                        text <=> ComputersState.address;
+                        accepted(address) => { ComputersState.pair-address(address); }
+                    }
+                    if ComputersState.pair-error != "" || ComputersState.pair-busy: Words {
+                        accessible-role: text;
+                        accessible-live-region: polite;
+                        text: ComputersState.pair-busy ? (ComputersState.pair-confirm ? "Connecting…" : "Checking…") : ComputersState.pair-error;
+                        color: ComputersState.pair-busy ? DesktopTheme.ink-2 : DesktopTheme.danger-fg;
+                        font-size: 13.5px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                    if ComputersState.step == "address" && !ComputersState.pair-confirm && ask && ComputersState.address != "": Button {
+                        label: "Connect";
+                        clicked => { ComputersState.pair-address(ComputersState.address); }
+                    }
+                    if ComputersState.pair-action != "" && !ComputersState.pair-busy: Button {
+                        label: ComputersState.pair-confirm ? "Connect" : ComputersState.pair-action;
+                        clicked => { ComputersState.retry-pair(); }
+                    }
+                }
+            }
             if root.step == 5: Rise {
                 wait: 120ms;
                 VerticalLayout {
@@ -899,6 +1000,7 @@ export component WelcomePage inherits Rectangle {
             if root.step == 5: Button { kind: "soft"; label: "Open Perch"; clicked => { WelcomeState.finish(true); } }
             Button {
                 focus-id: "welcome-next";
+                kind: root.typing && ComputersState.step != "done" ? "soft" : "strong";
                 label: root.step == 5 ? "Done" : root.step == 4 && !root.company ? "Not now" : "Continue";
                 clicked => { if root.step == 5 { WelcomeState.finish(false); } else { root.go(1); } }
             }

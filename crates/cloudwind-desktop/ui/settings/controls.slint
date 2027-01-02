@@ -86,6 +86,8 @@ export component ButtonFocus inherits FocusScope {
 // A page that follows the keyboard focus and PageUp / PageDown.
 export component PageScroll inherits Flickable {
     in property <bool> page-keys: true;
+    // What stays visible above and below the control with the focus, so that Tab finds the next one.
+    in property <length> margin: 24px;
     property <int> turn: FocusSpot.turn;
     property <int> step: FocusSpot.page-step;
 
@@ -99,10 +101,11 @@ export component PageScroll inherits Flickable {
         let x = FocusSpot.left - root.absolute-position.x;
         let top = FocusSpot.top - root.absolute-position.y;
         if FocusSpot.height > 0px && x >= 0px && x < root.width {
-            if top < 24px {
-                root.move-to(root.content-y - top + 24px);
-            } else if top + FocusSpot.height > root.height - 24px {
-                root.move-to(root.content-y - (top + FocusSpot.height - root.height + 24px));
+            let margin = min(root.margin, max(0px, (root.height - FocusSpot.height) / 2));
+            if top < margin {
+                root.move-to(root.content-y - top + margin);
+            } else if top + FocusSpot.height > root.height - margin {
+                root.move-to(root.content-y - (top + FocusSpot.height - root.height + margin));
             }
         }
     }

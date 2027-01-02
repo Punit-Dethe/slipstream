@@ -173,9 +173,9 @@ export global Theme {
     out property <color> tab-ink: is-light ? #1e242e : #d4d8e0;
     out property <color> tab-icon-ink: is-light ? #2f3642 : #c2c8d2;
     out property <color> tab-count: is-light ? #545c6a : #8e94a0;
-    out property <color> tab-active-bg: #f5f7fa;
+    out property <color> tab-active-bg: is-light ? #f5f7fa : #d6d7dc;
     out property <color> tab-active-fg: #1b212c;
-    out property <color> tab-active-count: #1b212ca6;
+    out property <color> tab-active-count: is-light ? #1b212ca6 : #1b212cbf;
     // Something dragged over a pill that accepts it: a crisp inset ring and faint lift.
     out property <color> tab-drop-bg: is-light ? #0066dc22 : #ffffff1f;
     out property <color> tab-drop-border: is-light ? #0066dc : #ffffffb3;
@@ -393,12 +393,13 @@ export global Theme {
     out property <color> drop-zone-stroke: is-light ? #00000038 : #ffffff33;
     out property <color> drop-zone-stroke-hot: is-light ? #0066dc99 : #ffffff5c;
     out property <color> drop-zone-stroke-muted: is-light ? #00000024 : #ffffff24;
-    // Quick Send and its devices: plain cards, turned around under the pointer.
+    // Quick Send and its devices: plain cards, raised a little under the pointer.
     out property <color> send-tile-bg: is-light ? #ffffff : #1f2023;
     out property <color> send-tile-border: is-light ? #00000024 : #ffffff2b;
-    out property <color> send-tile-hot-bg: is-light ? #1c1c1e : #f4f5f8;
-    out property <color> send-tile-hot-ink: is-light ? #ffffff : #0c0c0e;
-    out property <color> send-tile-hot-ink-2: is-light ? #ffffffb3 : #0c0c0ea6;
+    out property <color> send-tile-hot-bg: is-light ? #e2e2e7 : #3b3c42;
+    out property <color> send-tile-hot-border: is-light ? #00000080 : #ffffff80;
+    out property <color> send-tile-hot-ink: is-light ? #0c0c0e : #ffffff;
+    out property <color> send-tile-hot-ink-2: is-light ? #0c0c0eb3 : #ffffffb3;
 
     // Text hierarchy
     out property <color> ink: is-light ? #141418 : #f5f5f7;

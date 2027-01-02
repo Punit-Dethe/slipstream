@@ -227,10 +227,14 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
+    // Opened again from Settings: that is where it ends, too.
+    let again = std::rc::Rc::new(std::cell::Cell::new(false));
+    let from_settings = again.clone();
     welcome::attach(&window, move |window, library| {
         if window.get_page() == welcome::PAGE {
-            if library {
-                go_to(window, "library");
+            let again = from_settings.take();
+            if library || again {
+                go_to(window, if library { "library" } else { "settings" });
             } else {
                 close_window(window);
             }
@@ -240,6 +244,7 @@ fn main() -> anyhow::Result<()> {
         let weak = window.as_weak();
         window.global::<SettingsState>().on_run_setup(move || {
             if let Some(window) = weak.upgrade() {
+                again.set(true);
                 go_to(&window, welcome::PAGE);
             }
         });

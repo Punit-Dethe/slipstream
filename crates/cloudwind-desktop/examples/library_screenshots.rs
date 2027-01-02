@@ -329,7 +329,7 @@ fn main() -> Result<()> {
     let window = MainWindow::new()?;
     brand::attach(&window);
     notifications::attach(&window);
-    window.window().set_size(LogicalSize::new(1180.0, 760.0));
+    window.window().set_size(LogicalSize::new(960.0, 640.0));
     let settings = window.global::<SettingsState>();
     settings.set_cloud_account("signed_in".into());
     settings.set_cloud_enabled(true);

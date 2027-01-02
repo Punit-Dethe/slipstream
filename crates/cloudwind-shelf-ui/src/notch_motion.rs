@@ -184,8 +184,8 @@ impl FrameDriver for NotchMotion {
 
 const CARD_SEND_DURATION: f32 = 0.14;
 /// The devices come out slowly enough to see where they come from, and go back faster.
-const SPREAD_OPEN_DURATION: f32 = 0.36;
-const SPREAD_CLOSE_DURATION: f32 = 0.22;
+const SPREAD_OPEN_DURATION: f32 = 0.25;
+const SPREAD_CLOSE_DURATION: f32 = 0.18;
 
 /// Smooth ease-out fade/slide state for the in-shelf Quick Send box (`CardSendZone`).
 #[derive(Default)]

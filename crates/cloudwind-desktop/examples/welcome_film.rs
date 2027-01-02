@@ -148,6 +148,18 @@ fn main() -> anyhow::Result<()> {
             window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
         }
         if let Some(step) = step.take_if(|_| now >= 4.0) {
+            if step == "type" {
+                ui.global::<ComputersState>().set_step("code".into());
+                ui.global::<ComputersState>().set_add_mode("enter".into());
+            }
+            if step == "ask" {
+                let c = ui.global::<ComputersState>();
+                c.set_pair_name("Studio Mac".into());
+                c.set_pair_action("Join".into());
+                c.set_pair_confirm(true);
+                c.set_step("code".into());
+                c.set_add_mode("enter".into());
+            }
             if step == "code" {
                 ui.global::<ComputersState>().set_add_mode("show".into());
                 let devices = ui.global::<DevicesState>();
@@ -224,6 +236,7 @@ fn paint(model: &VecModel<Pixel>, pixels: &Pixels, now: f32) {
 
 fn fill(ui: &MainWindow) {
     let s = ui.global::<SettingsState>();
+    s.set_settings_loaded(true);
     s.set_shelf_available(true);
     s.set_supports_hover(true);
     s.set_hover_open_enabled(true);

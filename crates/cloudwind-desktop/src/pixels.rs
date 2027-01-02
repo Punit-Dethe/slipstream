@@ -474,7 +474,8 @@ mod tests {
         still.place(0.0, GLASS, Kind::Screen);
         still.ripple(0.0, 0.0, 0.0);
         assert!(!still.busy(0.0));
-        assert!(lit(&still, 0.0).len() > 90);
+        let covered: f32 = still.frame(0.0).map(|(area, _)| area.w * area.h).sum();
+        assert!((covered / (GLASS.w * GLASS.h) - 1.0).abs() < 0.001, "the whole screen is lit: {covered}");
     }
 
     #[test]
