@@ -173,9 +173,9 @@ export global Theme {
     out property <color> tab-ink: is-light ? #1e242e : #d4d8e0;
     out property <color> tab-icon-ink: is-light ? #2f3642 : #c2c8d2;
     out property <color> tab-count: is-light ? #545c6a : #8e94a0;
-    out property <color> tab-active-bg: #f5f7fa;
+    out property <color> tab-active-bg: is-light ? #f5f7fa : #d6d7dc;
     out property <color> tab-active-fg: #1b212c;
-    out property <color> tab-active-count: #1b212ca6;
+    out property <color> tab-active-count: is-light ? #1b212ca6 : #1b212cbf;
     // Something dragged over a pill that accepts it: a crisp inset ring and faint lift.
     out property <color> tab-drop-bg: is-light ? #0066dc22 : #ffffff1f;
     out property <color> tab-drop-border: is-light ? #0066dc : #ffffffb3;
