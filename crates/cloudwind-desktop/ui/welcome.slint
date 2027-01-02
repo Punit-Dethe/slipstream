@@ -422,7 +422,7 @@ export component WelcomePage inherits Rectangle {
         : root.lying ? min(164px, root.art-height * 0.62) : root.art-height * 0.8;
     property <length> h: root.step == 4 ? root.laptop-h : root.w;
     property <length> x0: root.step == 4 ? root.laptop-x : root.middle - root.w / 2;
-    // It stands on the ground, with room above for a jump.
+    // At the bottom of its space, with room above for a jump.
     property <length> y0: root.step == 0 ? root.hello-y - root.h / 2
         : root.step == 4 || root.lying ? root.art-y + (root.art-height - root.h) / 2 : root.art-y + root.art-height - root.h - 4px;
     property <string> spot: root.kind + " " + round(root.x0 / 1px) + " " + round(root.y0 / 1px) + " " + round(root.w / 1px) + " " + round(root.h / 1px);

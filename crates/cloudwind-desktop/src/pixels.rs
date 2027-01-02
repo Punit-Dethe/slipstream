@@ -797,27 +797,16 @@ impl Pixels {
     }
 
     /// Every rectangle as it is at `now`, and its colour: always as many, and those that are not
-    /// there have no size. The shadow, the paper, the pixels, the face, and what
+    /// there have no size. The paper, the pixels, the face, and what
     /// flies over to another device.
     pub fn frame(&self, now: f32) -> Vec<(Area, Rgb)> {
         let clip = self.clip(now);
         let cut = |area: Area| clip.map_or(area, |clip| area.cut(clip));
         let (x, y, pitch) = self.middle(now);
         let none = (Area::default(), PAGE);
-        let mut all = Vec::with_capacity(self.cells.len() + PARTS + PAPERS + 2);
+        let mut all = Vec::with_capacity(self.cells.len() + PARTS + PAPERS + 1);
 
-        // It stands on something: the shadow is small and pale while it is in the air.
         let star = self.spot(5 * self.cols + 5, now);
-        let there = self.show.map_or(1.0, |began| smooth((now - began - 0.5) / FILL));
-        let ground = (1.0 - star.full) * star.light * there * f32::from(u8::from(self.cols == SIDE));
-        all.push(if ground > 0.02 {
-            let pose = self.pose(now);
-            let high = (pose.lift + self.floating(now)).max(0.0);
-            let w = pitch * 5.6 * self.size[0].now(now) * (1.0 - 1.2 * high) * ground;
-            let h = (pitch * 0.34).max(1.0);
-            (Area { x: x + pose.dx * pitch * 12.0 - pitch - w / 2.0, y: y + pitch * 6.15, w, h },
-             blend(PAGE, [30.0, 20.0, 40.0], 0.12 * ground * (1.0 - high)))
-        } else { none });
 
         // The paper comes from behind it.
         let t = now - self.party;
@@ -891,9 +880,9 @@ mod tests {
     const HOME: Area = Area { x: 100.0, y: 120.0, w: 240.0, h: 240.0 };
     const GLASS: Area = Area { x: 50.0, y: 50.0, w: 360.0, h: 220.0 };
 
-    /// The pixels themselves, without the shadow, the face and the paper.
+    /// The pixels themselves, without the face and the paper.
     fn body(pixels: &Pixels, now: f32) -> Vec<Area> {
-        pixels.frame(now)[1 + PAPERS..][..pixels.cells.len()].iter().map(|(area, _)| *area).collect()
+        pixels.frame(now)[PAPERS..][..pixels.cells.len()].iter().map(|(area, _)| *area).collect()
     }
 
     fn lit(pixels: &Pixels, now: f32) -> Vec<usize> {
