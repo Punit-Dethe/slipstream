@@ -3,7 +3,7 @@
 ; Build via:
 ;   .\packaging\package-windows.ps1 -Shelf -Installer
 ; or directly:
-;   iscc /DMyAppVersion=0.2.4 /DStageDir=..\dist\slipstream-0.2.4-windows-x64 packaging\slipstream.iss
+;   iscc /DMyAppVersion=0.2.5 /DStageDir=..\dist\slipstream-0.2.5-windows-x64 packaging\slipstream.iss
 
 #define MyAppName "Perch"
 #define MyAppPublisher "Perch"
@@ -14,7 +14,7 @@
 #define FirewallKey "Software\Slipstream\Installer"
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.4"
+  #define MyAppVersion "0.2.5"
 #endif
 
 #ifndef StageDir
