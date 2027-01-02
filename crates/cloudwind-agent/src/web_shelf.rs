@@ -94,10 +94,12 @@ impl Revision {
 /// The revision for `store`, starting its listener thread on first use. The thread ends when the
 /// store is dropped (its event channel closes).
 fn revision(store: &Arc<SqliteStore>) -> Arc<Revision> {
-    static MAP: OnceLock<Mutex<HashMap<usize, Arc<Revision>>>> = OnceLock::new();
+    // The weak reference keeps the address from being used again by another store.
+    type Known = HashMap<usize, (std::sync::Weak<SqliteStore>, Arc<Revision>)>;
+    static MAP: OnceLock<Mutex<Known>> = OnceLock::new();
     let key = Arc::as_ptr(store) as usize;
     let mut map = MAP.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(rev) = map.get(&key) {
+    if let Some((_, rev)) = map.get(&key) {
         return rev.clone();
     }
     let rev = Arc::new(Revision { rev: Mutex::new(1), cv: Condvar::new() });
@@ -115,7 +117,7 @@ fn revision(store: &Arc<SqliteStore>) -> Arc<Revision> {
             }
         });
     if spawned.is_ok() {
-        map.insert(key, rev.clone());
+        map.insert(key, (Arc::downgrade(store), rev.clone()));
     }
     rev
 }
