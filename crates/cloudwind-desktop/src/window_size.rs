@@ -10,7 +10,12 @@ use slint::{
 };
 use winit::{event_loop::ActiveEventLoop, monitor::MonitorHandle};
 
-use crate::{welcome, MainWindow};
+use crate::{update, welcome, MainWindow};
+
+/// The pages with Perch have a small window of their own.
+pub fn is_small(page: &str) -> bool {
+    page == welcome::PAGE || page == update::PAGE
+}
 
 /// The usual size, the smallest one, and how much of the screen it may take.
 fn wishes(setup: bool) -> (Size, Size, f32) {
@@ -164,7 +169,7 @@ fn set_least(window: &MainWindow, least: Size) {
 
 /// Before the window is there.
 pub fn first(window: &MainWindow, page: &str) {
-    let setup = page == welcome::PAGE;
+    let setup = is_small(page);
     let (usual, least, _) = wishes(setup);
     window.set_start_width(usual.width as f32);
     window.set_start_height(usual.height as f32);
@@ -206,7 +211,7 @@ pub fn remember_normal(window: &MainWindow) {
 
 /// Shrink the existing window for setup and restore its previous bounds on leaving.
 pub fn page_shown(window: &MainWindow, page: &str) {
-    let setup = page == welcome::PAGE;
+    let setup = is_small(page);
     if SETUP.get().is_none_or(|was| was == setup) {
         return;
     }

@@ -23,6 +23,8 @@ pub fn normalize_page(page: Option<&str>) -> &'static str {
         Some("devices") => "devices",
         Some("settings") => "settings",
         Some("shortcuts") => "shortcuts",
+        // What is new in the next version, or in this one after an update.
+        Some("update") => "update",
         // The first setup.
         Some("welcome") => "welcome",
         // Closes the window that is open.

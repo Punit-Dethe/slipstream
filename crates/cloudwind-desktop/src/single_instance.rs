@@ -15,6 +15,8 @@ pub fn normalize_page(page: &str) -> &'static str {
         "shortcuts" => "shortcuts",
         // The first setup.
         "welcome" => "welcome",
+        // What is new.
+        "update" => "update",
         QUIT => QUIT,
         _ => "library",
     }
@@ -28,6 +30,7 @@ pub fn page_to_code(page: &str) -> usize {
         "shortcuts" => 4,
         QUIT => 5,
         "welcome" => 6,
+        "update" => 7,
         _ => 0,
     }
 }
@@ -40,6 +43,7 @@ pub fn code_to_page(code: usize) -> &'static str {
         4 => "shortcuts",
         5 => QUIT,
         6 => "welcome",
+        7 => "update",
         _ => "library",
     }
 }
@@ -419,7 +423,7 @@ mod tests {
 
     #[test]
     fn page_code_roundtrips_and_defaults_to_library() {
-        for page in ["library", "send", "settings", "shortcuts", crate::welcome::PAGE, QUIT] {
+        for page in ["library", "send", "settings", "shortcuts", crate::welcome::PAGE, crate::update::PAGE, QUIT] {
             assert_eq!(code_to_page(page_to_code(page)), page);
         }
         assert_eq!(normalize_page("devices"), "send");

@@ -4,6 +4,7 @@ import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
 import { Logo } from "../logo.slint";
 import { ShelfPicture } from "shelf_picture.slint";
+import { UpdateState } from "../update_state.slint";
 import {
     ButtonFocus,
     FocusSpot,
@@ -1611,6 +1612,35 @@ export component SettingsPage inherits Rectangle {
                             label: "Install";
                             btn-height: 28px;
                             clicked => { SettingsState.install-app(); }
+                        }
+                    }
+                }
+
+                if UpdateState.current != "": SurfaceCard {
+                    VerticalLayout {
+                        SettingRow {
+                            title: UpdateState.there ? "Perch " + UpdateState.version + " is here" : "Updates";
+                            subtitle: UpdateState.looking ? "Looking…"
+                                : UpdateState.there ? "You have " + UpdateState.current
+                                : UpdateState.error != "" ? UpdateState.error
+                                : "This is the newest version";
+                            PillButton {
+                                label: UpdateState.there ? "See what's new" : "Look now";
+                                variant: UpdateState.there ? "primary" : "default";
+                                btn-height: 28px;
+                                enabled: !UpdateState.looking;
+                                clicked => { if UpdateState.there { UpdateState.open(); } else { UpdateState.look(); } }
+                            }
+                        }
+                        Hairline { }
+                        SettingRow {
+                            title: "Look for updates";
+                            subtitle: "Once a day. Nothing is installed without you";
+                            ToggleSwitch {
+                                label: "Look for updates";
+                                checked: UpdateState.automatic;
+                                toggled(on) => { UpdateState.set-automatic(on); }
+                            }
                         }
                     }
                 }

@@ -32,6 +32,8 @@ export component StatusNotch inherits Window {
     // 0 = check, 1 = queued dots (blue), 2 = error "!" (red),
     // 3 = batch progress ring, 4 = partial failure "!" (amber), 5 = computer (pairing).
     in property <int> notice-icon: 0;
+    // Perch itself, when `notice-icon == 6`.
+    in property <image> app-icon;
     // The device name, drawn brighter after `lead` (or before `lead` when `device-first` is set). Empty hides it.
     in property <string> device;
     in property <bool> device-first: false;
@@ -165,7 +167,7 @@ export component StatusNotch inherits Window {
                 height: 20px;
                 border-radius: 10px;
                 background:
-                    root.notice-icon == 3 ? transparent :
+                    root.notice-icon == 3 || root.notice-icon == 6 ? transparent :
                     root.notice-icon == 4 ? Theme.orange-tint :
                     root.notice-icon == 2 ? Theme.status-error-bg :
                     root.notice-icon == 1 || root.notice-icon == 5 ? Theme.status-queued-bg :
@@ -199,6 +201,11 @@ export component StatusNotch inherits Window {
                     width: 12px;
                     height: 12px;
                     icon-color: Theme.status-queued-dot;
+                }
+                if root.notice-icon == 6 : Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.app-icon;
                 }
                 if root.notice-icon == 2 : Text {
                     width: parent.width;

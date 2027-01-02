@@ -4,14 +4,13 @@
 import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "desktop_theme.slint";
 import { Icon } from "icon.slint";
+import { Pixel } from "pixel.slint";
 import { CustomTitleBar } from "titlebar.slint";
 import { NotificationState, NotificationToast } from "notification.slint";
 import { AppleSteppedSlider, SettingsState } from "pages/settings.slint";
 import { ComputersState } from "pages/computers.slint";
 import { DevicesState } from "pages/devices.slint";
 import { ButtonFocus, FocusSpot, PageScroll, ToggleSwitch } from "settings/controls.slint";
-
-export struct Pixel { x: length, y: length, w: length, h: length, color: color }
 
 export global WelcomeState {
     in property <[Pixel]> pixels;
@@ -52,7 +51,7 @@ global Move {
     out property <duration> calm: Theme.reduced-motion ? 0ms : 420ms;
 }
 
-component Words inherits Text {
+export component Words inherits Text {
     color: DesktopTheme.ink;
     font-family: Theme.font-sans;
     font-size: 14px;
@@ -60,7 +59,7 @@ component Words inherits Text {
 }
 
 // Comes up softly when it appears.
-component Rise inherits Rectangle {
+export component Rise inherits Rectangle {
     in property <duration> wait;
     // For a change inside of a step.
     in property <bool> brief;
@@ -82,7 +81,7 @@ component Rise inherits Rectangle {
     height: content.preferred-height;
 }
 
-component StepWords inherits Rise {
+export component StepWords inherits Rise {
     in property <string> title;
     in property <string> line;
     width: 100%;
@@ -123,7 +122,7 @@ component Ring inherits Rectangle {
     }
 }
 
-component Button inherits Rectangle {
+export component Button inherits Rectangle {
     in property <string> label;
     in property <string> icon;
     // "strong" | "soft" | "bare"

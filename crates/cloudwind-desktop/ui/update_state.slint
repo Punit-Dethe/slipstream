@@ -1,0 +1,32 @@
+// What is known about a new version, filled by src/update.rs.
+import { Pixel } from "pixel.slint";
+
+export struct UpdateNote { title: string, text: string }
+
+export global UpdateState {
+    // "idle" | "available" | "downloading" | "installing" | "done" | "failed"
+    in property <string> state: "idle";
+    in property <bool> looking;
+    in property <bool> automatic: true;
+    // The version that runs, and the new one.
+    in property <string> current;
+    in property <string> version;
+    in property <[UpdateNote]> notes;
+    in property <float> progress;
+    in property <string> error;
+    // This copy cannot replace itself, so the button opens the page with the downloads.
+    in property <bool> by-hand;
+    // A new version can be had, or is on its way.
+    out property <bool> there: root.state == "available" || root.state == "downloading" || root.state == "installing";
+
+    in property <[Pixel]> pixels;
+    callback place(length, length, length);
+    callback react(string);
+
+    // Opens the page of this file.
+    callback open();
+    callback install();
+    callback close();
+    callback look();
+    callback set-automatic(bool);
+}

@@ -116,6 +116,9 @@ fn chance(at: usize, salt: u32) -> f32 {
 struct Glide { from: f32, to: f32, at: f32 }
 
 const GLIDE: f32 = 0.34;
+/// The share of the pixels that is between unlit and lit.
+const FRINGE: f32 = 0.06;
+const UNLIT: Rgb = [234.0, 234.0, 238.0];
 
 impl Glide {
     const fn at(value: f32) -> Self {
@@ -307,6 +310,8 @@ pub struct Pixels {
     gaze_held: f32,
     floats: Glide,
     size: [Glide; 2],
+    /// How much of it is lit while something comes in.
+    filled: Option<Glide>,
     busy_until: f32,
     still: bool,
 }
@@ -390,6 +395,7 @@ impl Pixels {
             gaze: [Glide::at(0.0); 2],
             floats: Glide::at(0.0),
             size: [Glide::at(1.0); 2],
+            filled: None,
             busy_until: 0.0,
             still,
         }
@@ -638,6 +644,31 @@ impl Pixels {
         }
     }
 
+    /// Only this share of its pixels is lit, and it waits with its eyes shut. `None`: all of it.
+    pub fn fill(&mut self, now: f32, share: Option<f32>) {
+        let filled = match (share, self.filled) {
+            (None, None) => return,
+            (None, Some(_)) => None,
+            (Some(share), Some(mut filled)) => {
+                if !filled.go(now, share) {
+                    return;
+                }
+                Some(filled)
+            }
+            (Some(share), None) => Some(Glide { from: 1.0, to: share, at: now }),
+        };
+        self.filled = filled;
+        self.keep_busy(now + GLIDE);
+    }
+
+    /// How much a pixel is lit while something comes in. They go in the order they first came.
+    fn lit(&self, at: usize, now: f32) -> f32 {
+        let Some(filled) = self.filled else { return 1.0 };
+        let share = if self.still { filled.to } else { mix(filled.from, filled.to, ease((now - filled.at) / GLIDE)) };
+        let place = self.cells[at].turn.powf(1.0 / 0.6);
+        smooth((share * (1.0 + FRINGE) - place) / FRINGE)
+    }
+
     /// Wider or taller than usual.
     pub fn stretch(&mut self, now: f32, wide: f32, tall: f32) {
         if self.still {
@@ -785,7 +816,7 @@ impl Pixels {
         }
         let (mut mood, since, until) = self.mood;
         if now < since || now >= until {
-            mood = if self.kind == Kind::Dim { Mood::Sleepy } else { Mood::Smile };
+            mood = if self.kind == Kind::Dim { Mood::Sleepy } else if self.filled.is_some() { Mood::Hush } else { Mood::Smile };
         }
         let (eyes, mouth) = face(mood);
         // A blink on the way to another face, and as it wakes up.
@@ -834,6 +865,7 @@ impl Pixels {
                 // Bright as it lights up.
                 color = blend(color, PAGE, 0.55 * (1.0 - smooth((now - began - 0.1 - FILL * cell.turn) / 0.4)));
             }
+            color = blend(UNLIT, color, self.lit(at, now));
             if let Some((began, x, y)) = self.ripple {
                 color = blend(color, PAGE, 0.5 * bump((now - began - (spot.x - x).hypot(spot.y - y) / 620.0) / 0.42));
             }
@@ -876,6 +908,24 @@ pub fn star() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_fills_up_as_something_comes_in() {
+        let mut pixels = there();
+        let logo = logo(&pixels);
+        let lit = |pixels: &Pixels, now: f32| {
+            logo.iter().filter(|&&at| pixels.frame(now)[PAPERS + at].1 != UNLIT).count()
+        };
+        pixels.fill(10.0, Some(0.0));
+        assert_eq!(lit(&pixels, 11.0), 0);
+        pixels.fill(11.0, Some(0.5));
+        let half = lit(&pixels, 12.0);
+        assert!((logo.len() * 4 / 10..=logo.len() * 6 / 10).contains(&half), "{half} of {}", logo.len());
+        pixels.fill(12.0, Some(1.0));
+        assert_eq!(lit(&pixels, 13.0), logo.len());
+        pixels.fill(13.0, None);
+        assert_eq!(pixels.frame(14.0), there().frame(14.0));
+    }
 
     const HOME: Area = Area { x: 100.0, y: 120.0, w: 240.0, h: 240.0 };
     const GLASS: Area = Area { x: 50.0, y: 50.0, w: 360.0, h: 220.0 };

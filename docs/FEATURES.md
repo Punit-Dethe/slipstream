@@ -188,6 +188,15 @@ If you use **[Grain](https://github.com/Punit-Dethe/grain)** for voice dictation
 - Dictations from Grain land automatically in a built-in **Grain** collection on the Shelf.
 - Kept out of **All** by default so your clipboard stream stays tidy while every dictation remains instantly searchable (toggleable under **Settings → Clipboard**).
 - Supports per-collection shortcuts (e.g., open the Grain collection with one hotkey).
+- **Other dictation apps** put their text on the clipboard only to paste it, and then bring back what was there. On Windows such text is left out of your history by itself.
+
+---
+
+## Updates
+
+Perch looks once a day whether a new version is out. A small notice tells you, and a card shows what is new. Press **Update** and Perch downloads it, puts it in place and comes back by itself. Nothing is downloaded before you say so. Turn the daily look off or look right away under **Settings → About**.
+
+The portable version on Windows opens the download page instead.
 
 ---
 

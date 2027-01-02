@@ -4,7 +4,9 @@ use std::{cell::Cell, sync::Mutex};
 
 use cloudwind_platform::{Edge, HoverWindowState, IncomingDrag};
 use cloudwind_shelf_core::{ShelfApi, ShelfAppearance, ShelfEdge};
-use cloudwind_shelf_ui::{tab_drop::send_target_device, ShelfController, ShelfWindow, StartedSend, ThemeMode};
+use cloudwind_shelf_ui::{
+    tab_drop::send_target_device, ShelfController, ShelfWindow, StartedSend, StatusNotice, ThemeMode,
+};
 
 use crate::{
     outbox::Outgoing,
@@ -84,6 +86,15 @@ fn note_hidden() {
     SHOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
 }
 
+/// The page of the desktop app that a notice about the whole app opens.
+fn page_of(notice: StatusNotice) -> Option<&'static str> {
+    match notice {
+        StatusNotice::DeviceJoined => Some("send"),
+        StatusNotice::UpdateReady => Some("update"),
+        _ => None,
+    }
+}
+
 pub(crate) struct SlintShelfUi;
 
 impl ShelfUiHandle for SlintShelfUi {
@@ -117,7 +128,11 @@ impl ShelfUiHandle for SlintShelfUi {
     }
 
     fn device_joined(&self, name: String) {
-        native::dispatch_device_joined(name);
+        native::dispatch_notice(StatusNotice::DeviceJoined, name);
+    }
+
+    fn update_ready(&self, version: String) {
+        native::dispatch_notice(StatusNotice::UpdateReady, version);
     }
 
     fn toggle_paste_stack(&self) {
@@ -376,9 +391,9 @@ impl CaptureTargets {
 /// the failure message).
 fn capture_notice(
     feedback: &crate::shelf_runtime::CaptureFeedback,
-) -> (cloudwind_shelf_ui::StatusNotice, String) {
+) -> (StatusNotice, String) {
     use crate::shelf_runtime::CaptureResult;
-    use cloudwind_shelf_ui::{CaptureNote, StatusNotice};
+    use cloudwind_shelf_ui::CaptureNote;
     match &feedback.result {
         CaptureResult::Saved { count, screenshot } => (
             StatusNotice::Captured {
@@ -423,7 +438,7 @@ fn capture_toast(feedback: &crate::shelf_runtime::CaptureFeedback) -> Option<Str
 #[cfg(test)]
 mod capture_feedback_tests {
     use cloudwind_shelf_core::CategoryId;
-    use cloudwind_shelf_ui::{status_notch_text, CaptureNote, StatusNotice};
+    use cloudwind_shelf_ui::{status_notch_text, CaptureNote};
 
     use super::*;
     use crate::shelf_runtime::{CaptureFeedback, CaptureResult};

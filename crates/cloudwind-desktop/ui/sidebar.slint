@@ -8,6 +8,7 @@ import { ButtonFocus, FocusSpot, PageScroll } from "settings/controls.slint";
 import { TitleBarState, TitleDragArea } from "titlebar.slint";
 import { LibraryState, LibDrag, LibTab } from "library/types.slint";
 import { SettingsState } from "pages/settings.slint";
+import { UpdateState } from "update_state.slint";
 
 // How the window looks, remembered by src/prefs.rs.
 export global SidebarState {
@@ -403,6 +404,12 @@ export component Sidebar inherits Rectangle {
             padding-top: 8px;
             padding-bottom: 12px;
             spacing: 1px;
+            if UpdateState.there: NavItem {
+                accessible-role: button;
+                label: UpdateState.state == "available" ? "Update to " + UpdateState.version : "Updating…";
+                icon: "save";
+                clicked => { SidebarState.tip = ""; UpdateState.open(); }
+            }
             NavItem {
                 accessible-role: button;
                 label: DesktopTheme.dark ? "Light look" : "Dark look";

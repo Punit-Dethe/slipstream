@@ -474,6 +474,8 @@ pub struct Runtime {
     #[cfg(feature = "shelf")]
     pub(crate) cloud_backup: OnceLock<Arc<crate::cloud::service::Service>>,
     #[cfg(feature = "shelf")]
+    pub(crate) updates: OnceLock<Arc<crate::update::Updates>>,
+    #[cfg(feature = "shelf")]
     settings_lock: Mutex<()>,
     /// Run after a settings change or a shutdown request; a hook returning `false` is dropped.
     #[cfg(feature = "shelf")]
@@ -607,6 +609,8 @@ impl Runtime {
             settings_lock: Mutex::new(()),
             #[cfg(feature = "shelf")]
             settings_watchers: Mutex::new(Vec::new()),
+            #[cfg(feature = "shelf")]
+            updates: OnceLock::new(),
             #[cfg(feature = "shelf")]
             shortcut_focus: Mutex::new(None),
             #[cfg(feature = "shelf")]

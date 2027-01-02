@@ -34,7 +34,7 @@ static LISTENER: OnceLock<UnixListener> = OnceLock::new();
 /// What this start itself was asked for.
 static FIRST: OnceLock<Request> = OnceLock::new();
 /// A package update replaced our file while we ran, and this was asked for since.
-static REPLACED: OnceLock<Request> = OnceLock::new();
+static REPLACED: OnceLock<Option<Request>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Request {
@@ -204,9 +204,10 @@ pub fn start_new_version() {
     if let Some(at) = arguments.iter().position(|argument| argument == "--do") {
         arguments.drain(at..arguments.len().min(at + 2));
     }
+    let asked = request.map(|request| ["--do", request.name()]);
     let error = std::process::Command::new(new)
         .args(arguments)
-        .args(["--do", request.name()])
+        .args(asked.iter().flatten())
         .exec();
     eprintln!("warning: could not start the new version: {error}");
 }
@@ -218,8 +219,15 @@ fn new_version() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// An update put new files in the place of ours.
+pub(crate) fn restart_as_new_version(runtime: &Arc<Runtime>) {
+    let _ = REPLACED.set(None);
+    desktop_launch::close_desktop(runtime);
+    runtime.request_shutdown();
+}
+
 pub(crate) fn perform(runtime: &Arc<Runtime>, has_ui: bool, request: Request) {
-    if request != Request::Quit && new_version().is_some() && REPLACED.set(request).is_ok() {
+    if request != Request::Quit && new_version().is_some() && REPLACED.set(Some(request)).is_ok() {
         desktop_launch::close_desktop(runtime);
         runtime.request_shutdown();
         return;

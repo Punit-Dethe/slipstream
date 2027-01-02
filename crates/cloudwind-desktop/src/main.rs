@@ -1,4 +1,4 @@
-//! Cloudwind desktop app. Usage: `cloudwind-desktop [--api http://127.0.0.1:PORT] [--page library|send|settings|shortcuts|welcome]`
+//! Cloudwind desktop app. Usage: `cloudwind-desktop [--api http://127.0.0.1:PORT] [--page library|send|settings|shortcuts|welcome|update]`
 //! The agent launches it (tray "Open Cloudwind") with `--api` pointing at its local API.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -18,6 +18,7 @@ mod cloud_backup;
 mod copy_dialog;
 mod single_instance;
 mod titlebar;
+mod update;
 mod welcome;
 mod window_size;
 #[cfg(test)]
@@ -51,7 +52,7 @@ fn main() -> anyhow::Result<()> {
     }
     let page = single_instance::normalize_page(&page).to_string();
     #[cfg(unix)]
-    let first_is_setup = page == welcome::PAGE;
+    let first_is_small = window_size::is_small(&page);
     let api = api::Api::new(api_base.clone());
 
     #[allow(unused_mut)]
@@ -101,7 +102,7 @@ fn main() -> anyhow::Result<()> {
             .with_winit_custom_application_handler(window_size::Startup)
             .with_winit_window_attributes_hook(move |attrs| {
                 attrs
-                    .with_theme(Some(if first_is_setup { Theme::Light } else { Theme::Dark }))
+                    .with_theme(Some(if first_is_small { Theme::Light } else { Theme::Dark }))
                     .with_titlebar_transparent(true)
                     .with_fullsize_content_view(true)
                     .with_title_hidden(true)
@@ -130,7 +131,7 @@ fn main() -> anyhow::Result<()> {
                     .with_resizable(true)
                     .with_title("Perch")
                     .with_name("app.slipstream.agent", "slipstream")
-                    .with_theme(Some(if first_is_setup { Theme::Light } else { Theme::Dark }))
+                    .with_theme(Some(if first_is_small { Theme::Light } else { Theme::Dark }))
             })
             .select()?;
         // The hook above is for the first window only (see `raise_wayland_window`).
@@ -184,8 +185,9 @@ fn main() -> anyhow::Result<()> {
         window.on_page_changed(move |next| {
             let Some(w) = weak.upgrade() else { return };
             let setup = next == welcome::PAGE;
+            let card = next == update::PAGE;
             #[cfg(any(windows, target_os = "linux"))]
-            setup::drops::set_welcome(setup);
+            setup::drops::set_welcome(setup || card);
             let was_setup = in_setup.replace(setup);
             if setup && !was_setup {
                 settings::setup_entering(&w);
@@ -195,7 +197,12 @@ fn main() -> anyhow::Result<()> {
                 welcome::leave(&w);
                 settings::setup_left();
             }
-            if !setup {
+            if card {
+                update::enter(&w, api.clone());
+            } else {
+                update::leave(&w);
+            }
+            if !setup && !card {
                 library_controller.get_or_init(|| {
                     library::install(&w, library_backend.clone(), library::event_loop_poster())
                 });
@@ -211,6 +218,7 @@ fn main() -> anyhow::Result<()> {
                 library::leaving();
             }
             if !online { return; }
+            update::refresh(&w, &api);
             match next.as_str() {
                 "send" => {
                     send::refresh(&w);
@@ -220,10 +228,32 @@ fn main() -> anyhow::Result<()> {
                     library::refresh_sync();
                 }
                 "settings" | welcome::PAGE => settings::refresh(&w),
+                update::PAGE => {}
                 _ => {
                     library::entering();
                     cloud_backup::refresh(&w);
                 }
+            }
+        });
+    }
+
+    // Where the card of a new version was opened. Otherwise it was all that was asked for.
+    let before = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let back = before.clone();
+    update::attach(&window, api.clone(), move |window| {
+        let back = back.take();
+        if back.is_empty() {
+            close_window(window);
+        } else {
+            go_to(window, &back);
+        }
+    });
+    {
+        let weak = window.as_weak();
+        window.global::<UpdateState>().on_open(move || {
+            if let Some(window) = weak.upgrade() {
+                before.replace(window.get_page().into());
+                go_to(&window, update::PAGE);
             }
         });
     }
@@ -308,7 +338,11 @@ fn main() -> anyhow::Result<()> {
                     devices::refresh(&w);
                     cloud_backup::refresh(&w);
                 }
-                "settings" => settings::refresh_activity(&w, api.clone()),
+                "settings" => {
+                    settings::refresh_activity(&w, api.clone());
+                    update::refresh(&w, &api);
+                }
+                update::PAGE => {}
                 welcome::PAGE => {
                     if !w.global::<SettingsState>().get_settings_loaded() {
                         settings::refresh(&w);
@@ -324,6 +358,7 @@ fn main() -> anyhow::Result<()> {
                     if beats.get() % 5 == 0 {
                         library::refresh_status();
                         cloud_backup::refresh(&w);
+                        update::refresh(&w, &api);
                     }
                 }
             }
@@ -401,7 +436,7 @@ fn main() -> anyhow::Result<()> {
                     if let Some(w) = weak.upgrade() {
                         w.window().set_minimized(false);
                         #[cfg(target_os = "linux")]
-                        let setup_changed = (w.get_page() == welcome::PAGE) != (target_page == welcome::PAGE);
+                        let setup_changed = window_size::is_small(&w.get_page()) != window_size::is_small(target_page);
                         go_to(&w, target_page);
                         w.window().with_winit_window(|ww| {
                             #[cfg(target_os = "macos")]
@@ -430,9 +465,13 @@ fn main() -> anyhow::Result<()> {
                 if matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_)) {
                     window_size::remember_normal(&w);
                 }
-                if let (WindowEvent::CursorMoved { position, .. }, welcome::PAGE) = (event, w.get_page().as_str()) {
+                if let WindowEvent::CursorMoved { position, .. } = event {
                     let at = position.to_logical::<f32>(w.window().scale_factor().into());
-                    welcome::pointer(at.x, at.y);
+                    match w.get_page().as_str() {
+                        welcome::PAGE => welcome::pointer(at.x, at.y),
+                        update::PAGE => update::pointer(at.x, at.y),
+                        _ => {}
+                    }
                 }
                 let mut current = modifiers.get();
                 let captured = settings::handle_shortcut_event(&w, event, &mut current);
@@ -513,6 +552,7 @@ fn prepare_close(window: &MainWindow) {
         welcome::leave(window);
         settings::setup_left();
     }
+    update::leave(window);
     computers::set_visible(false);
     if window.global::<SettingsState>().get_recording() {
         window.global::<SettingsState>().invoke_set_recording(false);
@@ -638,7 +678,7 @@ fn show_page(window: &MainWindow, page: &str) {
         window.set_page("settings".into());
     } else if page == "devices" || page == "send" {
         window.set_page("send".into());
-    } else if page == "settings" || page == welcome::PAGE {
+    } else if page == "settings" || window_size::is_small(page) {
         window.set_page(page.into());
     } else {
         window.set_page("library".into());

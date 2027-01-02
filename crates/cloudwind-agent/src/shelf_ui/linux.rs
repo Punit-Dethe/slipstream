@@ -267,16 +267,16 @@ fn dispatch_notch(event: NotchEvent) {
     }
 }
 
-pub(super) fn dispatch_device_joined(name: String) {
+pub(super) fn dispatch_notice(notice: cloudwind_shelf_ui::StatusNotice, text: String) {
     let _ = slint::invoke_from_event_loop(move || {
         if linux::wayland_windows() {
             with_host(|host| {
-                host.runtime
-                    .record_info(format!("Add {name} to your devices? Open Send to review."))
+                let (message, _) = cloudwind_shelf_ui::status_notch_text(notice, &text);
+                host.runtime.record_info(message)
             });
             return;
         }
-        super::notch_presenter::device_joined(name, |message| {
+        super::notch_presenter::notice(notice, text, |message| {
             with_host(|host| {
                 if let Some(controller) = host.controller.borrow().as_ref() {
                     controller.show_toast(message);

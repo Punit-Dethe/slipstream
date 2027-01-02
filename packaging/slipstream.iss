@@ -217,10 +217,27 @@ begin
   end;
 end;
 
+var
+  Stopped: Boolean;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  Stopped := True;
   StopSlipstreamInDir(ExpandConstant('{app}'));
   Result := '';
+end;
+
+{ The app updates itself with /PERCHUPDATE=1 (docs/UPDATES.md). It is started again whether that went
+  well or not, so nobody is left without it. }
+procedure DeinitializeSetup();
+var
+  AppExe: String;
+  ResultCode: Integer;
+begin
+  if (not Stopped) or (ExpandConstant('{param:PERCHUPDATE|0}') <> '1') then
+    Exit;
+  AppExe := ExpandConstant('{app}\{#MyAppExeName}');
+  Exec(AppExe, '', ExtractFileDir(AppExe), SW_SHOWNORMAL, ewNoWait, ResultCode);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

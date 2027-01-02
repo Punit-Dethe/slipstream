@@ -56,6 +56,8 @@ mod shortcuts;
 mod state;
 mod tray;
 #[cfg(feature = "shelf")]
+mod update;
+#[cfg(feature = "shelf")]
 mod wake;
 mod web;
 #[cfg(feature = "shelf")]
@@ -796,6 +798,8 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
         ui_url.clone(),
     ));
     let startup_guard = rt.begin_background_work();
+    #[cfg(feature = "shelf")]
+    let _ = rt.updates.set(Arc::new(update::Updates::open(&state_dir)));
     #[cfg(windows)]
     handle_console_ctrl(&rt);
     rt.load_identity_prefs(cfg.device_name.clone());
@@ -1128,6 +1132,9 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                     last_wall_s = now_s;
                     #[cfg(feature = "shelf")]
                     {
+                        if let Some(updates) = rt_maintenance.updates.get() {
+                            updates.tick(&rt_maintenance);
+                        }
                         if let Some(peers) = rt_maintenance.peers.get() {
                             peers.maintenance();
                         }
@@ -1184,6 +1191,11 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
     #[cfg(all(target_os = "linux", feature = "shelf"))]
     if !opts.no_tray {
         linux_remote::serve(&rt, ui_server.is_some(), opts.first_start);
+    }
+
+    #[cfg(feature = "shelf")]
+    if !opts.first_start && !opts.no_tray && rt.updates.get().is_some_and(|updates| updates.has_ended()) {
+        desktop_launch::open_desktop(&rt, Some("update"));
     }
 
     let mut maintenance_handle = Some(maintenance_handle);

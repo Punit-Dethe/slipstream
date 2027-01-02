@@ -15,7 +15,7 @@ pub fn install_dir() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn setup_app_exe() -> Option<PathBuf> {
+pub(crate) fn setup_app_exe() -> Option<PathBuf> {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
     let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{94759D5B-ADB8-4112-A5F7-8CFF930C4C2F}_is1");
     let value = wide("InstallLocation");

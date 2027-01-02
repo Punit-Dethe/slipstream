@@ -452,6 +452,11 @@ fn handle_conn(
         return;
     }
     #[cfg(feature = "shelf")]
+    if path == "/api/update" {
+        crate::update::handle(&mut stream, runtime, method, &body);
+        return;
+    }
+    #[cfg(feature = "shelf")]
     if crate::web_shelf::owns(method, path) {
         let query = raw_target.split_once('?').map_or("", |(_, q)| q);
         crate::web_shelf::handle(stream, runtime, method, path, query, &body);

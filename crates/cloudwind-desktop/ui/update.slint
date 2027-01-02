@@ -1,0 +1,148 @@
+// A new version, in a small window: Perch, what is new, and one button. While it downloads, Perch
+// itself is the progress: its pixels light up one after the other. src/update.rs is behind it.
+import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
+import { DesktopTheme } from "desktop_theme.slint";
+import { CustomTitleBar } from "titlebar.slint";
+import { Button, Rise, StepWords, Words } from "welcome.slint";
+import { UpdateState } from "update_state.slint";
+import { PageScroll } from "settings/controls.slint";
+
+export component UpdatePage inherits Rectangle {
+    background: DesktopTheme.pane-bg;
+    property <string> state: UpdateState.state;
+    property <bool> coming: root.state == "downloading" || root.state == "installing";
+    property <bool> lists: (root.state == "available" || root.state == "done") && UpdateState.notes.length > 0;
+    property <string> title: root.state == "available" ? "Perch " + UpdateState.version + " is here"
+        : root.state == "downloading" ? "Getting Perch " + UpdateState.version
+        : root.state == "installing" ? "Almost there"
+        : root.state == "done" ? "Hello again"
+        : root.state == "failed" ? "That didn't work"
+        : "All up to date";
+    property <string> line: root.state == "available" ? "You have " + UpdateState.current + "."
+        : root.state == "downloading" ? round(UpdateState.progress * 100) + "%"
+        : root.state == "installing" ? "Perch is back in a moment."
+        : root.state == "done" ? "This is Perch " + UpdateState.version + "."
+        : root.state == "failed" ? UpdateState.error + "."
+        : "Perch " + UpdateState.current + " is the newest version.";
+
+    // Low and wide: Perch is on the left and everything else beside it.
+    property <bool> lying: root.width > root.height * 1.15;
+    property <length> column: root.lying ? min(352px, root.width - 276px - 28px) : min(352px, root.width - 56px);
+    property <length> left: root.lying ? 276px + (root.width - 304px - root.column) / 2 : (root.width - root.column) / 2;
+    property <length> middle: root.lying ? 144px : root.width / 2;
+    property <length> foot-y: root.height - 24px - 46px;
+
+    // Perch is larger when there is nothing to read.
+    property <length> star: root.lying ? min(176px, root.height * 0.46)
+        : root.lists ? clamp(root.height * 0.22, 84px, 132px) : min(192px, root.height * 0.32);
+    property <length> star-y: root.lying ? (root.height - root.star) / 2
+        : root.lists ? 60px : max(64px, root.height * 0.4 - root.star / 2 - 24px);
+    property <length> words-y: root.lying ? (root.lists ? 52px : root.height * 0.36) : root.star-y + root.star + 22px;
+    property <length> notes-y: root.words-y + 80px;
+
+    property <string> spot: round(root.middle / 1px) + " " + round(root.star-y / 1px) + " " + round(root.star / 1px);
+    function tell() {
+        UpdateState.place(round((root.middle - root.star / 2) / 1px) * 1px, round(root.star-y / 1px) * 1px, round(root.star / 1px) * 1px);
+    }
+    changed spot => { root.tell(); }
+    init => { root.tell(); }
+
+    for p in UpdateState.pixels: Rectangle { x: p.x; y: p.y; width: p.w; height: p.h; background: p.color; }
+    TouchArea {
+        x: root.middle - root.star / 2;
+        y: root.star-y;
+        width: root.star;
+        height: root.star;
+        mouse-cursor: pointer;
+        clicked => { UpdateState.react("click"); }
+    }
+
+    for shown in ["available", "downloading", "installing", "done", "failed", "idle"]: Rectangle {
+        x: root.left;
+        y: root.words-y;
+        width: root.column;
+        height: 62px;
+        if root.state == shown: StepWords { title: root.title; line: root.line; }
+    }
+
+    if root.lists: PageScroll {
+        x: 0px;
+        y: root.notes-y;
+        width: root.width;
+        height: max(40px, root.foot-y - root.notes-y - 14px);
+        content-width: self.width;
+        content-height: max(self.height, notes.preferred-height);
+        notes := VerticalLayout {
+            x: 0px;
+            width: root.width;
+            padding-left: root.left;
+            padding-right: root.width - root.left - root.column;
+            padding-top: 2px;
+            padding-bottom: 8px;
+            alignment: start;
+            spacing: 17px;
+            for note[i] in UpdateState.notes: Rise {
+                wait: 60ms * (i + 1);
+                HorizontalLayout {
+                    spacing: 14px;
+                    // One of Perch's own pixels.
+                    VerticalLayout {
+                        alignment: start;
+                        padding-top: 5px;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            background: mod(i, 5) == 0 ? #ff4f9a : mod(i, 5) == 1 ? #fa8232 : mod(i, 5) == 2 ? #66c84a
+                                : mod(i, 5) == 3 ? #5fb4e6 : #fe2d4c;
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Words { accessible-role: text; text: note.title; font-size: 14.5px; font-weight: 600; wrap: word-wrap; }
+                        Words { accessible-role: text; text: note.text; color: DesktopTheme.ink-2; font-size: 13.5px; wrap: word-wrap; }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.coming: Rise {
+        x: root.left;
+        y: root.foot-y + 12px;
+        width: root.column;
+        Words {
+            accessible-role: text;
+            text: root.state == "downloading" ? "You can go on with what you were doing." : "";
+            color: DesktopTheme.ink-3;
+            font-size: 13px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    if !root.coming: HorizontalLayout {
+        x: root.left;
+        y: root.foot-y;
+        width: root.column;
+        height: 46px;
+        spacing: 10px;
+        if root.state == "available" || root.state == "failed": Button {
+            width: root.column * 0.34;
+            kind: "soft";
+            label: "Later";
+            clicked => { UpdateState.close(); }
+        }
+        if root.state == "available" || root.state == "failed": Button {
+            horizontal-stretch: 1;
+            label: UpdateState.by-hand ? "Get it" : root.state == "failed" ? "Try again" : "Update";
+            clicked => { UpdateState.install(); }
+        }
+        if root.state == "done" || root.state == "idle": Button {
+            horizontal-stretch: 1;
+            label: root.state == "done" ? "Let's go" : "Done";
+            clicked => { UpdateState.close(); }
+        }
+    }
+
+    CustomTitleBar { x: 0px; y: 0px; width: 100%; }
+}

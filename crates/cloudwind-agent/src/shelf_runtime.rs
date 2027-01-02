@@ -110,6 +110,8 @@ pub(crate) trait ShelfUiHandle: Send + Sync {
     fn capture_feedback(&self, _feedback: CaptureFeedback) {}
     /// A device joined your devices.
     fn device_joined(&self, _name: String) {}
+    /// A new version of Perch is there.
+    fn update_ready(&self, _version: String) {}
     /// The Paste Stack shortcut: stack the shelf selection when the shelf is open, otherwise
     /// start or stop collect mode.
     fn toggle_paste_stack(&self) {}

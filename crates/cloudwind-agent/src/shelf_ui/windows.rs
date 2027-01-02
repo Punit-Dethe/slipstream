@@ -160,18 +160,17 @@ pub(super) fn dispatch_feedback(feedback: CaptureFeedback) {
     queue(move |host| host.capture_feedback(feedback));
 }
 
-pub(super) fn dispatch_device_joined(name: String) {
+pub(super) fn dispatch_notice(notice: StatusNotice, text: String) {
     queue(move |host| {
         if host.is_shown() {
-            let (message, _) =
-                cloudwind_shelf_ui::status_notch_text(StatusNotice::DeviceJoined, &name);
+            let (message, _) = cloudwind_shelf_ui::status_notch_text(notice, &text);
             with_window(|window| window.controller.show_toast(message));
         } else if !arrival_suppressed() {
             let reduced = !client_area_animations();
             let action = host.notch_scheduler.borrow_mut().push(
                 NotchEvent::Single {
-                    notice: StatusNotice::DeviceJoined,
-                    device: name,
+                    notice,
+                    device: text,
                     item: None,
                 },
                 Instant::now(),
@@ -852,14 +851,14 @@ impl Host {
         });
     }
 
-    /// Notices belong to the shelf; a pairing code shows even with the shelf off.
+    /// Notices belong to the shelf; one about the whole app shows even with the shelf off.
     fn notch_enabled(&self) -> bool {
         self.runtime.with_shelf_settings(|s| s.enabled)
             || self
                 .notch_scheduler
                 .borrow()
                 .active_presentation()
-                .is_some_and(|shown| shown.notice == StatusNotice::DeviceJoined)
+                .is_some_and(|shown| super::page_of(shown.notice).is_some())
     }
 
     fn on_notch_close_finished(&self) {
@@ -982,14 +981,14 @@ impl Host {
 
     /// The notch was clicked: open the full shelf at its configured edge.
     fn notch_clicked(&self) {
-        if self
+        let page = self
             .notch_scheduler
             .borrow()
             .active_presentation()
-            .is_some_and(|shown| shown.notice == StatusNotice::DeviceJoined)
-        {
+            .and_then(|shown| super::page_of(shown.notice));
+        if page.is_some() {
             self.dismiss_notch();
-            crate::desktop_launch::open_desktop(&self.runtime, Some("send"));
+            crate::desktop_launch::open_desktop(&self.runtime, page);
             return;
         }
         let capture = self

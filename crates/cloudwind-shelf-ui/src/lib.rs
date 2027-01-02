@@ -4345,12 +4345,7 @@ impl ShelfController {
         subscribe_live: bool,
     ) -> Self {
         window.set_app_version(env!("CARGO_PKG_VERSION").into());
-        window.on_about_icon(|| {
-            placeholder::decode_png_image(include_bytes!(
-                "../../../assets/brand/slipstream-icon-64.png"
-            ))
-            .unwrap_or_default()
-        });
+        window.on_about_icon(app_icon);
         window.global::<Theme>().set_variant(ShelfTheme::Dark);
         window.invoke_sync_palette();
         let (muted_swatches, tonal_swatches) = category_swatch_rows();
@@ -8497,6 +8492,8 @@ pub enum StatusNotice {
     PasteStackDisarmed,
     /// The device named by the notice's `device` text joined your devices.
     DeviceJoined,
+    /// The version of Perch in the notice's `device` text can be had.
+    UpdateReady,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8560,6 +8557,9 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
             };
             return (format!("{name} joined your devices"), String::new());
         }
+        StatusNotice::UpdateReady => {
+            return (format!("Perch {device} is here"), String::new());
+        }
         StatusNotice::Received => ("Received from".into(), "Received".into()),
         StatusNotice::ReceivedItems(count) => (
             format!("Received {count} files from"),
@@ -8619,6 +8619,11 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
     }
 }
 
+fn app_icon() -> slint::Image {
+    placeholder::decode_png_image(include_bytes!("../../../assets/brand/slipstream-icon-64.png"))
+        .unwrap_or_default()
+}
+
 /// Fill a top-centred status notch with a fixed logical canvas size.
 pub fn configure_status_notch(
     notch: &StatusNotch,
@@ -8636,6 +8641,7 @@ pub fn configure_status_notch(
             };
             ("joined your devices".to_owned(), name, true)
         }
+        StatusNotice::UpdateReady => ("is here".to_owned(), format!("Perch {device}"), true),
         _ => {
             let (lead, device) = status_notch_text(notice, device);
             (lead, device, false)
@@ -8667,9 +8673,11 @@ pub fn configure_status_notch(
         StatusNotice::PasteStackDone => (0, 0.0),
         StatusNotice::PasteStackDisarmed => (4, 1.0),
         StatusNotice::DeviceJoined => (5, 0.0),
+        StatusNotice::UpdateReady => (6, 0.0),
         _ => (0, 0.0),
     };
     notch.set_notice_icon(icon);
+    notch.set_app_icon(if icon == 6 { app_icon() } else { slint::Image::default() });
     notch.set_transfer_progress(progress);
     notch.set_lead(lead.into());
     notch.set_device(device.into());

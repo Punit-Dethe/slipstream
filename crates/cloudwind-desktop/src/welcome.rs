@@ -27,9 +27,9 @@ thread_local! {
 }
 
 /// Some pixels and their rectangles on the page.
-struct Display {
-    pixels: RefCell<Pixels>,
-    shown: Rc<VecModel<Pixel>>,
+pub struct Display {
+    pub pixels: RefCell<Pixels>,
+    pub shown: Rc<VecModel<Pixel>>,
 }
 
 struct Show {
@@ -150,12 +150,11 @@ pub fn enter(window: &MainWindow, api: Api) {
     let theme = window.global::<DesktopTheme>();
     let still = window.global::<Theme>().get_reduced_motion();
     let star = pixels::star();
-    let display = |pixels| Display { pixels: RefCell::new(pixels), shown: Rc::default() };
     let show = Rc::new(Show {
         window: window.as_weak(),
         api,
-        star: display(Pixels::new(&star, still)),
-        phone: display(Pixels::phone(&star, still)),
+        star: Display::new(Pixels::new(&star, still)),
+        phone: Display::new(Pixels::phone(&star, still)),
         began: Instant::now(),
         lands: Cell::new(None),
         pointer: Cell::new(f32::NEG_INFINITY),
@@ -403,8 +402,12 @@ fn side(edge: &str) -> usize {
 }
 
 impl Display {
+    pub fn new(pixels: Pixels) -> Self {
+        Self { pixels: RefCell::new(pixels), shown: Rc::default() }
+    }
+
     /// Only the pixels that changed are painted again.
-    fn show(&self, pixels: &Pixels, now: f32, scale: f32) {
+    pub fn show(&self, pixels: &Pixels, now: f32, scale: f32) {
         for (at, (area, color)) in pixels.frame(now).into_iter().enumerate() {
             let Area { x, y, w, h } = area.snapped(scale);
             let [r, g, b] = color.map(|c| c.round() as u8);

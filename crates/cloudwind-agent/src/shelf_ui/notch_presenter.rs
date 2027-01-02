@@ -125,15 +125,15 @@ pub(super) fn feedback(feedback: CaptureFeedback, toast: impl FnOnce(String)) {
     });
 }
 
-/// Tell in the existing notch that a device joined.
-pub(super) fn device_joined(name: String, toast: impl FnOnce(String)) {
+/// Tell in the existing notch that a device joined or a new version is there.
+pub(super) fn notice(notice: StatusNotice, text: String, toast: impl FnOnce(String)) {
     with_presenter(|presenter| {
         if (presenter.hooks.shelf_open)() {
-            toast(cloudwind_shelf_ui::status_notch_text(StatusNotice::DeviceJoined, &name).0);
+            toast(cloudwind_shelf_ui::status_notch_text(notice, &text).0);
         } else {
             presenter.push(NotchEvent::Single {
-                notice: StatusNotice::DeviceJoined,
-                device: name,
+                notice,
+                device: text,
                 item: None,
             });
         }
@@ -197,23 +197,20 @@ impl Presenter {
         self.runtime.with_shelf_settings(|s| s.enabled)
     }
 
-    /// Notices belong to the shelf; a device-joined notice shows even with the shelf off.
+    /// Notices belong to the shelf; one about the whole app shows even with the shelf off.
     fn notch_enabled(&self) -> bool {
         let scheduler = self.scheduler.borrow();
         self.enabled()
             || scheduler
                 .active_presentation()
-                .is_some_and(|shown| shown.notice == StatusNotice::DeviceJoined)
+                .is_some_and(|shown| super::page_of(shown.notice).is_some())
     }
 
     fn push(&self, event: NotchEvent) {
         // The pinned stack panel owns the notch window while collect mode is on.
         let request = matches!(
             &event,
-            NotchEvent::Single {
-                notice: StatusNotice::DeviceJoined,
-                ..
-            }
+            NotchEvent::Single { notice, .. } if super::page_of(*notice).is_some()
         );
         if (!self.enabled() && !request) || self.stack_pinned.get() {
             return;
@@ -379,19 +376,17 @@ fn close_finished() {
 fn clicked() {
     let target = PRESENTER.with_borrow(Clone::clone).map(|presenter| {
         let shown = presenter.scheduler.borrow().active_presentation().cloned();
-        let devices = shown
-            .as_ref()
-            .is_some_and(|shown| shown.notice == StatusNotice::DeviceJoined);
+        let page = shown.as_ref().and_then(|shown| super::page_of(shown.notice));
         let target = shown.and_then(|shown| match shown.notice {
             StatusNotice::Captured { .. } => presenter.targets.borrow().get(&shown.device),
             _ => None,
         });
-        (presenter, target, devices)
+        (presenter, target, page)
     });
-    if let Some((presenter, target, devices)) = target {
+    if let Some((presenter, target, page)) = target {
         dismiss();
-        if devices {
-            crate::desktop_launch::open_desktop(&presenter.runtime, Some("send"));
+        if page.is_some() {
+            crate::desktop_launch::open_desktop(&presenter.runtime, page);
         } else {
             (presenter.hooks.open)(target);
         }

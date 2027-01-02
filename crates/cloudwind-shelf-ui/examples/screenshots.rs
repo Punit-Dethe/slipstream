@@ -2539,11 +2539,14 @@ fn status_notch_shots(out_dir: &Path, right_only: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Device-joined notch and cards synced from another computer next to a phone's.
+/// Device-joined and new-version notches, and cards synced from another computer next to a phone's.
 fn pair_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
-    {
+    for (notice, text, file) in [
+        (StatusNotice::DeviceJoined, "Studio Mac", "88_notch_device_joined.png"),
+        (StatusNotice::UpdateReady, "0.2.5", "88b_notch_update_ready.png"),
+    ] {
         let notch = StatusNotch::new()?;
-        configure_status_notch(&notch, StatusNotice::DeviceJoined, "Studio Mac", true);
+        configure_status_notch(&notch, notice, text, true);
         notch.window().set_size(LogicalSize::new(
             notch.get_canvas_width(),
             notch.get_canvas_height(),
@@ -2551,7 +2554,7 @@ fn pair_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
         notch.show()?;
         notch.set_shown(true);
         render_edge_to_png(
-            &out_dir.join("88_notch_device_joined.png"),
+            &out_dir.join(file),
             false,
             ShelfEdge::Top,
         )?;

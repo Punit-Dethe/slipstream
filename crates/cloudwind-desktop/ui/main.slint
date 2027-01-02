@@ -8,7 +8,10 @@ import { CustomTitleBar, ResizeHandles, TitleBarState } from "titlebar.slint";
 import { Sidebar, SidebarState } from "sidebar.slint";
 import { LibraryPage, LibraryState, LibDrag } from "pages/library.slint";
 import { PreviewView } from "library/preview.slint";
-import { Pixel, WelcomePage, WelcomeState } from "welcome.slint";
+import { Pixel } from "pixel.slint";
+import { WelcomePage, WelcomeState } from "welcome.slint";
+import { UpdatePage } from "update.slint";
+import { UpdateNote, UpdateState } from "update_state.slint";
 import { LibraryMenu } from "library/menu.slint";
 import { LibraryEditor } from "library/editor.slint";
 import { SendPage } from "pages/send.slint";
@@ -40,6 +43,8 @@ export {
     SidebarState,
     Pixel,
     WelcomeState,
+    UpdateNote,
+    UpdateState,
 }
 
 export component MainWindow inherits Window {
@@ -59,7 +64,7 @@ export component MainWindow inherits Window {
     // Where we draw the frame ourselves, `frame` below is the background, with round corners.
     background: TitleBarState.show-resize-handles ? transparent : DesktopTheme.canvas-bg;
 
-    // "library" | "settings" | "send" | "welcome"
+    // "library" | "settings" | "send" | "welcome" | "update"
     in-out property <string> page: "library";
     callback page-changed(string);
     in property <bool> agent-offline: false;
@@ -128,7 +133,8 @@ export component MainWindow inherits Window {
         }
 
         if root.page == "welcome": WelcomePage { width: 100%; height: 100%; }
-        if root.page != "welcome": HorizontalLayout {
+        if root.page == "update": UpdatePage { width: 100%; height: 100%; }
+        if root.page != "welcome" && root.page != "update": HorizontalLayout {
             // A preview covers all of it: neither Tab nor a screen reader finds what is behind.
             visible: !(root.on-library && LibraryState.preview-open);
             x: 0px;
