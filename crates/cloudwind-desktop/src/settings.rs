@@ -1016,7 +1016,7 @@ pub fn handle_shortcut_event(
             }
         }
         WindowEvent::KeyboardInput { event, .. }
-            if window.get_page() == "settings" && state.get_recording() =>
+            if state.get_recording() && ["settings", crate::welcome::PAGE].contains(&window.get_page().as_str()) =>
         {
             if event.state == ElementState::Pressed && !event.repeat {
                 let key = event.key_without_modifiers();

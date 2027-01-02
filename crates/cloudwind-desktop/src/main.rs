@@ -180,6 +180,7 @@ fn main() -> anyhow::Result<()> {
         let weak = window.as_weak();
         let in_setup = std::cell::Cell::new(false);
         let library_controller = library_controller.clone();
+        let api = api.clone();
         window.on_page_changed(move |next| {
             let Some(w) = weak.upgrade() else { return };
             let setup = next == welcome::PAGE;
@@ -188,7 +189,7 @@ fn main() -> anyhow::Result<()> {
             let was_setup = in_setup.replace(setup);
             if setup && !was_setup {
                 settings::setup_entering(&w);
-                welcome::enter(&w);
+                welcome::enter(&w, api.clone());
             } else if was_setup && !setup {
                 computers::close_add();
                 welcome::leave(&w);
@@ -254,7 +255,7 @@ fn main() -> anyhow::Result<()> {
         window.global::<SettingsState>().on_cloud_review_switch(move || {
             if let Some(w) = weak.upgrade().filter(|w| w.get_page() == welcome::PAGE
                 && w.global::<SettingsState>().get_cloud_switching()) {
-                w.global::<SyncState>().set_drive_open(true);
+                w.global::<SyncState>().set_drive_panel("more".into());
                 go_to(&w, "send");
             }
         });
@@ -429,6 +430,10 @@ fn main() -> anyhow::Result<()> {
                 if matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_)) {
                     window_size::remember_normal(&w);
                 }
+                if let (WindowEvent::CursorMoved { position, .. }, welcome::PAGE) = (event, w.get_page().as_str()) {
+                    let at = position.to_logical::<f32>(w.window().scale_factor().into());
+                    welcome::pointer(at.x, at.y);
+                }
                 let mut current = modifiers.get();
                 let captured = settings::handle_shortcut_event(&w, event, &mut current);
                 modifiers.set(current);
@@ -494,6 +499,7 @@ fn main() -> anyhow::Result<()> {
     library::finish();
     computers::finish();
     settings::finish();
+    welcome::finish();
     Ok(())
 }
 

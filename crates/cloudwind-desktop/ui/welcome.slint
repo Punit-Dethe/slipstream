@@ -1,6 +1,6 @@
-// The first setup, in a small upright window. The pixels of the star light up and go out until
-// the star is left; then it becomes the wallpaper of a little screen that shows every choice at
-// once. src/pixels.rs moves the pixels, this page says what they show and where.
+// The first setup, in a small window. Perch lights up pixel by pixel, and stays around while the
+// real shelf beside the window shows every choice at once. src/pixels.rs moves Perch, this page
+// says where it is and what was chosen.
 import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "desktop_theme.slint";
 import { Icon } from "icon.slint";
@@ -22,23 +22,26 @@ export global WelcomeState {
     in property <length> glass-y;
     in property <length> glass-width;
     in property <length> glass-height;
-    // The star is there, so the words may come.
+    // Perch is there, so the words may come.
     in property <bool> landed;
+    // The shelf was opened with the shortcut.
+    in property <bool> tried;
     // The shortcut that opens the shelf, key by key.
     in property <[string]> keys;
-    // 0 hello, 1 place, 2 look, 3 what it keeps, 4 devices, 5 ready
+    // 0 hello, 1 place, 2 look, 3 what it does, 4 devices, 5 ready
     in-out property <int> step;
 
-    // 0 the star, 1 a screen, 3 a dimmed screen, 4 nothing, nearer with the shelf at the 2 top,
-    // 5 bottom, 6 left, 7 right; and its x, y, width, height.
+    // 0 the star, 1 a screen, 3 a dimmed screen, 4 nothing; and its x, y, width, height.
     callback place(int, length, length, length, length);
     callback place-phone(int, length, length, length, length);
     callback skip-show();
     // A wave of light from there.
     callback ripple(length, length);
-    callback poke();
-    callback cheer();
-    callback look(bool);
+    // What was chosen or happened.
+    callback react(string);
+    // A pixel flies from here to there: x, y, x, y and its size.
+    callback toss(length, length, length, length, length);
+    callback keys-changed();
     callback stepped(int);
     // Ends the setup: with the library, or with nothing open.
     callback finish(bool);
@@ -47,7 +50,6 @@ export global WelcomeState {
 global Move {
     out property <duration> quick: Theme.reduced-motion ? 0ms : 160ms;
     out property <duration> calm: Theme.reduced-motion ? 0ms : 420ms;
-    out property <duration> zoom: Theme.reduced-motion ? 0ms : 620ms;
 }
 
 component Words inherits Text {
@@ -326,122 +328,45 @@ component Key inherits Rectangle {
     }
 }
 
-// ---- The shelf on the little screen ----
-
-component ShelfCard inherits Rectangle {
-    in property <int> kind;
-    in property <float> zoom;
-    in property <bool> light;
-    in property <bool> covered;
-    in property <bool> near;
-    property <color> ink: root.light ? #1b1b1f : #f3f3f5;
-    property <length> u: root.zoom * 1px;
-    border-radius: 5px * root.zoom;
-    background: root.kind == 1 ? @linear-gradient(155deg, #ffb37a 0%, #f2577a 55%, #7d4bb5 100%)
-        : root.light ? #ffffff : #232428;
-    if root.kind != 1 && !root.near: Rectangle {
-        Rectangle { x: 6 * root.u; y: 7 * root.u; width: root.kind == 2 ? 20 * root.u : 32 * root.u; height: 3 * root.u; border-radius: 1.5 * root.u; background: root.ink; opacity: 0.8; }
-        Rectangle { x: 6 * root.u; y: 14 * root.u; width: 24 * root.u; height: 3 * root.u; border-radius: 1.5 * root.u; background: root.ink; opacity: 0.35; }
+// The keys that open the shelf, and a way to choose others.
+component Shortcut inherits VerticalLayout {
+    property <bool> asks: SettingsState.recording && SettingsState.recording-target == "open";
+    spacing: 14px;
+    function press() {
+        if SettingsState.saving-shortcut { return; }
+        SettingsState.recording-target = "open";
+        SettingsState.set-recording(!SettingsState.recording);
     }
-    if root.kind != 1 && root.near: Text {
-        accessible-role: none;
-        x: 6 * root.u;
-        y: 5 * root.u;
-        width: parent.width - 11 * root.u;
-        height: parent.height - 9 * root.u;
-        text: root.kind == 0 ? "Lunch at one, near the station"
-            : root.kind == 2 ? (root.covered ? "••••••" : "plum-42")
-            : "Gate B12, boards at 18:40";
-        color: root.ink;
-        font-family: root.kind == 2 ? Theme.font-mono : Theme.font-sans;
-        font-size: root.kind == 2 && root.covered ? 9px * root.zoom : 6.6px * root.zoom;
-        font-weight: 500;
-        wrap: root.kind == 2 ? no-wrap : word-wrap;
-        overflow: elide;
+    Rectangle {
+        height: 50px;
+        accessible-role: text;
+        accessible-label: root.asks ? "Press the new keys" : SettingsState.hotkey-label;
+        accessible-live-region: polite;
+        if !root.asks: HorizontalLayout {
+            width: 100%;
+            alignment: center;
+            spacing: 8px;
+            for key in WelcomeState.keys: Key { y: 0px; name: key; }
+        }
+        if root.asks: Rectangle {
+            width: min(250px, root.width);
+            height: 48px;
+            border-radius: 12px;
+            border-width: 1.5px;
+            border-color: DesktopTheme.ink;
+            background: #ffffff;
+            Words { text: "Press the new keys"; font-weight: 600; }
+        }
     }
-}
-
-component LittleShelf inherits Rectangle {
-    in property <string> wanted;
-    in property <bool> floating;
-    // 0 to 100
-    in property <float> breadth;
-    in property <bool> light;
-    in property <bool> near;
-    in property <bool> keeps: true;
-    in property <bool> covers: true;
-
-    property <float> zoom: (root.near ? 1.75 : 1) * clamp(root.height / 230px, 0.45, 1);
-    animate zoom { duration: Move.zoom; easing: cubic-bezier(0.65, 0, 0.35, 1); }
-    // It leaves one side before it comes in at another.
-    property <string> edge;
-    property <bool> away;
-    init => { self.edge = self.wanted; }
-    changed wanted => { self.away = true; }
-    Timer {
-        interval: Theme.reduced-motion ? 1ms : 190ms;
-        running: root.away;
-        triggered => { root.edge = root.wanted; root.away = false; }
-    }
-    property <float> out: root.away ? 1 : 0;
-    animate out { duration: Theme.reduced-motion ? 0ms : root.away ? 180ms : 340ms; easing: root.away ? cubic-bezier(0.5, 0, 0.9, 0.5) : cubic-bezier(0.16, 1, 0.3, 1); }
-    property <bool> upright: root.edge == "left" || root.edge == "right";
-    property <length> card-w: 46px * root.zoom;
-    property <length> card-h: 36px * root.zoom;
-    property <length> gap: 5px * root.zoom;
-    property <length> pad: 6px * root.zoom;
-    property <length> head: 12px * root.zoom;
-    property <length> lift: root.floating ? 9px : 0px;
-    animate lift { duration: Theme.reduced-motion ? 0ms : 300ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
-    property <length> round: 11px * root.zoom;
-    property <float> share: root.near ? 0.88 : root.upright ? 0.56 + root.breadth / 100 * 0.34 : 0.42 + root.breadth / 100 * 0.48;
-    animate share { duration: root.near ? Move.zoom : Theme.reduced-motion ? 0ms : 180ms; easing: cubic-bezier(0.65, 0, 0.35, 1); }
-    clip: true;
-
-    body := Rectangle {
-        property <length> depth: root.pad * 2 + root.head + (root.upright ? 0px : root.card-h);
-        width: root.upright ? root.card-w + 2 * root.pad : root.width * root.share;
-        height: root.upright ? root.height * root.share : root.card-h + root.head + 2 * root.pad;
-        property <length> gone: root.out * ((root.upright ? self.width : self.height) + root.lift);
-        x: root.edge == "left" ? root.lift - self.gone : root.edge == "right" ? root.width - self.width - root.lift + self.gone : (root.width - self.width) / 2;
-        y: root.edge == "top" ? root.lift - self.gone : root.edge == "bottom" ? root.height - self.height - root.lift + self.gone : (root.height - self.height) / 2;
-        background: root.light ? #f1f1f4 : #0b0b0c;
-        animate background { duration: Move.calm; }
-        border-top-left-radius: !root.floating && (root.edge == "top" || root.edge == "left") ? 0px : root.round;
-        border-top-right-radius: !root.floating && (root.edge == "top" || root.edge == "right") ? 0px : root.round;
-        border-bottom-left-radius: !root.floating && (root.edge == "bottom" || root.edge == "left") ? 0px : root.round;
-        border-bottom-right-radius: !root.floating && (root.edge == "bottom" || root.edge == "right") ? 0px : root.round;
-
-        Rectangle {
-            x: root.pad;
-            y: root.pad;
-            width: parent.width - 2 * root.pad;
-            height: parent.height - 2 * root.pad;
-            clip: true;
-            for w[i] in root.upright ? [18, 20] : [18, 26, 22]: Rectangle {
-                x: (i == 0 ? 0 : i == 1 ? 22 : 52) * 1px * root.zoom;
-                y: 0px;
-                width: w * 1px * root.zoom;
-                height: 7px * root.zoom;
-                border-radius: self.height / 2;
-                background: i == 0 ? (root.light ? #1b1b1f : #d6d7dc) : (root.light ? #dcdce2 : #2b2c31);
-                animate background { duration: Move.calm; }
-            }
-            for kind[i] in [0, 1, 2, 3, 1, 0, 3, 2, 0, 1, 3, 0]: ShelfCard {
-                kind: kind;
-                zoom: root.zoom;
-                light: root.light;
-                near: root.near;
-                covered: root.covers;
-                property <length> lower: root.keeps ? 0px : 10px;
-                animate lower { duration: Move.calm; delay: i * 45ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
-                x: root.upright ? 0px : i * (root.card-w + root.gap);
-                y: root.head + (root.upright ? i * (root.card-h + root.gap) : 0px) + self.lower;
-                width: root.card-w;
-                height: root.card-h;
-                opacity: root.keeps ? 1 : 0;
-                animate opacity { duration: Theme.reduced-motion ? 0ms : 240ms; delay: i * 45ms; }
-            }
+    HorizontalLayout {
+        alignment: center;
+        Button {
+            width: 128px;
+            height: 38px;
+            kind: "soft";
+            focus-id: "welcome-change";
+            label: root.asks ? "Cancel" : "Change";
+            clicked => { root.press(); }
         }
     }
 }
@@ -451,8 +376,6 @@ export component WelcomePage inherits Rectangle {
     property <int> step: WelcomeState.step;
     property <bool> cheered;
     changed step => { root.cheered = false; }
-    property <length> column: min(372px, root.width - 56px);
-    property <length> left: (root.width - root.column) / 2;
     property <string> edge: SettingsState.shelf-position;
     // Nothing is shown or chosen before the real values are known.
     property <bool> loaded: SettingsState.settings-loaded;
@@ -474,37 +397,45 @@ export component WelcomePage inherits Rectangle {
         : ComputersState.step == "address" ? "The code alone did not find it."
         : "Your other computer shows it under Add a device.";
 
-    // The picture, the words below it, and the controls.
-    property <length> art-y: 50px;
-    property <length> art-height: clamp(root.height - 458px, 104px, 240px);
-    property <length> words-y: root.art-y + root.art-height + 30px;
-    property <length> controls-y: root.words-y + 78px;
+    // Low and wide: Perch is on the left and everything else beside it.
+    property <bool> lying: root.width > root.height * 1.15;
+    property <length> column: root.lying ? min(372px, root.width - 276px - 28px) : min(372px, root.width - 56px);
+    property <length> left: root.lying ? 276px + (root.width - 304px - root.column) / 2 : (root.width - root.column) / 2;
+
+    // Where Perch lives, the words, and the controls.
+    property <length> art-x: root.lying ? 24px : 0px;
+    property <length> art-width: root.lying ? 240px : root.width;
+    property <length> art-y: root.lying ? 46px : 50px;
+    property <length> art-height: root.lying ? root.height - 82px : clamp(root.height - 404px, 90px, 210px);
+    property <length> middle: root.art-x + root.art-width / 2;
+    property <length> words-y: root.lying ? clamp(root.height * 0.14, 46px, 62px) : root.art-y + root.art-height + 24px;
+    property <length> controls-y: root.words-y + (root.lying ? 66px : 74px);
     property <length> foot-y: root.height - 24px - 46px;
 
     // ---- What the pixels show ----
-    property <length> star: min(188px, root.height * 0.27, root.height - 345px);
-    property <length> show: min(root.width * 0.74, root.height * 0.5);
-    property <int> kind: root.step == 0 || root.step == 5 ? 0 : root.step < 3 ? 1
-        : root.step == 3 ? (root.edge == "bottom" ? 5 : root.edge == "left" ? 6 : root.edge == "right" ? 7 : 2) : root.code ? 4 : 1;
-    property <length> laptop-w: root.art-height * 0.9;
+    property <length> hello-y: root.lying ? root.height * 0.5 : root.height * 0.31;
+    property <length> star: root.lying ? min(176px, root.height * 0.5) : min(180px, root.height * 0.29);
+    property <int> kind: root.step != 4 ? 0 : root.code ? 4 : 1;
+    property <length> laptop-w: root.lying ? 138px : min(root.art-height * 1.06, root.width * 0.52);
     property <length> laptop-h: root.laptop-w * 0.64;
-    property <length> w: root.step == 0 ? (WelcomeState.landed ? root.star : root.show)
-        : root.step == 5 ? min(168px, root.art-height * 0.78)
-        : root.step == 4 ? root.laptop-w : root.column - 10px;
-    property <length> h: root.kind == 0 ? root.w : root.step == 4 ? root.laptop-h : root.art-height - 10px;
-    property <length> x0: root.step == 4 ? root.width / 2 - root.laptop-w * 0.78 : (root.width - root.w) / 2;
-    property <length> y0: root.step == 0 ? (WelcomeState.landed ? root.height * 0.32 : root.height * 0.47) - root.h / 2
-        : root.art-y + (root.art-height - root.h) / 2;
+    property <length> w: root.step == 0 ? root.star : root.step == 4 ? root.laptop-w
+        : root.lying ? min(164px, root.art-height * 0.62) : root.art-height * 0.8;
+    property <length> h: root.step == 4 ? root.laptop-h : root.w;
+    property <length> x0: root.step == 4 ? root.laptop-x : root.middle - root.w / 2;
+    // It stands on the ground, with room above for a jump.
+    property <length> y0: root.step == 0 ? root.hello-y - root.h / 2
+        : root.step == 4 || root.lying ? root.art-y + (root.art-height - root.h) / 2 : root.art-y + root.art-height - root.h - 4px;
     property <string> spot: root.kind + " " + round(root.x0 / 1px) + " " + round(root.y0 / 1px) + " " + round(root.w / 1px) + " " + round(root.h / 1px);
     function tell() {
         WelcomeState.place(root.kind, round(root.x0 / 1px) * 1px, round(root.y0 / 1px) * 1px, round(root.w / 1px) * 1px, round(root.h / 1px) * 1px);
     }
     changed spot => { root.tell(); }
 
-    property <length> phone-h: root.art-height * 0.66;
-    property <length> phone-w: root.phone-h * 0.48;
-    property <length> phone-x: round((root.width / 2 + root.laptop-w * 0.44) / 1px) * 1px;
-    property <length> phone-y: round((root.art-y + (root.art-height - root.phone-h) / 2 + 12px) / 1px) * 1px;
+    property <length> phone-h: root.lying ? 122px : root.laptop-w * 0.84;
+    property <length> phone-w: root.phone-h * 0.49;
+    property <length> laptop-x: root.middle - root.laptop-w * 0.79;
+    property <length> phone-x: round((root.laptop-x + root.laptop-w * 1.19) / 1px) * 1px;
+    property <length> phone-y: round((root.art-y + (root.art-height - root.phone-h) / 2 + 8px) / 1px) * 1px;
     property <int> phone: root.step != 4 || root.code ? 4 : root.company ? 1 : 3;
     property <string> phone-spot: root.phone + " " + root.phone-x / 1px + " " + root.phone-y / 1px + " " + round(root.phone-h / 1px);
     function tell-phone() {
@@ -513,7 +444,7 @@ export component WelcomePage inherits Rectangle {
     changed phone-spot => { root.tell-phone(); }
     init => { root.tell(); root.tell-phone(); }
 
-    property <bool> glass: root.step > 0 && root.step < 5 && !root.code;
+    property <bool> glass: root.step == 4 && !root.code;
 
     function go(by: int) {
         if by < 0 && root.step == 4 && ComputersState.add-mode != "" {
@@ -522,6 +453,7 @@ export component WelcomePage inherits Rectangle {
             return;
         }
         if ComputersState.add-mode != "" { ComputersState.close-add(); }
+        if SettingsState.recording { SettingsState.set-recording(false); }
         // Nothing to place where there is no shelf.
         WelcomeState.step = !SettingsState.shelf-available && root.step + by > 0 && root.step + by < 3
             ? (by > 0 ? 3 : 0) : clamp(root.step + by, 0, 5);
@@ -529,27 +461,20 @@ export component WelcomePage inherits Rectangle {
     }
 
     function pick-edge(edge: string) {
+        if edge == root.edge { return; }
         SettingsState.set-shelf-position(edge);
-        if edge == "left" || edge == "right" { WelcomeState.look(edge == "right"); }
-        WelcomeState.ripple(
-            edge == "left" ? root.x0 : edge == "right" ? root.x0 + root.w : root.x0 + root.w / 2,
-            edge == "top" ? root.y0 : edge == "bottom" ? root.y0 + root.h : root.y0 + root.h / 2);
+        WelcomeState.react(edge);
     }
 
-    // The star looks after the pointer.
-    TouchArea {
-        property <bool> right: self.mouse-x > root.width / 2;
-        changed right => { WelcomeState.look(self.right); }
-        clicked => { if !WelcomeState.landed { WelcomeState.skip-show(); } }
-    }
+    TouchArea { clicked => { if !WelcomeState.landed { WelcomeState.skip-show(); } } }
     if !WelcomeState.landed: FocusScope {
         init => { self.focus(); }
         key-pressed(e) => { WelcomeState.skip-show(); accept }
     }
 
-    // ---- The little screen, and the phone ----
+    // ---- The laptop, and the phone ----
     property <float> glass-shown: root.glass ? 1 : 0;
-    animate glass-shown { duration: Theme.reduced-motion ? 0ms : root.glass ? 260ms : 140ms; delay: root.glass && !Theme.reduced-motion ? 460ms : 0ms; }
+    animate glass-shown { duration: Theme.reduced-motion ? 0ms : root.glass ? 260ms : 140ms; delay: root.glass && !Theme.reduced-motion ? 360ms : 0ms; }
     if root.glass-shown > 0: Rectangle {
         x: WelcomeState.glass-x;
         y: WelcomeState.glass-y;
@@ -578,17 +503,6 @@ export component WelcomePage inherits Rectangle {
         width: WelcomeState.glass-width;
         height: WelcomeState.glass-height;
         opacity: root.glass-shown;
-        if root.step < 4 && root.loaded: LittleShelf {
-            width: 100%;
-            height: 100%;
-            wanted: root.edge;
-            floating: SettingsState.shelf-style == "floating";
-            breadth: SettingsState.shelf-breadth;
-            light: SettingsState.shelf-appearance != "dark";
-            near: root.step == 3;
-            keeps: root.step != 3 || SettingsState.clipboard-capture;
-            covers: SettingsState.detect-secrets;
-        }
         // The edge of the screen covers the corners of the pixels.
         Rectangle {
             x: -5px;
@@ -607,8 +521,6 @@ export component WelcomePage inherits Rectangle {
             border-bottom-left-radius: 7px;
             border-bottom-right-radius: 7px;
             background: #d2d2d7;
-            opacity: root.step == 4 ? 1 : 0;
-            animate opacity { duration: Move.calm; delay: root.step == 4 ? 300ms : 0ms; }
         }
     }
     if root.phone-shown > 0: Rectangle {
@@ -616,55 +528,48 @@ export component WelcomePage inherits Rectangle {
         y: root.phone-y - 5px;
         width: root.phone-w + 10px;
         height: root.phone-h + 10px;
-        border-width: 5px;
-        border-color: #0c0c0d;
-        border-radius: 15px;
         opacity: root.phone-shown;
-    }
-
-    // Each side of the screen can be clicked itself.
-    if root.step == 1: Rectangle {
-        x: root.x0;
-        y: root.y0;
-        width: root.w;
-        height: root.h;
-        TouchArea {
-            property <length> dx: min(self.mouse-x, self.width - self.mouse-x);
-            property <length> dy: min(self.mouse-y, self.height - self.mouse-y);
-            mouse-cursor: pointer;
-            clicked => {
-                if self.dx < self.dy {
-                    if self.mouse-x < self.width / 2 { if SettingsState.shelf-allow-left { root.pick-edge("left"); } }
-                    else if SettingsState.shelf-allow-right { root.pick-edge("right"); }
-                } else {
-                    if self.mouse-y < self.height / 2 { if SettingsState.shelf-allow-top { root.pick-edge("top"); } }
-                    else if SettingsState.shelf-allow-bottom { root.pick-edge("bottom"); }
-                }
-            }
+        for side[i] in [0.2, 0.34, 0.27]: Rectangle {
+            x: i < 2 ? -1.5px : parent.width - 1px;
+            y: parent.height * side;
+            width: 2.5px;
+            height: parent.height * (i < 2 ? 0.09 : 0.16);
+            border-radius: 1px;
+            background: #2a2a2d;
+        }
+        Rectangle { border-width: 5px; border-color: #0c0c0d; border-radius: 18px; }
+        Rectangle {
+            y: 10px;
+            width: parent.width * 0.27;
+            height: max(5px, parent.width * 0.075);
+            border-radius: self.height / 2;
+            background: #0c0c0d;
         }
     }
-    if root.step == 0 || root.step == 5: TouchArea {
+
+    if root.step != 4: TouchArea {
         x: root.x0;
         y: root.y0;
         width: root.w;
         height: root.h;
         mouse-cursor: pointer;
-        clicked => { if WelcomeState.landed { WelcomeState.poke(); } else { WelcomeState.skip-show(); } }
+        clicked => { if WelcomeState.landed { WelcomeState.react("click"); } else { WelcomeState.skip-show(); } }
     }
 
     // ---- The QR code ----
+    property <length> square: min(root.art-height, root.art-width, 210px);
     if root.code: Rise {
-        x: root.left;
+        x: root.art-x;
         y: root.art-y;
-        width: root.column;
+        width: root.art-width;
         VerticalLayout {
             alignment: center;
             height: root.art-height;
             HorizontalLayout {
                 alignment: center;
                 Rectangle {
-                    width: root.art-height;
-                    height: root.art-height;
+                    width: root.square;
+                    height: root.square;
                     border-radius: 18px;
                     background: #ffffff;
                     border-width: 1px;
@@ -694,9 +599,8 @@ export component WelcomePage inherits Rectangle {
     // ---- Hello ----
     if root.step == 0 && WelcomeState.landed: Rise {
         x: root.left;
-        y: root.height * 0.32 + root.star / 2 + 34px;
+        y: root.lying ? root.height * 0.22 : root.hello-y + root.star / 2 + 34px;
         width: root.column;
-        wait: 520ms;
         VerticalLayout {
             spacing: 7px;
             Words {
@@ -722,11 +626,12 @@ export component WelcomePage inherits Rectangle {
     // ---- The words and controls of a step ----
     for words[i] in [
         { title: "", line: "" },
-        { title: "Where should it live?", line: "It waits at the edge of your screen." },
+        { title: "Where should it live?", line: "Your shelf moves as you choose." },
         { title: "Make it yours", line: "You can change it any time." },
         { title: "What should it do?", line: "What you copy stays on your computer." },
         { title: "Bring your devices", line: "Copy here, paste there." },
-        { title: "You're all set", line: "Open it from anywhere." },
+        { title: !SettingsState.shelf-available || WelcomeState.keys.length == 0 ? "You're all set" : WelcomeState.tried ? "There it is!" : "Now try it",
+          line: !SettingsState.shelf-available || WelcomeState.keys.length == 0 ? "Everything you copy, always at hand." : WelcomeState.tried ? "It comes wherever you are." : "Press this, and your shelf opens." },
     ]: Rectangle {
         x: root.left;
         y: root.words-y;
@@ -771,7 +676,7 @@ export component WelcomePage inherits Rectangle {
             x: 0px;
             width: root.width;
             padding-left: root.left;
-            padding-right: root.left;
+            padding-right: root.width - root.left - root.column;
             padding-top: 5px;
             padding-bottom: 5px;
             alignment: start;
@@ -795,7 +700,9 @@ export component WelcomePage inherits Rectangle {
                         name: "Style";
                         options: [{ label: "Docked" }, { label: "Floating" }];
                         chosen: SettingsState.shelf-style == "floating" ? 1 : 0;
-                        pick(i) => { SettingsState.set-shelf-style(i == 1 ? "floating" : "docked"); }
+                        pick(i) => {
+                            if i != self.chosen { SettingsState.set-shelf-style(i == 1 ? "floating" : "docked"); WelcomeState.react(i == 1 ? "floating" : "docked"); }
+                        }
                     }
                 }
             }
@@ -809,7 +716,7 @@ export component WelcomePage inherits Rectangle {
                         chosen: SettingsState.shelf-appearance == "light" ? 0 : SettingsState.shelf-appearance == "dark" ? 1 : 2;
                         pick(i) => {
                             SettingsState.set-shelf-appearance(i == 0 ? "light" : i == 1 ? "dark" : "system");
-                            WelcomeState.ripple(root.x0 + root.w / 2, root.y0 + root.h / 2);
+                            WelcomeState.react(i == 0 ? "light" : i == 1 ? "dark" : "system");
                         }
                     }
                     Rectangle {
@@ -829,7 +736,7 @@ export component WelcomePage inherits Rectangle {
                             has-default: true;
                             ticks: [];
                             value: round(SettingsState.shelf-breadth * 0.96 / 8.0) * 8;
-                            changed-value(v) => { SettingsState.shelf-breadth = round(v * 100.0 / 96.0); }
+                            changed-value(v) => { SettingsState.shelf-breadth = round(v * 100.0 / 96.0); WelcomeState.react("breadth " + SettingsState.shelf-breadth); }
                             committed(v) => { SettingsState.set-shelf-breadth(round(v * 100.0 / 96.0)); }
                         }
                     }
@@ -841,25 +748,20 @@ export component WelcomePage inherits Rectangle {
                     property <bool> shelf: SettingsState.shelf-available;
                     property <bool> edge-row: SettingsState.supports-hover && self.shelf;
                     if shelf: SwitchRow {
-                        label: "Keep what I copy";
-                        on <=> SettingsState.clipboard-capture;
-                        switched(on) => { SettingsState.set-clipboard-capture(on); }
-                    }
-                    if shelf: SwitchRow {
                         label: "Cover passwords and keys";
                         on <=> SettingsState.detect-secrets;
-                        switched(on) => { SettingsState.set-detect-secrets(on); }
+                        switched(on) => { SettingsState.set-detect-secrets(on); WelcomeState.react(on ? "covered" : "uncovered"); }
                     }
                     if edge-row: SwitchRow {
                         label: "Open when I touch the edge";
                         on <=> SettingsState.hover-open-enabled;
-                        switched(on) => { SettingsState.set-hover-open-enabled(on); }
+                        switched(on) => { SettingsState.set-hover-open-enabled(on); WelcomeState.react(on ? "touch" : "bye"); }
                     }
                     SwitchRow {
                         label: "Start with my computer";
                         line: false;
                         on <=> SettingsState.start-on-login;
-                        switched(on) => { SettingsState.set-start-on-login(on); }
+                        switched(on) => { SettingsState.set-start-on-login(on); WelcomeState.react(on ? "wakes" : "bye"); }
                     }
                 }
             }
@@ -957,14 +859,8 @@ export component WelcomePage inherits Rectangle {
             if root.step == 5: Rise {
                 wait: 120ms;
                 VerticalLayout {
-                    spacing: 20px;
-                    if WelcomeState.keys.length > 0: HorizontalLayout {
-                        alignment: center;
-                        spacing: 8px;
-                        accessible-role: text;
-                        accessible-label: SettingsState.hotkey-label;
-                        for key in WelcomeState.keys: Key { name: key; }
-                    }
+                    spacing: 14px;
+                    if SettingsState.shelf-available && WelcomeState.keys.length > 0: Shortcut { }
                     if SettingsState.supports-hover && SettingsState.hover-open-enabled && SettingsState.shelf-available: Words {
                         accessible-role: text;
                         text: "Or touch the " + root.edge + " edge of your screen";
@@ -976,19 +872,28 @@ export component WelcomePage inherits Rectangle {
         }
     }
     Timer {
-        property <bool> ready: root.step == 5;
-        interval: 800ms;
-        running: self.ready && !root.cheered;
-        triggered => { root.cheered = true; WelcomeState.cheer(); }
+        interval: 500ms;
+        running: root.step == 5 && !root.cheered;
+        triggered => { root.cheered = true; WelcomeState.react("cheer"); }
     }
-    changed company => { if root.step == 4 && root.company { WelcomeState.ripple(root.x0, root.y0 + root.h / 2); } }
+    changed company => {
+        if root.step == 4 && root.company {
+            WelcomeState.react("cheer");
+            WelcomeState.toss(root.x0 + root.w / 2, root.y0, root.phone-x + root.phone-w / 2, root.phone-y, max(8px, root.phone-w / 8));
+        }
+    }
+    property <string> shortcut: SettingsState.hotkey-label;
+    changed shortcut => {
+        WelcomeState.keys-changed();
+        if root.step == 5 { WelcomeState.react("click"); }
+    }
 
     // ---- Going on ----
     if root.step > 0 || WelcomeState.landed: Rise {
         x: root.left;
         y: root.step == 0 ? root.foot-y - 48px : root.foot-y;
         width: root.column;
-        wait: root.step == 0 ? 700ms : 0ms;
+        wait: root.step == 0 ? 180ms : 0ms;
         if root.step == 0: VerticalLayout {
             spacing: 4px;
             Button { focus-id: "welcome-start"; label: "Set it up"; clicked => { FocusSpot.wanted = "welcome-next"; root.go(1); } }

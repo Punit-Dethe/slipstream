@@ -111,7 +111,11 @@ pub(super) fn dispatch(command: Command) {
                 Command::Show(ShowReason::Drop) => host.open_drop(),
                 Command::Hide => host.hide(),
                 Command::PasteStack => host.paste_stack_shortcut(),
-                Command::KeepOpen(true) => host.show(cursor, false, None),
+                Command::Show(ShowReason::Settings) | Command::KeepOpen(true) => {
+                    let result = host.show(cursor, false, None);
+                    host.keep_open.set(true);
+                    result
+                }
                 Command::KeepOpen(false) => host.hide(),
                 Command::SuspendShortcuts(suspended) => {
                     if let Some(ui) = host.runtime.shelf_ui.get() {
@@ -173,6 +177,7 @@ impl DesktopShelf {
             hover: RefCell::new(HoverTriggerMachine::new(Default::default())),
             auto_close: RefCell::new(HoverAutoCloseMachine::new(24)),
             hover_open: Cell::new(false),
+            keep_open: Cell::new(false),
             timer: Timer::default(),
             close_timer: Timer::default(),
             arrival_timer: Timer::default(),
@@ -233,6 +238,8 @@ struct Host {
     hover: RefCell<HoverTriggerMachine>,
     auto_close: RefCell<HoverAutoCloseMachine>,
     hover_open: Cell<bool>,
+    /// The settings hold it open while they change it.
+    keep_open: Cell<bool>,
     timer: Timer,
     close_timer: Timer,
     arrival_timer: Timer,
@@ -279,7 +286,13 @@ impl Host {
                     || (edge == Edge::Top && floating != controller.shelf_floating())
             });
             if self.visibility.is_open() && edge_changed {
+                // Held open by the settings: it comes back at its new edge.
+                let back = self.keep_open.get();
                 self.report(self.hide());
+                if back {
+                    self.report(self.show(macos::pointer(), false, None));
+                    self.keep_open.set(true);
+                }
             } else {
                 let theme = resolve_theme(
                     settings.appearance,
@@ -1119,6 +1132,7 @@ impl Host {
             width: ui.get_shelf_canvas_width().ceil() as u32,
             height: ui.get_shelf_canvas_height().ceil() as u32,
         };
+        super::note_shown(ui, self.runtime.with_shelf_settings(|s| s.position));
         let bounds = edge_rect(work, size, 1.0, edge);
         macos::place(&native_handle(ui)?, bounds)?;
         self.bounds.set(Some(bounds));
@@ -1285,6 +1299,8 @@ impl Host {
         if !self.visibility.begin_hide() {
             return Ok(());
         }
+        super::note_hidden();
+        self.keep_open.set(false);
         self.close_timer.stop();
         self.arrival_timer.stop();
         self.pick_timer.stop();

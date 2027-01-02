@@ -178,7 +178,7 @@ pub(super) fn dispatch(command: Command) {
                 Command::KeepOpen(enabled) => {
                     host.keep_open.set(enabled);
                     if enabled {
-                        host.show(ShowReason::Hotkey)
+                        host.show(ShowReason::Settings)
                     } else {
                         host.hide()
                     }
@@ -551,7 +551,13 @@ impl Host {
             let edge_changed =
                 placement.is_some_and(|(_, edge)| edge != platform_edge(settings.position));
             if self.visibility.is_open() && edge_changed {
+                // Held open by the settings: it comes back at its new edge.
+                let back = self.keep_open.get();
                 self.report(self.hide());
+                if back {
+                    self.keep_open.set(true);
+                    self.report(self.show(ShowReason::Settings));
+                }
             } else {
                 let (floating, edge_gap) = self.style_for(settings.style, placement.is_some());
                 controller.set_shelf_style(floating, edge_gap);
@@ -1557,7 +1563,7 @@ impl Host {
         let edge = platform_edge(settings.position);
         let placement = sample.map(|sample| (sample.dock_area(edge), edge));
         self.placement.set(placement);
-        let wants_keyboard = !matches!(reason, ShowReason::Arrival(_));
+        let wants_keyboard = !matches!(reason, ShowReason::Arrival(_) | ShowReason::Settings);
         WANTS_KEYBOARD.set(wants_keyboard);
         let controller = self.create_controller()?;
         let ui = controller.window();
@@ -1755,6 +1761,7 @@ impl Host {
             return Ok(());
         };
         let ui = controller.window();
+        super::note_shown(ui, self.runtime.with_shelf_settings(|s| s.position));
         let width = ui.get_shelf_canvas_width();
         let height = ui.get_shelf_canvas_height();
         if let (Some((work, edge)), Some(window)) = (self.placement.get(), window_id(ui)) {
@@ -1885,6 +1892,7 @@ impl Host {
         if !self.visibility.begin_hide() {
             return Ok(());
         }
+        super::note_hidden();
         self.hover_timer.stop();
         self.drag_close_timer.stop();
         self.focus_timer.stop();

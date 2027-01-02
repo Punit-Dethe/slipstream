@@ -46,6 +46,9 @@ pub(crate) enum ShowReason {
     Collection(Option<cloudwind_shelf_core::CategoryId>),
     /// Open directly on Drop (Quick Send).
     Drop,
+    /// Stays open beside the settings that change it. The keyboard stays with them.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Settings,
 }
 
 /// Result of a capture or screenshot shortcut, shown in the status notch.
@@ -276,6 +279,8 @@ impl ShelfRuntime {
             runtime.record_error(notice);
         }
         store.set_keep_grain_out_of_all(runtime.with_shelf_settings(|s| s.keep_grain_out_of_all));
+        // Left behind only if the first setup was cut short.
+        crate::web_shelf::remove_examples(&store);
         let bridge = Arc::new(ShelfBridge::new(store, runtime.quick_send_ttl_secs()));
         bridge.import_drops_json(state_dir)?;
         bridge.recover_protected_drops(&drops, &runtime.receive_dir())?;

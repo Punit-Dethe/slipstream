@@ -153,8 +153,8 @@ fn app(size: LogicalSize) -> MainWindow {
     ui.global::<LibraryState>()
         .set_sync_rows(list(vec![row("history", "All", false), row("cat:work", "Work", false), row("cat:safe", "Safe", true)]));
     let open = ui.global::<SyncState>();
-    open.set_sync_open(true);
-    open.set_drive_open(true);
+    open.set_sync_panel("what".into());
+    open.set_drive_panel("what".into());
     open.set_clipboard_open(true);
 
     ui.show().expect("show");
@@ -384,10 +384,10 @@ fn in_sight(ui: &MainWindow, page: &str, size: LogicalSize) {
 
 #[test]
 fn the_setup_works_with_keys_in_any_size() {
-    for size in [LogicalSize::new(460.0, 700.0), LogicalSize::new(400.0, 440.0)] {
+    for size in [LogicalSize::new(440.0, 600.0), LogicalSize::new(660.0, 400.0), LogicalSize::new(600.0, 340.0), LogicalSize::new(380.0, 460.0)] {
         let ui = app(size);
-        ui.set_least_width(400.0);
-        ui.set_least_height(440.0);
+        ui.set_least_width(380.0);
+        ui.set_least_height(340.0);
         ui.window().set_size(size);
         ui.global::<ComputersState>().set_devices(list(vec![]));
         ui.global::<SettingsState>().set_cloud_account("signed_out".into());
@@ -406,7 +406,7 @@ fn the_setup_works_with_keys_in_any_size() {
             let page = format!("step {step} of the setup");
             assert_eq!(w.get_step(), step);
             // The list of controls has only those in sight, so it is complete in the usual size.
-            let whole = size.height > 600.0;
+            let whole = size.height >= 600.0;
             if whole {
                 audit(&ui, &page);
             }
@@ -522,6 +522,7 @@ fn escape_closes_one_layer_and_the_focus_goes_back() {
     // Google Drive backup.
     let s = ui.global::<SettingsState>();
     s.set_cloud_restore_confirming(false);
+    ui.global::<SyncState>().set_drive_panel("more".into());
     for (button, opened, back) in [
         ("Button Sign out", "Button Cancel", "Button Sign out"),
         (
@@ -552,6 +553,7 @@ fn escape_closes_one_layer_and_the_focus_goes_back() {
         let told = told.clone();
         move |id, on, remove| told.set(Some((id == "cat:work", on, remove)))
     });
+    ui.global::<SyncState>().set_drive_panel("what".into());
     let switch = "Switch Back up Work to Google Drive";
     tab_to(&ui, switch);
     key(&ui, " ");
@@ -643,6 +645,7 @@ fn sliders_menus_and_choices_work_with_keys() {
         let picked = picked.clone();
         move |mb| picked.set(mb)
     });
+    ui.global::<SyncState>().set_sync_panel("more".into());
     tab_to(&ui, "Combobox Largest file");
     key(&ui, Key::Return);
     settle(&ui);

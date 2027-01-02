@@ -122,6 +122,7 @@ pub(super) fn dispatch(command: Command) {
         Command::Show(ShowReason::Arrival(id)) => host.arrival(id),
         Command::Show(ShowReason::Collection(id)) => host.open_collection(id),
         Command::Show(ShowReason::Drop) => host.open_drop(),
+        Command::Show(ShowReason::Settings) => host.set_keep_open(true),
         Command::Hide => host.hide(),
         Command::Toggle
             if host.is_normal_or_drag_shown()
@@ -206,6 +207,7 @@ impl DesktopShelf {
                 notch_generation: Cell::new(0),
                 capture_targets: RefCell::new(CaptureTargets::default()),
                 keep_open: Cell::new(false),
+                comes_back: Cell::new(false),
                 recent_receive_until: Cell::new(None),
             }));
         });
@@ -336,6 +338,8 @@ struct Host {
     capture_targets: RefCell<CaptureTargets>,
     /// True while the user has "Keep Shelf open" toggled on in Settings for live customization.
     keep_open: Cell<bool>,
+    /// It is on its way to another edge and opens there once it is gone.
+    comes_back: Cell<bool>,
     /// While active (matching the "Received from phone" notch duration), opening the shelf via
     /// the regular hotkey, hover, or tray jumps straight to Drop unless overridden by a
     /// collection-specific shortcut.
@@ -360,7 +364,11 @@ impl Host {
                     .is_some_and(|edge| edge != position)
         });
         if moved {
+            // Held open by the settings: it goes, and comes back at its new edge.
+            let back = self.keep_open.get();
             self.hide();
+            self.keep_open.set(back);
+            self.comes_back.set(back);
         }
         let window = self.window.borrow();
         if let Some(window) = window.as_ref() {
@@ -561,7 +569,7 @@ impl Host {
     fn set_keep_open(&self, enabled: bool) {
         self.keep_open.set(enabled);
         if enabled {
-            if !self.is_shown() {
+            if !self.is_shown() && !self.comes_back.get() {
                 self.reveal(Reveal::Browse { open_drop: false });
             }
         } else if self.is_shown() {
@@ -571,6 +579,7 @@ impl Host {
 
     fn hide(&self) {
         self.keep_open.set(false);
+        self.comes_back.set(false);
         self.pending.take();
         if let Some(window) = self.window.borrow().as_ref() {
             window.hide();
@@ -1799,6 +1808,7 @@ impl DesktopWindow {
         if !self.visibility.begin_hide() {
             return;
         }
+        super::note_hidden();
         cloudwind_platform::input_trace::mark("hide-start", self.hwnd() as usize);
         let has_preview = self.controller.begin_hide();
         HOVER_STATE.set_open(false, false);
@@ -1845,8 +1855,13 @@ impl DesktopWindow {
             },
         );
         with_host(|host| host.runtime.set_shelf_open(false));
-        // Collect mode: the stack panel comes back down.
-        queue(|_| super::paste_stack_host::shelf_closed());
+        queue(|host| {
+            if host.comes_back.take() && !host.is_shown() {
+                host.reveal(Reveal::Browse { open_drop: false });
+            }
+            // Collect mode: the stack panel comes back down.
+            super::paste_stack_host::shelf_closed();
+        });
     }
 
     fn activate(&self) {
@@ -1990,6 +2005,9 @@ impl DesktopWindow {
             width: (ui.get_hover_width() * scale).round() as u32,
             height: (ui.get_hover_height() * scale).round() as u32,
         });
+        if let Some(edge) = self.placed_edge.get().filter(|_| self.visibility.is_open()) {
+            super::note_shown(ui, edge);
+        }
     }
 
     /// Sync Ctrl-held badge visibility from `GetAsyncKeyState` and, when the shelf does not have

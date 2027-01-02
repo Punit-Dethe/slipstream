@@ -1,11 +1,12 @@
 //! How large the window opens: modest, and never more than a good part of a small screen.
+//! During the first setup the shelf itself is open, so the window leaves it its edge.
 
-use std::cell::{Cell, RefCell};
+use std::{cell::{Cell, RefCell}, time::{Duration, Instant}};
 
 use cloudwind_platform::{clamp_window_size_logical, Size};
 use slint::{
     winit_030::{winit, CustomApplicationHandler, EventResult, WinitWindowAccessor},
-    ComponentHandle, LogicalSize, PhysicalPosition, PhysicalSize, Weak,
+    ComponentHandle, LogicalSize, PhysicalPosition, PhysicalSize, Timer, TimerMode, Weak,
 };
 use winit::{event_loop::ActiveEventLoop, monitor::MonitorHandle};
 
@@ -15,14 +16,43 @@ use crate::{welcome, MainWindow};
 fn wishes(setup: bool) -> (Size, Size, f32) {
     let size = |width, height| Size { width, height };
     if setup {
-        (size(460, 700), size(400, 440), 0.94)
+        (size(440, 600), size(380, 460), 0.94)
     } else {
         (size(960, 640), size(720, 500), 0.85)
     }
 }
 
+/// What the open shelf takes of a side, with some air between it and the window.
+pub const SHELF: f32 = 284.0;
+const AIR: f32 = 16.0;
+
+/// The window of the setup, and whether the shelf can stay open beside it at every edge. Upright
+/// where there is room, and lying down on a low screen. Where a program cannot place its window it
+/// opens in the middle, so both sides have to stay free.
+fn setup_fitting(work: Size, placed: bool) -> (Size, Size, bool) {
+    let strip = (SHELF + AIR) as u32;
+    let upright = (Size { width: 440, height: 600 }, Size { width: 380, height: 460 });
+    let lying = (Size { width: 660, height: 400 }, Size { width: 600, height: 340 });
+    let side = if placed { strip } else { 2 * strip };
+    let free = work.height.saturating_sub(side);
+    for (usual, least) in [upright, lying] {
+        if free >= least.height && work.width >= usual.width + side {
+            return (Size { width: usual.width, height: usual.height.min(free) }, least, true);
+        }
+    }
+    // No room for both: the shelf only looks in after every choice.
+    let (usual, least) = if work.height >= upright.1.height + 20 { upright } else { lying };
+    let size = Size { width: usual.width.min(work.width), height: usual.height.min(work.height * 94 / 100).max(least.height).min(work.height) };
+    (size, Size { width: least.width.min(size.width), height: least.height.min(size.height) }, false)
+}
+
 /// The size on a screen with `work` left beside the taskbar, and the smallest it may get there.
 fn fitting(setup: bool, work: Size) -> (Size, Size) {
+    if setup {
+        let (size, least, beside) = setup_fitting(work, can_be_placed());
+        BESIDE.set(beside);
+        return (size, least);
+    }
     let (usual, least, share) = wishes(setup);
     let part = |usual: u32, least: u32, work: u32| usual.min(((work as f32 * share) as u32).max(least));
     let size = Size {
@@ -34,7 +64,80 @@ fn fitting(setup: bool, work: Size) -> (Size, Size) {
     (clamp_window_size_logical(size, least, work), smallest)
 }
 
+fn can_be_placed() -> bool {
+    #[cfg(target_os = "linux")]
+    return !cloudwind_platform::linux::wayland_windows();
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
+/// Whether the shelf can stay open during the setup.
+pub fn beside_the_shelf() -> bool {
+    BESIDE.get()
+}
+
+/// Glides out of the way of the shelf, which reaches `depth` into the screen, and no further.
+pub fn make_room(window: &MainWindow, edge: &str, depth: f32, still: bool) {
+    if !BESIDE.get() || !can_be_placed() || SETUP.get() != Some(true) {
+        return;
+    }
+    let native = window.window();
+    let found = native.with_winit_window(|w| {
+        let (at, size) = (w.outer_position().ok()?, w.outer_size());
+        let (origin, room) = work_area(&screen(w)?);
+        Some(((at.x, at.y), (size.width as i32, size.height as i32),
+              (origin.x, origin.y, room.width as i32, room.height as i32)))
+    }).flatten();
+    let Some((at, size, work)) = found else { return };
+    let taken = ((depth + AIR) * native.scale_factor()) as i32;
+    let to = clear_of(edge, taken, at, size, work);
+    if GLIDE.with_borrow(|glide| if glide.0.running() { glide.1 == to } else { at == to }) {
+        return;
+    }
+    let place = {
+        let weak = window.as_weak();
+        move |x: i32, y: i32| if let Some(window) = weak.upgrade() {
+            let position = PhysicalPosition::new(x, y);
+            #[cfg(target_os = "macos")]
+            window.window().set_position(position.to_logical(window.window().scale_factor()));
+            #[cfg(not(target_os = "macos"))]
+            window.window().set_position(position);
+        }
+    };
+    if still {
+        place(to.0, to.1);
+        return;
+    }
+    let began = Instant::now();
+    GLIDE.with_borrow_mut(|glide| {
+        glide.1 = to;
+        glide.0.start(TimerMode::Repeated, Duration::from_millis(12), move || {
+            let t = (began.elapsed().as_secs_f32() / 0.36).min(1.0);
+            let by = 1.0 - (1.0 - t).powi(4);
+            let way = |from: i32, to: i32| from + ((to - from) as f32 * by).round() as i32;
+            place(way(at.0, to.0), way(at.1, to.1));
+            if t >= 1.0 {
+                GLIDE.with_borrow(|glide| glide.0.stop());
+            }
+        });
+    });
+}
+
+/// The nearest place for the window outside of what the shelf takes at its edge.
+fn clear_of(edge: &str, taken: i32, at: (i32, i32), size: (i32, i32), work: (i32, i32, i32, i32)) -> (i32, i32) {
+    let (x, y, w, h) = work;
+    let (right, bottom) = (x + w - size.0, y + h - size.1);
+    match edge {
+        "left" => (at.0.max((x + taken).min(right)), at.1),
+        "right" => (at.0.min((right - taken).max(x)), at.1),
+        "bottom" => (at.0, at.1.min((bottom - taken).max(y))),
+        _ => (at.0, at.1.max((y + taken).min(bottom))),
+    }
+}
+
 thread_local! {
+    static BESIDE: Cell<bool> = const { Cell::new(true) };
+    static GLIDE: RefCell<(Timer, (i32, i32))> = RefCell::default();
     static SETUP: Cell<Option<bool>> = const { Cell::new(None) };
     static FIRST: RefCell<Option<Weak<MainWindow>>> = const { RefCell::new(None) };
     static NORMAL: Cell<Option<Bounds>> = const { Cell::new(None) };
@@ -302,10 +405,44 @@ mod tests {
         // 1280x720 at 200 %.
         opens(false, 640, 312);
 
-        assert_eq!(opens(true, 1920, 1032), (460, 700));
-        assert_eq!(opens(true, 1280, 672), (460, 631));
         opens(true, 640, 312);
         opens(true, 390, 280);
+    }
+
+    #[test]
+    fn the_setup_leaves_the_open_shelf_its_edge() {
+        let fits = |width, height, placed| {
+            let (size, least, beside) = setup_fitting(Size { width, height }, placed);
+            assert!(size.width <= width && size.height <= height && least.width <= size.width && least.height <= size.height);
+            (size.width, size.height, beside)
+        };
+        assert_eq!(fits(1920, 1032, true), (440, 600, true));
+        // 1920x1080 at 125 % and at 150 %, and 1366x768.
+        assert_eq!(fits(1536, 816, true), (440, 516, true));
+        assert_eq!(fits(1280, 672, true), (660, 372, true));
+        assert_eq!(fits(1366, 720, true), (660, 400, true));
+        // In the middle of the screen, as on Wayland.
+        assert_eq!(fits(1920, 1032, false), (660, 400, true));
+        assert_eq!(fits(1366, 720, false), (440, 600, false));
+        // 1280x720 at 200 %.
+        assert_eq!(fits(640, 312, true), (640, 312, false));
+        for (width, height) in [(1920, 1032), (1536, 816), (1366, 720), (1280, 672), (2560, 1392)] {
+            let (w, h, _) = fits(width, height, true);
+            let (size, work) = ((w as i32, h as i32), (100, 40, width as i32, height as i32));
+            let middle = (100 + (width as i32 - size.0) / 2, 40 + (height as i32 - size.1) / 2);
+            for edge in ["top", "bottom", "left", "right"] {
+                let (x, y) = clear_of(edge, 300, middle, size, work);
+                let gap = match edge {
+                    "top" => y - 40,
+                    "bottom" => 40 + work.3 - y - size.1,
+                    "left" => x - 100,
+                    _ => 100 + work.2 - x - size.0,
+                };
+                assert!(gap >= 300, "{edge} on {width}x{height}: {gap}");
+                assert!(x >= 100 && y >= 40 && x + size.0 <= 100 + work.2 && y + size.1 <= 40 + work.3);
+            }
+        }
+        assert_eq!(clear_of("left", 300, (740, 200), (440, 600), (0, 0, 1920, 1032)), (740, 200), "it stays where it is not in the way");
     }
 
     #[test]

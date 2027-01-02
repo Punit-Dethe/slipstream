@@ -1,10 +1,10 @@
 //! Desktop shelf lifecycle and commands shared by the native hosts.
 
-use std::cell::Cell;
+use std::{cell::Cell, sync::Mutex};
 
 use cloudwind_platform::{Edge, HoverWindowState, IncomingDrag};
 use cloudwind_shelf_core::{ShelfApi, ShelfAppearance, ShelfEdge};
-use cloudwind_shelf_ui::{tab_drop::send_target_device, ShelfController, StartedSend, ThemeMode};
+use cloudwind_shelf_ui::{tab_drop::send_target_device, ShelfController, ShelfWindow, StartedSend, ThemeMode};
 
 use crate::{
     outbox::Outgoing,
@@ -65,6 +65,23 @@ enum Command {
     /// Do what these keys stand for (`cloudwind shortcut`).
     #[cfg(target_os = "linux")]
     RunShortcut(String),
+}
+
+/// The edge the open shelf is at and how far it reaches into the screen, in logical pixels.
+/// The first setup keeps its window out of there.
+static SHOWN: Mutex<Option<(ShelfEdge, f32)>> = Mutex::new(None);
+
+pub(crate) fn shown() -> Option<(ShelfEdge, f32)> {
+    *SHOWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn note_shown(ui: &ShelfWindow, edge: ShelfEdge) {
+    let depth = ui.get_near_offset() + ui.get_shelf_depth();
+    *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some((edge, depth));
+}
+
+fn note_hidden() {
+    SHOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
 }
 
 pub(crate) struct SlintShelfUi;

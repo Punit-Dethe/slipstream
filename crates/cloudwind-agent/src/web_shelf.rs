@@ -41,8 +41,8 @@ use std::{
 };
 
 use cloudwind_shelf_core::{
-    looks_like_code, sqlite::SqliteStore, Category, CategoryId, CollectionLock, CATEGORY_COLORS_MUTED, CATEGORY_COLORS_TONAL, DeviceId, Item, ItemId, ItemStore,
-    Kind, LibraryFilter, LibraryTab, Payload, ShelfApi, ShelfError, TypeFilter,
+    looks_like_code, now_secs, sqlite::SqliteStore, Category, CategoryId, CollectionLock, CATEGORY_COLORS_MUTED, CATEGORY_COLORS_TONAL, DeviceId, Item, ItemId, ItemStore,
+    Kind, Lane, LibraryFilter, NewItem, Origin, LibraryTab, Payload, ShelfApi, ShelfError, TypeFilter,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -539,15 +539,33 @@ pub(crate) fn handle(
             }
             write_response(&mut stream, "204 No Content", JSON, b"");
         }
+        // Where the shelf is right now, and how far it reaches into the screen.
+        ("GET", ["keep-open"]) => {
+            #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
+            let shown = crate::shelf_ui::shown();
+            #[cfg(not(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf")))]
+            let shown: Option<(cloudwind_shelf_core::ShelfEdge, f32)> = None;
+            send_json(&mut stream, &match shown {
+                Some((edge, depth)) => json!({ "open": true, "edge": edge, "depth": depth }),
+                None => json!({ "open": false }),
+            });
+        }
         ("POST", ["keep-open"]) => {
             #[derive(Deserialize)]
             struct Req {
                 enabled: bool,
+                /// The first setup: an empty shelf shows a few cards until this is `false`.
+                examples: Option<bool>,
             }
             let Some(req) = parse_body::<Req>(&mut stream, body) else { return };
             let shelf_enabled = runtime.with_shelf_settings(|settings| settings.enabled);
             match runtime.shelf_ui.get() {
                 Some(ui) if shelf_enabled || !req.enabled => {
+                    match req.examples {
+                        Some(true) => add_examples(&store),
+                        Some(false) => remove_examples(&store),
+                        None => {}
+                    }
                     ui.set_keep_open(req.enabled);
                     send_json(&mut stream, &json!({ "enabled": req.enabled }));
                 }
@@ -1175,13 +1193,61 @@ fn events(mut stream: TcpStream, store: &Arc<SqliteStore>, query: &str) {
     }
 }
 
+const EXAMPLE: &str = "setup-example:";
+
+/// An empty shelf says little about how it will look, so the first setup puts a few cards on it.
+fn add_examples(store: &SqliteStore) {
+    if !store.is_empty() {
+        return;
+    }
+    let now = now_secs();
+    for (age, text) in [
+        "Gate B12, boards at 18:40",
+        "#5FB4E6",
+        "const perch = \"hello\";\nconsole.log(perch);",
+        "Lunch at one, near the station",
+        "#FF69B7",
+        "Everything you copy lands here",
+    ]
+    .iter()
+    .rev()
+    .enumerate()
+    .rev()
+    {
+        let card = NewItem::from_text(Lane::Clipboard, *text, Origin::pc(None), now - 60 * age as u64);
+        let _ = store.insert_external(&format!("{EXAMPLE}{age}"), card);
+    }
+}
+
+pub(crate) fn remove_examples(store: &SqliteStore) {
+    for id in store.external_ids(EXAMPLE).unwrap_or_default() {
+        let _ = store.delete_external(&id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::percent_decode;
+    use super::{add_examples, percent_decode, remove_examples};
     use crate::{drops::DropStore, runtime::Runtime, shelf_api::AgentShelfApi, shelf_bridge::ShelfBridge};
     use cloudwind_shelf_core::{sqlite::SqliteStore, ItemStore, Lane, NewItem, Origin, SourceApp};
     use serde_json::{json, Value};
     use std::sync::Arc;
+
+    #[test]
+    fn examples_come_only_to_an_empty_shelf_and_go_again() {
+        let d = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open_in_state_dir(d.path()).unwrap();
+        add_examples(&store);
+        assert_eq!(store.len(), 6);
+        add_examples(&store);
+        assert_eq!(store.len(), 6);
+        let copied = NewItem::from_text(Lane::Clipboard, "mine", Origin::pc(None), 100);
+        let copied = store.insert(copied).unwrap();
+        remove_examples(&store);
+        assert_eq!(store.len(), 1);
+        add_examples(&store);
+        assert!(store.len() == 1 && store.get(&copied.id).is_some(), "only what was copied is left");
+    }
 
     #[test]
     fn library_api_lists_filters_changes_and_long_polls() {

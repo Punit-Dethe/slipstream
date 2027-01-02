@@ -43,7 +43,7 @@ Measured on **Windows 11 x64** on a **2,000-item library** *(40% images — 20% 
 
 Open it from the tray icon (**Open Perch**). It closes completely when you close the window; the Shelf keeps working.
 
-- **First setup:** the very first start of Perch opens a short setup: which side the Shelf lives on, docked or floating, light or dark, its width, what it keeps, and your other devices. Every choice is shown right away on a small screen and saved at once; skip it if you like. Open it again in **Settings > About > Run again**.
+- **First setup:** the very first start of Perch opens a short setup: which side the Shelf lives on, docked or floating, light or dark, its width, and your other devices. The real Shelf is open beside the window and follows every choice, with a few example cards while it is still empty; on a small screen it looks in after each one. At the end you try the shortcut, or choose your own. Skip it if you like. Open it again in **Settings > About > Run again**.
 - **Everything in one grid:** All, Starred, Quick Send and your collections are in the sidebar. The cards all have the same size.
 - **Narrow it down:** filter by text, code, links, images, videos, files or colours, by what is on this computer or only in the cloud, or search with `Ctrl+F`.
 - **Full-window preview:** double-click a card or press `Space`. The arrow keys go to the next one. Pictures, text, code and links are shown whole, next to where they came from and what can be done with them.
