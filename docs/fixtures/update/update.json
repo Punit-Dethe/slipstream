@@ -1,0 +1,42 @@
+{
+ "format": 1,
+ "version": "9.8.7",
+ "date": "2027-01-02",
+ "notes": [
+  {
+   "title": "Updates by themselves",
+   "text": "Perch tells you when something new is out and puts it in place."
+  },
+  {
+   "title": "A nicer goodbye",
+   "text": "Signing in with Google ends on a page of our own."
+  }
+ ],
+ "files": {
+  "windows-x64": {
+   "name": "slipstream-9.8.7-windows-x64-setup.exe",
+   "size": 29,
+   "sha256": "1b5815428e9e392de59484305932cdd56f8a805767bd31a46dccfef0e20e10ad"
+  },
+  "macos": {
+   "name": "slipstream-9.8.7-macos-universal.dmg",
+   "size": 27,
+   "sha256": "20d162e70b73a191eaafddf30716c38c590ced9ce21d90acbbd5b60d636d47b0"
+  },
+  "linux-x64-deb": {
+   "name": "slipstream-9.8.7-linux-x86_64.deb",
+   "size": 24,
+   "sha256": "0ebe4ade7cbc7bb21cf7ebe661f19368410f7f80c5977a6d700d8006774b7189"
+  },
+  "linux-x64": {
+   "name": "slipstream-9.8.7-linux-x86_64.tar.gz",
+   "size": 27,
+   "sha256": "8c4b982b9e537db935655eb70ab857012e9341220875550e0e52a0fa2d35416c"
+  },
+  "android": {
+   "name": "slipstream-9.8.7-android.apk",
+   "size": 19,
+   "sha256": "9738cfa4a2d2c9a46b90a59cd6019cbe2bc0fb4645b5bd2d7e18073e9f3c0d77"
+  }
+ }
+}

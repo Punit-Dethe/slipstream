@@ -821,13 +821,16 @@ impl Loopback {
                 continue;
             };
             drop(listener);
-            let body = "<!doctype html><meta charset=utf-8><title>Perch</title>You can close this window and return to Perch.";
-            let status = if result.is_ok() {
-                "200 OK"
+            let (status, class, title, line) = if result.is_ok() {
+                ("200 OK", "yes", "That’s it!", "You can close this tab. Perch takes it from here.")
             } else {
-                "400 Bad Request"
+                ("400 Bad Request", "no", "Nothing was changed", "Close this tab, and try again in Perch whenever you like.")
             };
-            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            let body = include_str!("signed_in.html")
+                .replacen("{class}", class, 1)
+                .replacen("{title}", title, 1)
+                .replacen("{line}", line, 1);
+            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
             return result;
         }
     }

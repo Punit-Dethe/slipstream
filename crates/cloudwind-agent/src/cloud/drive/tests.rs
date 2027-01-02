@@ -225,7 +225,7 @@ impl Mock {
         drop(state);
         let response = callback(&fields["redirect_uri"], &fields["state"], &code);
         assert!(response.starts_with("HTTP/1.1 200"));
-        assert!(response.contains("You can close this window"));
+        assert!(response.contains("You can close this tab") && !response.contains("{title}"));
         assert!(!response.contains(&code));
         worker.join().unwrap().unwrap();
         assert_eq!(
