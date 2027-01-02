@@ -16,7 +16,8 @@ use crate::{welcome, MainWindow};
 fn wishes(setup: bool) -> (Size, Size, f32) {
     let size = |width, height| Size { width, height };
     if setup {
-        (size(440, 600), size(380, 460), 0.94)
+        // Smaller than either layout: the right one is set once the screen is known.
+        (size(440, 600), size(380, 340), 0.94)
     } else {
         (size(960, 640), size(720, 500), 0.85)
     }
@@ -263,6 +264,11 @@ fn apply(window: &MainWindow, setup: bool, monitor: &MonitorHandle, centre: bool
     size.width = size.width.min(room.width);
     size.height = size.height.min(room.height);
     set_least(window, least);
+    // Slint passes the smallest size on later, and until then the old one would hold.
+    window.window().with_winit_window(|native| {
+        let least = LogicalSize::new(least.width as f32, least.height as f32).to_physical(scale);
+        native.set_min_inner_size(Some(winit::dpi::PhysicalSize::new(least.width, least.height)));
+    });
     #[cfg(target_os = "macos")]
     window.window().set_size(size.to_logical(scale));
     #[cfg(not(target_os = "macos"))]
