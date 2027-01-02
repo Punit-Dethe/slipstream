@@ -192,11 +192,12 @@ impl Updates {
                 return;
             }
             now.looking = true;
+            // What an update before this start left behind. Not later: a download may begin meanwhile.
+            let _ = std::fs::remove_dir_all(&self.folder);
         }
+        put::clean_up();
         let updates = self.clone();
         self.spawn(runtime, move |runtime| {
-            // What an update before this start left behind.
-            let _ = std::fs::remove_dir_all(&updates.folder);
             let found = newest(&client(), RELEASES, KEY);
             let told = updates.found(found, tell);
             if let Some(version) = told {
@@ -209,6 +210,10 @@ impl Updates {
     fn found(&self, found: Result<Manifest>, tell: bool) -> Option<String> {
         let mut now = self.now();
         now.looking = false;
+        if matches!(now.phase, Phase::Downloading | Phase::Installing) {
+            // The user took the version we already had.
+            return None;
+        }
         let manifest = match found {
             Ok(manifest) => manifest,
             Err(error) => {
@@ -240,7 +245,7 @@ impl Updates {
     }
 
     fn install(self: &Arc<Self>, runtime: &Arc<Runtime>) {
-        let (file, version) = {
+        let (file, release) = {
             let mut now = self.now();
             if !matches!(now.phase, Phase::Available | Phase::Failed) {
                 return;
@@ -253,11 +258,11 @@ impl Updates {
             now.phase = Phase::Downloading;
             now.progress = 0.0;
             now.error.clear();
-            (file, now.release.version.clone())
+            (file, now.release.clone())
         };
         let updates = self.clone();
         self.spawn(runtime, move |runtime| {
-            let from = format!("{RELEASES}/download/slipstream-v{version}/{}", file.name);
+            let from = format!("{RELEASES}/download/slipstream-v{}/{}", release.version, file.name);
             let result = download(&client(), &from, &file, &updates.folder, |progress| {
                 updates.now().progress = progress;
             });
@@ -270,10 +275,10 @@ impl Updates {
                     {
                         let mut now = updates.now();
                         now.phase = Phase::Installing;
-                        now.saved.putting = Some(now.release.clone());
+                        now.saved.putting = Some(release);
                         updates.save(&now);
                     }
-                    let Err(error) = put::in_place(runtime, &path) else { return };
+                    let Err(error) = put::in_place(runtime, &path, &file.sha256) else { return };
                     eprintln!("warning: could not put the update in place: {error:#}");
                     NOT_IN_PLACE
                 }
@@ -530,6 +535,22 @@ mod tests {
         // No connection: what we know stays.
         assert_eq!(again.found(Err(anyhow::anyhow!("offline")), true), None);
         assert_eq!(again.snapshot().state, Phase::Available);
+    }
+
+    #[test]
+    fn a_look_that_ends_late_leaves_a_running_update_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let updates = Updates::open(dir.path());
+        updates.found(Ok(manifest()), true);
+        for phase in [Phase::Downloading, Phase::Installing] {
+            updates.now().phase = phase;
+            updates.now().looking = true;
+            let mut newer = manifest();
+            newer.version = "9.9.0".into();
+            assert_eq!(updates.found(Ok(newer), true), None);
+            let now = updates.snapshot();
+            assert!(now.state == phase && now.version == "9.8.7" && !now.looking);
+        }
     }
 
     #[test]

@@ -671,8 +671,10 @@ final class ShelfModel: ObservableObject {
         case .items(let ids, let place):
             for id in ids {
                 let path = "shelf/items/\(wireEncode(id))/delete"
-                if hasLocalLibrary, let place { edit(path, ["place": place]) }
-                else { edit(path) }
+                if let place {
+                    // Without the library a delete takes the item away everywhere, which was not asked for.
+                    if hasLocalLibrary { edit(path, ["place": place]) }
+                } else { edit(path) }
             }
         case .category(let id, _):
             edit("shelf/categories/\(wireEncode(id))/delete")

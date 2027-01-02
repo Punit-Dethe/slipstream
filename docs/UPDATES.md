@@ -51,5 +51,5 @@ The private key is outside of the repository (`~/.slipstream-release/update-key.
 | macOS | Puts the app of the DMG in the place of the old one and starts it |
 | Linux (.deb) | Installs the package; the system asks for the password |
 | Linux (.tar.gz) | Puts the new files in the place of the old ones |
-| Android | Hands the APK to the system, which asks once |
+| Android | Hands the APK to the system, which asks the first time; later ones only need the press on Update |
 | Anything else (portable folder, iPhone) | Opens the download page |

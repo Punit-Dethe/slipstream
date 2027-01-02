@@ -28,7 +28,8 @@ const MAX_WAITING: usize = 4;
 enum Content {
     Unknown,
     Text(u64),
-    /// Files or a picture. Programs put pictures back re-encoded, so they only compare as a kind.
+    Files(u64),
+    /// A picture. Programs put them back re-encoded, so they only compare as a kind.
     Other,
 }
 
@@ -39,10 +40,14 @@ impl Content {
             .chunks_exact(2)
             .position(|unit| unit == [0, 0])
             .map_or(job.text.len(), |units| units * 2);
-        if end == 0 || !job.files.is_empty() {
+        let mut hasher = std::hash::DefaultHasher::new();
+        if !job.files.is_empty() {
+            job.files.hash(&mut hasher);
+            return Self::Files(hasher.finish());
+        }
+        if end == 0 {
             return Self::Other;
         }
-        let mut hasher = std::hash::DefaultHasher::new();
         job.text[..end].hash(&mut hasher);
         Self::Text(hasher.finish())
     }
@@ -141,6 +146,10 @@ mod tests {
         RawSnapshot { excluded: true, ..Default::default() }
     }
 
+    fn file(name: &str) -> RawSnapshot {
+        RawSnapshot { files: vec![name.into()], ..text(name) }
+    }
+
     fn picture() -> RawSnapshot {
         RawSnapshot { image: Some((true, vec![1])), ..Default::default() }
     }
@@ -191,6 +200,15 @@ mod tests {
         assert_eq!(
             captured(vec![Some(picture()), Some(text("dictated")), Some(picture())]),
             ["picture"]
+        );
+        // So were files. Other files are something new.
+        assert_eq!(
+            captured(vec![Some(file("a")), Some(text("dictated")), Some(file("a"))]),
+            ["a"]
+        );
+        assert_eq!(
+            captured(vec![Some(file("a")), Some(text("script")), Some(file("b"))]),
+            ["a", "script", "b"]
         );
     }
 
