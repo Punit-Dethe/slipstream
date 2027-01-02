@@ -8620,7 +8620,7 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
 }
 
 fn app_icon() -> slint::Image {
-    placeholder::decode_png_image(include_bytes!("../../../assets/brand/slipstream-icon-64.png"))
+    placeholder::decode_png_image(include_bytes!("../../../assets/brand/perch-24.png"))
         .unwrap_or_default()
 }
 

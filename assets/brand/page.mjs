@@ -1,4 +1,5 @@
 // The page the browser shows after signing in with Google: Perch lights up pixel by pixel.
+// And perch-24.png: the same happy face, two pixels a square, for the notice of a new version.
 //   node assets/brand/page.mjs     (needs ffmpeg)
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -39,6 +40,18 @@ const happy = [[3.5, 5.5, 0.5, 0.5], [4, 5, 1, 0.5], [5, 5.5, 0.5, 0.5], [6.5, 5
 const laugh = [[5, 6.5, 2, 0.5], [5.5, 7, 1, 0.5]].map(ink).join("");
 const shut = [[3.75, 5.5, 1.5, 0.5], [6.75, 5.5, 1.5, 0.5]].map(ink).join("");
 const small = ink([5.5, 6.75, 1, 0.5]);
+
+const happy24 = Buffer.alloc(24 * 24 * 4);
+for (let y = 0; y < 24; y++) for (let x = 0; x < 24; x++) {
+    const i = ((y >> 1) * SIDE + (x >> 1)) * 4;
+    happy24.set([...(star[i + 3] && eye(i) ? around(x >> 1, y >> 1) : star.subarray(i, i + 3)), star[i + 3]], (y * 24 + x) * 4);
+}
+const draw = (color) => ([x, y, w, h]) => {
+    for (let b = y * 2; b < (y + h) * 2; b++) for (let a = x * 2; a < (x + w) * 2; a++) happy24.set([...color, 255], (b * 24 + a) * 4);
+};
+[[5, 6.5, 0.5, 0.5], [5.5, 7, 1, 0.5], [6.5, 6.5, 0.5, 0.5], [4, 4.5, 1, 1.5], [7, 4.5, 1, 1.5]].forEach(draw([22, 20, 26]));
+[[4.5, 4.5, 0.5, 0.5], [7.5, 4.5, 0.5, 0.5]].forEach(draw([255, 255, 255]));
+execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "24x24", "-i", "-", at("perch-24.png")], { input: happy24 });
 
 const colors = ["#ff69ba", "#fe2d4c", "#fa8232", "#5fb4e6", "#73da4a"];
 const papers = Array.from({ length: 18 }, (_, i) => {

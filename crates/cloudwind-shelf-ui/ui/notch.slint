@@ -27,6 +27,9 @@ export component Notch inherits Rectangle {
     in property <length> layout-depth: body-depth;
     in property <float> reveal: 1;
     in property <float> surface-opacity: 1;
+    // White whatever the theme and the colour the user chose.
+    in property <bool> white: false;
+    private property <color> surface: root.white ? #ffffff : Theme.panel-bg;
 
     out property <bool> vertical: root.edge == NotchEdge.left || root.edge == NotchEdge.right;
     // Reserved near-edge offset at full reveal (matches ShelfWindow.near-offset).
@@ -71,14 +74,14 @@ export component Notch inherits Rectangle {
             y: root.vertical ? root.flare : 0px;
             width: root.vertical ? parent.width : max(0px, parent.width - 2 * root.flare);
             height: root.vertical ? max(0px, parent.height - 2 * root.flare) : parent.height;
-            background: Theme.panel-bg;
+            background: root.surface;
             border-top-left-radius: root.floating || root.edge == NotchEdge.bottom || root.edge == NotchEdge.right ? root.corner : 0px;
             border-top-right-radius: root.floating || root.edge == NotchEdge.bottom || root.edge == NotchEdge.left ? root.corner : 0px;
             border-bottom-left-radius: root.floating || root.edge == NotchEdge.top || root.edge == NotchEdge.right ? root.corner : 0px;
             border-bottom-right-radius: root.floating || root.edge == NotchEdge.top || root.edge == NotchEdge.left ? root.corner : 0px;
-            drop-shadow-blur: root.floating ? 9px : (Theme.is-light ? 10px : 0px);
+            drop-shadow-blur: root.floating ? 9px : (Theme.is-light || root.white ? 10px : 0px);
             drop-shadow-offset-y: root.floating ? (root.edge == NotchEdge.bottom ? 0px : 1.5px) : 0px;
-            drop-shadow-color: root.floating ? Theme.floating-shadow : Theme.docked-shadow;
+            drop-shadow-color: root.floating ? Theme.floating-shadow : root.white ? #0000001e : Theme.docked-shadow;
         }
 
         // Concave outer flares (each `flare x flare` = 16x16 logical px; static compile-time PathData).
@@ -88,49 +91,49 @@ export component Notch inherits Rectangle {
         if !root.floating && root.edge == NotchEdge.top : Path {
             x: 0px; y: 0px; width: root.flare * 17 / 16; height: root.flare;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 17; viewbox-height: 16;
-            fill: Theme.panel-bg;
+            fill: root.surface;
             commands: "M 0 0 L 17 0 L 17 16 L 16 16 C 16 7.163444 8.836556 0 0 0 Z";
         }
         if !root.floating && root.edge == NotchEdge.top : Path {
             x: parent.width - self.width; y: 0px; width: root.flare * 17 / 16; height: root.flare;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 17; viewbox-height: 16;
-            fill: Theme.panel-bg;
+            fill: root.surface;
             commands: "M 0 0 L 17 0 C 8.163444 0 1 7.163444 1 16 L 0 16 Z";
         }
         if !root.floating && root.edge == NotchEdge.bottom : Path {
             x: 0px; y: parent.height - root.flare; width: root.flare * 17 / 16; height: root.flare;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 17; viewbox-height: 16;
-            fill: Theme.panel-bg;
+            fill: root.surface;
             commands: "M 0 16 L 17 16 L 17 0 L 16 0 C 16 8.836556 8.836556 16 0 16 Z";
         }
         if !root.floating && root.edge == NotchEdge.bottom : Path {
             x: parent.width - self.width; y: parent.height - root.flare; width: root.flare * 17 / 16; height: root.flare;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 17; viewbox-height: 16;
-            fill: Theme.panel-bg;
+            fill: root.surface;
             commands: "M 0 16 L 17 16 C 8.163444 16 1 8.836556 1 0 L 0 0 Z";
         }
         if !root.floating && root.edge == NotchEdge.left : Path {
             x: 0px; y: 0px; width: root.flare; height: root.flare * 17 / 16;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 17;
-            fill: Theme.panel-bg;
+            fill: root.surface;
             commands: "M 0 0 L 0 17 L 16 17 L 16 16 C 7.163444 16 0 8.836556 0 0 Z";
         }
         if !root.floating && root.edge == NotchEdge.left : Path {
             x: 0px; y: parent.height - self.height; width: root.flare; height: root.flare * 17 / 16;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 17;
-            fill: Theme.panel-bg;
+            fill: root.surface;
             commands: "M 0 0 L 0 17 C 0 8.163444 7.163444 1 16 1 L 16 0 Z";
         }
         if !root.floating && root.edge == NotchEdge.right : Path {
             x: parent.width - root.flare; y: 0px; width: root.flare; height: root.flare * 17 / 16;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 17;
-            fill: Theme.panel-bg;
+            fill: root.surface;
             commands: "M 16 0 L 16 17 L 0 17 L 0 16 C 8.836556 16 16 8.836556 16 0 Z";
         }
         if !root.floating && root.edge == NotchEdge.right : Path {
             x: parent.width - root.flare; y: parent.height - self.height; width: root.flare; height: root.flare * 17 / 16;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 17;
-            fill: Theme.panel-bg;
+            fill: root.surface;
             commands: "M 16 0 L 16 17 C 16 8.163444 8.836556 1 0 1 L 0 0 Z";
         }
     }

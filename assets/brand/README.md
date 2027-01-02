@@ -20,6 +20,7 @@ node assets/brand/generate-icons.mjs
 | --- | --- |
 | `logo.mjs`, `generate-icons.mjs` | The star, its colours, and everything below |
 | `slipstream-star.svg` | The star alone, without paper |
+| `perch-24.png` (from `page.mjs`) | The star with its happy face, two pixels a square: the notice of a new version |
 | `slipstream-star-12.png` | One pixel a square, paper taken out: the desktop app draws its logo from it |
 | `wordmark.svg` | The name in Instrument Sans SemiBold (SIL Open Font License 1.1), -3 % spacing, as outlines |
 | `slipstream-icon-{1024,192,64}.png` | Linux packages, desktop app, Shelf, macOS menu bar |
