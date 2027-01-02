@@ -1536,23 +1536,7 @@ fn run_os_call(call: OsCall) {
     match call {
         #[cfg(windows)]
         OsCall::ShellOpen { file } => {
-            use std::iter::once;
-            use windows_sys::Win32::UI::{
-                Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL,
-            };
-            allow_foreground_handoff();
-            let op: Vec<u16> = "open".encode_utf16().chain(once(0)).collect();
-            let file: Vec<u16> = file.encode_utf16().chain(once(0)).collect();
-            unsafe {
-                ShellExecuteW(
-                    std::ptr::null_mut(),
-                    op.as_ptr(),
-                    file.as_ptr(),
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    SW_SHOWNORMAL,
-                );
-            }
+            let _ = shell_open(&file);
         }
         #[cfg(windows)]
         OsCall::ShellSelect { path, explorer_arg } => {
@@ -1609,8 +1593,55 @@ pub fn open_target(target: &str) {
     run_os_call(open_call(target));
 }
 
+#[cfg(windows)]
+fn shell_open(file: &str) -> std::io::Result<()> {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    allow_foreground_handoff();
+    let operation: Vec<_> = "open".encode_utf16().chain([0]).collect();
+    let file: Vec<_> = file.encode_utf16().chain([0]).collect();
+    let result = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), operation.as_ptr(), file.as_ptr(),
+                      std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
+    };
+    if result as isize <= 32 {
+        return Err(std::io::Error::other("Could not open the system handler"));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "shelf")]
+pub(crate) fn open_sign_in_browser(url: &str) -> std::io::Result<()> {
+    #[cfg(windows)]
+    return shell_open(url);
+    #[cfg(unix)]
+    {
+        let OsCall::Spawn { program, args } = open_call(url) else { unreachable!() };
+        let args: Vec<_> = args.iter().map(|arg| arg.as_os_str()).collect();
+        let mut child = spawn_opener(program, &args)?;
+        // Some Linux openers run the browser themselves. Do not wait for that browser to close.
+        std::thread::sleep(Duration::from_millis(100));
+        match child.try_wait()? {
+            Some(status) if !status.success() => Err(std::io::Error::other("Could not open the browser")),
+            Some(_) => Ok(()),
+            None => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                Ok(())
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 fn spawn_and_reap(program: &str, args: &[&std::ffi::OsStr]) {
+    if let Ok(mut child) = spawn_opener(program, args) {
+        let _ = child.wait();
+    }
+}
+
+#[cfg(unix)]
+fn spawn_opener(program: &str, args: &[&std::ffi::OsStr]) -> std::io::Result<std::process::Child> {
     use std::process::{Command, Stdio};
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -1619,9 +1650,7 @@ fn spawn_and_reap(program: &str, args: &[&std::ffi::OsStr]) {
     if let Some(token) = cloudwind_platform::linux::activation_token() {
         command.env("XDG_ACTIVATION_TOKEN", &token).env("DESKTOP_STARTUP_ID", token);
     }
-    if let Ok(mut child) = command.spawn() {
-        let _ = child.wait();
-    }
+    command.spawn()
 }
 
 #[cfg(all(target_os = "linux", feature = "shelf"))]

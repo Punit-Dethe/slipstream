@@ -141,10 +141,17 @@ fn claim() {
 }
 
 /// Do what this start was asked for, and answer later ones until the process ends.
-pub(crate) fn serve(runtime: &Arc<Runtime>, has_ui: bool) {
-    if let Some(first) = FIRST.get() {
-        set_token(&std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default());
-        perform(runtime, has_ui, *first);
+pub(crate) fn serve(runtime: &Arc<Runtime>, has_ui: bool, first_start: bool) {
+    let first = FIRST.get().copied();
+    if first_start || first.is_some() {
+        let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
+        set_token(&token);
+        let welcomed = first_start && has_ui && desktop_launch::open_welcome(runtime);
+        if let Some(request) = after_welcome(first_start, welcomed, first) {
+            set_token(&token);
+            perform(runtime, has_ui, request);
+        }
+        set_token("");
     }
     let Some(listener) = LISTENER.get() else { return };
     let runtime = Arc::downgrade(runtime);
@@ -179,8 +186,13 @@ pub(crate) fn first_start() {
     if let Err(error) = crate::autostart::set_enabled(true, None) {
         eprintln!("warning: Perch will not start at login: {error:#}");
     }
-    if desktop_launch::desktop_exe_near_current().is_none() {
-        let _ = FIRST.set(Request::Shelf);
+}
+
+fn after_welcome(first_start: bool, welcomed: bool, request: Option<Request>) -> Option<Request> {
+    match (first_start, welcomed) {
+        (true, true) => None,
+        (true, false) => Some(Request::Shelf),
+        _ => request,
     }
 }
 
@@ -233,7 +245,16 @@ pub(crate) fn perform(runtime: &Arc<Runtime>, has_ui: bool, request: Request) {
 
 #[cfg(test)]
 mod tests {
-    use super::Request;
+    use super::{after_welcome, Request};
+
+    #[test]
+    fn desktop_launch_welcome_takes_the_place_of_the_first_launcher_request() {
+        for request in [None, Some(Request::Open), Some(Request::Send), Some(Request::Shelf)] {
+            assert_eq!(after_welcome(true, true, request), None);
+            assert_eq!(after_welcome(true, false, request), Some(Request::Shelf));
+            assert_eq!(after_welcome(false, false, request), request);
+        }
+    }
 
     #[test]
     fn the_launcher_entries_name_requests_we_know() {

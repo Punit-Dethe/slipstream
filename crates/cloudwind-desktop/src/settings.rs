@@ -2,8 +2,8 @@
 //! session activity log. The desktop app is the only Cloudwind UI (the web dashboard is retired).
 
 use std::{
-    cell::RefCell,
-    collections::BTreeMap,
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, VecDeque},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -25,7 +25,7 @@ const ACTIVITY_ROWS: usize = 8;
 /// Wayland portal capture slots (matches the agent).
 const PORTAL_SLOTS: usize = 3;
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 struct SettingsPayload {
     firewall_warning: Option<String>,
     #[serde(default)]
@@ -79,7 +79,7 @@ struct CollectionKeys {
     keep_out_of_all: bool,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 struct ShelfPayload {
     #[serde(default)]
     enabled: bool,
@@ -156,7 +156,7 @@ struct ShelfPayload {
     excluded_apps: Vec<String>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 struct RetentionPayload {
     #[serde(default)]
     clipboard_max_items: usize,
@@ -329,6 +329,7 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_shelf_position(move |edge| {
+            if setup_change(&weak, &api, SetupChoice::Position(edge.to_string())) { return; }
             let edge = edge.to_string();
             if let Some(w) = weak.upgrade() {
                 w.global::<SettingsState>()
@@ -345,6 +346,7 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_shelf_style(move |style| {
+            if setup_change(&weak, &api, SetupChoice::Style(normalize_shelf_style(&style))) { return; }
             let style = normalize_shelf_style(&style).to_owned();
             if let Some(w) = weak.upgrade() {
                 w.global::<SettingsState>()
@@ -361,6 +363,7 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_shelf_appearance(move |appearance| {
+            if setup_change(&weak, &api, SetupChoice::Appearance(normalize_shelf_appearance(&appearance))) { return; }
             let appearance = normalize_shelf_appearance(&appearance).to_owned();
             if let Some(w) = weak.upgrade() {
                 w.global::<SettingsState>()
@@ -396,6 +399,7 @@ pub fn attach(window: &MainWindow, api: Api) {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_shelf_breadth(move |breadth| {
             let clamped = breadth.clamp(0, 100) as u8;
+            if setup_change(&weak, &api, SetupChoice::Breadth(clamped)) { return; }
             if let Some(w) = weak.upgrade() {
                 w.global::<SettingsState>()
                     .set_shelf_breadth(clamped as i32);
@@ -501,6 +505,7 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_hover_open_enabled(move |v| {
+            if setup_change(&weak, &api, SetupChoice::Hover(v)) { return; }
             patch(
                 weak.clone(),
                 api.clone(),
@@ -597,6 +602,7 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_clipboard_capture(move |v| {
+            if setup_change(&weak, &api, SetupChoice::Capture(v)) { return; }
             patch(
                 weak.clone(),
                 api.clone(),
@@ -648,6 +654,7 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_detect_secrets(move |v| {
+            if setup_change(&weak, &api, SetupChoice::Secrets(v)) { return; }
             patch(
                 weak.clone(),
                 api.clone(),
@@ -850,6 +857,7 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_start_on_login(move |v| {
+            if setup_change(&weak, &api, SetupChoice::Login(v)) { return; }
             patch(
                 weak.clone(),
                 api.clone(),
@@ -932,6 +940,25 @@ pub fn attach(window: &MainWindow, api: Api) {
 
 pub fn refresh(window: &MainWindow) {
     window.global::<SettingsState>().invoke_refresh();
+}
+
+pub fn setup_entering(window: &MainWindow) {
+    if SETUP_PENDING.with_borrow(VecDeque::is_empty) {
+        SETUP_REVISION.set(SETUP_REVISION.get().wrapping_add(1));
+        window.global::<SettingsState>().set_settings_loaded(false);
+        SETUP_BASE.with_borrow_mut(|base| *base = None);
+    }
+}
+
+pub fn setup_left() {
+    if SETUP_PENDING.with_borrow(VecDeque::is_empty) {
+        SETUP_BASE.with_borrow_mut(|base| *base = None);
+    }
+}
+
+/// The window can close immediately. Let the agent finish any choices already made.
+pub fn finish() {
+    SETUP_WRITES.with(crate::setup::Serial::finish);
 }
 
 pub fn refresh_activity(window: &MainWindow, api: Api) {
@@ -1071,21 +1098,214 @@ fn recorded_spec(
         .map_err(|_| "That key cannot be used in a shortcut.")
 }
 
+enum SetupChoice {
+    Position(String),
+    Style(&'static str),
+    Appearance(&'static str),
+    Breadth(u8),
+    Hover(bool),
+    Capture(bool),
+    Secrets(bool),
+    Login(bool),
+}
+
+impl SetupChoice {
+    fn supported(&self, s: &SettingsState<'_>) -> bool {
+        if matches!(self, Self::Login(_)) {
+            return true;
+        }
+        s.get_shelf_available() && match self {
+            Self::Position(edge) => match edge.as_str() {
+                "top" => s.get_shelf_allow_top(),
+                "bottom" => s.get_shelf_allow_bottom(),
+                "left" => s.get_shelf_allow_left(),
+                "right" => s.get_shelf_allow_right(),
+                _ => false,
+            },
+            Self::Hover(_) => s.get_supports_hover(),
+            _ => true,
+        }
+    }
+
+    fn body(&self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            Self::Position(v) => json!({"shelf": {"position": v}}),
+            Self::Style(v) => json!({"shelf": {"style": v}}),
+            Self::Appearance(v) => json!({"shelf": {"appearance": v}}),
+            Self::Breadth(v) => json!({"shelf": {"shelf_breadth": v}}),
+            Self::Hover(v) => json!({"shelf": {"hover_open_enabled": v}}),
+            Self::Capture(v) => json!({"shelf": {"clipboard_capture": v}}),
+            Self::Secrets(v) => json!({"shelf": {"detect_secrets": v}}),
+            Self::Login(v) => json!({"start_on_login": v}),
+        }
+    }
+
+    fn show(&self, s: &SettingsState<'_>) {
+        match self {
+            Self::Position(v) => s.set_shelf_position(v.as_str().into()),
+            Self::Style(v) => s.set_shelf_style((*v).into()),
+            Self::Appearance(v) => s.set_shelf_appearance((*v).into()),
+            Self::Breadth(v) => s.set_shelf_breadth(i32::from(*v)),
+            Self::Hover(v) => s.set_hover_open_enabled(*v),
+            Self::Capture(v) => s.set_clipboard_capture(*v),
+            Self::Secrets(v) => s.set_detect_secrets(*v),
+            Self::Login(v) => s.set_start_on_login(*v),
+        }
+    }
+}
+
+thread_local! {
+    static SETUP_BASE: RefCell<Option<SettingsPayload>> = const { RefCell::new(None) };
+    static SETUP_PENDING: RefCell<VecDeque<SetupChoice>> = const { RefCell::new(VecDeque::new()) };
+    static SETUP_WRITES: crate::setup::Serial = Default::default();
+    static SETUP_REVISION: Cell<u64> = const { Cell::new(0) };
+    static SETUP_READING: Cell<bool> = const { Cell::new(false) };
+}
+
+fn setup_change(weak: &Weak<MainWindow>, api: &Api, choice: SetupChoice) -> bool {
+    let Some(w) = weak.upgrade() else { return false };
+    if w.get_page() != crate::welcome::PAGE {
+        return false;
+    }
+    let s = w.global::<SettingsState>();
+    if !s.get_settings_loaded() || w.get_agent_offline() || !choice.supported(&s) {
+        return true;
+    }
+    SETUP_REVISION.set(SETUP_REVISION.get().wrapping_add(1));
+    choice.show(&s);
+    let body = choice.body();
+    SETUP_PENDING.with_borrow_mut(|pending| pending.push_back(choice));
+    let weak = weak.clone();
+    let api = api.clone();
+    SETUP_WRITES.with(|writes| writes.send(move || {
+        let result = api.post("/api/settings", &body);
+        let _ = weak.upgrade_in_event_loop(move |w| setup_saved(&w, result));
+    }));
+    true
+}
+
+fn setup_saved(w: &MainWindow, result: anyhow::Result<SettingsPayload>) {
+    SETUP_PENDING.with_borrow_mut(|pending| pending.pop_front());
+    let failed = result.is_err();
+    let snapshot = match result {
+        Ok(snapshot) => Some(snapshot),
+        Err(error) => {
+            crate::notifications::show(&w.as_weak(), format!("Couldn't save the setting. {error}"), true);
+            None
+        }
+    };
+    let show = SETUP_BASE.with_borrow_mut(|base| {
+        if let Some(snapshot) = snapshot {
+            *base = Some(snapshot);
+        }
+        base.clone()
+    });
+    if let Some(snapshot) = show {
+        apply_settings(w, snapshot);
+    }
+    let s = w.global::<SettingsState>();
+    SETUP_PENDING.with_borrow(|pending| {
+        for choice in pending {
+            choice.show(&s);
+        }
+    });
+    if w.get_page() != crate::welcome::PAGE {
+        setup_left();
+    } else if failed && SETUP_PENDING.with_borrow(VecDeque::is_empty) && !w.get_agent_offline() {
+        refresh(w);
+    }
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+
+    fn app() -> MainWindow {
+        slint::platform::set_platform(Box::new(crate::accessibility_tests::Headless)).unwrap();
+        let window = MainWindow::new().unwrap();
+        window.set_page(crate::welcome::PAGE.into());
+        setup_entering(&window);
+        window
+    }
+
+    #[test]
+    fn onboarding_cannot_commit_defaults_or_unsupported_choices() {
+        let window = app();
+        let state = window.global::<SettingsState>();
+        let api = Api::new("http://127.0.0.1:1");
+        let weak = window.as_weak();
+        assert!(!state.get_settings_loaded());
+        assert!(setup_change(&weak, &api, SetupChoice::Login(true)));
+        assert!(!state.get_start_on_login());
+
+        state.set_settings_loaded(true);
+        state.set_shelf_allow_left(false);
+        state.set_supports_hover(false);
+        assert!(setup_change(&weak, &api, SetupChoice::Position("left".into())));
+        assert_ne!(state.get_shelf_position(), "left");
+        assert!(setup_change(&weak, &api, SetupChoice::Hover(false)));
+        assert!(state.get_hover_open_enabled());
+        assert!(SETUP_PENDING.with_borrow(VecDeque::is_empty));
+    }
+
+    #[test]
+    fn onboarding_rollback_keeps_newer_choices_until_their_own_answer() {
+        let window = app();
+        let state = window.global::<SettingsState>();
+        let initial = SettingsPayload {
+            shelf: Some(ShelfPayload { clipboard_capture: true, ..Default::default() }),
+            ..Default::default()
+        };
+        SETUP_BASE.replace(Some(initial.clone()));
+        apply_settings(&window, initial.clone());
+        SETUP_PENDING.with_borrow_mut(|pending| {
+            pending.extend([SetupChoice::Capture(false), SetupChoice::Login(true)]);
+            for choice in pending {
+                choice.show(&state);
+            }
+        });
+        assert!(!state.get_clipboard_capture());
+        assert!(state.get_start_on_login());
+        setup_saved(&window, Err(anyhow::anyhow!("testing a rejected save")));
+        assert!(state.get_clipboard_capture());
+        assert!(state.get_start_on_login());
+        setup_saved(&window, Ok(SettingsPayload { start_on_login: true, ..initial }));
+        assert!(state.get_clipboard_capture());
+        assert!(state.get_start_on_login());
+        assert!(SETUP_PENDING.with_borrow(VecDeque::is_empty));
+    }
+}
+
 fn fetch_all(weak: Weak<MainWindow>, api: Api) {
+    let setup = weak.upgrade().is_some_and(|w| w.get_page() == crate::welcome::PAGE);
+    if setup && (!SETUP_PENDING.with_borrow(VecDeque::is_empty) || SETUP_READING.replace(true)) {
+        return;
+    }
+    let started = SETUP_REVISION.get();
     thread::spawn(move || {
         let settings: anyhow::Result<SettingsPayload> = api.get("/api/settings");
-        let status: anyhow::Result<StatusPayload> = api.get("/api/status");
+        let status = (!setup).then(|| api.get::<StatusPayload>("/api/status"));
         let _ = slint::invoke_from_event_loop(move || {
+            if setup {
+                SETUP_READING.set(false);
+            }
             let Some(w) = weak.upgrade() else { return };
             let state = w.global::<SettingsState>();
-            match settings {
-                Ok(snap) => {
-                    state.set_load_error("".into());
-                    apply_settings(&w, snap);
+            if SETUP_REVISION.get() == started && SETUP_PENDING.with_borrow(VecDeque::is_empty) {
+                match settings {
+                    Ok(snap) => {
+                        state.set_load_error("".into());
+                        if w.get_page() == crate::welcome::PAGE {
+                            SETUP_BASE.with_borrow_mut(|base| *base = Some(snap.clone()));
+                        }
+                        apply_settings(&w, snap);
+                        state.set_settings_loaded(true);
+                    }
+                    Err(err) => state.set_load_error(err.to_string().into()),
                 }
-                Err(err) => state.set_load_error(err.to_string().into()),
             }
-            if let Ok(st) = status {
+            if let Some(Ok(st)) = status {
                 apply_status(&w, st);
             }
         });

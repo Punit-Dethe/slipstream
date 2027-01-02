@@ -1177,8 +1177,13 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
 
     drop(startup_guard);
 
-    if opts.first_start && desktop_launch::desktop_exe_near_current().is_some() {
-        desktop_launch::open_desktop(&rt, Some("welcome"));
+    #[cfg(not(all(target_os = "linux", feature = "shelf")))]
+    if opts.first_start {
+        desktop_launch::open_welcome(&rt);
+    }
+    #[cfg(all(target_os = "linux", feature = "shelf"))]
+    if !opts.no_tray {
+        linux_remote::serve(&rt, ui_server.is_some(), opts.first_start);
     }
 
     let mut maintenance_handle = Some(maintenance_handle);
@@ -1337,7 +1342,8 @@ fn run_app_action(
     };
     let custom_config = is_custom_config(config.as_deref());
     let path = config.map_or_else(default_config_path, Ok)?;
-    let first_start = !custom_config && ensure_default_config(&path)?;
+    let state_dir = state_dir_for(&path, custom_config)?;
+    let first_start = prepare_desktop_profile(&path, &state_dir, custom_config)?;
     #[cfg(all(target_os = "linux", feature = "shelf"))]
     if first_start {
         linux_remote::first_start();
@@ -1346,7 +1352,7 @@ fn run_app_action(
     daemon(
         cfg,
         key,
-        state_dir_for(&path, custom_config)?,
+        state_dir,
         RunOpts {
             config_path: path,
             bind: "0.0.0.0",
@@ -1357,6 +1363,14 @@ fn run_app_action(
             first_start,
         },
     )
+}
+
+fn prepare_desktop_profile(config: &Path, state: &Path, custom_config: bool) -> Result<bool> {
+    if custom_config {
+        return Ok(false);
+    }
+    Ok(ensure_default_config(config)?
+        && !state.try_exists().with_context(|| format!("could not check {state:?}"))?)
 }
 
 /// Pass a shortcut on to the running Slipstream. The desktop starts this for every key press, so

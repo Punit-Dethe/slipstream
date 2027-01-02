@@ -419,7 +419,7 @@ mod tests {
 
     #[test]
     fn page_code_roundtrips_and_defaults_to_library() {
-        for page in ["library", "send", "settings", "shortcuts", QUIT] {
+        for page in ["library", "send", "settings", "shortcuts", crate::welcome::PAGE, QUIT] {
             assert_eq!(code_to_page(page_to_code(page)), page);
         }
         assert_eq!(normalize_page("devices"), "send");
