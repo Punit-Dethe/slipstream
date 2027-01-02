@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand/slipstream-banner.png" width="300" alt="Perch">
+  <img src="docs/screenshots/readme/perch.jpg" width="100%" alt="Perch: the Shelf at the top of the screen, above a sunny meadow with the star and the name">
 </p>
 
 <p align="center">
@@ -13,10 +13,6 @@
   <a href="docs/FEATURES.md"><strong>Full Feature Guide</strong></a>
   &nbsp;·&nbsp;
   <a href="docs/DEVELOPMENT.md"><strong>Build from Source</strong></a>
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/readme/01_hero_shelf.png" width="100%" alt="Perch top-docked Shelf showing NASA's Cosmic Cliffs nebula photo, a coral colour swatch, a Linear link, a masked API key, a Coldplay link preview, and a JSON file">
 </p>
 
 Save anything you copy, find it in a second, and have it on all your devices. **No account, no subscription, and almost no RAM.**
