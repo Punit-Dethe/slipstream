@@ -158,6 +158,8 @@ struct Controller {
     attempt: Cell<u64>,
     session: RefCell<Option<String>>,
     card_request: Cell<bool>,
+    card_open: Cell<bool>,
+    pair_requests: crate::setup::Serial,
     last_joined_seq: Cell<u64>,
     /// Latest successful `/api/peers` snapshot (`None` until loaded or when 404).
     last_snapshot: RefCell<Option<Snapshot>>,
@@ -193,6 +195,8 @@ pub fn attach(window: &MainWindow, api: Api) {
         attempt: Cell::new(0),
         session: RefCell::new(None),
         card_request: Cell::new(false),
+        card_open: Cell::new(false),
+        pair_requests: Default::default(),
         last_joined_seq: Cell::new(0),
         last_snapshot: RefCell::new(None),
         fallback_this_name: RefCell::new(String::new()),
@@ -248,6 +252,19 @@ pub fn set_visible(visible: bool) {
             c.poll.stop();
             c.close_add(w);
         }
+    });
+}
+
+pub fn close_add() {
+    with(Controller::close_add);
+}
+
+pub fn finish() {
+    with(|controller, window| {
+        controller.visible.set(false);
+        controller.poll.stop();
+        controller.close_add(window);
+        controller.pair_requests.finish();
     });
 }
 
@@ -310,6 +327,9 @@ impl Controller {
         revision: u64,
         result: Result<Snapshot, CallError>,
     ) {
+        if !self.visible.get() {
+            return;
+        }
         let s = w.global::<ComputersState>();
         if revision != self.revision.get() {
             self.schedule(POLL_AGAIN);
@@ -387,7 +407,7 @@ impl Controller {
             self.clock.stop();
         } else if !self.clock.running() {
             self.clock.start(TimerMode::Repeated, POLL_PAIRING, || {
-                with(|controller, window| controller.fetch_card(window, false, false));
+                with(|controller, window| controller.fetch_card(window, !controller.card_open.get(), false));
             });
         }
     }
@@ -408,7 +428,7 @@ impl Controller {
         }
         let attempt = self.attempt.get();
         let api = self.api.clone();
-        thread::spawn(move || {
+        self.pair_requests.send(move || {
             let (path, body) = if opening {
                 ("/api/peers/add/open", Some(json!({ "fresh": fresh })))
             } else {
@@ -417,19 +437,14 @@ impl Controller {
             let result: Result<Invitation, CallError> = api.call(path, body.as_ref(), GET_TIMEOUT);
             let _ = slint::invoke_from_event_loop(move || {
                 with(|c, w| {
-                    c.card_request.set(false);
                     if c.attempt.get() != attempt {
-                        if opening
-                            && result.is_ok()
-                            && w.global::<ComputersState>().get_add_mode() != "show"
-                        {
-                            c.close_invitation();
-                        }
                         return;
                     }
+                    c.card_request.set(false);
                     let state = w.global::<DevicesState>();
                     match result {
                         Ok(card) => {
+                            c.card_open.set(true);
                             if card.joined_seq > c.last_joined_seq.get() {
                                 c.last_joined_seq.set(card.joined_seq);
                                 if let Some(name) = card.joined.as_deref() {
@@ -451,8 +466,8 @@ impl Controller {
                                     .unwrap_or_default()
                                     .into(),
                             );
-                            if !card.replacing
-                                && state.get_pair_display_code() != card.code.as_str()
+                            if !card.replacing && (state.get_pair_display_code() != card.code.as_str()
+                                || state.get_pair_code() != card.qr.as_str())
                             {
                                 if let Some(qr) = crate::devices::render_qr_image(&card.qr, 6) {
                                     state.set_pair_qr(qr);
@@ -463,9 +478,16 @@ impl Controller {
                             }
                             state.set_pair_error("".into());
                         }
-                        Err(_) => state.set_pair_error(
-                            "Couldn't open Add a device. Close it and try again.".into(),
-                        ),
+                        Err(error) => {
+                            if matches!(error, CallError::Status { code: 404, .. }) {
+                                c.card_open.set(false);
+                            }
+                            state.set_pair_available(false);
+                            state.set_pair_qr(Default::default());
+                            state.set_pair_code("".into());
+                            state.set_pair_display_code("".into());
+                            state.set_pair_error("Couldn't load the pairing code. Trying again…".into());
+                        }
                     }
                 })
             });
@@ -474,7 +496,7 @@ impl Controller {
 
     fn close_invitation(&self) {
         let api = self.api.clone();
-        thread::spawn(move || {
+        self.pair_requests.send(move || {
             let _ = api.post_empty("/api/peers/add/close");
         });
     }
@@ -617,6 +639,8 @@ impl Controller {
 
     fn close_add(&self, w: &MainWindow) {
         self.attempt.set(self.attempt.get() + 1);
+        self.card_request.set(false);
+        self.card_open.set(false);
         let s = w.global::<ComputersState>();
         if s.get_add_mode() == "show" {
             self.close_invitation();
@@ -670,7 +694,7 @@ impl Controller {
         s.set_pair_action("".into());
         let attempt = self.attempt.get();
         let api = self.api.clone();
-        thread::spawn(move || {
+        self.pair_requests.send(move || {
             let result: Result<CodeAccepted, CallError> = api.call(
                 "/api/peers/add/enter",
                 Some(&json!({ "code": code, "address": address })),
@@ -718,7 +742,7 @@ impl Controller {
         s.set_pair_busy(true);
         let attempt = self.attempt.get();
         let api = self.api.clone();
-        thread::spawn(move || {
+        self.pair_requests.send(move || {
             let result: Result<Paired, CallError> = api.call(
                 "/api/peers/add/join",
                 Some(&json!({ "session": session })),
@@ -789,7 +813,7 @@ impl Controller {
     fn cancel_entry(&self) {
         self.session.take();
         let api = self.api.clone();
-        thread::spawn(move || {
+        self.pair_requests.send(move || {
             let _ = api.post_empty("/api/peers/add/cancel");
         });
     }

@@ -1,6 +1,7 @@
 //! Devices page controller: This device name, fallback phones & pairing QR.
 
 use std::{
+    sync::{atomic::{AtomicBool, Ordering}, Arc},
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -82,8 +83,9 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let weak = weak.clone();
         let api = api.clone();
+        let fetching = Arc::new(AtomicBool::new(false));
         state.on_refresh(move || {
-            fetch_devices(weak.clone(), api.clone());
+            fetch_devices(weak.clone(), api.clone(), fetching.clone());
         });
     }
 
@@ -196,13 +198,22 @@ pub fn refresh(window: &MainWindow) {
     window.global::<DevicesState>().invoke_refresh();
 }
 
-fn fetch_devices(weak: Weak<MainWindow>, api: Api) {
+fn fetch_devices(weak: Weak<MainWindow>, api: Api, fetching: Arc<AtomicBool>) {
     let Some(w) = weak.upgrade() else { return };
+    if fetching.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let setup = w.get_page() == crate::welcome::PAGE;
     let revision = w.global::<DevicesState>().get_pc_name_revision();
     thread::spawn(move || {
         let res: anyhow::Result<DevicesPayload> = api.get("/api/devices");
-        let _ = slint::invoke_from_event_loop(move || {
+        let in_callback = fetching.clone();
+        if slint::invoke_from_event_loop(move || {
+            in_callback.store(false, Ordering::Relaxed);
             let Some(w) = weak.upgrade() else { return };
+            if setup && (w.get_page() != crate::welcome::PAGE || !crate::welcome::on_devices(&w)) {
+                return;
+            }
             let state = w.global::<DevicesState>();
             match res {
                 Ok(data) => {
@@ -221,7 +232,9 @@ fn fetch_devices(weak: Weak<MainWindow>, api: Api) {
                     state.set_load_error(err.to_string().into())
                 }
             }
-        });
+        }).is_err() {
+            fetching.store(false, Ordering::Relaxed);
+        }
     });
 }
 

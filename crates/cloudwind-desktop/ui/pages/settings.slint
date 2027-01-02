@@ -43,6 +43,7 @@ export struct ShortcutRowView {
 }
 
 export global SettingsState {
+    in property <bool> settings-loaded;
     // Shelf
     in-out property <bool> shelf-available: true;
     in-out property <string> shelf-health-banner: "";
@@ -165,6 +166,7 @@ export global SettingsState {
         return false;
     }
     callback cloud-switch(bool);
+    callback cloud-review-switch();
     callback cloud-restore();
     callback cloud-refresh();
     callback cloud-action(string);

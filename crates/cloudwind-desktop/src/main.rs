@@ -13,6 +13,7 @@ mod notifications;
 mod prefs;
 mod send;
 mod settings;
+mod setup;
 mod cloud_backup;
 mod copy_dialog;
 mod single_instance;
@@ -49,6 +50,8 @@ fn main() -> anyhow::Result<()> {
         }
     }
     let page = single_instance::normalize_page(&page).to_string();
+    #[cfg(unix)]
+    let first_is_setup = page == welcome::PAGE;
     let api = api::Api::new(api_base.clone());
 
     #[allow(unused_mut)]
@@ -71,6 +74,7 @@ fn main() -> anyhow::Result<()> {
         // drop target (files, text, links, and images) owns the window.
         slint::BackendSelector::new()
             .backend_name("winit".into())
+            .with_winit_custom_application_handler(window_size::Startup)
             .with_winit_window_attributes_hook(|attrs| attrs.with_drag_and_drop(false))
             .select()?;
     }
@@ -94,9 +98,10 @@ fn main() -> anyhow::Result<()> {
         slint::BackendSelector::new()
             .backend_name("winit".into())
             .with_winit_event_loop_builder(builder)
-            .with_winit_window_attributes_hook(|attrs| {
+            .with_winit_custom_application_handler(window_size::Startup)
+            .with_winit_window_attributes_hook(move |attrs| {
                 attrs
-                    .with_theme(Some(Theme::Dark))
+                    .with_theme(Some(if first_is_setup { Theme::Light } else { Theme::Dark }))
                     .with_titlebar_transparent(true)
                     .with_fullsize_content_view(true)
                     .with_title_hidden(true)
@@ -118,13 +123,14 @@ fn main() -> anyhow::Result<()> {
         slint::BackendSelector::new()
             .backend_name("winit".into())
             .with_winit_event_loop_builder(builder)
-            .with_winit_window_attributes_hook(|attrs| {
+            .with_winit_custom_application_handler(window_size::Startup)
+            .with_winit_window_attributes_hook(move |attrs| {
                 attrs
                     .with_decorations(false)
                     .with_resizable(true)
                     .with_title("Perch")
                     .with_name("app.slipstream.agent", "slipstream")
-                    .with_theme(Some(Theme::Dark))
+                    .with_theme(Some(if first_is_setup { Theme::Light } else { Theme::Dark }))
             })
             .select()?;
         // The hook above is for the first window only (see `raise_wayland_window`).
@@ -161,7 +167,7 @@ fn main() -> anyhow::Result<()> {
     prefs::attach(&window);
     show_page(&window, &page);
 
-    let library_controller = library::install(&window, library_backend, library::event_loop_poster());
+    let library_controller = std::rc::Rc::new(std::cell::OnceCell::new());
 
     titlebar::attach(&window);
     send::attach(&window, api.clone());
@@ -172,20 +178,38 @@ fn main() -> anyhow::Result<()> {
 
     {
         let weak = window.as_weak();
+        let in_setup = std::cell::Cell::new(false);
+        let library_controller = library_controller.clone();
         window.on_page_changed(move |next| {
             let Some(w) = weak.upgrade() else { return };
-            if next == welcome::PAGE {
+            let setup = next == welcome::PAGE;
+            #[cfg(any(windows, target_os = "linux"))]
+            setup::drops::set_welcome(setup);
+            let was_setup = in_setup.replace(setup);
+            if setup && !was_setup {
+                settings::setup_entering(&w);
                 welcome::enter(&w);
-            } else {
+            } else if was_setup && !setup {
+                computers::close_add();
                 welcome::leave(&w);
+                settings::setup_left();
+            }
+            if !setup {
+                library_controller.get_or_init(|| {
+                    library::install(&w, library_backend.clone(), library::event_loop_poster())
+                });
             }
             window_size::page_shown(&w, &next);
-            if w.get_agent_offline() { return; }
-            w.global::<SettingsState>().set_recording(false);
-            computers::set_visible(next == "send" || (next == welcome::PAGE && welcome::on_devices(&w)));
+            let state = w.global::<SettingsState>();
+            if state.get_recording() {
+                state.invoke_set_recording(false);
+            }
+            let online = !w.get_agent_offline();
+            computers::set_visible(online && (next == "send" || (setup && welcome::on_devices(&w))));
             if next != "library" {
                 library::leaving();
             }
+            if !online { return; }
             match next.as_str() {
                 "send" => {
                     send::refresh(&w);
@@ -203,17 +227,13 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
-    // Opened only for the first setup: it closes when that is done.
-    let only_setup = std::cell::Cell::new(page == welcome::PAGE);
-    let go_to = |window: &MainWindow, page: &str| {
-        show_page(window, page);
-        window.invoke_page_changed(window.get_page());
-    };
     welcome::attach(&window, move |window, library| {
-        if only_setup.replace(false) && !library {
-            let _ = slint::quit_event_loop();
-        } else {
-            go_to(window, "library");
+        if window.get_page() == welcome::PAGE {
+            if library {
+                go_to(window, "library");
+            } else {
+                close_window(window);
+            }
         }
     });
     {
@@ -221,6 +241,16 @@ fn main() -> anyhow::Result<()> {
         window.global::<SettingsState>().on_run_setup(move || {
             if let Some(window) = weak.upgrade() {
                 go_to(&window, welcome::PAGE);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.global::<SettingsState>().on_cloud_review_switch(move || {
+            if let Some(w) = weak.upgrade().filter(|w| w.get_page() == welcome::PAGE
+                && w.global::<SettingsState>().get_cloud_switching()) {
+                w.global::<SyncState>().set_drive_open(true);
+                go_to(&w, "send");
             }
         });
     }
@@ -257,6 +287,10 @@ fn main() -> anyhow::Result<()> {
                         let _ = weak.upgrade_in_event_loop(|w| {
                             w.set_agent_message("Start it again to manage your devices and settings.".into());
                             w.set_agent_offline(true);
+                            if w.get_page() == welcome::PAGE {
+                                w.global::<SettingsState>().set_settings_loaded(false);
+                            }
+                            computers::set_visible(false);
                         });
                     }
                 });
@@ -270,6 +304,9 @@ fn main() -> anyhow::Result<()> {
                 }
                 "settings" => settings::refresh_activity(&w, api.clone()),
                 welcome::PAGE => {
+                    if !w.global::<SettingsState>().get_settings_loaded() {
+                        settings::refresh(&w);
+                    }
                     if welcome::on_devices(&w) {
                         devices::refresh(&w);
                         cloud_backup::refresh(&w);
@@ -293,7 +330,8 @@ fn main() -> anyhow::Result<()> {
         cloudwind_platform::linux::set_ui_runner(|work| {
             let _ = slint::invoke_from_event_loop(work);
         });
-        DROP_SINK.set(Some(send::create_drop_sink(&window, api.clone())));
+        let sink = setup::drops::Guarded(send::create_drop_sink(&window, api.clone()));
+        DROP_SINK.set(Some(std::sync::Arc::new(sink)));
         register_drops(&window);
     }
 
@@ -316,13 +354,13 @@ fn main() -> anyhow::Result<()> {
                             let weak = weak_act.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(w) = weak.upgrade() {
-                                    show_page(&w, target_page);
-                                    w.invoke_page_changed(w.get_page());
+                                    go_to(&w, target_page);
                                 }
                             });
                         });
                     }
-                    let sink = send::create_drop_sink(&win_bg, api_bg);
+                    let sink = setup::drops::Guarded(send::create_drop_sink(&win_bg, api_bg));
+                    let sink = std::sync::Arc::new(sink);
                     if let Ok(guard) = cloudwind_platform::register_drop_target(&handle, sink) {
                         *slot_bg.borrow_mut() = Some(guard);
                     }
@@ -355,16 +393,17 @@ fn main() -> anyhow::Result<()> {
                 let weak = weak_act.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = weak.upgrade() {
-                        show_page(&w, target_page);
-                        w.invoke_page_changed(w.get_page());
                         w.window().set_minimized(false);
+                        #[cfg(target_os = "linux")]
+                        let setup_changed = (w.get_page() == welcome::PAGE) != (target_page == welcome::PAGE);
+                        go_to(&w, target_page);
                         w.window().with_winit_window(|ww| {
                             #[cfg(target_os = "macos")]
                             titlebar::raise_macos_window(ww);
                             ww.focus_window();
                         });
                         #[cfg(target_os = "linux")]
-                        raise_wayland_window(&w, _token);
+                        raise_wayland_window(&w, _token, setup_changed);
                     }
                 });
             });
@@ -376,12 +415,14 @@ fn main() -> anyhow::Result<()> {
         window.window().on_winit_window_event(move |_, event| {
 
             if let Some(w) = weak.upgrade() {
-                if let slint::winit_030::winit::event::WindowEvent::ScaleFactorChanged {
-                    scale_factor,
-                    ..
-                } = event
-                {
-                    lib_for_events.set_scale(*scale_factor as f32);
+                use slint::winit_030::winit::event::WindowEvent;
+                if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = event {
+                    if let Some(library) = lib_for_events.get() {
+                        library.set_scale(*scale_factor as f32);
+                    }
+                }
+                if matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_)) {
+                    window_size::remember_normal(&w);
                 }
                 let mut current = modifiers.get();
                 let captured = settings::handle_shortcut_event(&w, event, &mut current);
@@ -410,7 +451,7 @@ fn main() -> anyhow::Result<()> {
                         // Slint's own answer is one event behind.
                         let maximized = w.window().with_winit_window(|w| w.is_maximized());
                         let maximized = maximized.unwrap_or_default();
-                        if !maximized {
+                        if !maximized && size.width > 0 && size.height > 0 {
                             NORMAL_SIZE.set(Some(slint::PhysicalSize::new(size.width, size.height)));
                         }
                         w.global::<TitleBarState>().set_maximized(maximized);
@@ -425,26 +466,52 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
-    #[cfg(not(target_os = "linux"))]
-    window.run()?;
-    // `raise_wayland_window` closes the window for a moment: that must not end the program.
-    #[cfg(target_os = "linux")]
     {
-        window.window().on_close_requested(|| {
+        let weak = window.as_weak();
+        window.window().on_close_requested(move || {
+            if let Some(w) = weak.upgrade() {
+                prepare_close(&w);
+            }
+            // Wayland can briefly hide the window to raise it again.
+            #[cfg(target_os = "linux")]
             let _ = slint::quit_event_loop();
             slint::CloseRequestResponse::HideWindow
         });
+    }
+    #[cfg(not(target_os = "linux"))]
+    window.run()?;
+    #[cfg(target_os = "linux")]
+    {
         window.show()?;
         slint::run_event_loop_until_quit()?;
     }
+    prepare_close(&window);
     library::finish();
-    let add_mode = window.global::<ComputersState>().get_add_mode();
-    if add_mode == "show" {
-        let _ = api.post_empty("/api/peers/add/close");
-    } else if add_mode == "enter" {
-        let _ = api.post_empty("/api/peers/add/cancel");
-    }
+    computers::finish();
+    settings::finish();
     Ok(())
+}
+
+fn go_to(window: &MainWindow, page: &str) {
+    show_page(window, page);
+    window.invoke_page_changed(window.get_page());
+}
+
+fn prepare_close(window: &MainWindow) {
+    if window.get_page() == welcome::PAGE {
+        welcome::leave(window);
+        settings::setup_left();
+    }
+    computers::set_visible(false);
+    if window.global::<SettingsState>().get_recording() {
+        window.global::<SettingsState>().invoke_set_recording(false);
+    }
+}
+
+fn close_window(window: &MainWindow) {
+    prepare_close(window);
+    let _ = window.hide();
+    let _ = slint::quit_event_loop();
 }
 
 #[cfg(target_os = "linux")]
@@ -461,7 +528,7 @@ thread_local! {
 /// winit cannot bring a Wayland window to the front. A window that is opened comes to the front,
 /// so ours is closed and opened again, with everything in it as it was.
 #[cfg(target_os = "linux")]
-fn raise_wayland_window(window: &MainWindow, token: Option<String>) {
+fn raise_wayland_window(window: &MainWindow, token: Option<String>, setup_changed: bool) {
     use slint::winit_030::WinitWindowAccessor;
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let behind = window.window().with_winit_window(|w| {
@@ -473,7 +540,8 @@ fn raise_wayland_window(window: &MainWindow, token: Option<String>) {
         DROP_GUARD.take();
         let _ = window.hide();
         // The new window would start with the first size again.
-        if let Some(size) = NORMAL_SIZE.get() {
+        let size = if setup_changed { window_size::last_resize() } else { NORMAL_SIZE.get() };
+        if let Some(size) = size {
             window.window().set_size(size);
         }
         if maximized {

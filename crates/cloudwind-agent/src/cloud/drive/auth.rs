@@ -208,10 +208,7 @@ impl SignIn {
         self.start_with_result(
             TIMEOUT,
             false,
-            |url| {
-                crate::runtime::open_target(url);
-                Ok(())
-            },
+            crate::runtime::open_sign_in_browser,
             done,
         )
     }
@@ -223,10 +220,7 @@ impl SignIn {
         self.start_with_result(
             TIMEOUT,
             true,
-            |url| {
-                crate::runtime::open_target(url);
-                Ok(())
-            },
+            crate::runtime::open_sign_in_browser,
             done,
         )?;
         Ok(())

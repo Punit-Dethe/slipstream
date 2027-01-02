@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -18,6 +19,10 @@ const ENDPOINT: &str = "/api/cloud-backup";
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 const TIB: u64 = 1024 * GIB;
+
+thread_local! {
+    static ACTION_FAILED: Cell<bool> = const { Cell::new(false) };
+}
 
 #[derive(Deserialize)]
 struct Snapshot {
@@ -99,6 +104,13 @@ pub fn attach(window: &MainWindow, api: Api) {
         let api = api.clone();
         let revision = revision.clone();
         settings.on_cloud_action(move |action| {
+            if let Some(w) = weak.upgrade().filter(|w| w.get_page() == crate::welcome::PAGE) {
+                let settings = w.global::<SettingsState>();
+                if action == "sign_in" && !matches!(settings.get_cloud_account().as_str(),
+                    "signed_out" | "sign_in_again") {
+                    return;
+                }
+            }
             let body = match action.as_str() {
                 "enable" => json!({"action": "set_enabled", "enabled": true}),
                 "disable" => json!({"action": "set_enabled", "enabled": false}),
@@ -201,6 +213,7 @@ fn post(weak: &Weak<MainWindow>, api: &Api, revision: &AtomicU64, body: Value) {
         return;
     }
     revision.fetch_add(1, Ordering::Relaxed);
+    ACTION_FAILED.set(false);
     settings.set_cloud_busy(true);
     settings.set_cloud_message("".into());
     let weak = weak.clone();
@@ -212,7 +225,10 @@ fn post(weak: &Weak<MainWindow>, api: &Api, revision: &AtomicU64, body: Value) {
             settings.set_cloud_busy(false);
             match result {
                 Ok(snapshot) => apply(&w, snapshot),
-                Err(err) => settings.set_cloud_message(err.to_string().into()),
+                Err(err) => {
+                    ACTION_FAILED.set(true);
+                    settings.set_cloud_message(err.to_string().into());
+                }
             }
         });
     });
@@ -350,7 +366,12 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
     settings.set_cloud_file_gb(gigabytes(snapshot.limits.file_bytes));
     settings.set_cloud_total_gb(gigabytes(snapshot.limits.total_bytes));
     settings.set_cloud_reserve_gb(gigabytes(snapshot.limits.reserve_bytes));
-    settings.set_cloud_message(snapshot.message.unwrap_or_default().into());
+    if let Some(message) = snapshot.message {
+        ACTION_FAILED.set(false);
+        settings.set_cloud_message(message.into());
+    } else if !ACTION_FAILED.get() {
+        settings.set_cloud_message("".into());
+    }
 }
 
 fn gigabytes(bytes: u64) -> slint::SharedString {

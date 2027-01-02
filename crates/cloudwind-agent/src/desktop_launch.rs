@@ -74,12 +74,31 @@ pub(crate) fn close_desktop(runtime: &Runtime) {
 }
 
 pub fn open_desktop(runtime: &Runtime, page: Option<&str>) {
+    if let Err(problem) = launch(runtime, page, desktop_exe_near_current()) {
+        eprintln!("warning: {problem}");
+        show_launch_problem(problem);
+    }
+}
+
+/// A missing desktop app is fine on an unattended first start.
+pub(crate) fn open_welcome(runtime: &Runtime) -> bool {
+    let Some(exe) = desktop_exe_near_current() else { return false };
+    match launch(runtime, Some("welcome"), Some(exe)) {
+        Ok(()) => !runtime.ui_url.trim().is_empty(),
+        Err(problem) => {
+            eprintln!("warning: {problem}");
+            false
+        }
+    }
+}
+
+fn launch(runtime: &Runtime, page: Option<&str>, exe: Option<PathBuf>) -> Result<(), String> {
     let api_url = runtime.ui_url.as_str();
     let token_file = runtime.config_path.as_deref().map(crate::web::token_file);
     if api_url.trim().is_empty() {
-        return;
+        return Ok(());
     }
-    let problem = match desktop_exe_near_current() {
+    let problem = match exe {
         Some(exe) => match start_desktop(&exe, build_launch_args(api_url, page, token_file.as_deref())) {
             Ok(mut child) => {
                 // Reap the child on Unix so closing the desktop window does not leave a zombie.
@@ -92,7 +111,7 @@ pub fn open_desktop(runtime: &Runtime, page: Option<&str>) {
                     });
                 #[cfg(not(unix))]
                 let _ = &mut child;
-                return;
+                return Ok(());
             }
             Err(e) => format!("Could not start the Perch desktop app ({}): {e}", exe.display()),
         },
@@ -101,8 +120,7 @@ pub fn open_desktop(runtime: &Runtime, page: Option<&str>) {
              Reinstall Perch to restore it."
         ),
     };
-    eprintln!("warning: {problem}");
-    show_launch_problem(problem);
+    Err(problem)
 }
 
 fn start_desktop(exe: &Path, args: Vec<OsString>) -> std::io::Result<std::process::Child> {
@@ -165,5 +183,24 @@ mod tests {
         let exe = dir.path().join(DESKTOP_EXE_NAME);
         std::fs::write(&exe, b"stub").unwrap();
         assert_eq!(desktop_exe_in_dir(dir.path()).as_deref(), Some(exe.as_path()));
+    }
+
+    #[test]
+    fn prepares_a_new_default_profile_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        let state = dir.path().join("state");
+
+        assert!(!crate::prepare_desktop_profile(&config, &state, true).unwrap());
+        assert!(!config.exists());
+        assert!(crate::prepare_desktop_profile(&config, &state, false).unwrap());
+        let defaults = std::fs::read(&config).unwrap();
+        assert!(!crate::prepare_desktop_profile(&config, &state, false).unwrap());
+        assert_eq!(std::fs::read(&config).unwrap(), defaults);
+
+        std::fs::remove_file(&config).unwrap();
+        std::fs::create_dir(&state).unwrap();
+        assert!(!crate::prepare_desktop_profile(&config, &state, false).unwrap());
+        assert!(config.is_file());
     }
 }
