@@ -14,7 +14,7 @@ use std::{
         mpsc, Arc, Condvar, Mutex, OnceLock,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use windows::{
@@ -120,15 +120,29 @@ impl SnapshotQueue {
         self.ready.notify_one();
     }
 
-    fn pop(&self) -> Option<RawSnapshot> {
+    /// The next write, waiting for one until `until` (or for as long as it takes).
+    fn next(&self, until: Option<Instant>) -> Next {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut state = self
-            .ready
-            .wait_while(state, |s| !s.stopped && s.jobs.is_empty())
-            .unwrap_or_else(|e| e.into_inner());
-        let job = state.jobs.pop_front()?;
-        state.bytes -= job.bytes();
-        Some(job)
+        let idle = |s: &mut QueueState| !s.stopped && s.jobs.is_empty();
+        let mut state = match until {
+            None => self.ready.wait_while(state, idle).unwrap_or_else(|e| e.into_inner()),
+            Some(until) => {
+                let left = until.saturating_duration_since(Instant::now());
+                self.ready
+                    .wait_timeout_while(state, left, idle)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            }
+        };
+        if let Some(job) = state.jobs.pop_front() {
+            state.bytes -= job.bytes();
+            return Next::Job(job);
+        }
+        if state.stopped {
+            Next::Stopped
+        } else {
+            Next::TimedOut
+        }
     }
 
     fn stop(&self) {
@@ -176,12 +190,12 @@ pub(crate) fn watch_clipboard(cb: Box<dyn Fn(ClipboardSnapshot) + Send>) -> Resu
     thread::Builder::new()
         .name("cloudwind-capture".into())
         .spawn(move || {
-            while let Some(raw) = queue.pop() {
+            pass_through::run(&queue, pass_through::PUT_BACK, |raw| {
                 let snapshot = raw.decode();
                 if !queue.stopped() {
                     ffi(|| (), || cb(snapshot));
                 }
-            }
+            });
         })?;
     Ok(guard)
 }
@@ -395,6 +409,8 @@ struct RawSnapshot {
     sequence: u32,
     source: Option<(SourceProcess, bool)>,
     excluded: bool,
+    /// Written by this app itself: never captured.
+    own: bool,
     files: Vec<PathBuf>,
     text: Vec<u8>,
     image: Option<(bool, Vec<u8>)>,
@@ -482,6 +498,12 @@ fn handle_clipboard_update(hwnd: HWND, state: &WatcherState) {
         return;
     }
     if is_own_update(available(state.formats.own), owner_pid, state.current_pid) {
+        // Not captured; only what the clipboard holds now (see `pass_through`).
+        state.queue.push(RawSnapshot {
+            own: true,
+            text: read_raw(CF_UNICODETEXT.0.into(), MAX_TEXT_RAW_BYTES),
+            ..Default::default()
+        });
         return;
     }
 
@@ -571,6 +593,8 @@ fn read_payload(formats: &ClipboardFormats, job: &mut RawSnapshot) -> usize {
 }
 
 mod now;
+mod pass_through;
+use pass_through::Next;
 pub(crate) use now::read_now;
 
 fn available(format: u32) -> bool {
@@ -1406,10 +1430,10 @@ mod tests {
         }
         assert_eq!(queue.dropped.load(Ordering::Relaxed), 2);
         for seq in 0..MAX_QUEUE_JOBS as u32 {
-            assert_eq!(queue.pop().unwrap().sequence, seq);
+            assert!(matches!(queue.next(None), Next::Job(job) if job.sequence == seq));
         }
         queue.stop();
-        assert!(queue.pop().is_none());
+        assert!(matches!(queue.next(None), Next::Stopped));
     }
 
     #[test]
