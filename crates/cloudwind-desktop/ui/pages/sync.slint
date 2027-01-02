@@ -5,6 +5,7 @@ import { DesktopTheme } from "../desktop_theme.slint";
 import { Icon } from "../icon.slint";
 import { LibraryState } from "../library/types.slint";
 import {
+    ButtonFocus,
     ChoicePill,
     DarkInput,
     FocusSpot,
@@ -191,7 +192,6 @@ component Sync inherits VerticalLayout {
     PanelRow {
         icon: "sync";
         title: "Sync with devices";
-        what: "What to sync";
         more: "File size";
         panel <=> SyncState.sync-panel;
         note: ComputersState.sync-collections ? LibraryState.sync-summary : "Off. Nothing syncs and nothing is backed up";
@@ -255,25 +255,116 @@ component RestoreButton inherits PillButton {
     clicked => { FocusSpot.wanted = "cloud-restore-cancel"; SettingsState.cloud-restore-confirming = true; }
 }
 
-// One fact: what it is on the left, the value on the right.
-component Fact inherits HorizontalLayout {
-    in property <string> label;
+// One line about the account: what it is on the left, its value or its button on the right.
+component AccountRow inherits VerticalLayout {
+    in property <string> title;
+    in property <string> note;
     in property <string> value;
-    spacing: 16px;
-    Text {
-        text: root.label;
-        color: DesktopTheme.ink-2;
-        font-family: Theme.font-sans;
-        font-size: 13px;
+    in property <bool> first;
+    if !root.first: Hairline { inset: 0px; }
+    HorizontalLayout {
+        min-height: root.note != "" ? 58px : 44px;
+        VerticalLayout {
+            horizontal-stretch: root.value == "" ? 1 : 0;
+            min-width: 0px;
+            alignment: center;
+            spacing: 2px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            Text {
+                text: root.title;
+                overflow: elide;
+                color: DesktopTheme.ink;
+                font-family: Theme.font-sans;
+                font-size: 13px;
+            }
+            if root.note != "": RowDetail { min-width: 0px; text: root.note; }
+        }
+        if root.value != "": Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: "    " + root.value;
+            color: DesktopTheme.ink-2;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            padding-left: root.value == "" ? 16px : 0px;
+            @children
+        }
     }
-    Text {
-        horizontal-stretch: 1;
-        text: root.value;
-        color: DesktopTheme.ink;
-        font-family: Theme.font-sans;
-        font-size: 13px;
-        horizontal-alignment: right;
-        overflow: elide;
+}
+
+// The same, and it opens.
+component LimitsRow inherits VerticalLayout {
+    in property <string> note;
+    in property <bool> open;
+    in property <bool> enabled;
+    callback pressed();
+    // The row stays while it is open, so it takes the focus back itself.
+    changed open => {
+        if !root.open && FocusSpot.wanted == "cloud-limits" {
+            FocusSpot.wanted = "";
+            focus.focus();
+        }
+    }
+    Hairline { inset: 0px; }
+    Rectangle {
+        min-height: 58px;
+        property <bool> hovered: ta.has-hover && root.enabled;
+        accessible-role: button;
+        accessible-label: "Limits";
+        accessible-description: root.note;
+        accessible-enabled: root.enabled;
+        accessible-expandable: true;
+        accessible-expanded: root.open;
+        accessible-action-default => { if root.enabled { root.pressed(); } }
+        accessible-action-expand => { if root.enabled { root.pressed(); } }
+        Rectangle {
+            x: -10px;
+            y: 3px;
+            width: parent.width + 20px;
+            height: parent.height - 6px;
+            border-radius: 9px;
+            background: parent.hovered ? DesktopTheme.nav-hover-bg : transparent;
+            border-width: focus.ring ? 2px : 0px;
+            border-color: DesktopTheme.focus;
+        }
+        HorizontalLayout {
+            min-height: 58px;
+            spacing: 16px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                alignment: center;
+                spacing: 2px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                Text {
+                    accessible-role: none;
+                    text: "Limits";
+                    color: DesktopTheme.ink;
+                    font-family: Theme.font-sans;
+                    font-size: 13px;
+                }
+                if root.note != "": RowDetail { accessible-role: none; min-width: 0px; text: root.note; }
+            }
+            VerticalLayout {
+                alignment: center;
+                Icon { width: 14px; height: 14px; name: root.open ? "down" : "right"; ink: DesktopTheme.ink-3; }
+            }
+        }
+        focus := ButtonFocus { enabled: root.enabled; activate => { root.pressed(); } }
+        ta := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => { focus.click-focus(); root.pressed(); }
+        }
     }
 }
 
@@ -377,8 +468,7 @@ component GoogleDrive inherits VerticalLayout {
     if root.signed-in: PanelRow {
         icon: "cloud";
         title: "Google Drive";
-        what: "What to back up";
-        more: "Account";
+        more: "Account and limits";
         can-choose: root.can-choose;
         panel <=> SyncState.drive-panel;
         note: root.note;
@@ -483,29 +573,30 @@ component GoogleDrive inherits VerticalLayout {
     }
 
     if root.signed-in && root.account: FoldBody {
-        spacing: 14px;
-        padding-top: 4px;
+        property <bool> pending: SettingsState.cloud-delete-pending;
+        padding-bottom: 10px;
 
-        VerticalLayout {
-            spacing: 9px;
-            Fact { label: "Account"; value: SettingsState.cloud-email; }
-            if !SettingsState.cloud-delete-pending && SettingsState.cloud-backed-up != "": Fact { label: "Backed up"; value: SettingsState.cloud-backed-up; }
-            if !SettingsState.cloud-delete-pending && SettingsState.cloud-free != "": Fact { label: "Free in Google Drive"; value: SettingsState.cloud-free; }
-        }
-
-        if !SettingsState.cloud-editing: HorizontalLayout {
-            spacing: 6px;
-            alignment: start;
-            if !SettingsState.cloud-delete-pending: PillButton {
+        AccountRow { first: true; title: "Account"; value: SettingsState.cloud-email; }
+        if !pending && SettingsState.cloud-backed-up != "": AccountRow { title: "Backed up"; value: SettingsState.cloud-backed-up; }
+        if !pending && SettingsState.cloud-free != "": AccountRow { title: "Free in Google Drive"; value: SettingsState.cloud-free; }
+        if !pending: AccountRow {
+            title: "Last synced";
+            note: SettingsState.cloud-can-sync ? SettingsState.cloud-synced : "Off while the backup is off";
+            PillButton {
                 label: "Sync now";
                 enabled: !root.busy && SettingsState.cloud-can-sync;
                 clicked => { SettingsState.cloud-action("sync_now"); }
             }
-            if !SettingsState.cloud-delete-pending: PillButton {
-                label: "Limits…";
-                focus-id: "cloud-limits";
-                enabled: !root.busy;
-                clicked => {
+        }
+        if !pending: LimitsRow {
+            note: SettingsState.cloud-file-gb == "" ? "" : "Up to " + SettingsState.cloud-file-gb + " GB per file and "
+                + SettingsState.cloud-total-gb + " GB in total";
+            open: SettingsState.cloud-editing;
+            enabled: !root.busy;
+            pressed => {
+                if SettingsState.cloud-editing {
+                    SettingsState.close-cloud-question();
+                } else {
                     root.file-gb = SettingsState.cloud-file-gb;
                     root.total-gb = SettingsState.cloud-total-gb;
                     root.reserve-gb = SettingsState.cloud-reserve-gb;
@@ -513,40 +604,10 @@ component GoogleDrive inherits VerticalLayout {
                     SettingsState.cloud-editing = true;
                 }
             }
-            // Before syncing starts: backup is off for this computer.
-            if !SettingsState.cloud-enabled && !SettingsState.cloud-delete-pending: RestoreButton { enabled: !root.busy; }
-            if SettingsState.cloud-delete-pending: PillButton {
-                label: "Retry deletion";
-                variant: "danger";
-                enabled: !root.busy;
-                clicked => { SettingsState.cloud-action("delete_backup"); }
-            }
-            if SettingsState.cloud-delete-pending: PillButton {
-                label: "Sign out anyway";
-                variant: "ghost";
-                enabled: !root.busy;
-                clicked => { SettingsState.cloud-action("sign_out"); }
-            }
-            if !SettingsState.cloud-delete-pending: PillButton {
-                label: "Switch account";
-                enabled: !root.busy;
-                clicked => { SettingsState.cloud-action("choose_account"); }
-            }
-            if !SettingsState.cloud-delete-pending: PillButton {
-                label: "Sign out";
-                variant: "ghost";
-                enabled: !root.busy;
-                focus-id: "cloud-sign-out";
-                clicked => {
-                    FocusSpot.wanted = "cloud-cancel";
-                    SyncState.drive-panel = "more";
-                    SettingsState.cloud-turning-off = false;
-                    SettingsState.cloud-confirming = true;
-                }
-            }
         }
-
-        if SettingsState.cloud-editing: VerticalLayout {
+        if !pending && SettingsState.cloud-editing: VerticalLayout {
+            padding-top: 2px;
+            padding-bottom: 16px;
             spacing: 9px;
             Limit { auto-focus: true; label: "Maximum per file (GB)"; value <=> root.file-gb; }
             Limit { label: "Maximum backup size (GB)"; value <=> root.total-gb; }
@@ -554,7 +615,12 @@ component GoogleDrive inherits VerticalLayout {
             HorizontalLayout {
                 padding-top: 4px;
                 spacing: 8px;
-                alignment: start;
+                alignment: end;
+                PillButton {
+                    label: "Cancel";
+                    variant: "ghost";
+                    clicked => { SettingsState.close-cloud-question(); }
+                }
                 PillButton {
                     label: "Save limits";
                     variant: "primary";
@@ -563,10 +629,54 @@ component GoogleDrive inherits VerticalLayout {
                         SettingsState.close-cloud-question();
                     }
                 }
-                PillButton {
-                    label: "Cancel";
-                    variant: "ghost";
-                    clicked => { SettingsState.close-cloud-question(); }
+            }
+        }
+        // Before syncing starts: backup is off for this computer.
+        if !SettingsState.cloud-enabled && !pending: AccountRow {
+            title: "Restore from a copy";
+            note: "Replaces everything on this computer";
+            RestoreButton { label: "Restore…"; enabled: !root.busy; }
+        }
+        if pending: AccountRow {
+            title: "Delete the backup";
+            note: "Not everything is deleted from Google Drive yet";
+            PillButton {
+                label: "Retry deletion";
+                variant: "danger";
+                enabled: !root.busy;
+                clicked => { SettingsState.cloud-action("delete_backup"); }
+            }
+        }
+        if !pending: AccountRow {
+            title: "Switch account";
+            note: "This computer starts fresh with the other account";
+            PillButton {
+                label: "Switch…";
+                enabled: !root.busy;
+                clicked => { SettingsState.cloud-action("choose_account"); }
+            }
+        }
+        if pending: AccountRow {
+            title: "Sign out";
+            note: "What is left stays in Google Drive";
+            PillButton {
+                label: "Sign out anyway";
+                enabled: !root.busy;
+                clicked => { SettingsState.cloud-action("sign_out"); }
+            }
+        }
+        if !pending: AccountRow {
+            title: "Sign out";
+            note: "You choose whether the backup stays in your Drive";
+            PillButton {
+                label: "Sign out";
+                enabled: !root.busy;
+                focus-id: "cloud-sign-out";
+                clicked => {
+                    FocusSpot.wanted = "cloud-cancel";
+                    SyncState.drive-panel = "more";
+                    SettingsState.cloud-turning-off = false;
+                    SettingsState.cloud-confirming = true;
                 }
             }
         }

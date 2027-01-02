@@ -526,9 +526,9 @@ fn escape_closes_one_layer_and_the_focus_goes_back() {
     for (button, opened, back) in [
         ("Button Sign out", "Button Cancel", "Button Sign out"),
         (
-            "Button Limits…",
+            "Button Limits",
             "TextInput Maximum per file (GB)",
-            "Button Limits…",
+            "Button Limits",
         ),
         (
             "Switch Back up to Google Drive",

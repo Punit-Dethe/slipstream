@@ -298,16 +298,17 @@ component FoldButton inherits Rectangle {
     in property <string> label;
     in property <bool> hovered;
     in property <bool> pressed;
+    in property <bool> open;
     height: 30px;
     border-radius: 7px;
-    background: root.pressed ? DesktopTheme.btn-pressed : root.hovered ? DesktopTheme.btn-hover : DesktopTheme.btn-bg;
+    background: root.open ? DesktopTheme.accent : root.pressed ? DesktopTheme.btn-pressed : root.hovered ? DesktopTheme.btn-hover : DesktopTheme.btn-bg;
     HorizontalLayout {
         padding-left: 13px;
         padding-right: 13px;
         Text {
             accessible-role: none;
             text: root.label;
-            color: DesktopTheme.ink;
+            color: root.open ? DesktopTheme.on-accent : DesktopTheme.ink;
             font-family: Theme.font-sans;
             font-size: 12.5px;
             font-weight: 550;
@@ -390,7 +391,7 @@ export component FoldRow inherits Rectangle {
         }
         if root.configure && root.can-open: VerticalLayout {
             alignment: center;
-            FoldButton { label: root.open ? "Done" : "Configure"; hovered: ta.has-hover; pressed: ta.pressed; }
+            FoldButton { label: "Configure"; open: root.open; hovered: ta.has-hover; pressed: ta.pressed; }
         }
         VerticalLayout {
             horizontal-stretch: 0;
@@ -413,6 +414,8 @@ export component FoldRow inherits Rectangle {
 // One of the buttons of a PanelRow. Pressed in while what it opens is below.
 export component PanelButton inherits Rectangle {
     in property <string> label;
+    // Shown instead of the label.
+    in property <string> icon;
     in property <string> about;
     in property <bool> open;
     in property <bool> enabled: true;
@@ -441,9 +444,13 @@ export component PanelButton inherits Rectangle {
         border-color: DesktopTheme.focus;
     }
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        Text {
+        padding-left: root.icon != "" ? 7px : 13px;
+        padding-right: self.padding-left;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon { width: 16px; height: 16px; name: root.icon; ink: root.open ? DesktopTheme.on-accent : DesktopTheme.ink; }
+        }
+        if root.icon == "": Text {
             accessible-role: none;
             text: root.label;
             color: root.open ? DesktopTheme.on-accent : DesktopTheme.ink;
@@ -461,14 +468,14 @@ export component PanelButton inherits Rectangle {
     }
 }
 
-// A row with two buttons that each open their own part below, and its switch.
+// A row with its switch and two buttons that each open their own part below: the settings of the
+// whole thing behind an icon, and what it includes.
 export component PanelRow inherits HorizontalLayout {
     in property <string> icon;
     in property <string> title;
     in property <string> note;
     in property <string> tone;
-    // The names of the buttons, and which one is open: "what", "more" or nothing.
-    in property <string> what;
+    // What is behind the icon, and which part is open: "what" is included, "more" or nothing.
     in property <string> more;
     in property <bool> can-choose: true;
     in-out property <string> panel;
@@ -504,11 +511,13 @@ export component PanelRow inherits HorizontalLayout {
         if root.note != "" && root.tone != "": StatusText { text: root.note; tone: root.tone; wraps: true; }
     }
     VerticalLayout {
+        horizontal-stretch: 0;
         alignment: center;
         HorizontalLayout {
+            horizontal-stretch: 0;
             spacing: 6px;
-            PanelButton { label: root.what; about: root.title; open: root.panel == "what" && root.can-choose; enabled: root.can-choose; clicked => { root.press("what"); } }
-            PanelButton { label: root.more; about: root.title; open: root.panel == "more"; clicked => { root.press("more"); } }
+            PanelButton { horizontal-stretch: 0; icon: "settings"; label: root.more; about: root.title; open: root.panel == "more"; clicked => { root.press("more"); } }
+            PanelButton { horizontal-stretch: 0; label: "Configure"; about: root.title; open: root.panel == "what" && root.can-choose; enabled: root.can-choose; clicked => { root.press("what"); } }
         }
     }
     VerticalLayout {

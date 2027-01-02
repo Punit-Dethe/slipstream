@@ -333,6 +333,10 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
         snapshot.switch.map_or((String::new(), 0, false), |s| {
             (s.devices.join(", "), s.unsent, s.group_conflict)
         });
+    settings.set_cloud_synced(match snapshot.last_sync {
+        Some(when) => ago(when).into(),
+        None => "Not yet".into(),
+    });
     settings.set_cloud_switching(switching);
     settings.set_cloud_switch_group_conflict(group_conflict);
     settings.set_cloud_switch_devices(devices.into());

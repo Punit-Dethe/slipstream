@@ -454,6 +454,9 @@ fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     settings.set_cloud_activity_tone("green".into());
     settings.set_cloud_backed_up("127 items · 1.4 GB".into());
     settings.set_cloud_free("12.6 GB".into());
+    settings.set_cloud_synced("2 min ago".into());
+    settings.set_cloud_file_gb("2".into());
+    settings.set_cloud_total_gb("10".into());
     s.set_selected_device_id("Pixel 9 Pro".into());
     shot("22a_devices_page.png", 1000.0)?;
     sync.set_sync_panel("what".into());
@@ -929,6 +932,7 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_cloud_file_gb("2".into());
     s.set_cloud_total_gb("10".into());
     s.set_cloud_reserve_gb("1".into());
+    s.set_cloud_synced("2 min ago".into());
 
     let reset = |s: &SettingsState| {
         s.set_cloud_email("".into());
@@ -1045,7 +1049,7 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     render_window_to_png(
         window,
         820.0,
-        720.0,
+        1300.0,
         &out.join("cb_07_delete_pending_dark.png"),
     )?;
 
@@ -1074,7 +1078,7 @@ fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     render_window_to_png(
         window,
         820.0,
-        780.0,
+        1400.0,
         &out.join("cb_09_limits_edit_dark.png"),
     )?;
 
